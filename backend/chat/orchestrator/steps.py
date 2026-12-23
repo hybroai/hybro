@@ -33,6 +33,7 @@ from chat.orchestrator.contracts.models import (
     OrchestratorProfile,
     OrchestratorRunState,
     TextPart,
+    ToolBatchEntry,
     ToolCall,
     ToolCallBatch,
     ToolResult,
@@ -52,6 +53,7 @@ from chat.orchestrator.contracts.run_state import (
     _tool_schema_validation_message,
 )
 from chat.orchestrator.contracts.tools import validate_tool_result_correlation
+from chat.orchestrator.contracts.transcript import strip_history_label
 from chat.orchestrator.files import (
     FILE_NOT_FOUND,
     FileFailure,
@@ -60,17 +62,13 @@ from chat.orchestrator.files import (
     step_text,
 )
 from chat.orchestrator.memory import artifact_ref
-from chat.orchestrator.stream import (
-    ENDED_STATES,
-    FAILING_LIMIT_SECONDS,
-    undecided_end,
-)
+from chat.orchestrator.stream import ENDED_STATES
 from chat.orchestrator.task import TurnCanceled, TurnWriteConflict
-from chat.orchestrator.turns import TurnCall, TurnQuestion
+from chat.orchestrator.turns import TurnCall
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
-from models.session import SessionQuestionState, SessionStepEvent, SessionStepStatus
+from models.session import SessionQuestion, SessionStepEvent, SessionStepStatus
 
 if TYPE_CHECKING:
     from chat.orchestrator.contracts.ports import CancellationSignal
@@ -88,28 +86,23 @@ WAITING_CALL_SECONDS = 600.0
 READ_AFTER = timedelta(seconds=60)
 # The fixed text of a call that did not succeed, as the core gives it.
 FIXED_TEXT = "Hybro could not complete the call to the agent."
-# A Step that waits on someone with no question the orchestrator can read
-# (B5 plan 4.3.3, Q8).
-AGENT_QUESTION_UNSUPPORTED = "agent_question_unsupported"
+# What the room shows of a call a check rule holds for the owner. The frontend
+# matches this text (``frontend/src/lib/turn-lifecycle/owner-wait.ts``).
+OWNER_WAIT_TEXT = "Waiting for the owner's decision."
+# A permission or a sign-in longer than a card shows: nobody may approve what
+# they cannot see.
+AGENT_QUESTION_TOO_LONG = "agent_question_too_long"
 # The codes this file names, apart from the core's ``agent_<status>`` codes.
 STEP_RESULT_CODES = (
     "run_not_started",
     "step_canceled",
     "step_failed",
     "session_closed",
-    "owner_rejected",
     "file_not_found",
     "file_too_large",
     "files_too_large",
-    AGENT_QUESTION_UNSUPPORTED,
+    AGENT_QUESTION_TOO_LONG,
 )
-# An undecided read (I6) is read again after this long, doubling to the cap.
-UNDECIDED_FIRST_SECONDS = 2.0
-UNDECIDED_MAX_SECONDS = 30.0
-# The empty read: read again this many times, this far apart, before the
-# Step is canceled as unsupported.
-EMPTY_READ_REPEATS = 3
-EMPTY_READ_SECONDS = 2.0
 
 StepView = SessionStepEvent | SessionStepStatus
 
@@ -180,7 +173,11 @@ def step_tool_result(model_call_id: str, tool_name: str, step: StepView) -> Tool
             _AGENT_CALL_DENIED_TEXT,
         )
     if state == "rejected":
-        return _failed(model_call_id, tool_name, "canceled", "owner_rejected")
+        return _tool_error(
+            ToolCall(call_id=model_call_id, tool_name=tool_name, arguments={}),
+            AGENT_CALL_REFUSED,
+            _AGENT_CALL_REFUSED_TEXT,
+        )
     if state == "closed":
         return _failed(model_call_id, tool_name, "canceled", "session_closed")
     reason = step.reason
@@ -328,11 +325,7 @@ async def _execute(  # noqa: C901
             # A resumed batch's surface or ``request_user_input`` entry (B5
             # 4.4, "Recovery"): it waits in the turn wait.
             continue
-        if (
-            entry.state == "terminal"
-            and entry.acceptance is None
-            and entry.buffered_terminal_result is not None
-        ):
+        if entry.state == "terminal" and entry.buffered_terminal_result is not None:
             code = entry.buffered_terminal_result.error_code
             if code == "invalid_tool_call":
                 recoverable_declaration_failed = True
@@ -397,6 +390,23 @@ async def _execute(  # noqa: C901
                 cast(Any, call.arguments)
             )
         )
+        if not errors and not strip_history_label(call.arguments["task"]).strip():
+            # The task was only a history label copied from the transcript.
+            run = await host._set_entry(
+                run,
+                batch_index,
+                entry_index,
+                state="terminal",
+                result=_tool_error(
+                    call,
+                    "invalid_tool_call",
+                    "task is empty after removing the history label",
+                ),
+                command=f"invalid-tool:{call.call_id}",
+            )
+            rejected_at = _first(rejected_at, position)
+            recoverable_declaration_failed = True
+            continue
         if errors:
             run = await host._set_entry(
                 run,
@@ -469,15 +479,17 @@ async def _execute(  # noqa: C901
             )
         target = choices.join_target(run, call)
         if target is not None:
-            # A reply to the agent's held question (B5 4.5.2).
+            # The model's answer to the agent's question.
             routed = await choices.join(
                 host, run, batch_index, entry_index, call, assistant, target, lifecycle
             )
+            # The join wrote the loop state: go on from the stored one.
+            run = host.turn.loop_state  # type: ignore[assignment]
             if routed == "rejected":
                 recoverable_declaration_failed = True
             continue
         if run.consecutive_model_joins:
-            await host._checkpoint(
+            run = await host._checkpoint(
                 run,
                 updates={"consecutive_model_joins": 0},
                 command_id=f"join-reset-call:{call.call_id}",
@@ -624,9 +636,10 @@ async def _run_calls(  # noqa: C901
     notes.watch.update(host.call(call_id).step_id for call_id in open_calls)
     limit = parallel_limit((await host._load(host.turn.turn_id)).profile)
     read_once: set[str] = set()
-    reads = _Reads()
-    pass_ons = host.pass_ons
     reader = host.start_reader()
+    # A resumed turn's cards and parked entries: the seeded reads below decide
+    # on a Step that works again.
+    _mark_questioned(host)
 
     async def restart_reader() -> None:
         nonlocal reader
@@ -698,7 +711,7 @@ async def _run_calls(  # noqa: C901
                     await host.stop_reader(reader)
                     reader = None
                     for call_id in sorted(open_calls):
-                        if await _read_open(host, host.call(call_id), reads):
+                        if await _read_open(host, host.call(call_id)):
                             open_calls.discard(call_id)
                     host.reset_cursor()
                     reader = host.start_reader()
@@ -706,17 +719,13 @@ async def _run_calls(  # noqa: C901
                 while seeded:
                     call_id = seeded.pop(0)
                     read_once.add(call_id)
-                    if await _read_open(host, host.call(call_id), reads):
+                    if await _read_open(host, host.call(call_id)):
                         open_calls.discard(call_id)
                 await choices.send_replies(host, open_calls)
-                # A ``request_user_input`` card queues with no read (4.11).
+                # A card the model asked for queues with no read.
                 await questions.show_next(host)
-                await choices.send_pass_ons(host, pass_ons)
                 _mark_questioned(host)
-                reason = await _read_marked(host, reads)
-                if reason is not None:
-                    run = await host._load(host.turn.turn_id)
-                    return await host._terminate(run, status="failed", reason=reason)
+                await _read_marked(host)
                 while queue and _busy(host, open_calls) < limit:
                     call = host.call(queue.pop(0))
                     if await _send(host, call, assistant, batch_index, lifecycle):
@@ -724,7 +733,7 @@ async def _run_calls(  # noqa: C901
                 await _write_ended(host, open_calls)
                 if host.question_end is not None:
                     return await _question_end(host)
-                if choices.should_decide(host, notes.due | reads.pending()):
+                if choices.should_decide(host, notes.due):
                     # Only the model's decision remains (B5 4.4, "Decide"):
                     # checked first.
                     await choices.decide(host, lifecycle)
@@ -739,9 +748,7 @@ async def _run_calls(  # noqa: C901
                         if ended is not None:
                             return ended
                     return None
-                timeout = await _read_due(host, read_once, reads)
-                timeout = _earliest(timeout, reads.wait(host.client_clock()))
-                timeout = _earliest(timeout, pass_ons.wait(host.client_clock()))
+                timeout = await _read_due(host, read_once)
                 timeout = _earliest(timeout, await choices.expire_asks(host))
             except ClientApiError as error:
                 gone = isinstance(error, SessionGone)
@@ -770,8 +777,8 @@ async def apply_answers(host: ChatTurnHost) -> None:
 
 
 async def _question_end(host: ChatTurnHost) -> KernelRunResult:
-    """End the turn a card's Step ended (4.9): the owner canceled a shown
-    question (canceled), or it expired (failed)."""
+    """End the turn a card ended: the person canceled the model's question
+    (canceled), or nobody answered a card in time (failed)."""
 
     # host.py imports this module.
     from chat.orchestrator.task import CANCEL_REASON
@@ -880,9 +887,7 @@ async def _wake(
         await asyncio.wait(waits)
 
 
-async def _read_due(
-    host: ChatTurnHost, read_once: set[str], reads: _Reads
-) -> float | None:
+async def _read_due(host: ChatTurnHost, read_once: set[str]) -> float | None:
     """Read each Step due for its 60-s read; return the wait to the next one.
 
     Returns 0 when a read ended a call, or marked its Step for a read again,
@@ -917,17 +922,17 @@ async def _read_due(
             waits=host.task,
             deadline=host.client_clock() + WAITING_CALL_SECONDS,
         )
-        if status.state in ENDED_STATES and not undecided_end(status):
+        if status.state in ENDED_STATES:
             await _end_call(host, call, status)
             return 0.0
-        if status.state in questions.WAITING_STATES or undecided_end(status):
+        if status.state in questions.WAITING_STATES:
             # Reconciled by the marked reads, at once.
             host.notes.due.add(call.step_id)
             return 0.0
     return next_due
 
 
-async def _read_open(host: ChatTurnHost, call: TurnCall, reads: _Reads) -> bool:
+async def _read_open(host: ChatTurnHost, call: TurnCall) -> bool:
     """Read a call's Step once by id; write its end if it ended, else
     reconcile its questions. Returns whether it ended."""
 
@@ -944,11 +949,11 @@ async def _read_open(host: ChatTurnHost, call: TurnCall, reads: _Reads) -> bool:
         waits=host.task,
         deadline=host.client_clock() + WAITING_CALL_SECONDS,
     )
-    if status.state not in ENDED_STATES or undecided_end(status):
+    if status.state not in ENDED_STATES:
         if (
             status.state in questions.WAITING_STATES
-            or undecided_end(status)
             or call.step_id in host.notes.questioned
+            or _entry_of(host, call)[3].owner_wait
         ):
             # Reconciled by the marked reads of the loop's next pass.
             host.notes.due.add(call.step_id)
@@ -958,54 +963,6 @@ async def _read_open(host: ChatTurnHost, call: TurnCall, reads: _Reads) -> bool:
 
 
 # -- questions (B5 plan 4.3) ---------------------------------------------------------
-
-
-class _Reads:
-    """The timed Step reads of a wait: an undecided read's backoff (I6) and
-    the empty read's repeats (Q8), each a deadline on the wait's timer."""
-
-    def __init__(self) -> None:
-        # step id -> (first undecided read, current delay, next read)
-        self.undecided: dict[str, tuple[float, float, float]] = {}
-        # step id -> (empty reads so far, next read)
-        self.empty: dict[str, tuple[int, float]] = {}
-
-    def wait(self, now: float) -> float | None:
-        times = [at for _, _, at in self.undecided.values()]
-        times += [at for _, at in self.empty.values()]
-        return None if not times else max(0.0, min(times) - now)
-
-    def timed(self, now: float) -> set[str]:
-        due = {step for step, (_, _, at) in self.undecided.items() if at <= now}
-        due |= {step for step, (_, at) in self.empty.items() if at <= now}
-        return due
-
-    def undecided_read(self, step_id: str, now: float) -> float:
-        """Schedule the next read; return how long the Step stayed undecided."""
-
-        since, delay, _ = self.undecided.get(step_id, (now, 0.0, now))
-        delay = (
-            UNDECIDED_FIRST_SECONDS
-            if delay == 0.0
-            else min(delay * 2, UNDECIDED_MAX_SECONDS)
-        )
-        self.undecided[step_id] = (since, delay, now + delay)
-        return now - since
-
-    def empty_read(self, step_id: str, now: float) -> int:
-        count = self.empty.get(step_id, (0, now))[0] + 1
-        self.empty[step_id] = (count, now + EMPTY_READ_SECONDS)
-        return count
-
-    def pending(self) -> set[str]:
-        """The Steps with a timed read still to come."""
-
-        return set(self.undecided) | set(self.empty)
-
-    def forget(self, step_id: str, *, empty: bool = True) -> None:
-        self.undecided.pop(step_id, None)
-        if empty:
-            self.empty.pop(step_id, None)
 
 
 def _earliest(first: float | None, second: float | None) -> float | None:
@@ -1043,11 +1000,12 @@ def _entry_of(host: ChatTurnHost, call: TurnCall):
 
 
 def _busy(host: ChatTurnHost, open_calls: set[str]) -> int:
-    """The open Steps that hold a slot: a Step whose question is held for
-    the model releases its slot while held (Q6). A join shares its parent's
-    Step, which its newest open call stands for."""
+    """The open Steps that hold a slot: not one whose question waits for the
+    model or for the person. A join shares its parent's Step, which its newest
+    open call stands for."""
 
     steps = {host.call(call_id).step_id for call_id in open_calls}
+    steps -= {card.step_id for card in questions.open_cards(host) if card.step_id}
     return sum(
         1
         for call in _current_calls(host)
@@ -1076,23 +1034,19 @@ def _mark_questioned(host: ChatTurnHost) -> None:
     host.notes.questioned = {
         call.step_id
         for call in _open_calls(host)
-        if _entry_of(host, call)[3].state in questions.QUESTION_STATES
+        if (entry := _entry_of(host, call)[3]).state in questions.QUESTION_STATES
+        or entry.owner_wait
     } | {card.step_id for card in questions.open_cards(host) if card.step_id}
 
 
-async def _read_marked(host: ChatTurnHost, reads: _Reads) -> str | None:
-    """Read each Step due for a read once, and reconcile it.
+async def _read_marked(host: ChatTurnHost) -> None:
+    """Read each Step due for a read once, and reconcile it."""
 
-    Returns the reason the turn ends with when a Step stayed undecided past
-    the stream's failure bound, else ``None``.
-    """
-
-    due = host.notes.take_due() | reads.timed(host.client_clock())
+    due = host.notes.take_due()
     for call in _current_calls(host):
         if call.step_id not in due:
             continue
         if call.result is not None or host.notes.ended(call.step_id) is not None:
-            reads.forget(call.step_id)
             continue
         status = await host.client.read_step(
             host.session_id,
@@ -1100,85 +1054,41 @@ async def _read_marked(host: ChatTurnHost, reads: _Reads) -> str | None:
             waits=host.task,
             deadline=host.client_clock() + WAITING_CALL_SECONDS,
         )
-        reason = await _reconcile(host, host.call(call.call_id), status, reads)
-        if reason is not None:
-            return reason
+        await _reconcile(host, host.call(call.call_id), status)
         _mark_questioned(host)
-    return None
 
 
 async def _reconcile(
-    host: ChatTurnHost,
-    call: TurnCall,
-    status: SessionStepStatus,
-    reads: _Reads,
-) -> str | None:
-    """Apply one read of a call's Step (B5 plan 4.3.3, the entry table)."""
+    host: ChatTurnHost, call: TurnCall, status: SessionStepStatus
+) -> None:
+    """Apply one read of a call's Step."""
 
-    now = host.client_clock()
-    if status.state in ENDED_STATES and not undecided_end(status):
-        reads.forget(call.step_id)
+    if status.state in ENDED_STATES:
         await _end_call(host, call, status)
-        return None
-    undecided = status.state in ENDED_STATES or not await _reconcile_cards(
-        host, call, status
-    )
+        return
+    await _show_owner_wait(host, call, status.state == "waiting_on_owner")
+    if status.state == "waiting_on_owner":
+        # Nothing to read until the owner decides; the stream reports that.
+        return
+    question = status.question
+    if status.state == "waiting_on_client" and question is None:
+        # The read is a moment old: its Step and its question are two reads.
+        _read_again(host, call.step_id)
+        return
+    host.read_again.discard(call.step_id)
+    if not await _close_answered(host, call, question):
+        return
     run, batch_index, entry_index, entry = _entry_of(host, call)
-    change = (
-        questions.EntryChange("undecided")
-        if undecided
-        else questions.entry_change(entry, status, questions.carded(host, call.step_id))
-    )
-    if change.action == "undecided":
-        # The empty read counts only reads that all show it.
-        reads.empty.pop(call.step_id, None)
-        if reads.undecided_read(call.step_id, now) >= FAILING_LIMIT_SECONDS:
-            return "client_api_unavailable"
-        return None
-    if change.action == "empty":
-        reads.forget(call.step_id, empty=False)
-        if reads.empty_read(call.step_id, now) > EMPTY_READ_REPEATS:
-            reads.forget(call.step_id)
-            await _unsupported(host, call)
-        return None
-    reads.forget(call.step_id)
-    if change.action == "card":
+    change = questions.entry_change(entry, status, questions.carded(host, call.step_id))
+    if change.action == "take":
         assert change.question is not None
-        await questions.queue_card(
-            host,
-            step_id=call.step_id,
-            call_id=call.call_id,
-            message_id=call.assistant_message_id,
-            question=change.question,
-        )
-    elif change.action == "take":
+        await _take(host, call, change.question)
+    elif change.action == "card":
         assert change.question is not None
-        # A published question's Step asked again: its surface ends in the
-        # park's checkpoint, as the kernel's one update does (K:754-800).
-        batches = choices.surface_ends(
-            run.tool_batches, call.step_id, choices.follow_up_result
-        )
-        entries = list(batches[batch_index].entries)
-        entries[entry_index] = entries[entry_index].model_copy(
-            update=questions.parked_update(call.step_id, change.question)
-        )
-        batches[batch_index] = batches[batch_index].model_copy(
-            update={"entries": entries}
-        )
-        await host._commit(
-            run,
-            updates={"tool_batches": batches},
-            command_id=(
-                f"chat-question:{call.call_id}:{change.question.question_id}:"
-                f"{change.question.round}"
-            ),
-        )
-        logger.emit(
-            E.CHAT_STEP_QUESTION_HELD,
-            turn_id=log_id(host.turn.turn_id),
-            step_id=log_id(call.step_id),
-            question_id=log_id(change.question.question_id),
-        )
+        if questions.too_long(change.question, host.deps.frames.public_text):
+            await _too_long(host, call)
+            return
+        await _card(host, call, change.question)
     elif change.action == "external":
         await _write_entry(
             host,
@@ -1186,79 +1096,144 @@ async def _reconcile(
             batch_index,
             entry_index,
             {"state": "waiting_external"},
-            command=(
-                f"chat-question-external:{call.call_id}:{entry.interaction_id}:"
-                f"{entry.client_question_round or 0}"
-            ),
+            command=f"chat-question-external:{call.call_id}:{entry.interaction_id}",
         )
     await questions.show_next(host)
-    return None
 
 
-async def _reconcile_cards(
-    host: ChatTurnHost, call: TurnCall, status: SessionStepStatus
+async def _close_answered(
+    host: ChatTurnHost, call: TurnCall, question: SessionQuestion | None
 ) -> bool:
-    """The card table of plan 4.3.3, run before the entry table. Returns
-    ``False`` when a card's read is undecided (I6)."""
+    """Close the Step's cards whose question it no longer waits for: they were
+    answered. ``False`` while an answer is in flight (I5): the port closes that
+    card, and its note leaves the Step due again."""
 
-    decided = True
     for card in questions.open_cards(host, call.step_id):
-        action = questions.card_change(card, status)
-        if action is None:
-            decided = False
+        if question is not None and card.interaction_id == question.question_id:
             continue
-        if host.task.card(card.interaction_id, card.round).inflight:
-            # I5: the port's answer in flight closes the card; its note
-            # leaves the Step due again, and until then the read decides
-            # nothing (the entry must not move past a card still shown).
-            decided = False
-            continue
-        current = questions.card_state(card, status.question_states)
-        shown = None if current == "later" else current
-        if card.status == "passing_on":
-            if not await _pass_on_read(host, card, status, action, shown):
-                decided = False
-            continue
-        if (
-            action == "canceled"
-            and card.kind == "rule_ask"
-            and shown is not None
-            and shown.status == "canceled"
-        ):
-            # An Inbox cancel (Reject, Q12) or another side's: the end decides.
-            continue
-        await questions.close_card(host, card, action, shown, cause="read")
-    return decided
-
-
-async def _pass_on_read(
-    host: ChatTurnHost,
-    card: TurnQuestion,
-    status: SessionStepStatus,
-    action: questions.CardAction,
-    current: SessionQuestionState | None,
-) -> bool:
-    """A ``passing_on`` card's read (4.5.1): published, it is queued with
-    its question's requests; still ``held``, the pass-on is sent again or
-    has failed; otherwise the card table decides. Returns ``False`` when
-    the read is undecided: published, but its question's items are not
-    listed yet (I6)."""
-
-    if current is not None and current.status in ("held", "passing_on"):
-        if choices.pass_on_read(host, host.pass_ons, card, status) == "failed":
-            await choices.surface_failed(host, card)
-        return True
-    if action == "queue":
-        filled = questions.published_requests(host, card, status)
-        if filled is None:
+        if host.task.card(card.interaction_id).inflight:
             return False
-        await questions.close_card(host, filled, "queue", current, cause="read")
-        return True
-    if action != "keep":
-        # Never published (the core refused it, or the call moved on): the
-        # surface entry fails at once (K:1581-1597).
-        await choices.surface_failed(host, card)
+        await questions.close_card(host, card, "answered", cause="read")
     return True
+
+
+def _read_again(host: ChatTurnHost, step_id: str) -> None:
+    """Read the Step again: at once the first time, after that when something
+    wakes the turn, such as the Step's next event."""
+
+    host.notes.due.add(step_id)
+    if step_id not in host.read_again:
+        host.read_again.add(step_id)
+        host.notes.changed.set()
+
+
+async def _take(host: ChatTurnHost, call: TurnCall, question: SessionQuestion) -> None:
+    """Park the call's entry on a question for the model. The surface entry of
+    an earlier question of the Step ends in the same checkpoint."""
+
+    run, batch_index, entry_index, _entry = _entry_of(host, call)
+    batches = choices.surface_ends(
+        run.tool_batches, call.step_id, choices.follow_up_result
+    )
+    entries = list(batches[batch_index].entries)
+    entries[entry_index] = entries[entry_index].model_copy(
+        update=questions.parked_update(call.step_id, question)
+    )
+    batches[batch_index] = batches[batch_index].model_copy(update={"entries": entries})
+    await host._commit(
+        run,
+        updates={"tool_batches": batches},
+        command_id=f"chat-question:{call.call_id}:{question.question_id}",
+    )
+    _log_question(host, call, question)
+
+
+async def _card(host: ChatTurnHost, call: TurnCall, question: SessionQuestion) -> None:
+    """Queue a card for a permission or a sign-in at once: the model is not
+    asked. The entry waits on the Step meanwhile. So does the surface entry of
+    an earlier question of the Step: its batch must not end before the Step."""
+
+    run, batch_index, entry_index, entry = _entry_of(host, call)
+    batches = list(run.tool_batches)
+    if entry.state in questions.PARKED_STATES:
+        entries = list(batches[batch_index].entries)
+        entries[entry_index] = entry.model_copy(update={"state": "waiting_external"})
+        batches[batch_index] = batches[batch_index].model_copy(
+            update={"entries": entries}
+        )
+    card = questions.step_card(
+        question.question_id,
+        question.kind,
+        questions.interaction_questions(question),
+        step_id=call.step_id,
+        call_id=call.call_id,
+        message_id=call.assistant_message_id,
+        host=host,
+    )
+    await host._commit(
+        run,
+        updates={"tool_batches": batches},
+        command_id=f"chat-card:{call.call_id}:{question.question_id}",
+        turn_changes={"questions": [*host.turn.questions, card]},
+    )
+    _log_question(host, call, question)
+
+
+def _log_question(
+    host: ChatTurnHost, call: TurnCall, question: SessionQuestion
+) -> None:
+    logger.emit(
+        E.CHAT_STEP_QUESTION_HELD,
+        turn_id=log_id(host.turn.turn_id),
+        step_id=log_id(call.step_id),
+        question_id=log_id(question.question_id),
+    )
+
+
+async def _show_owner_wait(host: ChatTurnHost, call: TurnCall, waits: bool) -> None:
+    """Write the call's ``suspended`` frame when its Step waits for the owner,
+    and its ``running`` frame when it no longer does, once each."""
+
+    run, batch_index, entry_index, entry = _entry_of(host, call)
+    if entry.owner_wait == waits:
+        return
+    reported = host.notes.steps.get(call.step_id)
+    if waits and reported is not None and reported.state != "waiting_on_owner":
+        # The owner decided while the read was under way.
+        return
+    update_index = entry.public_update_index + 1
+    run = await _write_entry(
+        host,
+        run,
+        batch_index,
+        entry_index,
+        {"owner_wait": waits, "public_update_index": update_index},
+        command=f"chat-owner-wait:{call.call_id}:{update_index}",
+    )
+    await write_owner_wait(
+        host, run, run.tool_batches[batch_index].entries[entry_index]
+    )
+
+
+async def write_owner_wait(
+    host: ChatTurnHost, run: OrchestratorRunState, entry: ToolBatchEntry
+) -> None:
+    """The frame of the entry's stored ``owner_wait``; ``ChatTurnHost.repair``
+    writes one that a stopped process did not."""
+
+    await host._emit(
+        host.lifecycle,
+        "tool_execution_updated",
+        run,
+        choices.update_payload(
+            host,
+            run,
+            entry,
+            entry.public_update_index,
+            status="suspended" if entry.owner_wait else "running",
+            text=OWNER_WAIT_TEXT if entry.owner_wait else "",
+        ),
+    )
 
 
 def _first(at: int | None, position: int) -> int:
@@ -1283,14 +1258,13 @@ async def _write_entry(
     )
 
 
-async def _unsupported(host: ChatTurnHost, call: TurnCall) -> None:
-    """Cancel a Step that waits with no question the orchestrator can read,
-    and fail its call (Q8). A cancel that fails is tried again at the
-    turn's end (``cancel_pending``)."""
+async def _too_long(host: ChatTurnHost, call: TurnCall) -> None:
+    """Cancel a Step whose question no card can show whole, and fail its call.
+    A cancel that fails is tried again at the turn's end (``cancel_pending``)."""
 
     assert call.model_call_id is not None
     logger.emit(
-        E.CHAT_STEP_QUESTION_UNSUPPORTED,
+        E.CHAT_STEP_QUESTION_TOO_LONG,
         turn_id=log_id(host.turn.turn_id),
         step_id=log_id(call.step_id),
     )
@@ -1311,11 +1285,10 @@ async def _unsupported(host: ChatTurnHost, call: TurnCall) -> None:
     await _end_result(
         host,
         call,
-        _failed(
-            call.model_call_id, call.tool_name, "failed", AGENT_QUESTION_UNSUPPORTED
-        ),
+        _failed(call.model_call_id, call.tool_name, "failed", AGENT_QUESTION_TOO_LONG),
         "canceled",
         cancel_pending=not canceled,
+        surfaces=True,
     )
 
 
@@ -1378,19 +1351,15 @@ async def _send(
             waits=host.task,
             deadline=host.client_clock() + WAITING_CALL_SECONDS,
         )
-        if status.state in ENDED_STATES and not undecided_end(status):
+        if status.state in ENDED_STATES:
             await _end_call(host, host.call(call.call_id), status)
             return False
-        if undecided_end(status):
-            # Read again by the marked reads (4.6), in this wait.
-            host.notes.due.add(call.step_id)
-            host.notes.changed.set()
     return True
 
 
 async def _send_with_files(host: ChatTurnHost, call: TurnCall) -> StepReceipt | None:
     """Resolve the call's files in the turn's Session when its body has
-    none, then send. A send refused ``file_not_found`` (a copy was swept;
+    none, then send. A send refused ``file_not_found`` (a copy is gone;
     the core recorded nothing) copies the call's attachments again, once.
     ``None`` when the call ended without a Step."""
 
@@ -1496,42 +1465,19 @@ async def _end_file_failure(
 
 
 async def _end_call(host: ChatTurnHost, call: TurnCall, step: StepView) -> None:
-    """Write an ended call: first its Step's open cards close by the end
-    rule (4.3.3), then the result, read by the question states (4.6)."""
+    """Write an ended call: first its Step's open cards close, then the result."""
 
     assert call.model_call_id is not None
-    states = list(getattr(step, "question_states", None) or [])
-    shown = questions.carded(host, call.step_id)
+    # Its end frame waits for the batch; the owner has nothing left to decide.
+    await _show_owner_wait(host, call, False)
     # I5: closing a shown card waits for the answer in flight and applies
     # its note first (questions.close_card).
     for card in questions.open_cards(host, call.step_id):
-        action, current = questions.end_change(card, states)
-        await questions.close_card(
-            host,
-            card,
-            action,
-            current,
-            cause="end",
-            inbox_reject=(
-                step.state == "rejected"
-                and card.kind == "rule_ask"
-                and current is not None
-                and current.status == "canceled"
-            ),
-        )
-    outcome = questions.ended_outcome(step.state, states, shown)
-    if outcome == "refused":
-        result = _tool_error(
-            ToolCall(
-                call_id=call.model_call_id, tool_name=call.tool_name, arguments={}
-            ),
-            AGENT_CALL_REFUSED,
-            _AGENT_CALL_REFUSED_TEXT,
-        )
-    else:
-        result = step_tool_result(call.model_call_id, call.tool_name, step)
-        if outcome is not None and host.question_end is None:
-            host.question_end = outcome
+        if questions.expired(step) and host.question_end is None:
+            # The person was asked and did not answer: the turn fails.
+            host.question_end = "expired"
+        await questions.close_card(host, card, questions.end_change(step), cause="end")
+    result = step_tool_result(call.model_call_id, call.tool_name, step)
     await _end_result(
         host,
         call,
@@ -1817,9 +1763,7 @@ async def apply_open_steps(host: ChatTurnHost) -> None:
                 stage="read_open_step",
             )
             continue
-        if status.state in ENDED_STATES and not undecided_end(status):
-            # A partial end decides nothing: the turn's close ends its
-            # entry.
+        if status.state in ENDED_STATES:
             await _end_call(host, host.call(call.call_id), status)
 
 

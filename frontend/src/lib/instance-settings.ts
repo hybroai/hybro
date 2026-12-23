@@ -47,7 +47,8 @@ export function pendingChanges(fields: SettingsField[], drafts: Record<string, D
     const parsed = parseDraft(field, drafts[field.key])
     if ('error' in parsed) {
       changes.errors[field.key] = parsed.error
-    } else if (parsed.value === field.value || (parsed.value === null && field.source === 'default')) {
+    } else if (parsed.value === null ? field.source === 'default' : parsed.value === field.value) {
+      // A null resets the field, also one stored as null.
       continue
     } else {
       changes.values[field.key] = parsed.value

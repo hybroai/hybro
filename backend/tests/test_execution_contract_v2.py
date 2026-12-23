@@ -5,11 +5,11 @@ import pytest
 from pydantic import ValidationError
 
 from api_gateway.routes.room_routes import send_message
-from common.dto.execution import ExecutionRequest
-from execution.idempotency import (
+from chat.orchestrator.contracts.fingerprint import (
     IDEMPOTENCY_FINGERPRINT_VERSION,
     execution_request_fingerprint_payload,
 )
+from common.dto.execution import ExecutionRequest
 from tests.conftest import FakeChatOrchestrator
 
 

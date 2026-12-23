@@ -4,7 +4,6 @@ Unit tests for A2A helper utilities (common/utils/a2a_helpers.py).
 Tests cover:
 - get_text_from_message: text extraction from Message
 - get_message_from_task: message extraction priority (artifacts > status > history)
-- extract_text_from_artifacts: robust part-type handling
 """
 
 from unittest.mock import MagicMock

@@ -26,11 +26,6 @@ class MembershipSeed(FrozenDTO):
     requesting_user_id: str | None = None
 
 
-class MembershipUpdateRequest(FrozenDTO):
-    add_agent_ids: list[str] | None = None
-    remove_agent_ids: list[str] | None = None
-
-
 class RoomInfo(FrozenDTO):
     conversation_id: str
     room_name: str
@@ -100,7 +95,6 @@ __all__ = [
     "AgentMessageInput",
     "CreateRoomRequest",
     "MembershipSeed",
-    "MembershipUpdateRequest",
     "MessageRecord",
     "RoomInfo",
     "RoomMessageInfo",

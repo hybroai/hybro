@@ -6,11 +6,10 @@ routes). What is left here has none:
 
 ``GET /test/chat/sessions/{session_id}/steps/{step_id}`` reads a Step as the
 bundled orchestrator's client reads it.
-``POST /test/chat/questions/{interaction_id}/expire`` expires a Step
-question and runs the HITL reconciler's pass.
+``POST /test/chat/sessions/{session_id}/questions/{question_id}/expire``
+expires a Step's question, as its timer would.
 ``POST /test/chat/rooms/{room_id}/questions/{interaction_id}/expire-ask`` is
 the expiry trigger of a ``request_user_input`` card.
-``POST /test/chat/hitl/reconcile`` runs one pass of the HITL reconciler.
 Mounted only by ``serve.py``.
 """
 
@@ -49,28 +48,26 @@ async def read_step_as_orchestrator(
     return status.model_dump(mode="json")
 
 
-@router.post("/test/chat/questions/{interaction_id}/expire")
+@router.post("/test/chat/sessions/{session_id}/questions/{question_id}/expire")
 async def expire_question(
-    interaction_id: str,
+    session_id: str,
+    question_id: str,
     request: Request,
     user: Annotated[ClerkUser, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """The expiry trigger for a Step question: its interaction's
-    ``expires_at`` moves into the past (set if none), then the HITL
-    reconciler's pass runs, as its periodic job would."""
+) -> None:
+    """The expiry of a Step's question, through the method its timer calls."""
 
-    from datetime import timedelta
+    from approval import MongoQuestionRepository
 
-    from common.utils.time import utcnow
-
-    interactions = request.app.state.mongo_dal.collection("hitl_interactions")
-    changed = await interactions.update_one(
-        {"interaction_id": interaction_id},
-        {"$set": {"expires_at": utcnow() - timedelta(seconds=1)}},
+    state = request.app.state
+    question = await MongoQuestionRepository(state.mongo_dal).get(
+        session_id, question_id
     )
-    if not changed:
-        raise HTTPException(status_code=404, detail="no interaction")
-    return {"counts": await _reconcile()}
+    if question is None:
+        raise HTTPException(status_code=404, detail="no question")
+    await state.api_gateway_deps.sessions.question_expired(
+        session_id=session_id, step_id=question.step_id, question_id=question_id
+    )
 
 
 @router.post("/test/chat/rooms/{room_id}/questions/{interaction_id}/expire-ask")
@@ -104,11 +101,6 @@ async def expire_ask(
     )
     if task is None:
         raise HTTPException(status_code=404, detail="no open card")
-    card = next(
-        card
-        for card in task.turn.questions
-        if card.open and card.interaction_id == interaction_id
-    )
     stored = await orchestrator._turn_deps.decisions.insert(
         QuestionDecision(
             interaction_id=interaction_id,
@@ -118,28 +110,8 @@ async def expire_ask(
             created_at=utcnow(),
         )
     )
-    task.enqueue(
-        AnswerNote(interaction_id=interaction_id, round=card.round, outcome="decided")
-    )
+    task.enqueue(AnswerNote(interaction_id=interaction_id, outcome="decided"))
     return {"kind": stored.kind}
-
-
-@router.post("/test/chat/hitl/reconcile")
-async def reconcile_hitl(
-    user: Annotated[ClerkUser, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """One pass of the HITL reconciler, as its periodic job runs it."""
-
-    return {"counts": await _reconcile()}
-
-
-async def _reconcile() -> dict[str, int]:
-    from jobs.stale_task_checker import stale_task_checker
-
-    deps = stale_task_checker._hitl_deps
-    if deps is None:
-        raise HTTPException(status_code=503, detail="no reconciler")
-    return await deps.reconcile_lifecycle()
 
 
 def _deadline(seconds: float) -> float:

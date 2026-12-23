@@ -705,12 +705,7 @@ def _assistant(*texts: str) -> AssistantMessage:
     )
 
 
-def test_answer_text_matches_the_projection():
-    from execution.orchestrator.models import AssistantMessage as CoreAssistantMessage
-    from execution.orchestrator.models import OrchestratorRunState as CoreRunState
-    from execution.repository.orchestrator.projection import (
-        _final_message_document,
-    )
+def test_answer_text_is_the_final_message_text():
     from tests._chat_model_helpers import make_run
 
     run = make_run(profile_id="fast").model_copy(
@@ -724,12 +719,8 @@ def test_answer_text_matches_the_projection():
                 "proposed_final_message_id": message.message_id,
             }
         )
-        # The core reads its own types; the stored documents are the same.
-        core_run = CoreRunState.model_validate(run_with.model_dump())
-        core_message = CoreAssistantMessage.model_validate(message.model_dump())
-        expected = _final_message_document(core_run, core_message)
-        assert answer_text(message) == expected["message_content"]["message_text"]
-        assert final_message_document(run_with, message) == expected
+        document = final_message_document(run_with, message)
+        assert answer_text(message) == document["message_content"]["message_text"]
 
 
 # -- B6: files at turn start (3.2) ---------------------------------------------------

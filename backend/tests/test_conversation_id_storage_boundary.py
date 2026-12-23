@@ -16,30 +16,18 @@ from agent.repository.capability_issue_mongo import (
     AgentCapabilityIssueMongoRepository,
 )
 from common.dto import UserMessageInput
-from conversation.repository import MessageMongoRepository, RoomMongoRepository
+from conversation.repository import (
+    ConversationMessageStore,
+    MessageMongoRepository,
+    RoomMongoRepository,
+)
 from conversation.repository.quote_mongo import RoomQuoteMongoRepository
+from conversation.repository.room_epochs import MongoRoomEpochStore
 from conversation.translators import create_room_doc, user_message_doc_from_input
-from execution.orchestrator.a2a_runtime.models import (
-    AgentCallLedgerRecord,
-    HITLRouteSnapshotV2,
-)
-from execution.orchestrator.models import OrchestratorRunState
-from execution.repository.orchestrator.run_store import MongoOrchestratorRunStore
-from execution.repository.orchestrator.stores import (
-    MongoAgentCallLedgerStore,
-    MongoRoomEpochStore,
-)
 from models.agent import AgentCapabilityIssue
-from models.hitl import HITLRequest
 from models.quote import QuotedSnippet
 from models.room import MessageContent, Room, RoomAgentMessage, RoomUserMessage
-from tests.test_orchestrator_a2a_mongo_parity import (
-    FakeCollection as OrchestratorFakeCollection,
-)
-from tests.test_room_repository import FakeMongo, _ConversationStores
-
-from ._orchestrator_a2a_helpers import ledger_record
-from ._orchestrator_helpers import make_run
+from tests.test_room_repository import FakeCollection, FakeMongo
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -64,12 +52,11 @@ def _assert_stored(documents: list[dict[str, Any]]) -> None:
         assert document["room_id"] == "room-1"
 
 
-def _stores(mongo: FakeMongo) -> _ConversationStores:
-    return _ConversationStores(
-        mongo=mongo,
-        room_repository=RoomMongoRepository(mongo),
+def _stores(mongo: FakeMongo) -> ConversationMessageStore:
+    return ConversationMessageStore(
+        room_agent_messages=mongo.collection("room_agent_messages"),
+        room_user_messages=mongo.collection("room_user_messages"),
         message_repository=MessageMongoRepository(mongo),
-        agent_repository=object(),
     )
 
 
@@ -146,58 +133,12 @@ async def test_conversation_writes_store_room_id_key() -> None:
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_writes_store_room_id_key() -> None:
-    runs = OrchestratorFakeCollection()
-    calls = OrchestratorFakeCollection()
-    epochs = OrchestratorFakeCollection()
-    run = make_run().model_copy(update={"conversation_id": "room-1"})
+async def test_room_epoch_writes_store_room_id_key() -> None:
+    epochs = FakeCollection()
 
-    assert (
-        await MongoOrchestratorRunStore(runs).create(run, command_id="create:run-1")
-    ).outcome == "accepted"
-    await MongoAgentCallLedgerStore(calls).insert(
-        ledger_record().model_copy(update={"conversation_id": "room-1"})
-    )
     await MongoRoomEpochStore(epochs).activate("room-1", "creation-1", activated_at=NOW)
 
-    for collection in (runs, calls, epochs):
-        _assert_stored(collection.values)
-    assert calls.values[0]["dispatch_snapshot"]["room_id"] == "room-1"
-
-
-def test_persisted_model_dumps_use_room_id_and_load_legacy_documents() -> None:
-    route = HITLRouteSnapshotV2(
-        orchestration_run_id="run-1",
-        call_record_id="call-1",
-        invocation_id="invocation-1",
-        conversation_id="room-1",
-        room_epoch=1,
-        binding_id="binding-1",
-        agent_id="agent-1",
-        interaction_revision=1,
-        interaction_fingerprint="fingerprint-1",
-    )
-    request = HITLRequest(
-        schema_version=3,
-        interaction_id="interaction-1",
-        question_index=0,
-        question_count=1,
-        conversation_id="room-1",
-        user_message_id="user-1",
-        application_route="supervisor_run",
-        public_source="supervisor",
-        evidence_origin="supervisor",
-        prompt="Which one?",
-    )
-    for model in (route, request):
-        dumped = model.model_dump(mode="python")
-        assert "conversation_id" not in dumped
-        assert type(model).model_validate(dumped) == model
-
-    run = make_run()
-    assert OrchestratorRunState.model_validate(run.model_dump()) == run
-    record = ledger_record()
-    assert AgentCallLedgerRecord.model_validate(record.model_dump()) == record
+    _assert_stored(epochs.docs)
 
 
 def test_wire_and_stored_models_load_room_id_documents() -> None:

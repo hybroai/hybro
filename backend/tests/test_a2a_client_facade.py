@@ -16,6 +16,7 @@ from a2a.client.errors import A2AClientError
 from a2a.client.transports.jsonrpc import JsonRpcTransport
 from a2a.compat.v0_3.jsonrpc_transport import CompatJsonRpcTransport
 from a2a.compat.v0_3.rest_transport import CompatRestTransport
+from a2a.types import TaskNotFoundError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -47,20 +48,21 @@ class _RoutedTransport(httpx.AsyncBaseTransport):
     """Serve the stub app, optionally failing for one host.
 
     Used to exercise the Docker host fallback: a request to the failing host
-    raises a connection error, and the retried request to the fallback host is
-    served normally.
+    raises ``error``, and the retried request to the fallback host is served
+    normally.
     """
 
     def __init__(self, app: Any, *, fail_hosts: set[str] | None = None) -> None:
         self._inner = httpx.ASGITransport(app=app)
         self._fail_hosts = fail_hosts or set()
+        self.error: Exception = httpx.ConnectError("All connection attempts failed")
         self.hosts: list[str] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         host = request.url.host
         self.hosts.append(host)
         if host in self._fail_hosts:
-            raise httpx.ConnectError("All connection attempts failed")
+            raise self.error
         return await self._inner.handle_async_request(request)
 
 
@@ -277,6 +279,47 @@ async def test_send_message_retries_docker_host_for_loopback_card(monkeypatch, c
     assert "a2a_docker_host_fallback_selected" in caplog.text
 
 
+@pytest.mark.parametrize("streams", [False, True])
+@pytest.mark.parametrize(
+    ("error", "tried"),
+    [
+        (httpx.ConnectError("refused"), ["127.0.0.1", "host.docker.internal"]),
+        (httpx.ConnectTimeout("slow"), ["127.0.0.1", "host.docker.internal"]),
+        # It may have the message.
+        (httpx.ReadError("reset"), ["127.0.0.1"]),
+        (httpx.WriteError("reset"), ["127.0.0.1"]),
+        (httpx.RemoteProtocolError("closed"), ["127.0.0.1"]),
+        (httpx.ReadTimeout("slow"), ["127.0.0.1"]),
+    ],
+)
+async def test_only_a_connection_never_made_tries_the_docker_host(
+    monkeypatch, streams, error, tried
+):
+    stub = A2A10AgentStub(
+        send_result={"task": completed_task_payload()},
+        frames=[{"task": completed_task_payload()}],
+    )
+    transport = _agent_client(monkeypatch, stub.app, fail_hosts={"127.0.0.1"})
+    transport.error = error
+    card = make_agent_card(
+        url="http://127.0.0.1:9060/", capabilities={"streaming": streams}
+    )
+    kwargs = {"timeout": 1, "registered_url": "http://127.0.0.1:9060"}
+
+    async def send():
+        if not streams:
+            return await client_facade.send_message(card, _user_message(), **kwargs)
+        stream = client_facade.stream_message(card, _user_message(), **kwargs)
+        return [frame async for frame in stream][-1]
+
+    if len(tried) == 2:
+        assert (await send())["kind"] == "task"
+    else:
+        with pytest.raises(Exception):  # noqa: B017
+            await send()
+    assert transport.hosts == tried
+
+
 # ---------------------------------------------------------------------------
 # Streaming
 # ---------------------------------------------------------------------------
@@ -386,11 +429,11 @@ async def test_cancel_remote_task_reports_failure_on_protocol_error(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_fetch_remote_task_returns_internal_task(monkeypatch):
+async def test_read_remote_task_returns_internal_task(monkeypatch):
     stub = A2A10AgentStub(task_payload=completed_task_payload(text="finished"))
     _agent_client(monkeypatch, stub.app)
 
-    task = await remote_task.fetch_remote_task(
+    task = await remote_task.read_remote_task(
         make_agent_card(url="http://agent.test/"),
         "task-1",
         timeout=1,
@@ -405,18 +448,17 @@ async def test_fetch_remote_task_returns_internal_task(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fetch_remote_task_returns_none_when_agent_reports_missing(monkeypatch):
+async def test_read_remote_task_raises_when_agent_reports_missing(monkeypatch):
     stub = A2A10AgentStub(task_payload=None)
     _agent_client(monkeypatch, stub.app)
 
-    task = await remote_task.fetch_remote_task(
-        make_agent_card(url="http://agent.test/"),
-        "task-1",
-        timeout=1,
-        registered_url="http://agent.test",
-    )
-
-    assert task is None
+    with pytest.raises(TaskNotFoundError):
+        await remote_task.read_remote_task(
+            make_agent_card(url="http://agent.test/"),
+            "task-1",
+            timeout=1,
+            registered_url="http://agent.test",
+        )
 
 
 # ---------------------------------------------------------------------------

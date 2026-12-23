@@ -670,26 +670,6 @@
     "include_in_schema": true
   },
   {
-    "path": "/api/v1/clients/{client_id}/answer-grant",
-    "methods": [
-      "PUT"
-    ],
-    "name": "set_client_answer_grant",
-    "endpoint_module": "api_gateway.routes.client_routes",
-    "declared_owner": "api_gateway.routes.client_routes",
-    "tags": [
-      "clients"
-    ],
-    "status_code": null,
-    "dependencies": [
-      "get_owner_clients"
-    ],
-    "auth_dependencies": [
-      "get_owner_clients"
-    ],
-    "include_in_schema": true
-  },
-  {
     "path": "/api/v1/clients/{client_id}/revoke",
     "methods": [
       "POST"
@@ -822,7 +802,8 @@
     "status_code": null,
     "dependencies": [
       "get_current_user",
-      "get_file_storage"
+      "get_file_storage",
+      "get_session_files"
     ],
     "auth_dependencies": [
       "get_current_user"
@@ -1527,53 +1508,35 @@
     "include_in_schema": true
   },
   {
+    "path": "/api/v1/sessions/{session_id}/files/{file_id}/content",
+    "methods": [
+      "GET"
+    ],
+    "name": "read_session_file",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
     "path": "/api/v1/sessions/{session_id}/questions/{question_id}/answer",
     "methods": [
       "POST"
     ],
-    "name": "answer_session_question",
+    "name": "answer_agent_question",
     "endpoint_module": "api_gateway.routes.session_routes",
     "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
     "status_code": null,
-    "dependencies": [
-      "get_session_access"
-    ],
-    "auth_dependencies": [],
-    "include_in_schema": true
-  },
-  {
-    "path": "/api/v1/sessions/{session_id}/questions/{question_id}/pass-on",
-    "methods": [
-      "POST"
-    ],
-    "name": "pass_on_session_question",
-    "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
-    "tags": [
-      "session"
-    ],
-    "status_code": null,
-    "dependencies": [
-      "get_session_access"
-    ],
-    "auth_dependencies": [],
-    "include_in_schema": true
-  },
-  {
-    "path": "/api/v1/sessions/{session_id}/questions/{question_id}/reply",
-    "methods": [
-      "POST"
-    ],
-    "name": "reply_session_question",
-    "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
-    "tags": [
-      "session"
-    ],
-    "status_code": 202,
     "dependencies": [
       "get_session_access"
     ],
@@ -1622,6 +1585,24 @@
       "POST"
     ],
     "name": "close_session_record",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/{session_id}/record/questions/{question_id}/answer",
+    "methods": [
+      "POST"
+    ],
+    "name": "answer_session_question",
     "endpoint_module": "api_gateway.routes.session_routes",
     "declared_owner": "api_gateway.routes.session_routes",
     "tags": [

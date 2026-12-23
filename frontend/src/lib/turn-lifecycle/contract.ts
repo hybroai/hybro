@@ -288,6 +288,7 @@ export function validateCanonicalRunEventData(value: unknown): CanonicalRunEvent
 // allow_other) and the sanitized owner answer; they are public UI data.
 const REQUEST_OPTIONAL = [
   ...META_KEYS,
+  'interaction_version',
   'choices',
   'agent_label',
   'header',
@@ -301,6 +302,7 @@ const RESPONSE_OPTIONAL = [
   'answer_text',
   'answered_by',
   'answered_by_client_id',
+  // Only in frames an older version stored; nothing reads it.
   'answered_by_person',
 ] as const
 
@@ -325,6 +327,7 @@ export function isCanonicalHITLRequestData(value: unknown): value is CanonicalHI
     && id(value.interaction_id)
     && id(value.related_user_message_id)
     && id(value.client_request_id)
+    && (value.interaction_version === undefined || integer(value.interaction_version, 1))
     && integer(value.question_index)
     && integer(value.question_count, 1)
     && value.question_index < value.question_count
@@ -368,7 +371,6 @@ export function isCanonicalHITLResponseData(value: unknown): value is CanonicalH
     && (value.answer_text === undefined || value.answer_text === null || text(value.answer_text, 1_000))
     && (value.answered_by === undefined || value.answered_by === null || oneOf(value.answered_by, ['owner', 'client']))
     && (value.answered_by_client_id === undefined || value.answered_by_client_id === null || id(value.answered_by_client_id))
-    && (value.answered_by_person === undefined || value.answered_by_person === null || typeof value.answered_by_person === 'boolean')
     && (value.room_event_id === undefined || id(value.room_event_id))
     && (value.parent_event_id === undefined || id(value.parent_event_id))
     && (value.delivery_id === undefined || id(value.delivery_id))

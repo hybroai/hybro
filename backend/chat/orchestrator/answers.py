@@ -30,7 +30,7 @@ from chat.orchestrator.contracts.answers import AnswerNotAChoice, _answer_for_qu
 from chat.orchestrator.contracts.envelopes import UnsupportedEnvelopeError
 from chat.orchestrator.frames import FrameWriter
 from chat.orchestrator.repository import MongoChatTurnStore, MongoQuestionDecisionStore
-from chat.orchestrator.stream import AnswerNote
+from chat.orchestrator.stream import ENDED_STATES, AnswerNote
 from chat.orchestrator.task import CardState, TurnTask
 from chat.orchestrator.turns import (
     OPEN_TURN_STATUSES,
@@ -64,21 +64,6 @@ ANSWER_BOUND_SECONDS = 10.0
 READ_BOUND_SECONDS = 5.0
 # A retried outcome waits this long before the next attempt, within the bound.
 _RETRY_SECONDS = 0.5
-_RETRIED = frozenset(
-    {
-        (409, "question_busy"),
-        (503, "pass_on_pending"),
-        (503, "answer_unconfirmed"),
-    }
-)
-# Outcomes raised before any answer write: they release the pin.
-_RELEASED = frozenset(
-    {
-        (503, "clients_unavailable"),
-        (503, "questions_unavailable"),
-        (409, "question_busy"),
-    }
-)
 APPROVE = "approve"
 REFUSE = "refuse"
 
@@ -93,7 +78,6 @@ REQUESTS = "Answer every request of the question, and only those."
 REQUEST_MISMATCH = "The answer does not belong to this request."
 APPROVE_OR_REJECT = "Answer this request with Approve or Reject."
 ONE_OF_CHOICES = "Answer this request with one of the choices."
-SIGN_IN = "A sign-in question cannot be answered here."
 NOT_APPLIED = "The answer could not be applied."
 CHANGED = "The question changed before cancellation."
 NOT_CANCELABLE = "The question is no longer cancelable."
@@ -231,34 +215,11 @@ def map_answer(card: TurnQuestion, answers: list[dict[str, Any]]) -> Mapped:
         given
     ) != len(answers):
         raise QuestionRefused(409, REQUESTS)
-    if card.kind == "sign_in":
-        raise QuestionRefused(409, SIGN_IN)
-    if card.kind in ("rule_ask", "permission"):
+    if card.kind != "information" or card.requests[0].item_id is None:
         (request,) = card.requests
-        decision = _decision(given[request.request_id])
-        shown = "Approve" if decision == APPROVE else "Reject"
-        return Mapped(
-            body={"answer": decision, "by_person": True},
-            key=decision,
-            texts={request.request_id: shown},
-        )
-    if card.kind == "user_input":
-        (request,) = card.requests
-        text = given[request.request_id]
-        value = (
-            _choice(request, text.strip()) if request.choice_values else text.strip()
-        )
-        if not value:
-            raise QuestionRefused(409, REQUEST_MISMATCH)
-        return Mapped(
-            body={"answer": value},
-            key=value,
-            texts={request.request_id: text},
-        )
+        return _one_answer(card, request, given[request.request_id])
     items: list[dict[str, Any]] = []
     for request in card.requests:
-        if request.item_id is None:
-            raise QuestionRefused(409, REQUEST_MISMATCH)
         items.append(
             {
                 "item_id": request.item_id,
@@ -266,10 +227,40 @@ def map_answer(card: TurnQuestion, answers: list[dict[str, Any]]) -> Mapped:
             }
         )
     return Mapped(
-        body={"items": items, "by_person": True},
+        body={"items": items},
         key=tuple((item["item_id"], repr(item["value"])) for item in items),
         texts=dict(given),
     )
+
+
+def _one_answer(card: TurnQuestion, request: QuestionRequest, text: str) -> Mapped:
+    """The answer to a card with one request and no item."""
+
+    if card.kind == "sign_in":
+        # One of the card's two choices, sent as text and kept nowhere.
+        if text.strip() not in questions.SIGN_IN_CHOICES:
+            raise QuestionRefused(409, ONE_OF_CHOICES)
+        return Mapped(body={"text": text.strip()}, key=text.strip(), texts={})
+    if card.kind == "permission":
+        decision = _decision(text)
+        shown = questions.APPROVE if decision == APPROVE else questions.REJECT
+        return Mapped(
+            body={"answer": decision},
+            key=decision,
+            texts={request.request_id: shown},
+        )
+    if card.kind == "user_input":
+        value = (
+            _choice(request, text.strip()) if request.choice_values else text.strip()
+        )
+        body = {"answer": value}
+    else:
+        # The agent asked in plain text.
+        value = text if text.strip() else ""
+        body = {"text": value}
+    if not value:
+        raise QuestionRefused(409, REQUEST_MISMATCH)
+    return Mapped(body=body, key=value, texts={request.request_id: text})
 
 
 def _decision(text: str) -> str:
@@ -377,7 +368,7 @@ async def answer_question(
     if card is None:
         raise QuestionRefused(409, NOT_PENDING)
     mapped = map_answer(card, answers)
-    state = task.card(interaction_id, card.round)
+    state = task.card(interaction_id)
     # One synchronous step: nothing awaits between the checks and the count.
     _check_shown(task, card, state)
     if card.source == "user_input":
@@ -419,7 +410,6 @@ async def answer_question(
             task.enqueue(
                 AnswerNote(
                     interaction_id=interaction_id,
-                    round=card.round,
                     outcome=outcome,
                     texts=text if outcome == "accepted" else None,
                     frames_failed=frames is not None and _frames_failed(turn, frames),
@@ -476,11 +466,7 @@ async def _decide(
             )
         )
     )
-    task.enqueue(
-        AnswerNote(
-            interaction_id=card.interaction_id, round=card.round, outcome="decided"
-        )
-    )
+    task.enqueue(AnswerNote(interaction_id=card.interaction_id, outcome="decided"))
     if stored.kind != "answer" or stored.answers != {
         request.request_id: str(mapped.key) for request in card.requests
     }:
@@ -543,27 +529,16 @@ async def _deliver(
             raise QuestionRefused(503, TRY_AGAIN) from None
         if result.ok:
             return True, mapped.texts
-        key = (result.status, result.code)
-        released = key in _RELEASED or result.status in (403, 422)
-        if (
-            key in _RETRIED
-            or result.status is None
-            or result.status == 429
-            or result.status >= 500
-        ):
-            # Retried within the bound; past it the Step read decides.
-            if not released and result.status != 429:
-                unclear = True
+        if result.status is None or result.status == 429 or result.status >= 500:
+            # Sent again within the bound; past it the Step read decides. A 429
+            # did nothing.
+            unclear = unclear or result.status != 429
             await deps.sleep(result.retry_after or _RETRY_SECONDS)
             continue
-        if key == (409, "question_not_pending"):
-            if not unclear:
-                # The Inbox won: our answer was never applied.
-                state.pin = state.pin_texts = None
-                return False, None
+        if unclear and result.code == "question_not_pending":
             return await _read_decides(deps, task, card, state)
-        if released:
-            state.pin = state.pin_texts = None
+        # No answer of ours was taken.
+        state.pin = state.pin_texts = None
         _refused(task, card, result)
 
 
@@ -587,55 +562,47 @@ def _refused(task: TurnTask, card: TurnQuestion, result: CallOutcome) -> None:
 async def _read_after_cut(
     deps: AnswerDeps, task: TurnTask, card: TurnQuestion, state: CardState
 ) -> tuple[bool, dict[str, str] | None]:
-    """An attempt cut off at the bound: read the Step under a further
-    bound. Only ``answered_by: client`` accepts; anything else is 503."""
+    """An attempt cut off at the bound: one read of the Step, under a further
+    bound, decides it."""
 
     try:
         return await asyncio.wait_for(
             _read_decides(deps, task, card, state), READ_BOUND_SECONDS
         )
-    except (TimeoutError, QuestionRefused):
+    except TimeoutError:
         raise QuestionRefused(503, DELIVERY_UNCERTAIN) from None
 
 
 async def _read_decides(
     deps: AnswerDeps, task: TurnTask, card: TurnQuestion, state: CardState
 ) -> tuple[bool, dict[str, str] | None]:
-    """4.8's read table, first match."""
+    """A read of the Step decides an answer whose fate is unclear. The card
+    keeps its pin until then: the first attempt may still commit."""
 
     session_id = task.turn.session_id
     assert session_id is not None and card.step_id is not None
-    try:
-        status = await deps.client.read_step(
-            session_id,
-            card.step_id,
-            waits=DirectWaits(),
-            deadline=deps.client_clock() + READ_BOUND_SECONDS,
-        )
-    except ClientApiError:
-        raise QuestionRefused(503, DELIVERY_UNCERTAIN) from None
-    if status.question_states_partial:
-        raise QuestionRefused(503, DELIVERY_UNCERTAIN)
-    current = next(
-        (
-            item
-            for item in status.question_states
-            if item.question_id == card.interaction_id and item.round == card.round
-        ),
-        None,
-    )
-    if current is not None and current.status == "answered":
-        if current.answered_by == "client":
-            if card.kind == "rule_ask":
-                text = "Approve" if current.decision == "approve" else "Reject"
-                return True, {request.request_id: text for request in card.requests}
-            if state.pin_unknown or state.pin is None:
-                return True, None
-            return True, state.pin_texts
+    while True:
+        try:
+            step = await deps.client.read_step(
+                session_id,
+                card.step_id,
+                waits=DirectWaits(),
+                deadline=deps.client_clock() + READ_BOUND_SECONDS,
+            )
+        except ClientApiError:
+            raise QuestionRefused(503, DELIVERY_UNCERTAIN) from None
+        if step.state != "waiting_on_client" or step.question is not None:
+            break
+        # A read is a moment old: its Step and its question are two reads, and
+        # the question ended between them, by an answer or by its expiry. The
+        # caller's bound ends these reads.
+        await deps.sleep(_RETRY_SECONDS)
+    if step.question is not None and step.question.question_id == card.interaction_id:
+        raise QuestionRefused(503, TRY_AGAIN)
+    if step.state in ENDED_STATES and questions.end_change(step) != "answered":
         raise QuestionRefused(409, NOT_PENDING)
-    if current is not None and current.status in ("passed_on", "with_owner"):
-        raise QuestionRefused(503, DELIVERY_UNCERTAIN)
-    raise QuestionRefused(409, NOT_PENDING)
+    # A recovered card's lost attempt may be the one that was taken.
+    return True, None if state.pin_unknown else state.pin_texts
 
 
 def _frames_failed(turn: ChatTurn, frames: asyncio.Task[None]) -> bool:
@@ -696,7 +663,7 @@ async def cancel_question(
         raise QuestionRefused(409, NOT_CANCELABLE)
     if card.interaction_version != expected_interaction_version:
         raise QuestionRefused(409, CHANGED)
-    state = task.card(interaction_id, card.round)
+    state = task.card(interaction_id)
     if state.closing or state.canceling:
         raise QuestionRefused(409, NOT_CANCELABLE)
     # Set before the cancel: no answer reaches the core after it.

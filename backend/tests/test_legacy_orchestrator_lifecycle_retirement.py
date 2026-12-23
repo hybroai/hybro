@@ -2,17 +2,11 @@
 
 from __future__ import annotations
 
-import inspect
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
-from pydantic import ValidationError
 
-from execution.orchestrator.lifecycle import LifecycleEmitter, SessionEvent
-from execution.orchestrator.models import OrchestratorRunState
 from scripts.delete_legacy_orchestrator_runs import delete_legacy_orchestrator_runs
 from tests.test_legacy_lifecycle_readiness import FakeDatabase, _matches
 
@@ -150,177 +144,8 @@ async def test_apply_is_a_no_op_when_no_legacy_runs_remain():
     assert result.deleted == {}
 
 
-def _canonical_document() -> dict[str, Any]:
-    from tests._orchestrator_helpers import make_run
-
-    return make_run().model_dump(mode="json")
-
-
-def test_run_state_defaults_to_canonical_schema_six():
-    fields = OrchestratorRunState.model_fields
-
-    assert fields["schema_version"].default == 6
-    assert fields["lifecycle_family"].default == "canonical"
-
-
-@pytest.mark.parametrize(
-    "update",
-    [
-        {"schema_version": 5, "lifecycle_family": "legacy"},
-        {"lifecycle_family": "legacy"},
-        {"schema_version": 5},
-    ],
-)
-def test_legacy_run_documents_no_longer_validate(update):
-    document = _canonical_document()
-    document.update(update)
-
-    with pytest.raises(ValidationError):
-        OrchestratorRunState.model_validate(document)
-
-
-def _terminal_run_with_batch(*, entry_state: str, flushed: bool):
-    from execution.orchestrator.models import ToolBatchEntry, ToolCallBatch, ToolResult
-    from tests._orchestrator_helpers import make_run
-
-    batch = ToolCallBatch(
-        assistant_message_id="assistant-1",
-        entries=[
-            ToolBatchEntry(
-                call_id="call-1",
-                assistant_message_id="assistant-1",
-                source_index=0,
-                tool_name="agent_weather",
-                state=entry_state,
-                buffered_terminal_result=(
-                    ToolResult(
-                        call_id="call-1",
-                        tool_name="agent_weather",
-                        status="completed",
-                        content=[],
-                        artifact_refs=[],
-                    )
-                    if entry_state == "terminal"
-                    else None
-                ),
-            )
-        ],
-        results_flushed=flushed,
-    )
-    document = make_run().model_dump(mode="json")
-    document.update(status="completed", tool_batches=[batch.model_dump(mode="json")])
-    return document
-
-
-@pytest.mark.parametrize(
-    ("entry_state", "flushed", "message"),
-    [
-        ("executing", True, "open declared Tools"),
-        ("terminal", False, "every Tool batch flushed"),
-    ],
-)
-def test_terminal_runs_reject_open_tools_and_unflushed_batches(
-    entry_state, flushed, message
-):
-    document = _terminal_run_with_batch(entry_state=entry_state, flushed=flushed)
-
-    with pytest.raises(ValidationError, match=message):
-        OrchestratorRunState.model_validate(document)
-
-
-def test_terminal_run_with_closed_flushed_batch_validates():
-    document = _terminal_run_with_batch(entry_state="terminal", flushed=True)
-
-    assert OrchestratorRunState.model_validate(document).status == "completed"
-
-
-def test_session_events_carry_no_lifecycle_family():
-    assert "lifecycle_family" not in SessionEvent.model_fields
-
-
-@pytest.mark.asyncio
-async def test_every_lifecycle_event_awaits_its_listeners():
-    emitter = LifecycleEmitter()
-    listener = AsyncMock()
-    emitter.subscribe(listener)
-    event = SessionEvent(
-        event_type="turn_started",
-        session_id="session-1",
-        run_id="run-1",
-        causation_id="message-1",
-        sequence=1,
-        timestamp=datetime.now(UTC),
-        payload={},
-    )
-
-    await emitter.emit(event)
-
-    listener.assert_awaited_once_with(event)
-
-
-def test_projection_translator_has_no_lifecycle_family():
-    from execution.orchestrator.public_projection import PublicProjectionTranslator
-
-    parameters = inspect.signature(PublicProjectionTranslator).parameters
-
-    assert "lifecycle_family" not in parameters
-
-
-def test_hitl_service_has_no_lifecycle_family_reader():
-    from approval.factory import create_hitl_service
-    from approval.service import HITLService
-
-    assert "lifecycle_family_reader" not in inspect.signature(HITLService).parameters
-    with pytest.raises(TypeError, match="lifecycle_family_reader"):
-        create_hitl_service(lifecycle_family_reader=AsyncMock())
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("state", "canonical"),
-    [("missing", False), ("running", True), ("canceling", True), ("completed", True)],
-)
-async def test_hitl_service_reads_canonical_ownership_from_run_state(state, canonical):
-    from approval.service import HITLService
-
-    service = HITLService(canonical_run_state_reader=AsyncMock(return_value=state))
-
-    assert await service._is_canonical_run("run-1") is canonical
-
-
-def test_container_has_no_legacy_orchestrator_projection():
-    import container
-
-    source = inspect.getsource(container)
-
-    for name in (
-        "legacy_projection_translator",
-        "_emit_legacy_orchestrator_terminal",
-        "read_orchestrator_lifecycle_family",
-    ):
-        assert name not in source
-
-
 def test_producer_policy_marks_private_fields_without_legacy_wording():
     source = (BACKEND / "delivery" / "producer_policy.py").read_text()
 
     assert "private_legacy_only" not in source
     assert '"private_only"' in source
-
-
-def test_lifecycle_family_is_only_the_run_model_field():
-    model = BACKEND / "execution" / "orchestrator" / "models.py"
-    # The bundled orchestrator's copy: a stored turn holds the same document.
-    copy = BACKEND / "chat" / "orchestrator" / "contracts" / "models.py"
-    excluded = {"tests", "build", "scripts", ".venv"}
-    offenders = []
-    for path in BACKEND.rglob("*.py"):
-        relative = path.relative_to(BACKEND)
-        if relative.parts[0] in excluded or path in (model, copy):
-            continue
-        if "lifecycle_family" in path.read_text():
-            offenders.append(str(relative))
-
-    assert offenders == []
-    assert model.read_text().count("lifecycle_family") == 1
-    assert copy.read_text().count("lifecycle_family") == 1

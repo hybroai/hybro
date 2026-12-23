@@ -209,10 +209,21 @@ def test_canonical_hitl_dto_forbids_private_ids_and_raw_errors():
         agent_label="Weather Agent",
     )
     assert request.agent_id is None
-    with pytest.raises(ValidationError):
-        HITLRequestEvent.model_validate(
-            {**request.model_dump(), "agent_id": "private-agent"}
-        )
+    versioned = HITLRequestEvent.model_validate(
+        {**request.model_dump(), "interaction_version": 1}
+    )
+    assert versioned.interaction_version == 1
+    for refused in (
+        {"interaction_version": 0},
+        {"agent_id": "private-agent"},
+        {"agent_name": "Private Agent"},
+        {"source_step_id": "step-1"},
+        {"interaction_status": "open"},
+        {"application_status": "applied"},
+        {"related_message_id": "user-1"},
+    ):
+        with pytest.raises(ValidationError):
+            HITLRequestEvent.model_validate({**request.model_dump(), **refused})
     with pytest.raises(ValidationError):
         HITLResolvedEvent(
             conversation_id="room-1",

@@ -45,7 +45,7 @@ def _owners():
     from agent.repository.capability_issue_mongo import (
         AgentCapabilityIssueMongoRepository,
     )
-    from approval.repository import HITLLifecycleStore, HITLRequestStore
+    from approval import MongoQuestionRepository
     from chat.orchestrator.repository import (
         MongoChatTurnStore,
         MongoQuestionDecisionStore,
@@ -58,7 +58,11 @@ def _owners():
         RoomQuoteMongoRepository,
     )
     from diagnostics.repository import DiagnosticsMongoRepository
+    from events import MongoEventLog
+    from execution import MongoAgentCallRepository
+    from files import MongoFileRepository
     from policy.repository import MongoRuleRepository
+    from session import MongoSessionRepository, MongoStepRepository
 
     return (
         AgentMongoRepository,
@@ -67,8 +71,6 @@ def _owners():
         RoomQuoteMongoRepository,
         RoomMongoRepository,
         MessageMongoRepository,
-        HITLRequestStore,
-        HITLLifecycleStore,
         DiagnosticsMongoRepository,
         MongoAccountRepository,
         MongoClientRepository,
@@ -76,6 +78,12 @@ def _owners():
         MongoChatTurnStore,
         MongoRoomSessionLinkStore,
         MongoQuestionDecisionStore,
+        MongoEventLog,
+        MongoAgentCallRepository,
+        MongoQuestionRepository,
+        MongoFileRepository,
+        MongoSessionRepository,
+        MongoStepRepository,
     )
 
 
@@ -84,27 +92,11 @@ def test_each_owning_repository_has_ensure_indexes():
         assert inspect.iscoroutinefunction(owner.ensure_indexes), owner
 
 
-def test_hitl_stores_use_the_common_method_name():
-    from approval.repository import HITLLifecycleStore, HITLRequestStore
-
-    assert not hasattr(HITLRequestStore, "ensure_hitl_indexes")
-    assert not hasattr(HITLLifecycleStore, "ensure_hitl_lifecycle_indexes")
-
-
-def test_hitl_lifecycle_port_declares_the_common_method_name():
-    from approval.protocols import HITLLifecyclePersistencePort
-
-    assert hasattr(HITLLifecyclePersistencePort, "ensure_indexes")
-    assert not hasattr(HITLLifecyclePersistencePort, "ensure_hitl_lifecycle_indexes")
-
-
 def test_store_level_index_functions_live_with_their_stores():
-    from execution.repository.orchestrator.indexes import (
-        ensure_orchestrator_indexes,
-    )
+    from conversation.repository.room_epochs import ensure_room_epoch_indexes
     from room_files import ensure_room_file_indexes
 
-    assert inspect.iscoroutinefunction(ensure_orchestrator_indexes)
+    assert inspect.iscoroutinefunction(ensure_room_epoch_indexes)
     assert inspect.iscoroutinefunction(ensure_room_file_indexes)
 
 
@@ -115,5 +107,23 @@ def test_container_only_calls_the_owners():
 
     assert "create_index(" not in source
     assert source.count("ensure_indexes()") == 13
-    assert "ensure_orchestrator_indexes(" in source
+    assert "ensure_room_epoch_indexes(" in source
     assert "ensure_room_file_indexes(" in source
+    assert "ensure_step_path_indexes(" in source
+
+
+def test_the_step_path_indexes_call_their_owners():
+    import container
+
+    source = inspect.getsource(container.ensure_step_path_indexes)
+
+    assert "create_index(" not in source
+    for owner in (
+        "MongoEventLog",
+        "MongoAgentCallRepository",
+        "MongoQuestionRepository",
+        "MongoFileRepository",
+        "MongoSessionRepository",
+        "MongoStepRepository",
+    ):
+        assert f"{owner}(mongo).ensure_indexes()" in source

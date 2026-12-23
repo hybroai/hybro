@@ -12,7 +12,7 @@ from chat.orchestrator.contracts.budget import (
 )
 from chat.orchestrator.contracts.models import BudgetState
 from tests._chat_model_helpers import profile
-from tests._orchestrator_helpers import NOW
+from tests._kept_helpers import NOW
 
 
 def budget(**updates):

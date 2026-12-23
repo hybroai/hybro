@@ -56,6 +56,16 @@ def test_step_text_is_the_task_alone(person_text, accepts):
     assert step_text("task", person_text, accepts) == "task"
 
 
+def test_step_text_drops_a_copied_history_label():
+    """A model that copies an earlier call's task copies its transcript label;
+    the agent gets the task without it."""
+    task = "[historical plan, not evidence]\nPlan a trip"
+    assert step_text(task, "hello", True) == (
+        "Plan a trip\n\n[The user's original message]\nhello"
+    )
+    assert step_text(task, "hello", False) == "Plan a trip"
+
+
 def test_step_text_with_no_room_left_is_the_task_alone():
     task = "t" * (10_000 - len(SEPARATOR))
     assert step_text(task, "hello", True) == task
@@ -594,8 +604,8 @@ async def test_a_switch_resets_the_recopy_and_names_the_new_session():
     files = ChatFiles()
     a = files.add(FILE_A)
     core = _core()
-    # Session 1: copy-1 swept, re-copied as copy-2, then the Session closes;
-    # Session 2: copy-3 swept, re-copied as copy-4.
+    # Session 1: copy-1 gone, re-copied as copy-2, then the Session closes;
+    # Session 2: copy-3 gone, re-copied as copy-4.
     core.missing_copies = {"copy-1", "copy-3"}
     core.send_errors = [None, SessionGone(409, "session_closed")]
     wired = await _files_wired(_two(_call("c1", FILE_A)), files, a, core=core)

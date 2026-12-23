@@ -13,18 +13,6 @@ jobs:
     name: Backend CI (Python / FastAPI)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-    env:
-      HYBRO_TEST_REDIS_URL: redis://localhost:6379/0
     defaults:
       run:
         working-directory: backend
@@ -63,7 +51,7 @@ jobs:
   chat-scenarios:
     name: Chat scenarios (bundled orchestrator rig)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       HYBRO_TEST_MONGO_URL: mongodb://127.0.0.1:27017/?directConnection=true
     defaults:
@@ -94,6 +82,9 @@ jobs:
           timeout 60 sh -c "until docker exec rig-mongo mongosh --quiet --eval 'db.runCommand({ping: 1}).ok' ; do sleep 1; done"
           docker exec rig-mongo mongosh --quiet --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "127.0.0.1:27017"}]})'
           timeout 60 sh -c "until docker exec rig-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true ; do sleep 1; done"
+
+      - name: Run the event log contract tests
+        run: uv run pytest -m integration tests/test_events_commit.py tests/test_approval_records.py tests/test_file_records.py tests/test_answer_races.py tests/test_released_sessions.py tests/test_step_restart.py tests/test_step_follow.py tests/test_step_task_id.py -q
 
       - name: Run the chat scenarios
         run: uv run pytest -m integration tests/chat_scenarios -q

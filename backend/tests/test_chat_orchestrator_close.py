@@ -9,7 +9,7 @@ Old 5.10's rows and where each is tested:
 | The address never answers | client: ``test_a_probe_without_an_answer_for_60_seconds_makes_the_client_unavailable`` (unit only: a 60-s probe wait per rig run) |
 | Refused, reset or timeout after the probe | client: ``test_a_send_retries_transport_errors_and_5xx_with_the_stored_body``, ``test_the_backoff_doubles_to_eight_seconds_and_stops_at_the_deadline`` |
 | 429 | client: ``test_429_waits_retry_after_then_retries``; stream: ``test_a_429_waits_retry_after``; rig ``test_turn_close`` |
-| 503 ``session_delete_incomplete``, 404 on delete | client: ``test_delete_session_*``; rig ``test_turn_delete`` |
+| 503, 404 on delete | client: ``test_delete_session_*``; rig ``test_turn_delete`` |
 | Other 5xx | client: ``test_every_5xx_is_retried``; stream: ``test_a_server_error_reconnects_as_a_drop_does`` |
 | 401, ``stream_end: unauthorized`` | driver: ``test_a_client_error_at_start_settles_the_turn``; stream: ``test_an_end_reaches_the_task_once``; rig ``test_turn_close`` |
 | 409 ``session_closed``, ``session_closed`` event | here |

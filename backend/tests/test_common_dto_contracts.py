@@ -7,20 +7,13 @@ from common.dto import (
     AgentCardSnapshot,
     AgentInfo,
     AgentMessageFinal,
-    AgentMessagePartial,
-    ArtifactUpdateEvent,
-    CancellationEvent,
     CreateRoomRequest,
-    ErrorEvent,
     ExecutionAck,
     ExecutionRequest,
-    HITLRequest,
     HITLRequestEvent,
     HITLResolvedEvent,
-    HITLResponse,
     LLMResponse,
     MembershipSeed,
-    MembershipUpdateRequest,
     MessageRecord,
     ProcessingStatusEvent,
     RoomInfo,
@@ -31,6 +24,7 @@ from common.dto import (
     TaskSubmittedEvent,
     TaskUpdateEvent,
 )
+from delivery.translator import to_sse_frame
 from llm_gateway.model_registry import ModelInfo
 
 
@@ -47,7 +41,6 @@ def test_common_dtos_can_be_instantiated():
         created_at=now,
     )
     seed = MembershipSeed(mode="manual", agent_ids=["a1"])
-    MembershipUpdateRequest(add_agent_ids=["a2"], remove_agent_ids=["a1"])
     RoomInfo(
         conversation_id="r1",
         room_name="Room",
@@ -80,14 +73,6 @@ def test_common_dtos_can_be_instantiated():
         message={},
     )
     RunInfo(run_id="run1", conversation_id="r1", state=RunState.PROCESSING)
-    HITLRequest(
-        request_id="hitl1",
-        conversation_id="r1",
-        user_message_id="m1",
-        prompt="Continue?",
-        source="agent",
-    )
-    HITLResponse(request_id="hitl1", response_text="yes", responder_id="u1")
     ProcessingStatusEvent(conversation_id="r1", message_id="m1", status="processing")
     RunEventNotification(
         conversation_id="r1",
@@ -98,19 +83,12 @@ def test_common_dtos_can_be_instantiated():
         payload={"internal_turn_id": "turn-1", "attempt": 1},
         correlation_id="cr1",
     )
-    AgentMessagePartial(
-        conversation_id="r1",
-        message_id="m1",
-        agent_id="a1",
-        content_delta="hello",
-    )
     AgentMessageFinal(
         conversation_id="r1",
         message_id="m1",
         agent_id="a1",
         content={"text": "done"},
     )
-    CancellationEvent(conversation_id="r1", message_id="m1")
     HITLRequestEvent(
         conversation_id="r1",
         request_id="h1",
@@ -129,10 +107,6 @@ def test_common_dtos_can_be_instantiated():
         agent_name="Agent",
     )
     TaskUpdateEvent(conversation_id="r1", message_id="m1", status="working")
-    ArtifactUpdateEvent(
-        conversation_id="r1", message_id="m1", agent_id="a1", artifact={}
-    )
-    ErrorEvent(conversation_id="r1", error="failed")
     LLMResponse(content="ok", model="test")
     ModelInfo(
         model_id="m1",
@@ -277,3 +251,24 @@ def test_frozen_dto_model_copy_deep_true_does_not_raise():
     assert type(copied.extend_info).__name__ == "FrozenDict"
     with pytest.raises(TypeError):
         copied.extend_info["a"] = 2
+
+
+def test_hitl_delivery_event_has_no_orchestration_run_link():
+    event = HITLRequestEvent(
+        conversation_id="room-1",
+        request_id="hitl-1",
+        message_id="display-msg-1",
+        source="supervisor",
+        prompt="Clarify the scope",
+        prompt_type="text",
+        related_message_id="user-msg-1",
+    )
+
+    assert "orchestration_run_id" not in HITLRequestEvent.model_fields
+    assert "orchestration_run_id" not in event.model_dump()
+    frame = to_sse_frame(event, timestamp=datetime(2026, 7, 5, 12, 0, tzinfo=UTC))
+
+    assert frame["data"]["message_id"] == "display-msg-1"
+    assert frame["data"]["related_message_id"] == "user-msg-1"
+    assert "orchestration_run_id" not in frame["data"]
+    assert "lifecycle_message_id" not in frame["data"]

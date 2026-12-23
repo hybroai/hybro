@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from chat.orchestrator.readers import DispatchingAgentCallReader, TurnCallDetailReader
+from chat.orchestrator.readers import TurnCallDetailReader
 from conversation.agent_call_detail import (
     CanonicalAgentCallDetail,
     CanonicalAgentCallDetailService,
@@ -14,27 +14,6 @@ from conversation.agent_call_detail import (
 from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import five_second_limit  # noqa: F401
 from tests._chat_turn_harness import ROOM, FakeCore, task_call, wire
-
-
-class _Core:
-    """Today's reader of ``run-`` ids, recording what it was asked."""
-
-    def __init__(self) -> None:
-        self.asked: list[tuple[str, str, str, str]] = []
-
-    async def get(
-        self, *, conversation_id: str, run_id: str, public_call_id: str
-    ) -> CanonicalAgentCallDetail | None:
-        self.asked.append(("get", conversation_id, run_id, public_call_id))
-        return CanonicalAgentCallDetail(
-            run_id=run_id, public_call_id=public_call_id, status="completed", parts=[]
-        )
-
-    async def agent_call_exists(
-        self, *, conversation_id: str, run_id: str, public_call_id: str
-    ) -> bool:
-        self.asked.append(("exists", conversation_id, run_id, public_call_id))
-        return True
 
 
 async def _finished_turn(state: str = "completed", **ended: Any):
@@ -131,47 +110,6 @@ async def test_agent_call_exists_for_a_turns_call():
     assert await TurnCallDetailReader(wired.store).agent_call_exists(
         conversation_id=ROOM, run_id=turn.turn_id, public_call_id=public_id
     )
-
-
-async def test_the_dispatcher_sends_turn_ids_to_the_orchestrator():
-    wired, turn, public_id = await _finished_turn(reply="from the turn")
-    core = _Core()
-    reader = DispatchingAgentCallReader(
-        core=core, turns=TurnCallDetailReader(wired.store)
-    )
-
-    detail = await reader.get(
-        conversation_id=ROOM, run_id=turn.turn_id, public_call_id=public_id
-    )
-    exists = await reader.agent_call_exists(
-        conversation_id=ROOM, run_id=turn.turn_id, public_call_id=public_id
-    )
-
-    assert detail is not None and detail.parts[0].text == "from the turn"
-    assert exists
-    assert core.asked == []
-
-
-async def test_the_dispatcher_sends_other_ids_to_the_core():
-    wired = await wire([])
-    core = _Core()
-    reader = DispatchingAgentCallReader(
-        core=core, turns=TurnCallDetailReader(wired.store)
-    )
-
-    detail = await reader.get(
-        conversation_id=ROOM, run_id="run-abc", public_call_id="inv_1"
-    )
-    exists = await reader.agent_call_exists(
-        conversation_id=ROOM, run_id="run-abc", public_call_id="inv_1"
-    )
-
-    assert detail is not None and detail.run_id == "run-abc"
-    assert exists
-    assert core.asked == [
-        ("get", ROOM, "run-abc", "inv_1"),
-        ("exists", ROOM, "run-abc", "inv_1"),
-    ]
 
 
 # -- B6: returned files (3.8) --------------------------------------------------------

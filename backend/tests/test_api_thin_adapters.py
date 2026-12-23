@@ -264,8 +264,12 @@ def test_phase9_route_inventory_matches_live_app_routes():
         if route["path"] not in docs_paths
     }
     live = {}
+    unlisted = set()
     for route in app.routes:
         if not isinstance(route, APIRoute) or route.path in docs_paths:
+            continue
+        if not route.include_in_schema:
+            unlisted.add((route.path, route.name))
             continue
         methods = tuple(
             sorted(
@@ -316,6 +320,7 @@ def test_phase9_route_inventory_matches_live_app_routes():
             "status_code": route.status_code,
         }
 
+    assert unlisted == set()
     assert set(recorded) == set(live)
     for key, route in recorded.items():
         assert route["module"] == live[key]["module"]
@@ -422,7 +427,7 @@ def test_streaming_routes_record_sse_media_type_and_headers():
 
 def test_phase9_route_inventory_owners_resolve_to_real_symbols():
     routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    symbolic_owners = {"fastapi.documentation"}
+    symbolic_owners = {"fastapi.documentation", "none"}
     missing: list[str] = []
 
     for route in routes:
@@ -495,7 +500,7 @@ def test_phase9_route_inventory_has_no_blocked_owners_or_supporting_protocols():
 
 def test_phase9_route_inventory_owners_are_protocol_symbols():
     routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    symbolic_owners = {"fastapi.documentation"}
+    symbolic_owners = {"fastapi.documentation", "none"}
     violations: list[str] = []
 
     for route in routes:
@@ -542,17 +547,13 @@ def test_room_center_route_inventory_records_live_protocol_owners():
     }
     expected = {
         "inquiry_active_runs": {
-            "owner": "common.protocols.ExecutionEngine",
-            "supporting": {
-                "chat.protocols.ChatOrchestratorPort",
-                "common.protocols.RoomRouteReader",
-            },
+            "owner": "chat.protocols.ChatOrchestratorPort",
+            "supporting": {"common.protocols.RoomRouteReader"},
         },
         "inquiry_room_setting": {
             "owner": "chat.protocols.ChatRooms",
             "supporting": {
                 "chat.protocols.ChatOrchestratorPort",
-                "common.protocols.ExecutionEngine",
                 "common.protocols.RoomRouteReader",
             },
         },
@@ -598,8 +599,8 @@ def test_room_center_protocol_inventory_matches_handler_calls():
 
     expectations = {
         "inquiry_active_runs": (
-            "common.protocols.ExecutionEngine",
-            ["_active_run_refs_for_room(", "conversation_id, engine, orchestrator"],
+            "chat.protocols.ChatOrchestratorPort",
+            ["_active_run_refs_for_room(conversation_id, orchestrator)"],
         ),
         "send_message": (
             "chat.protocols.ChatOrchestratorPort",
@@ -634,7 +635,7 @@ def test_room_center_protocol_inventory_matches_handler_calls():
     )
 
 
-def test_room_active_runs_inventory_records_execution_support():
+def test_room_active_runs_inventory_records_chat_turn_support():
     from api_gateway.routes import room_routes as room_center
 
     routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
@@ -654,16 +655,16 @@ def test_room_active_runs_inventory_records_execution_support():
     room_runtime_source = Path("conversation/runtime.py").read_text()
 
     assert "_require_execution_engine" not in route_source
-    assert "runs = await engine.get_runs_for_room(conversation_id)" in route_source
+    assert "get_runs_for_room" not in route_source
     assert "turns = await orchestrator.active_turns([conversation_id])" in (
         route_source
     )
-    assert "conversation_id, engine, orchestrator" in route_source
+    assert "_active_run_refs_for_room(conversation_id, orchestrator)" in route_source
     assert "_read_active_runs_for_room" not in room_runtime_source
-    assert "common.protocols.ExecutionEngine" in set(
+    assert "chat.protocols.ChatOrchestratorPort" in set(
         room_setting_route.get("supporting_protocols") or []
     )
-    assert active_runs_route["owning_protocol"] == "common.protocols.ExecutionEngine"
+    assert active_runs_route["owning_protocol"] == "chat.protocols.ChatOrchestratorPort"
 
 
 def test_legacy_410_routes_are_not_bound_to_legacy_execution_centers_at_startup():
@@ -695,7 +696,6 @@ def test_route_owner_protocols_match_handler_calls():
         SSEStateReader,
     )
     from policy.protocols import RuleRegistry
-    from session.protocols import OwnerSessionAccess, SessionAccess
 
     expected_by_protocol = {
         AgentCapabilityIssueStore: {
@@ -733,25 +733,12 @@ def test_route_owner_protocols_match_handler_calls():
             "resolve_target",
             "search",
         },
-        SessionAccess: {
-            "answer",
-            "cancel_step",
-            "check",
-            "close",
-            "delete",
-            "follow",
-            "open",
-            "send",
-            "step",
-        },
-        OwnerSessionAccess: {"close", "get_record", "get_steps", "list_sessions"},
         ClientRegistry: {
             "create",
             "list_clients",
             "rename",
             "revoke",
             "rotate",
-            "set_answer_grant",
         },
         RuleRegistry: {"create", "delete", "list_rules", "reorder", "update"},
         RoomRouteReader: {"get_room_by_room_id"},
@@ -894,14 +881,13 @@ def test_agent_route_inventory_records_live_protocol_owners():
     )
 
 
-def test_sse_cancel_route_inventory_records_execution_owner():
+def test_sse_cancel_route_inventory_records_chat_owner():
     routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
     route = next(route for route in routes if route["name"] == "cancel_message")
 
     assert route["module"] == "api_gateway.routes.sse_routes"
-    assert route["owning_protocol"] == "common.protocols.ExecutionEngine"
+    assert route["owning_protocol"] == "chat.protocols.ChatOrchestratorPort"
     assert set(route.get("supporting_protocols") or []) == {
-        "chat.protocols.ChatOrchestratorPort",
         "common.protocols.SSEStateReader",
     }
 
@@ -962,7 +948,7 @@ def test_route_inventory_protocols_do_not_expose_broad_or_wildcard_shapes():
 
     from common.dto.base import FrozenDTO
 
-    symbolic_owners = {"fastapi.documentation"}
+    symbolic_owners = {"fastapi.documentation", "none"}
     bare_container_types = {dict, list, set, tuple, Mapping, Sequence, Iterable}
 
     def annotation_is_broad(annotation, seen: set[object] | None = None) -> bool:
@@ -1087,10 +1073,7 @@ async def test_health_check_service_fails_closed_when_index_state_is_missing():
     compute_health_status = MagicMock(
         return_value={"body": {"status": "degraded"}, "status_code": 503}
     )
-    service = RuntimeHealthCheck(
-        redis_url=None,
-        compute_health_status=compute_health_status,
-    )
+    service = RuntimeHealthCheck(compute_health_status=compute_health_status)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
 
     response = await service.check(request)
@@ -1103,35 +1086,34 @@ async def test_health_check_service_fails_closed_when_index_state_is_missing():
 
 
 @pytest.mark.asyncio
-async def test_health_with_redis_needs_no_event_bus():
-    from common.health_check import RuntimeHealthCheck
-    from main import compute_health_status
+@pytest.mark.parametrize(
+    ("index_ready", "status", "status_code"),
+    [(True, "ok", 200), (False, "degraded", 503)],
+)
+async def test_health_depends_on_the_agent_search_index(
+    index_ready, status, status_code
+):
+    from main import health_check_service
 
-    async def refresh_health():
-        return None
+    state = SimpleNamespace(agent_search_index_ready=index_ready)
 
-    service = RuntimeHealthCheck(
-        redis_url="redis://cache:6379/0",
-        compute_health_status=compute_health_status,
-    )
-    state = SimpleNamespace(
-        delivery_facade=SimpleNamespace(
-            refresh_health=refresh_health,
-            delivery_pubsub_connected=True,
-            delivery_kv_connected=True,
-        ),
-        redis_runtime=SimpleNamespace(
-            command_client=SimpleNamespace(is_connected=True)
-        ),
-        agent_search_index_ready=True,
+    response = await health_check_service.check(
+        SimpleNamespace(app=SimpleNamespace(state=state))
     )
 
-    response = await service.check(SimpleNamespace(app=SimpleNamespace(state=state)))
-
-    assert response.status_code == 200
-    body = json.loads(response.body)
-    assert body["status"] == "ok"
-    assert not [key for key in body if key.startswith("eventing")]
+    assert response.status_code == status_code
+    # A release has the Redis fields; Hybro uses no Redis.
+    assert json.loads(response.body) == {
+        "status": status,
+        "delivery_pubsub_connected": False,
+        "delivery_kv_connected": False,
+        "redis_runtime_connected": False,
+        "redis_expected": False,
+        "broker_connected": False,
+        "broker_expected": False,
+        "redis_service_connected": False,
+        "agent_search_index_ready": index_ready,
+    }
 
 
 def test_route_protocol_surfaces_are_specific():

@@ -48,7 +48,6 @@ from delivery.snapshot import SnapshotService
 from models.agent_network import AgentDiscoveryResponse, DiscoveredAgent
 from models.session import (
     SessionFile,
-    SessionQuestionReplied,
     SessionStepEnded,
     SessionStepError,
     SessionStepEvent,
@@ -100,7 +99,6 @@ def ended(
     reason: str | None = None,
     error: SessionStepError | None = None,
     reply_files: list[SessionFile] | None = None,
-    question_states: list[Any] | None = None,
 ) -> SessionStepEnded:
     return SessionStepEnded(
         session_id=SESSION,
@@ -113,7 +111,6 @@ def ended(
         sent_at=NOW,
         error=error,
         reply_files=reply_files or [],
-        question_states=question_states or [],
     )
 
 
@@ -127,7 +124,6 @@ def status_of(event: SessionStepEvent) -> SessionStepStatus:
         sent_at=getattr(event, "sent_at", NOW),
         error=getattr(event, "error", None),
         reply_files=getattr(event, "reply_files", []),
-        question_states=getattr(event, "question_states", []),
     )
 
 
@@ -165,14 +161,10 @@ class FakeCore:
         # repeats); an outcome may be an Event the answer waits on first.
         self.answers: list[tuple[str, dict[str, Any]]] = []
         self.answer_outcomes: list[Any] = []
-        # The pass-ons and replies sent, and what each answers (the last
-        # pass-on outcome repeats; a reply error is used once).
-        self.pass_ons: list[str] = []
-        self.pass_on_outcomes: list[CallOutcome] = []
-        self.replies: list[tuple[str, str, str]] = []
+        # The model's answers, which the client sends again until a definite
+        # outcome, and their errors (each used once).
+        self.replies: list[tuple[str, dict[str, Any]]] = []
         self.reply_errors: list[Exception | None] = []
-        # question id -> its Step, for the reply's receipt.
-        self.question_steps: dict[str, str] = {}
         self._ids = itertools.count(1)
         # File adds (B6 3.5): each answers a new copy id.
         self.adds: list[dict[str, Any]] = []
@@ -294,7 +286,15 @@ class FakeCore:
             return queued.pop(0) if len(queued) > 1 else queued[0]
         return status_of(step)
 
-    async def answer(self, session_id, question_id, *, body, waits, deadline):
+    async def answer(
+        self, session_id, question_id, *, body, waits, deadline, retry=False
+    ):
+        if retry:
+            self.replies.append((question_id, dict(body)))
+            error = self.reply_errors.pop(0) if self.reply_errors else None
+            if error is not None:
+                raise error
+            return CallOutcome(status=200)
         self.answers.append((question_id, dict(body)))
         queued = self.answer_outcomes
         outcome = (
@@ -308,26 +308,6 @@ class FakeCore:
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
-
-    async def pass_on(self, session_id, question_id, *, waits, deadline):
-        self.pass_ons.append(question_id)
-        queued = self.pass_on_outcomes
-        if not queued:
-            return CallOutcome(status=202)
-        return queued.pop(0) if len(queued) > 1 else queued[0]
-
-    async def reply(self, session_id, question_id, *, reply_id, text, waits, deadline):
-        self.replies.append((question_id, reply_id, text))
-        error = self.reply_errors.pop(0) if self.reply_errors else None
-        if error is not None:
-            raise error
-        return SessionQuestionReplied(
-            session_id=session_id,
-            step_id=self.question_steps.get(question_id, ""),
-            question_id=question_id,
-            reply_id=reply_id,
-            client_request_id=self.question_steps.get(question_id, ""),
-        )
 
     def waiting(self, step_id: str, state: str = "waiting_on_client") -> None:
         """Push a ``step_state`` note of a Step that waits (or works)."""

@@ -1,31 +1,22 @@
-"""Approval: human-in-the-loop requests, interactions, and resume commands."""
+"""Questions: what a Step waits for, from a check rule or from its agent.
 
-from approval.exceptions import (
-    HITLConflictError,
-    HITLContinuationLostError,
-    HITLDeliveryUncertainError,
-    HITLExpiredError,
-    HITLNotFoundError,
-    HITLRoomMismatchError,
-)
-from approval.repository import HITLLifecycleStore, HITLRequestStore
-from approval.service import MAX_HITL_ROUNDS, HITLService
-from approval.translators import (
-    hitl_response_dict_to_common,
-    model_hitl_request_to_common,
-)
+``approval`` owns ``core_questions``. It writes inside a commit that ``session``
+opens, as ``execution`` does for the Agent calls, and never decides what follows
+an answer.
+"""
+
+from approval.models import Question
+from approval.protocols import QuestionRepository
+from approval.repository import QUESTIONS_COLLECTION, MongoQuestionRepository
+from approval.service import Approval
+from approval.text import call_question, visible_text
 
 __all__ = [
-    "MAX_HITL_ROUNDS",
-    "HITLConflictError",
-    "HITLContinuationLostError",
-    "HITLDeliveryUncertainError",
-    "HITLExpiredError",
-    "HITLLifecycleStore",
-    "HITLNotFoundError",
-    "HITLRequestStore",
-    "HITLRoomMismatchError",
-    "HITLService",
-    "hitl_response_dict_to_common",
-    "model_hitl_request_to_common",
+    "QUESTIONS_COLLECTION",
+    "Approval",
+    "MongoQuestionRepository",
+    "Question",
+    "QuestionRepository",
+    "call_question",
+    "visible_text",
 ]

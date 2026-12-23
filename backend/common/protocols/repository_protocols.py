@@ -17,25 +17,6 @@ class RoomRepository(Protocol):
     async def touch_activity(
         self, conversation_id: str, activity_at: datetime
     ) -> bool: ...
-    async def set_membership(
-        self,
-        conversation_id: str,
-        *,
-        agent_set: dict[str, str],
-        membership_origin: str,
-        membership_origin_status: str,
-        source_group_id: str | None = None,
-        source_group_name: str | None = None,
-    ) -> dict | None: ...
-    async def add_agent_member(
-        self,
-        conversation_id: str,
-        *,
-        agent_id: str,
-        agent_name: str,
-        membership_origin: str,
-        membership_origin_status: str,
-    ) -> dict | None: ...
     async def delete(self, conversation_id: str) -> bool: ...
 
 

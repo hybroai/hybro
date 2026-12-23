@@ -16,11 +16,11 @@ from chat.orchestrator.loop.model_runtime import (
     route_configuration_from_gateway,
 )
 from chat.orchestrator.loop.streaming import ModelStreamAssembler
-from execution.orchestrator.session import EventCancellationSignal
+from chat.orchestrator.task import TurnCancelSignal
 from llm_gateway.model_registry import ModelRouteInfo
 from llm_gateway.turn_types import GatewayTurnEvent, GatewayUsage
 from tests._chat_model_helpers import profile
-from tests._orchestrator_helpers import NOW, NeverCancelled
+from tests._kept_helpers import NOW, NeverCancelled
 
 
 class Gateway:
@@ -314,7 +314,7 @@ async def test_runtime_abort_during_stream_closes_attempt():
             finally:
                 closed = True
 
-    signal = EventCancellationSignal()
+    signal = TurnCancelSignal()
     runtime = GatewayModelRuntime(BlockingGateway(), now=lambda: NOW)
 
     async def collect():
@@ -323,7 +323,7 @@ async def test_runtime_abort_during_stream_closes_attempt():
     task = asyncio.create_task(collect())
     await asyncio.sleep(0)
     await asyncio.sleep(0)
-    signal.cancel()
+    signal.set()
     events = await task
     assert events[-1].error_class == "aborted"
     assert closed is True

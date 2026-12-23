@@ -20,15 +20,13 @@ def _deps(**overrides):
         "agent_exclusion_reader": MagicMock(),
         "file_storage": MagicMock(),
         "room_ownership_reader": MagicMock(),
-        "hitl_manager": MagicMock(),
         "inspection_center": MagicMock(),
         "chat_rooms": MagicMock(),
         "room_store": MagicMock(),
         "agent_selection_service": MagicMock(),
-        "execution_engine": MagicMock(),
         "sse_store": MagicMock(),
         "sse_transport": MagicMock(),
-        "session_facade": MagicMock(),
+        "sessions": MagicMock(),
     }
     values.update(overrides)
     return APIGatewayDeps(**values)
@@ -52,12 +50,10 @@ PROVIDER_FIELD_NAMES = [
     ("get_agent_group_store", "agent_group_store"),
     ("get_file_storage", "file_storage"),
     ("get_room_ownership_reader", "room_ownership_reader"),
-    ("get_hitl_manager", "hitl_manager"),
     ("get_inspection_center", "inspection_center"),
     ("get_chat_rooms", "chat_rooms"),
     ("get_room_store", "room_store"),
     ("get_agent_selection_service", "agent_selection_service"),
-    ("get_execution_engine", "execution_engine"),
     ("get_sse_store", "sse_store"),
     ("get_sse_transport", "sse_transport"),
 ]
@@ -74,6 +70,8 @@ def test_removed_route_dependencies_are_not_exposed():
         "get_discovery_default_limit",
         "get_gateway_service",
         "get_gateway_rate_limiter",
+        "get_hitl_manager",
+        "get_execution_engine",
     }
 
     assert removed_names.isdisjoint(vars(dependencies))
@@ -85,21 +83,18 @@ def test_removed_route_dependencies_are_not_exposed():
         "discovery_default_limit",
         "gateway_service",
         "gateway_rate_limiter",
+        "hitl_manager",
+        "execution_engine",
+        "session_facade",
     }.isdisjoint(inspect.signature(dependencies.APIGatewayDeps).parameters)
 
 
 def test_api_gateway_deps_report_missing_required_fields():
     from api_gateway.dependencies import missing_required_deps
 
-    deps = _deps(file_storage=None, execution_engine=None)
+    deps = _deps(file_storage=None, sse_store=None)
 
-    assert missing_required_deps(deps) == ["file_storage", "execution_engine"]
-
-
-def test_api_gateway_deps_require_the_session_facade():
-    from api_gateway.dependencies import missing_required_deps
-
-    assert missing_required_deps(_deps(session_facade=None)) == ["session_facade"]
+    assert missing_required_deps(deps) == ["file_storage", "sse_store"]
 
 
 def test_api_gateway_deps_require_the_agent_exclusion_reader():
@@ -108,6 +103,36 @@ def test_api_gateway_deps_require_the_agent_exclusion_reader():
     assert missing_required_deps(_deps(agent_exclusion_reader=None)) == [
         "agent_exclusion_reader"
     ]
+
+
+def test_api_gateway_deps_require_the_sessions():
+    from api_gateway.dependencies import missing_required_deps
+
+    assert missing_required_deps(_deps(sessions=None)) == ["sessions"]
+
+
+def test_the_session_access_binds_the_sessions_to_the_caller():
+    from api_gateway.client_token import ClientCaller, SessionOwner
+    from api_gateway.dependencies import (
+        get_owner_session_access,
+        get_session_access,
+    )
+    from client.models import NO_TOKEN
+
+    sessions = MagicMock()
+    deps = _deps(sessions=sessions)
+    caller = ClientCaller(client=NO_TOKEN, owner=SessionOwner("owner", "Owner"))
+
+    access = get_session_access(caller, deps)
+    owner_access = get_owner_session_access(SessionOwner("owner", "Owner"), deps)
+
+    assert access._service is sessions
+    assert access._client == NO_TOKEN
+    assert owner_access._service is sessions
+    # An approval looks the agent up again, as the owner.
+    for bound in (access, owner_access):
+        assert bound._resolver._requesting_user_id == "owner"
+        assert bound._resolver._registry is deps.agent_service
 
 
 def test_api_gateway_deps_report_missing_app_state_binding():

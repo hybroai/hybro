@@ -381,7 +381,7 @@ def test_get_task_request_helpers_keep_sdk_details_in_adapter():
 
 
 @pytest.mark.asyncio
-async def test_remote_task_returns_none_for_protocol_errors(monkeypatch):
+async def test_a_remote_task_read_raises_protocol_errors(monkeypatch):
     from a2a.types import TaskNotFoundError
 
     from a2a_adapter import remote_task
@@ -405,13 +405,12 @@ async def test_remote_task_returns_none_for_protocol_errors(monkeypatch):
     monkeypatch.setattr(remote_task, "bounded_client", _bounded_client)
     monkeypatch.setattr(remote_task, "ClientFactory", _Factory)
 
-    result = await remote_task.fetch_remote_task(
-        {"name": "Agent", "url": "https://agent.example", "version": "1"},
-        "task-1",
-        registered_url="http://agent.test",
-    )
-
-    assert result is None
+    with pytest.raises(TaskNotFoundError):
+        await remote_task.read_remote_task(
+            {"name": "Agent", "url": "https://agent.example", "version": "1"},
+            "task-1",
+            registered_url="http://agent.test",
+        )
 
 
 def test_message_factory_builds_sdk_message_from_parts():
@@ -435,110 +434,14 @@ def test_message_factory_builds_sdk_message_from_parts():
     assert MessageToDict(message)["parts"] == [{"text": "hello"}]
 
 
-@pytest.mark.asyncio
-async def test_pydantic_artifact_files_persist_internal_mime_type():
-    from a2a_adapter.artifact_storage import (
-        bind_artifact_files,
-        materialize_artifacts,
-    )
-    from common.types import Artifact, FileContent, FilePart, Part
+@pytest.mark.parametrize("data", [{"a": 1}, {}, [1], [], "", 0, False, None])
+def test_a_data_part_keeps_any_json_value_both_ways(data):
+    from a2a_adapter.message_factory import to_internal_part, to_sdk_part
+    from common.types import DataPart, Part
 
-    class _Storage:
-        def __init__(self):
-            self.uploads = []
-
-        async def store_agent_artifact(self, **kwargs):
-            self.uploads.append(kwargs)
-            return {
-                "file_id": "a" * 32,
-                "file_name": kwargs["file_name"],
-                "mime_type": kwargs["mime_type"],
-                "size_bytes": len(kwargs["content"]),
-                "sha256": "hash",
-            }
-
-    storage = _Storage()
-    bind_artifact_files(storage)
-    artifact = Artifact(
-        artifact_id="art-1",
-        parts=[
-            Part(
-                root=FilePart(
-                    file=FileContent(
-                        bytes="aGVsbG8=",
-                        mimeType="image/png",
-                        name="image.png",
-                    )
-                )
-            )
-        ],
-    )
-
-    converted = await materialize_artifacts(
-        [artifact],
-        conversation_id="room-1",
-        message_id="msg-1",
-    )
-
-    assert converted == 1
-    assert storage.uploads[0]["mime_type"] == "image/png"
-    assert type(artifact.parts[0].root.file).__module__ == "common.types"
-    assert artifact.parts[0].root.file.mime_type == "image/png"
-    assert artifact.parts[0].root.metadata["file_id"] == "a" * 32
-
-
-@pytest.mark.asyncio
-async def test_artifact_materialization_enforces_raw_budget_across_artifacts(
-    monkeypatch,
-):
-    import a2a_adapter.artifact_storage as storage_module
-    from common.types import Artifact, FileContent, FilePart, Part
-
-    class _Storage:
-        def __init__(self):
-            self.uploads = []
-
-        async def store_agent_artifact(self, **kwargs):
-            self.uploads.append(kwargs)
-            return {
-                "file_id": "a" * 32,
-                "file_name": kwargs["file_name"],
-                "mime_type": kwargs["mime_type"],
-                "size_bytes": len(kwargs["content"]),
-                "sha256": "hash",
-            }
-
-    storage = _Storage()
-    storage_module.bind_artifact_files(storage)
-    monkeypatch.setattr(storage_module, "MAX_TOTAL_RAW_BYTES", 5)
-    artifacts = [
-        Artifact(
-            artifact_id=f"artifact-{index}",
-            parts=[
-                Part(
-                    root=FilePart(
-                        file=FileContent(
-                            bytes="dGVzdA==",
-                            mimeType="text/plain",
-                            name=f"file-{index}.txt",
-                        )
-                    )
-                )
-            ],
-        )
-        for index in range(2)
-    ]
-
-    converted = await storage_module.materialize_artifacts(
-        artifacts,
-        conversation_id="room-1",
-        message_id="msg-1",
-    )
-
-    assert converted == 1
-    assert len(storage.uploads) == 1
-    assert artifacts[1].parts[0].root.kind == "data"
-    assert artifacts[1].parts[0].root.data["reason"] == "size_limit"
+    sent = to_sdk_part(Part(root=DataPart(data=data)))
+    assert to_internal_part(sent).root.data == data
+    assert type(to_internal_part(sent).root.data) is type(data)
 
 
 def test_to_sdk_message_preserves_inline_file_bytes():

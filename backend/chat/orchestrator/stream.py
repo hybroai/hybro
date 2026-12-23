@@ -50,21 +50,6 @@ ENDED_STATES = frozenset({"completed", "failed", "denied", "rejected", "closed"}
 # The states of a Step that waits on someone: a note of one marks the Step
 # due for a read (B5 plan 4.3.2).
 _WAITING = frozenset({"waiting_on_client", "waiting_on_owner"})
-# The ends whose question states decide the call's result and the turn's: a
-# rejected Step's rule's ask (D25), a failed Step's expired question (4.9).
-_DECIDED_BY_QUESTIONS = frozenset({"rejected", "failed"})
-
-
-def undecided_end(step: object) -> bool:
-    """Whether an ended Step's event or read decides nothing yet: its
-    question states are partial and decide its result (4.6, I6). The Step
-    is read again, as an undecided read is."""
-
-    return getattr(step, "state", None) in _DECIDED_BY_QUESTIONS and bool(
-        getattr(step, "question_states_partial", False)
-    )
-
-
 _FIRST_BACKOFF = 0.5
 _MAX_BACKOFF = 8.0
 # Continuous failure this long ends the turn (old 5.10's bound while the
@@ -95,7 +80,6 @@ class AnswerNote:
     get written, so the task writes the missing ones."""
 
     interaction_id: str
-    round: int
     outcome: str
     texts: dict[str, str] | None = None
     frames_failed: bool = False
@@ -162,11 +146,6 @@ class TurnNotes:
         current = self.steps.get(step_id)
         if current is not None and current.state in ENDED_STATES:
             # A Step that ended never goes back to working.
-            return
-        if undecided_end(message.event):
-            # Not an end yet: the read by id decides it.
-            self.due.add(step_id)
-            self.changed.set()
             return
         self.steps[step_id] = message.event
         state = message.event.state
@@ -368,6 +347,5 @@ __all__ = [
     "StreamFailed",
     "StreamReader",
     "TurnNotes",
-    "undecided_end",
     "stop_reader",
 ]

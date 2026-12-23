@@ -530,7 +530,7 @@ export function mergeArtifacts(
 
 /**
  * Extract live streaming display text by concatenating all text-only artifacts
- * in emission order. Matches backend extract_parts_from_artifacts ("" join).
+ * in emission order, joined with "".
  */
 export function extractStreamTextFromArtifacts(artifacts: ArtifactData[]): string {
   let combined = ''

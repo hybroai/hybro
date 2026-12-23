@@ -199,12 +199,8 @@ class FrameWriter:
         kind: ControlKind,
         interaction_id: str,
         request_ids: list[str],
-        *,
-        round_: int = 0,
     ) -> None:
-        """Write ``run_waiting_input`` or ``run_resumed`` and its status. A
-        later round of a question is another card: its frame id carries the
-        round."""
+        """Write ``run_waiting_input`` or ``run_resumed`` and its status."""
 
         if kind not in ("run_waiting_input", "run_resumed"):
             raise ValueError("unknown control frame kind")
@@ -231,10 +227,7 @@ class FrameWriter:
             parent, last_seq = await self._chain(turn)
             notification = RunEventNotification(
                 conversation_id=turn.room_id,
-                event_id=(
-                    f"public:{turn.turn_id}:{kind}:{interaction_id}"
-                    + (f":round:{round_}" if round_ else "")
-                ),
+                event_id=f"public:{turn.turn_id}:{kind}:{interaction_id}",
                 run_id=turn.turn_id,
                 seq=max(turn.state_version, last_seq + 1),
                 run_event_type=kind,
@@ -252,6 +245,7 @@ class FrameWriter:
         turn: ChatTurn,
         *,
         interaction_id: str,
+        interaction_version: int,
         request_id: str,
         message_id: str,
         source: str,
@@ -266,7 +260,8 @@ class FrameWriter:
         question_count: int = 1,
         question_index: int = 0,
     ) -> None:
-        """Write a question card: no parent of its own; it moves the chain."""
+        """Write a question card: no parent of its own; it moves the chain. A
+        cancel of the card sends ``interaction_version`` back."""
 
         event = HITLRequestEvent(
             conversation_id=turn.room_id,
@@ -283,6 +278,7 @@ class FrameWriter:
             choice_options=choice_options,
             agent_label=agent_label,
             interaction_id=interaction_id,
+            interaction_version=interaction_version,
             question_count=question_count,
             question_index=question_index,
             related_user_message_id=turn.user_message_id,
@@ -303,7 +299,6 @@ class FrameWriter:
         answer_text: str | None = None,
         answered_by: Literal["owner", "client"] | None = None,
         answered_by_client_id: str | None = None,
-        answered_by_person: bool | None = None,
         question_count: int = 1,
         question_index: int = 0,
     ) -> None:
@@ -321,7 +316,6 @@ class FrameWriter:
             answer_text=answer_text,
             answered_by=answered_by,
             answered_by_client_id=answered_by_client_id,
-            answered_by_person=answered_by_person,
             question_count=question_count,
             question_index=question_index,
             related_user_message_id=turn.user_message_id,

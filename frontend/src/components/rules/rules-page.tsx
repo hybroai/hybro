@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState, type FocusEvent, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import Link from 'next/link'
 import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDown, ArrowUp, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
@@ -42,6 +43,7 @@ import {
   type RuleView,
 } from '@/lib/api/rules'
 import { ApiError } from '@/lib/api-client'
+import { routes } from '@/lib/routes'
 import { cn } from '@/lib/utils'
 
 const ANSWERS: { value: RuleAnswer; label: string }[] = [
@@ -118,10 +120,14 @@ function RulesHelp() {
       <ul className="flex list-disc flex-col gap-1.5 pl-5 text-sm text-muted-foreground">
         <li>Rules are read from the top. The first rule that is on and matches the agent decides; a rule that is off is skipped.</li>
         <li>If no rule matches, the call is allowed.</li>
-        <li>Rules are checked when a new agent call is about to be sent, in Room chat and through the Client API alike.</li>
-        <li>A call that already passed the check, and a reply to an agent that asked a question, are not checked again.</li>
+        <li>Rules are checked when a step is sent to an agent, in Room chat and through the Client API alike.</li>
+        <li>A rule you change later does not touch a step that was already sent.</li>
         <li>Allow sends the call. Deny refuses it: in Room chat the model is told, and through the Client API the step ends as denied.</li>
-        <li>Ask holds the call until you approve or reject it in the Panel. If the work stops first, the call is not sent.</li>
+        <li>
+          Ask holds the call until you approve or reject it in the{' '}
+          <Link href={`${routes.sessions}?status=waiting_on_owner`} className="underline underline-offset-4 hover:text-foreground">Inbox</Link>.
+          {' '}If the work stops first, the call is not sent.
+        </li>
       </ul>
     </section>
   )

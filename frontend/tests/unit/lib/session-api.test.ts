@@ -43,9 +43,9 @@ describe('session api', () => {
     expect(seen[0]).toMatch(/^DELETE .*\/sessions\/a%2Fb\/record$/)
   })
 
-  it('rejects an unfinished owner delete with its status', async () => {
+  it('rejects a failed owner delete with its status', async () => {
     server.use(http.delete(`${base}/:id/record`, ({ params }) => HttpResponse.json(
-      { detail: { code: 'session_delete_incomplete', message: 'later', session_id: params.id } },
+      { detail: { code: 'step_store_unavailable', message: 'unavailable', session_id: params.id } },
       { status: 503 },
     )))
     await expect(deleteSession('sess-1')).rejects.toMatchObject({ status: 503 })

@@ -63,8 +63,7 @@ Enhancement suggestions are tracked as GitHub issues. When suggesting a feature:
 - **Python**: 3.12+
 - **`uv`**: Installed (`pip install uv` or via `curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - **Docker**: To build and run the image, or for a local MongoDB
-- **MongoDB 4.2+**: Only when running the backend outside Docker
-- **Redis 7**: Optional when running a single backend process outside Docker
+- **MongoDB 4.2+ as a replica set** (transactions): Only when running the backend outside Docker
 
 ### Full stack
 The checkout's CLI builds the single image from your working tree and runs it
@@ -87,8 +86,7 @@ provider on the app's Settings page; it is saved to `~/.hybro/config.json` and
 ### Backend (`backend/`)
 A backend started on the host reads the same `~/.hybro` configuration (or
 `HYBRO_HOME`); a model provider is optional. It connects to MongoDB at
-`localhost:27017` by default. Redis is disabled unless `backend.redis_url` is
-set in `config.json`; without it, SSE broadcast is process-local.
+`localhost:27017` by default.
 
 For fast iteration, run the backend and frontend on the host with a separate
 MongoDB replica set:

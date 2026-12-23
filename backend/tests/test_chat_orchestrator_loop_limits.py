@@ -31,7 +31,7 @@ from tests.test_chat_orchestrator_choices import (
     entry_of,
     surface_call,
 )
-from tests.test_chat_orchestrator_questions import asked, held, read, state
+from tests.test_chat_orchestrator_questions import held
 from tests.test_chat_orchestrator_recovery import Killed, recover, restart
 
 
@@ -309,25 +309,17 @@ async def _all_asked(count, *choices, profiles=None):
     steps = [by_agent[name] for name in names]
     for index, step_id in enumerate(steps, start=1):
         core.statuses[step_id] = [held(step_id, f"q-{index}")]
-        core.question_steps[f"q-{index}"] = step_id
         core.waiting(step_id)
     await until(lambda: len(model.requests) == 2)
     return wired, runner, model, steps
 
 
-async def _show_card(wired, step_id, question_id):
-    """The core asks the owner the question the turn passed on."""
-    await until(lambda: question_id in wired.core.pass_ons)
-    wired.core.statuses[step_id] = [
-        read(
-            step_id,
-            "waiting_on_owner",
-            states=[state(question_id, "passed_on")],
-            questions_=[asked(step_id, question_id)],
-        )
-    ]
-    wired.core.waiting(step_id, "waiting_on_owner")
+async def _card_shown(wired, question_id):
     await _until_frame(wired, "run_waiting_input", question_id)
+
+
+def _carded(wired):
+    return [question.interaction_id for question in wired.turn.questions]
 
 
 def _finals(_request):
@@ -367,9 +359,9 @@ async def test_the_model_surfaces_one_of_two_held_questions_by_its_id(extra):
     wired, runner, model, (one, two) = await _all_asked(
         2, surface_the_second, surface_the_rest, _finals
     )
-    await _show_card(wired, two, "q-2")
+    await _card_shown(wired, "q-2")
 
-    assert wired.core.pass_ons == ["q-2"]
+    assert _carded(wired) == ["q-2"]
     refused = entry_of(wired, "s2")
     assert refused.state == "terminal"
     assert refused.opaque_public_call_id is None
@@ -382,8 +374,8 @@ async def test_the_model_surfaces_one_of_two_held_questions_by_its_id(extra):
     assert len(model.requests) == 2
 
     wired.core.end(two, reply="second")
-    await _show_card(wired, one, "q-1")
-    assert wired.core.pass_ons == ["q-2", "q-1"]
+    await _card_shown(wired, "q-1")
+    assert _carded(wired) == ["q-2", "q-1"]
     assert len(model.requests) == 3
     assert entry_of(wired, "c2").state == "terminal"
     assert entry_of(wired, "s3").surface_for_call_record_id == one
@@ -414,7 +406,7 @@ async def test_the_model_is_asked_again_only_when_no_card_and_no_call_is_open(fi
     wired, runner, model, (carded, replied, idle) = await _all_asked(
         3, surface_one_and_reply_to_the_next, _finals
     )
-    await _show_card(wired, carded, "q-1")
+    await _card_shown(wired, "q-1")
     await until(lambda: len(wired.core.replies) == 1)
     ending, other = (
         (("c1", "s1"), ("c2", "j1"))
@@ -441,7 +433,7 @@ async def test_the_model_is_asked_again_only_when_no_card_and_no_call_is_open(fi
     assert stored.status == "completed"
     assert len(model.requests) == 3
     assert all(entry.public_terminal_emitted for entry in entries(wired))
-    assert wired.core.pass_ons == ["q-1"]
+    assert _carded(wired) == ["q-1"]
     # The final answer drops the question nobody took.
     assert [step for step, _deadline in wired.core.cancels] == [idle]
     assert await wired.folded() == "completed"
@@ -457,13 +449,13 @@ async def test_a_refused_surface_leaves_the_batchs_one_surface_free(wrong):
         ),
         _finals,
     )
-    await _show_card(wired, step_id, "q-1")
+    await _card_shown(wired, "q-1")
 
     refused = entry_of(wired, "s1")
     assert refused.state == "terminal"
     assert refused.opaque_public_call_id is None
     assert entry_of(wired, "s2").state == "input_required"
-    assert wired.core.pass_ons == ["q-1"]
+    assert _carded(wired) == ["q-1"]
     assert len(model.requests) == 2
 
     wired.core.end(step_id, reply="done")

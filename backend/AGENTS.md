@@ -6,8 +6,8 @@ These rules apply to `backend/` in addition to the repository-root `AGENTS.md`.
 
 - This is the canonical Python 3.12 FastAPI backend.
 - Keep HTTP routes in `api_gateway/` thin; put business behavior in existing domain, service, facade, repository, translator, or orchestration modules.
-- Cross-module contracts live in `common/`; a DTO or Protocol used by one module lives in that module. Connection management and generic Mongo/Redis clients live in `dal/`, each module's persistence in its own `repository/` package, remote A2A protocol and transport adapters in `a2a_adapter/`, and tests in `tests/`.
-- A2A response ingestion and finalization remain owned by `execution/`.
+- Cross-module contracts live in `common/`; a DTO or Protocol used by one module lives in that module. Connection management and generic Mongo clients live in `dal/`, each module's persistence in its own `repository/` package, remote A2A protocol and transport adapters in `a2a_adapter/`, and tests in `tests/`.
+- Only `execution/` turns an Agent call's response into its outcome, over `a2a_adapter`; only `session/` writes a Step.
 - Use explicit type hints and async I/O. Follow Ruff's configured 88-character line length and existing naming conventions.
 
 ## Configuration
@@ -45,8 +45,7 @@ These add to the root `AGENTS.md` Code Review Rules and use its severities.
 - A public method is added, removed, or renamed on a `Protocol`, repository port, facade port, or compatibility interface. Check that the exact inventory in `tests/test_common_foundation.py` changes with it. Must fix.
 - An `HTTPException` detail or error response built from `str(exc)`, `exc.message`, or an f-string of an exception. Check that the client gets fixed text and the exception goes to a log event. Must fix.
 - An `except` that returns `None`, an empty result, or a default; a `pass`; or a missing service on `app.state` treated as "nothing there". Check that a failed admission or ownership lookup refuses the request (often 503), that a missing required service fails startup or returns 503, and that every swallowed error emits a log event. Must fix.
-- A send, cancel, or HITL answer path that writes a message or record and then starts a Run, or reads state and then writes it (registration takeover, Run claims, leases, session request lists). Check that a failure between the two steps leaves a terminal state the client sees, and that the write is conditional on the state it read. Must fix.
+- A send, cancel, or answer path that writes a record and then starts work, or reads state and then writes it. Check that the write is conditional on the state it read, and that a failure between the two leaves a state the client sees or one the start pass ends. Must fix.
 - A new outbound HTTP fetch of a URL that a user or an Agent Card supplied (cards, redirects, artifacts, health probes, inspection). Check that it uses the bounded A2A client and the per-call destination policy, caps the body size, has an overall deadline, and sits behind the signed-in user dependency. Must fix.
 - A `find` or `aggregate` without a limit on a growing collection, a read that takes only the first page (for example the first 1000 events or 100 sessions), or a new silent default cap. Check that the caller either bounds the read on purpose or pages to the end. Should fix.
 - A change to how A2A stream frames become reply text. Check that an answer delivered only in artifact updates survives a final status with no message, and that a status message repeating the artifact text is not added twice. Should fix.
-- A change that reads or counts on the legacy path (the legacy runs mirror, `A2AService` send paths, legacy turn traces). Check that canonical orchestrator Runs get the same behavior. Should fix.

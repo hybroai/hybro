@@ -3,18 +3,11 @@ from typing import Any
 
 from common.dto import (
     AgentMessageFinal,
-    AgentMessagePartial,
-    ArtifactUpdateEvent,
-    CancellationEvent,
-    ClientQuestionEvent,
     DeliveryEvent,
-    ErrorEvent,
     HITLRequestEvent,
     HITLResolvedEvent,
     ProcessingStatusEvent,
     RunEventNotification,
-    TaskSubmittedEvent,
-    TaskUpdateEvent,
 )
 
 
@@ -70,23 +63,6 @@ def to_sse_frame(
             parent_event_id=parent_event_id,
         )
 
-    if isinstance(event, AgentMessagePartial):
-        data = {
-            "message_id": event.message_id,
-            "agent_id": event.agent_id,
-            "content_delta": event.content_delta,
-        }
-        _add_trace_id(data, event.trace_id)
-        return _frame(
-            event.conversation_id,
-            "agent_response_partial",
-            data,
-            frame_timestamp,
-            room_seq=room_seq,
-            room_event_id=room_event_id,
-            parent_event_id=parent_event_id,
-        )
-
     if isinstance(event, AgentMessageFinal):
         data = {
             "message_id": event.message_id,
@@ -97,124 +73,6 @@ def to_sse_frame(
         return _frame(
             event.conversation_id,
             "agent_response",
-            data,
-            frame_timestamp,
-            room_seq=room_seq,
-            room_event_id=room_event_id,
-            parent_event_id=parent_event_id,
-        )
-
-    if isinstance(event, TaskSubmittedEvent):
-        data = {
-            "message_id": event.message_id,
-            "task_id": event.task_id,
-            "agent_name": event.agent_name,
-            "status": event.status,
-        }
-        _add_optional(data, "run_id", event.run_id)
-        _add_optional(data, "opaque_public_call_id", event.opaque_public_call_id)
-        _add_optional(data, "agent_id", event.agent_id)
-        _add_optional(data, "related_message_id", event.related_message_id)
-        _add_optional(data, "created_at", event.created_at)
-        _add_optional(data, "step_number", event.step_number)
-        _add_optional(data, "total_steps", event.total_steps)
-        _add_optional(data, "task_content", event.task_content)
-        _add_optional(data, "client_request_id", event.client_request_id)
-        _add_trace_id(data, event.trace_id)
-        return _frame(
-            event.conversation_id,
-            "task_submitted",
-            data,
-            frame_timestamp,
-            room_seq=room_seq,
-            room_event_id=room_event_id,
-            parent_event_id=parent_event_id,
-        )
-
-    if isinstance(event, TaskUpdateEvent):
-        data = {
-            "message_id": event.message_id,
-            "status": event.status,
-            "requires_input": event.requires_input,
-            "requires_auth": event.requires_auth,
-        }
-        _add_optional(data, "run_id", event.run_id)
-        _add_optional(data, "opaque_public_call_id", event.opaque_public_call_id)
-        _add_optional(data, "content", event.content)
-        _add_optional(data, "error", event.error)
-        _add_optional(data, "status_message", event.status_message)
-        _add_optional(data, "agent_name", event.agent_name)
-        _add_optional(data, "agent_id", event.agent_id)
-        _add_optional(data, "related_message_id", event.related_message_id)
-        _add_optional(data, "created_at", event.created_at)
-        _add_optional(data, "step_number", event.step_number)
-        _add_optional(data, "total_steps", event.total_steps)
-        _add_optional(data, "task_content", event.task_content)
-        _add_optional(data, "parts", event.parts)
-        _add_optional(data, "client_request_id", event.client_request_id)
-        _add_optional(data, "delivery_id", event.delivery_id)
-        _add_trace_id(data, event.trace_id)
-        return _frame(
-            event.conversation_id,
-            "task_update",
-            data,
-            frame_timestamp,
-            room_seq=room_seq,
-            room_event_id=room_event_id,
-            parent_event_id=parent_event_id,
-        )
-
-    if isinstance(event, ArtifactUpdateEvent):
-        data = {
-            "message_id": event.message_id,
-            "agent_id": event.agent_id,
-            "artifact": event.artifact,
-            "append": event.append,
-            "last_chunk": event.last_chunk,
-        }
-        _add_optional(data, "client_request_id", event.client_request_id)
-        _add_trace_id(data, event.trace_id)
-        return _frame(
-            event.conversation_id,
-            "artifact_update",
-            data,
-            frame_timestamp,
-            room_seq=room_seq,
-            room_event_id=room_event_id,
-            parent_event_id=parent_event_id,
-        )
-
-    if isinstance(event, ErrorEvent):
-        data = {"error": event.error}
-        _add_optional(data, "error_type", event.error_type)
-        _add_optional(data, "message_id", event.message_id)
-        _add_optional(data, "agent_id", event.agent_id)
-        _add_optional(data, "retry_after_seconds", event.retry_after_seconds)
-        _add_optional(data, "user_requests_used", event.user_requests_used)
-        _add_optional(data, "user_requests_limit", event.user_requests_limit)
-        _add_optional(data, "system_requests_used", event.system_requests_used)
-        _add_optional(data, "system_requests_limit", event.system_requests_limit)
-        _add_optional(data, "client_request_id", event.client_request_id)
-        _add_trace_id(data, event.trace_id)
-        return _frame(
-            event.conversation_id,
-            "error",
-            data,
-            frame_timestamp,
-            room_seq=room_seq,
-            room_event_id=room_event_id,
-            parent_event_id=parent_event_id,
-        )
-
-    if isinstance(event, CancellationEvent):
-        data = {
-            "message_id": event.message_id,
-            "reason": event.reason,
-        }
-        _add_trace_id(data, event.trace_id)
-        return _frame(
-            event.conversation_id,
-            "cancellation",
             data,
             frame_timestamp,
             room_seq=room_seq,
@@ -269,28 +127,6 @@ def to_sse_frame(
             parent_event_id=parent_event_id,
         )
 
-    if isinstance(event, ClientQuestionEvent):
-        data = {
-            "run_id": event.run_id,
-            "interaction_id": event.interaction_id,
-            "interaction_revision": event.interaction_revision,
-            "request_ids": list(event.request_ids),
-            "action": event.action,
-            "client_request_id": event.client_request_id,
-            "round": event.round,
-            "reply_summary": event.reply_summary,
-        }
-        _add_trace_id(data, event.trace_id)
-        return _frame(
-            event.conversation_id,
-            "client_question",
-            data,
-            frame_timestamp,
-            room_seq=room_seq,
-            room_event_id=room_event_id,
-            parent_event_id=parent_event_id,
-        )
-
     if isinstance(event, HITLResolvedEvent):
         data = {
             "request_id": event.request_id,
@@ -310,7 +146,6 @@ def to_sse_frame(
         _add_optional(data, "answer_text", event.answer_text)
         _add_optional(data, "answered_by", event.answered_by)
         _add_optional(data, "answered_by_client_id", event.answered_by_client_id)
-        _add_optional(data, "answered_by_person", event.answered_by_person)
         _add_optional(data, "related_message_id", event.related_message_id)
         _add_optional(data, "related_user_message_id", event.related_user_message_id)
         _add_optional(data, "client_request_id", event.client_request_id)

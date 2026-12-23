@@ -577,6 +577,10 @@ MessageStore task entities never own execution state.
 Repeated calls remain separate and activity summaries count calls, not unique
 Agent names. Both surfaces expose the same `data-call-id` and normalized
 `data-status`, including cancellation.
+A call that waits for a check rule's answer arrives as a
+`tool_execution_update` with status `suspended`. It has no card in the chat:
+both surfaces show "Waiting for your decision", and the Trace row links
+to the Inbox (`src/lib/turn-lifecycle/owner-wait.ts`).
 
 Canonical `model_decision` events fold into `TurnProjection.activity` entries of
 `kind:"decision"` (validated in `contract.ts`, folded in `fold.ts`, rendered by
@@ -679,7 +683,7 @@ Live buffer text is derived via `extractStreamTextFromArtifacts`, which concaten
 
 - **I1** — One live ingest pipeline. All live streaming text flows through `streaming-store.append(message_id, …)`. `agent_response_partial` first creates a correlation-preserving message shell, then maps `content_delta` to a synthetic artifact and calls the same append; a live buffer is never left without a renderable turn entity.
 - **I2** — Live buffer key is always `message_id`. `client_request_id` is correlation/cleanup metadata, never a buffer key or display merge dimension.
-- **I3** — Live text equals persisted text. `extractStreamTextFromArtifacts` over the live artifact list equals backend `extract_parts_from_artifacts` over the persisted artifact list at terminal.
+- **I3** — Live text equals persisted text. `extractStreamTextFromArtifacts` over the live artifact list equals the text of the persisted artifact list at terminal.
 - **I4** — Detail pane content for terminal entities comes from `message-store`, never from the live buffer (strict terminal guard in `selectAgentResponseDetail`).
 - **I5** — Per-agent terminal SSE clears that message's buffer only. For turns without a canonical root, turn-level clear is owned by terminal `processing_status`; canonical Turns do not use that frame for lifecycle or content.
 - **I6** — `streaming-store/append` does not import `mergeArtifacts` from `message-store/upsert`. Live merge is `mergeStreamArtifacts` (disjoint-segment push, prefix-relation replace).
@@ -726,9 +730,9 @@ src/hooks/room/sse-handlers/
 - Connection/system: `connected`, `heartbeat`, `error`, `run_event`, `cancellation`.
 - Turn and task updates: `processing_status`, `task_submitted`, `task_update`, `artifact_update`.
 - Agent output: `agent_response_partial`, `agent_response`.
-- HITL and orchestration: `hitl_request`, `hitl_response`, and
-  `client_question` (a delta that only advances the room sequence; a client
-  reads its Session's questions over HTTP).
+- HITL and orchestration: `hitl_request`, `hitl_response`.
+
+Of these the backend now emits `connected`, `heartbeat`, `run_event`, `processing_status`, `agent_response`, `hitl_request` and `hitl_response`. The others are handled for the rows that older builds stored.
 
 `user_message`, `turn_event`, `hitl_input_requested`, and `hitl_status_update` frames are not part of the handled room SSE contract. Unknown frame types are ignored after a debug log.
 
@@ -745,9 +749,12 @@ Canonical `hitl_request` and `hitl_response` require exact `run_id`,
 `client_request_id`, related User-message roots, the opaque public Tool message
 ID, and durable interaction/request/question identities. They also accept
 the public presentation fields the translator always sends (`header`,
-`required`, `allow_other`, `choice_options`) and, on a response, the sanitized
-`answer_text`, `answered_by` (`owner` or `client`), `answered_by_client_id`,
-and `answered_by_person` (a boolean); any other key is a protocol
+`required`, `allow_other`, `choice_options`), on a request the
+`interaction_version` (1 or more) that a cancel of the card sends back, which
+frames stored by an older version lack, and, on a response, the sanitized
+`answer_text`, `answered_by` (`owner` or `client`) and
+`answered_by_client_id`, and ignore `answered_by_person`, which only frames
+stored by an older version carry; any other key is a protocol
 violation. The ordered
 `run_waiting_input` and `run_resumed` controls make the interaction and Turn
 state change explicit; they reconstruct Turn-owned HITL history without recency
@@ -949,7 +956,7 @@ src/lib/api/
 |-- agent-call-detail.ts       # canonical Agent call detail request and parsing
 |-- canonical-agent-call-detail-query.ts # shared TanStack Query identity for call detail
 |-- room.ts
-|-- session.ts                 # owner session list, record, Steps (`GET /sessions/{id}/steps`), owner close (`POST /sessions/{id}/record/close`), owner delete (`DELETE /sessions/{id}/record`)
+|-- session.ts                 # owner session list, record, Steps (`GET /sessions/{id}/steps`), answer to a check rule's question (`POST /sessions/{id}/record/questions/{question_id}/answer`), owner close (`POST /sessions/{id}/record/close`), owner delete (`DELETE /sessions/{id}/record`)
 |-- sse.ts
 |-- inspection.ts
 |-- files.ts
@@ -1088,12 +1095,10 @@ segment.
   owner route `POST /sessions/{id}/record/close`, and Delete session with a
   confirmation that the data can't be recovered, which calls the owner route
   `DELETE /sessions/{id}/record` (`deleteSession`)). After a delete the page
-  returns to the list with a toast; a 503 `session_delete_incomplete` says the
-  delete will finish in the background, and a 404 that it was already
-  deleted, and both return to the list too. Any other error, another 503
-  included, keeps the page with an error toast. While the delete runs the
-  page stops polling the record, Steps and questions, and Close and Delete
-  are disabled while the other runs. The client column
+  returns to the list with a toast; a 404 says that it was already deleted and
+  returns to the list too. Any other error keeps the page with an error toast.
+  While the delete runs the page stops polling the record and Steps, and Close
+  and Delete are disabled while the other runs. The client column
   names the session's client (`sessionClientName`; "No token" for a session
   opened without a token). Its `client_label`, when it differs, shows beside
   it in quotes as text the client gave, marked not verified (`ClientLabel`,
@@ -1117,6 +1122,9 @@ segment.
   to narrow the list." The record is
   the session's Steps from the backend (`getSessionSteps`,
   `GET /sessions/{id}/steps`; the browser does not read the room event log).
+  A Step's entries list the files the client sent and the files the agent
+  returned by name; a click downloads one through the released
+  `GET /files/{id}/content` (`useRoomFile`), and nothing is fetched before it.
   The ticket opens on the newest 50 Steps (`limit=50`); after a read with
   Steps, each poll asks from the oldest loaded Step (`since`), so new Steps
   join the end and the loaded ones never slide out. "Show earlier steps",
@@ -1141,38 +1149,36 @@ segment.
   skill when the Step has one), the agent, or your check rules for a rule's
   Question, asked you (each
   question under its header), and who answered, from the Question's
-  `answered_by`: you answered (your answer text), the client answered for
-  you (named as the session's client when `answered_by_client_id` matches
+  `answered_by`: you answered (your answer text), the client answered
+  (named as the session's client when `answered_by_client_id` matches
   the Step's `client_id`, otherwise "A client"), or "Someone" with "Who
-  answered was not recorded." for an answer recorded before the field; an
-  answer whose `answered_by_person` is true adds "A person gave this
-  answer.";
-  a Question that ended without an answer says so (`canceled`, `expired`,
-  `error`, or `unanswered` when the Step ended first),
+  answered was not recorded." for an answer recorded before the field;
+  a Question that ended without an answer says so (`canceled` or
+  `expired`), and the answer to an agent's sign-in reads "Not stored",
   the agent replied after its duration (long replies fold behind Show full
   reply), or couldn't finish (a known failure code as a sentence, the run's
   own summary as it is, and "The request failed." for an unknown code), or
   never started. A session opened without a Step reads Open (`open`) and
   shows "No requests yet."; a `denied` Step reads as the
   owner's check rules denying the agent call, with the backend's sentence
-  naming the rule, and a `rejected` Step (the owner, or a client with the
-  grant, rejected a check rule's question, or the owner rejected an agent's
-  question) reads as rejected by whoever gave the last answer. A Step its
+  naming the rule, and a `rejected` Step (the owner rejected a check rule's
+  question) reads as rejected by the owner. A Step its
   client canceled (`failed`, `canceled:client_canceled`) reads as the client
   canceling the request; another canceled Step reads as the agent stopping
   because the request was canceled. In a closed
   session, a Step the close ended reads as the agent stopped because the
   session was closed; it has no reply. A Step that settled before the close
-  keeps its reply or outcome. A question its client held reads as the agent
-  asking the client; each of the client's replies (`replies`, a short
-  summary each, or a fixed label for a sign-in reply) follows as the client
-  having replied, and a question whose outcome is `replied` stays so whatever
-  follows. A pending question appears at the end of the
-  record in the same `HitlResponseBar` card the chat composer uses (pending
-  rows from `GET /rooms/{id}/hitl/pending` mapped with the shared
-  `hitlLifecycleState`; Send calls `respondToHitlBatch`, Reject cancels through
-  `cancelHitl`), and the page opens scrolled to it. The record, Steps, and
-  pending questions poll every 4 s while the session is working or waiting
+  keeps its reply or outcome. An agent's question reads as the agent asking
+  the client, with its items; while it is pending it reads "Waiting for the
+  client", with no control, since only the client answers it, and once
+  answered it shows the client's answer. An agent's question that expired
+  fails its Step with "The client did not answer in time." The record's `waiting_question`, the oldest check rule's question
+  that waits for the owner, appears at the end of the record in the same
+  `HitlResponseBar` card the chat composer uses: the question and the Step's
+  whole prompt, which scrolls inside the card when long. Approve and Reject call
+  `answerSessionQuestion`. A 409 (decided elsewhere, or over) reads the session
+  again; after any other error the card stays and says to try again. The page opens
+  scrolled to the card. The record and Steps poll every 4 s while the session is working or waiting
   (on the owner or on its client) and every 20 s otherwise. Times are formatted in English
   (`src/lib/session-format.ts`)
   whatever the browser locale. The sidebar **Inbox** entry carries its own
@@ -1409,26 +1415,8 @@ never written to browser storage, a URL or a log.
 A client Hybro manages (`managed: true`, such as the bundled orchestrator) is
 listed like any other and marked "Managed by Hybro" under its name at every
 width. Its menu keeps Rename, Rotate token and Revoke (the last two only while
-it has a token), rendered disabled; its
-**Can answer** switch shows its grant, disabled; its **Sessions** link stays.
+it has a token), rendered disabled; its **Sessions** link stays.
 The backend refuses those changes with 409 `client_managed`.
-
-The **Can answer** column holds a switch per client for the owner's answer
-grant (`answer_grant`): with it, the client can approve or reject permission
-questions (a check rule's ask and an agent's own approval question) in its own
-sessions through the Client API or MCP; other questions stay with the owner
-  unless the Session opted in, where an agent's question is held for the
-  client until it passes it on.
-The text above the table says so, and each switch (labelled "{name} can answer
-permission questions") is described by it. A revoked client and a built-in one
-(`BUILT_IN_CLIENT_IDS`, "No token") show a dash instead. Turning a switch on
-asks for confirmation first, and closing it hands focus back to the switch,
-which stays focusable while its change is in flight (a further change to the
-same client is ignored until its request ends, tracked per client); turning it off applies
-at once. Both send
-`PUT /clients/{id}/answer-grant` (`setAnswerGrant`) and put the returned
-client into the `['clients']` list. A 404 or 409 shows fixed text and reloads
-the list; any other refusal shows the backend's coded message.
 
 The same tab holds the token requirement switch (`RequirementSwitch`,
 `token-requirement.tsx`): `useTokenRequirement` reads
@@ -1476,12 +1464,12 @@ the only place that probes `/hybro-mcp`, through `useMcpStatus`.
 `/rules` renders `RulesPage` (`src/components/rules/rules-page.tsx`), titled
 "Rules". A **How rules work** card says, in plain words, which calls the rules
 cover and how they are read: the first rule that is on and matches the agent
-decides; no match allows the call; rules are checked when a new agent call is
-about to be sent, in Room chat and through the Client API alike; a call that
-already passed the check, and a reply to an agent that asked a question, are
-not checked again; Allow sends, Deny refuses (Room chat tells the model; a
-Client API step ends as denied), and Ask holds the call until the owner
-approves or rejects it, and if the work stops first the call is not sent.
+decides; no match allows the call; rules are checked when a step is sent to an
+agent, in Room chat and through the Client API alike; a rule changed later does
+not touch a step that was already sent; Allow sends, Deny refuses (Room chat
+tells the model; a Client API step ends as denied), and Ask holds the call until
+the owner approves or rejects it in the Inbox (a link to the sessions that
+wait), and if the work stops first the call is not sent.
 
 The list comes from `useRules` (`GET {api_prefix}/rules`, key `['rules']`)
 through `src/lib/api/rules.ts`. Each row shows its position, an agent select
@@ -1801,14 +1789,14 @@ type AgentScopeInput =
 ```
 
 Fast maps to `direct`; Ultimate maps to `supervisor`. The canonical
-`run_started` payload also accepts `passthrough`, the model-free mode the
-backend uses for session sends; the chat composer never sends it. Changing the selector remains
+`run_started` payload also accepts `passthrough`, which only rows that older
+builds stored carry. Changing the selector remains
 local until the user sends a message. `SendMessage` emits `mode` and `agent_scope`;
-before handing a valid, authorized send attempt to Execution, the backend atomically
+before handing a valid, authorized send attempt to the bundled orchestrator, the backend atomically
 persists a changed mode as `room.extend_info.use_supervisor` without replacing other
-room metadata. The mode write completes before any Execution acknowledgement, so a
+room metadata. The mode write completes before the send is acknowledged, so a
 hard refresh initializes the selector from the most recent send attempt, even when
-that attempt is an idempotent replay or is later rejected by Execution. A missing
+that attempt is an idempotent replay or is later rejected. A missing
 flag defaults to Ultimate. Saved-team member IDs are expanded and authorized
 by the backend. `client_request_id` drives optimistic-message replacement.
 

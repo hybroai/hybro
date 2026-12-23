@@ -9,6 +9,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from pydantic import SecretStr
 
 from chat.orchestrator import host as host_module
 from chat.orchestrator.client import StreamEndItem
@@ -21,9 +22,15 @@ from chat.orchestrator.contracts.public_text import REDACTION
 from chat.orchestrator.contracts.run_state import KernelRunEnded
 from chat.orchestrator.task import TurnWriteConflict
 from common.config.loader import Settings
+from common.config.runtime_config import (
+    ApiKeyCredential,
+    RuntimeConfig,
+    RuntimeModels,
+    RuntimeProvider,
+)
 from common.config.runtime_store import RuntimeConfigStore
+from container import public_secret_values_getter
 from llm_gateway.provider_runtime import ProviderRuntime
-from orchestrator_composition import public_secret_values_getter
 from tests._chat_model_helpers import final_events, make_run, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
@@ -38,7 +45,19 @@ from tests._chat_turn_harness import (
     task_call,
     wire,
 )
-from tests.test_provider_secret_redaction import _save_api_key
+
+
+def _save_api_key(store: RuntimeConfigStore, provider: str, key: str) -> None:
+    models = {"openai": "gpt-6-luna", "deepseek": "deepseek-flash"}
+    store.save(
+        RuntimeConfig(
+            provider=RuntimeProvider(id=provider, auth="api_key"),
+            models=RuntimeModels(text=models[provider]),
+        ),
+        ApiKeyCredential(provider=provider, api_key=SecretStr(key)),
+        {},
+    )
+
 
 # -- the kernel's small rules (re-plan 4.2) -----------------------------------------
 # The expected values were recorded from the kernel at ``c4946d881``, the last

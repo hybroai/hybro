@@ -1,14 +1,10 @@
-"""Per-request binding of the session facade to its caller.
-
-``BoundSessionAccess`` serves a Client API request: one owner, one client and
-the owner's agent resolver. ``BoundOwnerSessionAccess`` serves the owner in
-the Panel, who reaches every session.
-"""
+"""Per-request binding of ``SessionService`` to its caller."""
 
 from __future__ import annotations
 
 from client.protocols import ClientIdentity
-from common.protocols import AgentNetworkTargetResolver
+from common.dto.question import Decision
+from common.protocols import AgentNetworkTargetResolver, PreparedFileStream
 from models.session import (
     SessionClosed,
     SessionDeleted,
@@ -21,149 +17,123 @@ from models.session import (
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
-    SessionQuestionPassedOn,
-    SessionQuestionReplied,
-    SessionQuestionReply,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
 )
-from session.events import SessionEventStream
-from session.protocols import CallerCheck, SessionOwner, SessionService
+from session.protocols import CallerCheck, SessionEventStream
+from session.service import SessionService
 
 
 class BoundSessionAccess:
-    """``SessionAccess`` for one client acting on one owner's agents."""
+    """``SessionAccess`` for one client acting on the owner's agents."""
 
     def __init__(
         self,
         service: SessionService,
         *,
-        owner: SessionOwner,
         client: ClientIdentity,
         resolver: AgentNetworkTargetResolver,
     ) -> None:
         self._service = service
-        self._owner = owner
         self._client = client
         self._resolver = resolver
 
     async def open(self, request: SessionOpenRequest) -> SessionOpened:
-        return await self._service.open(request, owner=self._owner, client=self._client)
+        return await self._service.open(request, client=self._client)
 
     async def send(self, request: SessionMessageRequest) -> SessionMessageResponse:
         return await self._service.send(
-            request, owner=self._owner, client=self._client, resolver=self._resolver
-        )
-
-    async def check(self, session_id: str) -> SessionStatus:
-        return await self._service.check(
-            session_id, owner=self._owner, client=self._client
-        )
-
-    async def step(self, session_id: str, step_id: str) -> SessionStepStatus:
-        return await self._service.step_status(
-            session_id, step_id, owner=self._owner, client=self._client
-        )
-
-    async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
-        return await self._service.cancel_step(
-            session_id, step_id, owner=self._owner, client=self._client
-        )
-
-    async def close(self, session_id: str) -> SessionClosed:
-        return await self._service.close(
-            session_id, owner=self._owner, client=self._client
-        )
-
-    async def delete(self, session_id: str) -> SessionDeleted:
-        return await self._service.delete(
-            session_id, owner=self._owner, client=self._client
+            request, client=self._client, resolver=self._resolver
         )
 
     async def add_file(
         self,
         session_id: str,
         *,
+        name: str | None,
+        mime_type: str | None,
         content: bytes,
-        file_name: str,
-        content_type: str | None,
     ) -> SessionFile:
         return await self._service.add_file(
             session_id,
+            name=name,
+            mime_type=mime_type,
             content=content,
-            file_name=file_name,
-            content_type=content_type,
-            owner=self._owner,
             client=self._client,
+        )
+
+    async def read_file(
+        self, session_id: str, file_id: str, *, chunk_size: int
+    ) -> tuple[SessionFile, PreparedFileStream]:
+        return await self._service.read_file(
+            session_id, file_id, chunk_size=chunk_size, client=self._client
+        )
+
+    async def check(self, session_id: str) -> SessionStatus:
+        return await self._service.check(session_id, client=self._client)
+
+    async def step(self, session_id: str, step_id: str) -> SessionStepStatus:
+        return await self._service.step(session_id, step_id, client=self._client)
+
+    async def follow(
+        self, session_id: str, *, after: int, still_current: CallerCheck
+    ) -> SessionEventStream:
+        return await self._service.follow(
+            session_id, client=self._client, after=after, still_current=still_current
         )
 
     async def answer(
-        self, session_id: str, question_id: str, request: SessionQuestionAnswer
+        self, session_id: str, question_id: str, answer: SessionQuestionAnswer
     ) -> SessionQuestionAnswered:
         return await self._service.answer(
-            session_id, question_id, request, owner=self._owner, client=self._client
+            session_id, question_id, answer, client=self._client
         )
 
-    async def pass_on(
-        self, session_id: str, question_id: str
-    ) -> SessionQuestionPassedOn:
-        return await self._service.pass_on(
-            session_id, question_id, owner=self._owner, client=self._client
-        )
+    async def cancel_step(self, session_id: str, step_id: str) -> SessionStepStatus:
+        return await self._service.cancel_step(session_id, step_id, client=self._client)
 
-    async def reply(
-        self, session_id: str, question_id: str, request: SessionQuestionReply
-    ) -> SessionQuestionReplied:
-        return await self._service.reply(
-            session_id, question_id, request, owner=self._owner, client=self._client
-        )
+    async def close(self, session_id: str) -> SessionClosed:
+        return await self._service.close(session_id, client=self._client)
 
-    async def follow(
-        self,
-        session_id: str,
-        *,
-        after: int,
-        still_current: CallerCheck,
-    ) -> SessionEventStream:
-        return await self._service.follow(
-            session_id,
-            after=after,
-            still_current=still_current,
-            owner=self._owner,
-            client=self._client,
-        )
+    async def delete(self, session_id: str) -> SessionDeleted:
+        return await self._service.delete(session_id, client=self._client)
 
 
 class BoundOwnerSessionAccess:
-    """``OwnerSessionAccess`` for the owner."""
+    """``OwnerSessionAccess`` for the signed-in owner and their agents."""
 
-    def __init__(self, service: SessionService, *, owner: SessionOwner) -> None:
+    def __init__(
+        self, service: SessionService, *, resolver: AgentNetworkTargetResolver
+    ) -> None:
         self._service = service
-        self._owner = owner
+        self._resolver = resolver
 
     async def list_sessions(
-        self, *, client_ids: list[str] | None = None
+        self, *, client_ids: list[str] | None
     ) -> SessionListResponse:
-        return await self._service.list_for_owner(
-            owner=self._owner, client_ids=client_ids
-        )
+        return await self._service.list_for_owner(client_ids=client_ids)
 
     async def get_record(self, session_id: str) -> SessionOwnerRecord:
-        return await self._service.record_for_owner(session_id, owner=self._owner)
+        return await self._service.record_for_owner(session_id)
 
     async def get_steps(
-        self, session_id: str, *, limit: int | None = None, since: str | None = None
+        self, session_id: str, *, limit: int | None, since: str | None
     ) -> SessionSteps:
-        return await self._service.steps_for_owner(
-            session_id, owner=self._owner, limit=limit, since=since
+        return await self._service.steps_for_owner(session_id, limit=limit, since=since)
+
+    async def answer_question(
+        self, session_id: str, question_id: str, answer: Decision
+    ) -> SessionQuestionAnswered:
+        return await self._service.answer_question(
+            session_id, question_id, answer, resolver=self._resolver
         )
 
     async def close(self, session_id: str) -> SessionClosed:
-        return await self._service.close_for_owner(session_id, owner=self._owner)
+        return await self._service.close_for_owner(session_id)
 
     async def delete(self, session_id: str) -> SessionDeleted:
-        return await self._service.delete_for_owner(session_id, owner=self._owner)
+        return await self._service.delete_for_owner(session_id)
 
 
 __all__ = ["BoundOwnerSessionAccess", "BoundSessionAccess"]

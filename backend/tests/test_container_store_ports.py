@@ -52,8 +52,10 @@ def test_container_builds_module_owned_stores_directly():
         "ConversationMessageStore(",
         "ConversationRoomStore(",
         "ClientRequestIdStore(",
-        "HITLRequestStore(",
-        "HITLLifecycleStore(",
+        "MongoEventLog(",
+        "MongoAgentCallRepository(",
+        "MongoSessionRepository(",
+        "MongoStepRepository(",
     ):
         assert constructor in source, constructor
     assert not re.search(r"\bruntime_store\.", source)
@@ -97,20 +99,6 @@ def _simple_namespace_keywords(tree: ast.AST, assignment_name: str) -> set[str]:
             continue
         return {keyword.arg for keyword in node.value.keywords if keyword.arg}
     return set()
-
-
-def test_container_binds_hitl_runtime_store_lifecycle_and_client_request_hooks():
-    tree = ast.parse(Path("container.py").read_text())
-    bound = _simple_namespace_keywords(tree, "hitl_runtime_store")
-
-    assert {
-        "find_pending_hitl_request_for_agent_message",
-        "create_or_reuse_pending_hitl_request",
-        "persist_pending_hitl_on_agent_message",
-        "persist_hitl_request_id_on_message",
-        "get_room_user_message_by_message_id",
-        "resolve_client_request_id_for_message_id",
-    } <= bound
 
 
 def test_container_binds_room_runtime_to_focused_room_store_adapter():

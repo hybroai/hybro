@@ -21,8 +21,10 @@ install uses port 3000; `--port` changes either.
 
 ### Run the backend directly
 
-Python 3.12+ and MongoDB 4.2+ are required. Terminal projection scheduling uses
-MongoDB aggregation update pipelines; the image embeds MongoDB 7.0.
+Python 3.12+ and MongoDB 4.2+ as a replica set are required: each Step's state
+change is one transaction, and the backend refuses to start without
+transactions. Terminal projection scheduling uses MongoDB aggregation update
+pipelines; the image embeds MongoDB 7.0 as a one-member replica set.
 
 ```sh
 cd backend
@@ -37,27 +39,22 @@ install; Clerk sign-in and the `?token=` query parameter are gone, and
 [configuration](../docs/configuration.md#deprecated-settings)). The owner
 account is created through the setup link or `hybro owner create`, which use
 the machine-only routes of the image; see CONTRIBUTING.md for a checkout.
-Redis is optional for a single-process local server; cross-process delivery
-and locking require it.
-
-### Production upgrade note
-
-Releases that introduce terminal task writer fencing must not be deployed with a
-rolling mixed-version writer fleet. Coordinately drain or stop all old backend
-writers, deploy the new version to every replica, and only then resume traffic.
-An older writer does not apply the MongoDB terminal winner fences and can undo the
-new version's guarantees.
+Hybro runs as one backend process and needs only MongoDB.
 
 ## Project layout
 
 - `main.py`: FastAPI application and lifespan entry point.
 - `container.py`: runtime composition root.
 - `api_gateway/`: the only HTTP route package.
-- `agent/`, `room/`, `execution/`, `delivery/`: domain modules.
+- `session/`, `execution/`, `approval/`, `events/`, `files/`, `policy/`: the step
+  path, which runs, gates and records each step.
+- `chat/`, `conversation/`, `delivery/`: Room chat with the bundled orchestrator,
+  a client of the step path.
+- `agent/`, `client/`, `account/`: the agents, the clients and the owner's account.
 - `a2a_adapter/`: A2A SDK boundary.
 - `llm_gateway/`: LLM provider boundary.
 - `local_agents/`: Docker-host A2A Agent discovery and lifecycle coordination.
-- `dal/`: MongoDB and Redis adapters.
+- `dal/`: the MongoDB connection.
 - `room_files/`: room-owned file metadata and local content storage.
 - `tests/`: unit, boundary, and workflow tests.
 
@@ -72,7 +69,7 @@ runtime architecture.
 
 These read-only endpoints let an authenticated client discover visible
 registered agents and choose one. Work is sent to an agent through a session
-(see [Sessions API](#sessions-api)). The frontend's **Access > API**
+(see [Sessions](docs/System-Architecture.md#sessions)). The frontend's **Access > API**
 (`/connect/api`) page provides copyable request examples; existing room chat continues to use its
 authenticated REST/SSE workflow.
 
@@ -186,22 +183,22 @@ hybro client create --name "CI bot"
 or, signed in as the owner, through the owner routes: `GET /clients`,
 `POST /clients` (returns the token once), `PATCH /clients/{client_id}`
 (rename), `POST /clients/{client_id}/rotate` (a new token; the old one stops
-working), `POST /clients/{client_id}/revoke` and
-`PUT /clients/{client_id}/answer-grant` (`{"granted": true}` lets the client
-answer permission questions in its own sessions). Hybro stores only a SHA-256
+working) and `POST /clients/{client_id}/revoke`. Hybro stores only a SHA-256
 hash of a token and its last four characters. A client Hybro creates for
-itself is listed with `managed: true`; these routes refuse to rename, rotate,
-revoke or change the grant of it with 409 `client_managed`.
+itself is listed with `managed: true`; these routes refuse to rename, rotate
+or revoke it with 409 `client_managed`.
 
-The Client API is the eleven routes a client calls: `GET /agents/discovery`,
+The Client API is the fifteen routes a client calls: `GET /agents/discovery`,
 `GET /agents/groups`, `GET /agents/search`, `GET /agents/{agent_id}/profile`,
-`POST /sessions/messages`, `POST /sessions/{session_id}/files`,
-`GET /sessions/{session_id}`,
+`POST /sessions`, `POST /sessions/messages`,
+`POST /sessions/{session_id}/files`,
+`GET /sessions/{session_id}/files/{file_id}/content`, `GET /sessions/{session_id}`,
 `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
-`POST /sessions/{session_id}/close`,
-`POST /sessions/{session_id}/questions/{question_id}/answer`,
-`POST .../pass-on` and `POST .../reply`. Each takes an optional
+`POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}`,
+`POST /sessions/{session_id}/questions/{question_id}/answer` and
+`GET /sessions/{session_id}/events`. Each takes an
+optional
 `Authorization: Bearer <client token>` header:
 
 - A current token names the client on its sessions.
@@ -220,9 +217,8 @@ without a token, cannot read, continue or close it (`404 session_not_found`).
 
 A session is a conversation a client of the instance owner opens with the
 owner's agents. Each message names one agent; every turn is recorded in Hybro;
-when an agent or a check rule needs the owner's permission, the owner approves
-or rejects in the app (**Inbox** in the sidebar), or a client with the owner's grant does it in
-its own session. Sessions are stored under the owner's
+when a check rule asks for the owner's permission, the owner approves or
+rejects in the app (**Inbox** in the sidebar); no client can do it. Sessions are stored under the owner's
 identity; a client reaches only the sessions it opened, and the owner's routes
 need the owner's sign-in.
 
@@ -249,6 +245,10 @@ curl --request POST http://localhost:8000/api/v1/sessions/messages \
            "text": "Summarize the report.", "client_request_id": "turn-3",
            "files": ["<file_id>"]}'
 
+# Read a file of the session, one you added or one an agent returned.
+curl --output report.pdf \
+  http://localhost:8000/api/v1/sessions/<session_id>/files/<file_id>/content
+
 # Check, read or cancel one step, and close, as the client that opened the
 # session.
 curl http://localhost:8000/api/v1/sessions/<session_id>
@@ -256,11 +256,13 @@ curl http://localhost:8000/api/v1/sessions/<session_id>/steps/turn-2
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/steps/turn-2/cancel
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/close
 
-# The owner's list, record and close (signed in as the owner); they include
-# the conversation id and the client (client_id, name, has_token).
+# The owner's list, record, close and delete (signed in as the owner); the list and
+# the record include the client (client_id, name, has_token). Their conversation_id
+# is always null: a session has no room.
 curl http://localhost:8000/api/v1/sessions
 curl http://localhost:8000/api/v1/sessions/<session_id>/record
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/record/close
+curl --request DELETE http://localhost:8000/api/v1/sessions/<session_id>/record
 ```
 
 `POST /sessions/{session_id}/files` adds one file (multipart part `file`, at
@@ -269,11 +271,11 @@ its `file_id`, `name`, `mime_type` and `size_bytes`; it allows four requests
 at once (429 above that, with `Retry-After`), apart from sends. A send's `files` lists up to ten
 file ids of the session, in the order the agent receives them: files the
 client added, and files an earlier step's agent returned. Together they are
-at most 25 MiB (`400 request_rejected`); an id that is not a file of the
+at most 25 MiB (`400 files_too_large`); an id that is not a file of the
 session is `404 file_not_found`. The agent receives each file as an A2A file
 part; a file whose type the agent's card does not accept fails the step
-before the call. A file the client added that no step points at is deleted
-by the daily sweep once it is 24 hours old.
+before the call. `GET /sessions/{session_id}/files/{file_id}/content` returns a
+file's bytes as an attachment. A file stays until its session is deleted.
 
 A send's optional `skill_id` (1 to 256 characters, not blank, compared as
 written) names the skill of the agent the step calls: a skill's `id` from the
@@ -284,11 +286,14 @@ the step without calling the agent; a retry with another `skill_id` is
 `409 request_conflict`.
 
 A send's optional `time_limit_seconds` (a JSON integer from 1 to 315360000)
-is the step's active time limit; a value above
+is the time limit of the step's call to its agent; a value above
 `orchestrator_passthrough_deadline_seconds` is cut to it, and left out the
-setting applies. It stops the step before its call and during a streaming
-call, not an agent's acknowledged task or a non-streaming agent's blocking
-request; a retry with another value is `409 request_conflict`.
+setting applies. It covers the request the agent holds open, whether the agent
+streams or not; at the limit the step fails with `error.code`
+`time_limit_exceeded`. A task the agent goes on with after that request does
+not count: the step stays `working` while Hybro reads the task, for at most
+`orchestrator_call_wait_ceiling_hours`. A retry with another value is
+`409 request_conflict`.
 
 A send returns a receipt as soon as Hybro has the message: `session_id`,
 `client_request_id`, `step_id` (the message's step, its `client_request_id`),
@@ -299,89 +304,72 @@ The steps of one session run at once. The agents' responses come from
 `GET /sessions/{session_id}`: `state`, `reason`, `agents`, `created_at`,
 `updated_at`, and `history`, which lists each client message oldest first with
 its `step_id`, `text`, `sent_at`, `agent_id`, `agent_name`, `state`,
-`reason`, the agent's final `reply` and `replied_at`, `reply_files` and
-`error`. The owner's decisions are never included.
-`GET /sessions/{session_id}/steps/{step_id}` reads one step the same way,
-with its own `question`, and the event stream's `step_state` event of an
-ended step carries the same fields.
+`reason`, the agent's final `reply` and `replied_at`, `reply_files`,
+`error`, and, while it reads `waiting_on_client`, the agent's `question`. The
+owner's decisions are never included.
+`GET /sessions/{session_id}/steps/{step_id}` reads one step with the same
+fields, and the event stream's `step_state` event of an ended step carries
+them too.
 
 `reply_files` lists the files the step's agent returned (`file_id`, `name`,
 `mime_type`, `size_bytes`), in order; a later step points at one by its
-`file_id`. A returned file the store no longer has is left out. `error` is
+`file_id`, unless it is over 25 MiB. `error` is
 null unless the call to the agent did not succeed. Then `code` and
 `message` are Hybro's, and `agent_code` and `agent_message` the agent's own
 (the message sanitized and cut to 500 characters; a message over 32,000
 characters is dropped), or null. `code` is
 `agent_failed`, `agent_rejected`, `agent_expired` or `agent_canceled` when
-the agent ended the call (with no `message`), `file_not_accepted` when the
-agent does not take one of the step's files, `skill_not_found` when the
-agent's card has no skill the step names, `agent_question_repeated` when
-the agent asked again a question it had already asked in the step (start a
-new step), or another of Hybro's codes
-with the message "Hybro could not complete the call to the agent." The list
-may grow; treat an unknown `code` as a failure. One exception: a step run
+the agent ended the call, `file_not_accepted` when the
+agent does not take one of the step's files, `file_not_found` or
+`file_store_unavailable` when Hybro could not read one of them (or, the second,
+store a returned one), `agent_file_unusable` when Hybro could not keep a file
+the agent returned or the reply was too large to read (about 135 MiB),
+`skill_not_found` when the
+agent's card has no skill the step names, `question_limit_reached` when the
+agent asked more than 20 questions in the step, `agent_question_unusable`
+when Hybro could not use the agent's question, or another of Hybro's codes.
+`message` is Hybro's own short text for people; read `code` to decide. The
+list may grow; treat an unknown `code` as a failure. One exception: a step run
 on Hybro 0.4.10 or earlier may carry the agent's own code in `code`, with
 Hybro's message and no `agent_code`. When the results cannot be read,
 `GET /sessions/{session_id}`, the step read and the step cancel return
-`503 results_unavailable`; a retry is safe, also after a cancel. A Session opened with
-`agent_questions: "client"` instead carries `questions`: each agent question
-it holds, with its `status` (`held`, `passed_on`, `with_owner`), items,
-choices and the actions it may take. Pass one on with
-`POST /sessions/{session_id}/questions/{question_id}/pass-on`; a repeat
-returns the same receipt. A question whose actions include `reply` takes a
-reply in the client's own words with
-`POST /sessions/{session_id}/questions/{question_id}/reply` and
-`{"reply_id", "text"}` (1 to 10,000 characters). It returns 202 once the reply
-is committed; the text goes to the agent unchanged and is sent at most once,
-and a retry with the same `reply_id` returns the same receipt. The agent's
-next answer, or the same question again (a new `round`), arrives on the Step;
-a question takes at most two replies in all, however often the agent asks it
-again (`reply_limit_reached`).
-Canceling the Step drops a question its work leaves open.
+`503 step_store_unavailable`; a retry is safe, also after a cancel.
 `POST /sessions/{session_id}/steps/{step_id}/cancel` cancels a working or
 waiting step and returns it: it reads `failed` with reason
 `canceled:client_canceled`. A step that has ended is returned unchanged. An
 unknown step is `step_not_found` (404). A waiting request shows
 `waiting_on_owner`, or `waiting_on_client` while it holds a question for its
-client; for a client with the
-owner's grant, a pending permission question (a check rule's ask or an agent's
-own approval question of interaction kind `policy_decision`) is added as
-`question`, with its `question_id`, `kind`
-(`permission`), `text`, the agent, and the answers `approve` and `refuse`. The client answers it with
-`POST /sessions/{session_id}/questions/{question_id}/answer` and
-`{"answer": "approve"}`, `{"answer": "refuse"}`, or the same with
-`"by_person": true`; every other question stays with the owner unless the
-Session opted in. On an opted-in Session an information question is answered
-item by item, `{"items": [{"item_id", "value"}], "by_person": bool}`, with
-`value` typed by the item (text, a choice, choices plus other, or a boolean);
-answering a held question passes it on first, then answers, in the same
-request, and a sign-in request is never answered by a client (403
-`question_owner_only`). On an opted-in Session an answer to a check rule's ask
-needs `by_person: true`. An answer waits for the agent as the owner's does;
-past the transport timeout the route is 503 `answer_unconfirmed`; the answer
-may or may not have reached the agent. Check the Session or Step before
-retrying; a retry never applies an answer twice and returns the same receipt
-or 409. A request a check rule denied reads `denied`; one the owner or
-the client refused at a check rule's ask, or whose question the owner
-canceled, reads `rejected`. A refused `policy_decision` is the agent's deny decision, and
-the request's state follows the agent's result. A request with no run event within
-`backend.session_run_start_grace_seconds` (10) of its send reports `failed`
-with `run_not_started`, unless the backend is still running the task that starts
-the run. Text is limited to 10,000 characters; `data` and files
-are not accepted. Retrying with the same `client_request_id`, including an
+client. A check rule's question is the owner's alone: no client reads or
+answers it. An agent's question, which the step shows as `question`, is the
+client's: it answers once with
+`POST /sessions/{session_id}/questions/{question_id}/answer` and exactly one
+of `{"text"}` (1 to 10,000 characters), `{"items": [{"item_id", "value"}]}`
+with `value` typed by the item (text, `{"choice"}` or `{"other"}`,
+`{"choices", "other"}`, or a boolean), or `{"answer"}`, `approve` or `refuse`,
+for a permission question. It returns once the answer is committed; the
+answer goes to the agent unchanged and is sent at most once, and the step
+fails if its delivery cannot be confirmed. A second answer is
+`question_not_pending` (409). After a lost response or a 503, read the step
+before answering again. The answer to a sign-in request is never stored. The
+agent may ask again: each ask is a new question, up to 20 in a step. An
+unanswered question expires after `backend.approval_deadline_hours`, and the
+step fails `question_expired`. A request a check rule denied reads `denied`; one the owner
+refused at a check rule's ask reads `rejected`. Text is limited to 10,000
+characters. A step's `files` name files of its session: one added with
+`POST /sessions/{session_id}/files`, or one an agent returned. Retrying with the same `client_request_id`, including an
 earlier request's, returns that request's receipt without sending it again.
 
 The owner-only routes (`GET /sessions`, `GET /sessions/{session_id}/record`,
-`POST /sessions/{session_id}/record/close`) and the room routes behind
+`POST /sessions/{session_id}/record/close`,
+`DELETE /sessions/{session_id}/record`) and the room routes behind
 `conversation_id` need the owner's sign-in. The MCP adapter
-calls only the client routes. Agents run in passthrough mode:
-no orchestrator model turns, one call to the named agent, and a fresh A2A
-context per message (the agent does not receive the session history).
+calls only the client routes. A step is one call to the named agent, with no
+model turns, in a fresh A2A context (the agent does not receive the session
+history).
 
 An agent that takes part in sessions must publish a standard Agent Card and be
-registered; return `input-required` with the typed `hybro.ai/a2a/interaction`
-metadata to ask the owner (an untyped `input-required` completes as an ordinary
-reply); support `tasks/get`, since late results arrive by polling; and accept a
+registered; return `input-required`, best with the typed
+`hybro.ai/a2a/interaction` metadata, to ask the step's client; support `tasks/get`, since late results arrive by polling; and accept a
 best-effort remote cancel meaning "stop; this request will not proceed", sent
 on owner reject and on client close.
 
@@ -432,7 +420,7 @@ PYTHONPATH=backend uv run --project backend --frozen --extra mcp --no-env-file p
 ```
 
 The adapter runs from the backend environment with its `mcp` extra (one lock,
-`backend/uv.lock`) and exposes nine tools. Backend
+`backend/uv.lock`) and exposes ten tools. Backend
 saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
 
 - `list_subnets()`: the caller's subnets with active member counts, from
@@ -450,20 +438,23 @@ saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
   opens a session; the receipt carries the `session_id` to pass back.
 - `check_session(session_id)`: the session state and its history of client
   messages and agents' replies, from `GET /sessions/{session_id}`; each
-  history entry carries its `step_id`.
+  history entry carries its `step_id` and `reply_files`, the files its agent
+  returned. The tools only list a file: none downloads one or adds one.
 - `close_session(session_id)`: `POST /sessions/{session_id}/close`.
-- `delete_session(session_id)`: closes the session, then permanently deletes it
-  and all its data, through `DELETE /sessions/{session_id}`. While a step is
-  still stopping it returns 503 `session_delete_incomplete`; call it again
-  later, or Hybro finishes the delete.
+- `delete_session(session_id)`: permanently deletes the session and all its
+  data, and stops its running steps, through `DELETE /sessions/{session_id}`.
 - `cancel_step(session_id, step_id)`: cancels one step and returns it, through
   `POST /sessions/{session_id}/steps/{step_id}/cancel`; the session's other
   steps keep running. A canceled step reads `failed` with reason
-  `canceled:client_canceled`.
-- `answer_question(session_id, question_id, answer)`: approves or refuses the
-  permission question that `check_session` shows a client with the owner's
-  grant, through `POST /sessions/{session_id}/questions/{question_id}/answer`;
-  `answer` is `approve` or `refuse`.
+  `canceled:client_canceled`; a step that had ended keeps its `reply_files`.
+- `answer_question(session_id, question_id, text | items | answer)`: answers
+  the agent's question that `check_session` shows, through
+  `POST /sessions/{session_id}/questions/{question_id}/answer`, with exactly
+  one of `text`, `items` (each `item_id` and `value`) or `answer` (`approve`
+  or `refuse`, for a permission question). Its hints say to answer from what
+  the client knows or to ask the user, always to ask the user for a permission
+  or a sign-in, and to read the session first after a lost response. It never
+  answers a check rule's question.
 
 For example, after `find_agents`, call `send_message` with:
 
@@ -495,13 +486,11 @@ Each message is a step, named by `step_id` (its `client_request_id`). The
 steps of one session run at once: a client that needs one step's result
 before the next waits until `check_session` shows the first step ended.
 `check_session` returns `state` (`completed`, `working`,
-`waiting_on_owner` while the owner decides (or, for a permission question, a
-client with the grant), `rejected`,
+`waiting_on_owner` while the owner decides, `waiting_on_client` while an
+agent's question waits for the client, `rejected`,
 `denied`, `failed`, or `closed`) and `history`; the latest reply is the last
 entry's `reply`. A `failed` receipt sets `isError`. The client view never
-contains the owner's answer; it carries the permission `question` only for a
-client with the owner's grant, and `check_session` then points to
-`answer_question`. `include_raw: true` adds the backend response as
+contains the owner's answer. `include_raw: true` adds the backend response as
 `raw`. A missing `client_request_id` is generated; a retried call must pass the
 same value to get the same receipt instead of a new send.
 A missing `client_label` defaults to "MCP client" when a session is opened
@@ -518,15 +507,14 @@ when the adapter knows it, else the HTTP status:
 - By code: `session_closed` and `session_not_found` say to start a new
   session; `request_conflict` to use a new `client_request_id`; `no_account`
   to create the owner account; `unknown_host` to set `frontend.server_url`;
-  `cross_site_request` to send a client token; and `answer_not_granted`,
-  `question_owner_only`, `question_not_pending`, `answer_unconfirmed` and
-  `answer_failed` each have their own hint.
-- `answer_question` reads its own hints first: its `session_not_found` points
-  to `check_session` and its `session_closed` to the user, never to a new
-  session.
+  and `cross_site_request` to send a client token.
+- `answer_question` reads its own hints first: its `session_not_found`,
+  `question_not_found`, `question_not_pending` and `invalid_request` each
+  name the next step, a `429` says nothing was sent, and a `5xx` or a lost
+  response says to read the session before answering again.
 - `cancel_step` reads its own hints first: `session_not_found` and
   `step_not_found` say there is nothing to cancel and where the ids come
-  from, and `execution_error` points to `check_session`.
+  from.
 - By status: a `401` asks for a current client token, a `409` with no known
   code says the agent is inactive or outside the subnet, and `403`, `404`,
   `413`, `422`, `429`, `502` and `504` each have a hint. Any other status gets
@@ -592,13 +580,8 @@ uv run pytest -m core
 uv run pytest
 ```
 
-Real Redis integration tests are explicit:
-
-```sh
-HYBRO_TEST_REDIS_URL=redis://localhost:6379/0 uv run pytest -m integration
-```
-
-See [`tests/README.md`](tests/README.md) for test lanes and cleanup conventions.
+See [`tests/README.md`](tests/README.md) for test lanes, the MongoDB that the
+integration lane needs, and cleanup conventions.
 
 ## Cleanup reports
 

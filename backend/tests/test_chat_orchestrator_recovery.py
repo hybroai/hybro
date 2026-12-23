@@ -705,8 +705,6 @@ def orchestrator_for(wired: Wired, clock: Clock | None = None, *, interval: int 
         ),
         conversation=SimpleNamespace(),  # type: ignore[arg-type]
         get_messages=AsyncMock(return_value=[]),
-        pending_questions=SimpleNamespace(get_pending_requests=AsyncMock()),
-        active_runs=SimpleNamespace(get_runs_for_room=AsyncMock()),
         epochs=SimpleNamespace(read_active=AsyncMock()),
         driver_id="driver-new",
         interval_seconds=interval,

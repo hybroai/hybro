@@ -12,18 +12,16 @@ import pytest
 
 import container
 from common.config.loader import Settings
-from common.observability import get_instance_id
 from common.observability.logging import StructuredFormatter
 from common.observability.sinks import RingBufferSink, SinkHandler
+from container import configured_public_secret_values
 from diagnostics.models import (
     HealthSection,
     ProviderSection,
-    RecoveryRun,
     SseSection,
     StoreSection,
 )
 from diagnostics.store_sink import StoreSink
-from orchestrator_composition import configured_public_secret_values
 
 
 class _Repository:
@@ -97,9 +95,6 @@ class _Probe:
 
 def _fakes(**overrides) -> dict:
     delivery = SimpleNamespace(
-        refresh_health=_Probe(),
-        delivery_pubsub_connected=True,
-        delivery_kv_connected=True,
         room_connections={"r1": {"c1": object(), "c2": object()}, "r2": {}},
     )
 
@@ -111,19 +106,6 @@ def _fakes(**overrides) -> dict:
             self.kwargs = kwargs
             return [{"agent_id": "a1"}]
 
-    async def collect_canary() -> dict:
-        return {
-            "runs_by_status": {"running": 2, "queued": 1, "completed": 9},
-            "runs_by_status_window": {},
-            "projection_outbox_pending": 0,
-            "projection_outbox_blocked": 1,
-            "projection_outbox_blocked_oldest_at": None,
-            "agent_calls_outstanding": 0,
-            "observation_conflicts_open": 0,
-            "recovery_cycle_last_run_at": None,
-            "collected_at": T0,
-        }
-
     values = {
         "app_state": SimpleNamespace(
             provider_runtime=SimpleNamespace(
@@ -134,69 +116,36 @@ def _fakes(**overrides) -> dict:
         ),
         "mongo": SimpleNamespace(ping=_Probe(True)),
         "delivery_facade": delivery,
-        "redis_runtime": SimpleNamespace(
-            command_client=SimpleNamespace(is_connected=True)
-        ),
-        "leader": object(),
         "agent_repository": _Agents(),
-        "recovery_job": SimpleNamespace(last_completed_at=T0),
-        "recovery_cycle": SimpleNamespace(last_failed_phases=["dispatch"]),
-        "collect_canary": collect_canary,
-        "settings": Settings(redis_url="redis://cache:6379/0"),
         "store_sink": None,
     }
     values.update(overrides)
     return values
 
 
-async def test_health_reads_the_flags_after_both_refreshes():
-    fakes = _fakes()
+async def test_health_reports_no_redis():
+    health = await container.build_snapshot_sources(**_fakes()).health()
 
-    health = await container.build_snapshot_sources(**fakes).health()
-
-    assert fakes["delivery_facade"].refresh_health.calls == 1
-    assert fakes["mongo"].ping.calls == 1
     assert health == HealthSection(
         mongo_connected=True,
-        redis_expected=True,
-        delivery_pubsub_connected=True,
-        delivery_kv_connected=True,
-        redis_runtime_connected=True,
+        redis_expected=False,
+        delivery_pubsub_connected=False,
+        delivery_kv_connected=False,
+        redis_runtime_connected=False,
         agent_search_index_ready=True,
     )
 
 
 @pytest.mark.parametrize("failure", ["raises", "hangs"])
-@pytest.mark.parametrize("subsystem", ["delivery_facade", "mongo"])
-async def test_a_failed_probe_clears_only_its_own_flags(
-    monkeypatch, failure, subsystem
-):
+async def test_a_failed_ping_is_not_connected(monkeypatch, failure):
     monkeypatch.setattr(container, "_HEALTH_PROBE_SECONDS", 0.05)
     fakes = _fakes()
-    probe = (
-        fakes[subsystem].ping
-        if subsystem == "mongo"
-        else fakes[subsystem].refresh_health
-    )
-    setattr(probe, failure, True)
+    setattr(fakes["mongo"].ping, failure, True)
 
     health = await container.build_snapshot_sources(**fakes).health()
 
-    flags = {
-        "delivery_facade": {"delivery_pubsub_connected", "delivery_kv_connected"},
-        "mongo": {"mongo_connected"},
-    }
-    all_flags = set().union(*flags.values()) | {"redis_runtime_connected"}
-    for flag in all_flags:
-        assert getattr(health, flag) is (flag not in flags[subsystem]), flag
-
-
-async def test_health_without_redis_expects_none():
-    health = await container.build_snapshot_sources(
-        **_fakes(settings=Settings(redis_url=""))
-    ).health()
-
-    assert health.redis_expected is False
+    assert health.mongo_connected is False
+    assert health.agent_search_index_ready is True
 
 
 async def test_mongo_ping_false_is_not_connected():
@@ -226,59 +175,10 @@ async def test_agents_returns_the_raw_visible_records():
     }
 
 
-@pytest.mark.parametrize(("leader", "enabled"), [(object(), True), (None, False)])
-def test_leader_section(leader, enabled):
-    section = container.build_snapshot_sources(**_fakes(leader=leader)).leader()
-
-    assert section.enabled is enabled
-    assert section.instance_id == get_instance_id()
-
-
 def test_sse_counts_rooms_and_connections():
     section = container.build_snapshot_sources(**_fakes()).sse()
 
     assert section == SseSection(rooms=2, connections=2)
-
-
-def test_recovery_run_reads_the_job_and_cycle():
-    run = container.build_snapshot_sources(**_fakes()).recovery_run()
-
-    assert run == RecoveryRun(
-        last_cycle_completed_at=T0, last_cycle_failed_phases=["dispatch"]
-    )
-
-
-@pytest.mark.parametrize(
-    "cycle", [None, SimpleNamespace(last_failed_phases=None)], ids=["none", "unrun"]
-)
-def test_recovery_run_without_a_cycle_has_no_failed_phases(cycle):
-    fakes = _fakes(
-        recovery_cycle=cycle, recovery_job=SimpleNamespace(last_completed_at=None)
-    )
-
-    run = container.build_snapshot_sources(**fakes).recovery_run()
-
-    assert run == RecoveryRun(last_cycle_completed_at=None, last_cycle_failed_phases=[])
-
-
-async def test_canary_reading_with_breaches_and_non_terminal_runs():
-    sources = container.build_snapshot_sources(**_fakes())
-
-    assert sources.canary is not None
-    reading = await sources.canary()
-
-    assert reading.job_enabled is False
-    assert reading.non_terminal_runs == 3
-    assert reading.metrics.runs_by_status["completed"] == 9
-    assert [breach.metric for breach in reading.breaches] == [
-        "projection_outbox_blocked"
-    ]
-
-
-def test_canary_is_none_without_a_collector():
-    sources = container.build_snapshot_sources(**_fakes(collect_canary=None))
-
-    assert sources.canary is None
 
 
 def test_store_section_with_a_sink(monkeypatch):
@@ -326,7 +226,6 @@ def test_lifespan_binds_and_resets_the_diagnostics_access():
     assert source.count("app.state.diagnostics_access = None") == 2
     assert "app.state.diagnostics_access = create_diagnostics_access(" in source
     bind = source.index("app.state.diagnostics_access = create_diagnostics_access(")
-    assert source.index("_collect_canary = collect_orchestrator_canary") < bind
     assert bind < source.index("except BaseException:")
 
 

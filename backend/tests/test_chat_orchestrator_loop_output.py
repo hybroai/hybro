@@ -22,8 +22,8 @@ from chat.orchestrator.contracts.run_state import (
 from chat.orchestrator.host import ChatTurnHost
 from common.config.loader import Settings
 from common.config.runtime_store import RuntimeConfigStore
+from container import public_secret_values_getter
 from llm_gateway.provider_runtime import ProviderRuntime
-from orchestrator_composition import public_secret_values_getter
 from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import five_second_limit, until  # noqa: F401
 from tests._chat_turn_harness import (
@@ -36,12 +36,12 @@ from tests._chat_turn_harness import (
     wire,
 )
 from tests.test_chat_orchestrator_choices import ask_call
+from tests.test_chat_orchestrator_host import _save_api_key
 from tests.test_chat_orchestrator_recovery import (
     crash_at_write,
     last_command,
     recover,
 )
-from tests.test_provider_secret_redaction import _save_api_key
 
 
 async def run_events(wired: Wired, *types: str) -> list[dict]:

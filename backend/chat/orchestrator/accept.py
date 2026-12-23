@@ -1,9 +1,7 @@
 """``accept``: a chat send into a turn (plan section 4).
 
-The active-Run refusal runs before the turn's insert, so a refused send
-never inserts a turn. The turn's insert is the room's claim: the partial
-unique index lets one open turn per room, and one turn per
-``client_request_id``.
+The turn's insert is the room's claim: the partial unique index lets one
+open turn per room, and one turn per ``client_request_id``.
 """
 
 from __future__ import annotations
@@ -23,12 +21,7 @@ from chat.orchestrator.contracts.status_events import (
     emit_room_processing_status,
     room_response_to_execution_ack,
 )
-from chat.orchestrator.core_reads import (
-    ActiveRunReader,
-    ClientRequestIdResolver,
-    PendingQuestionReader,
-    RoomEpochReader,
-)
+from chat.orchestrator.core_reads import ClientRequestIdResolver, RoomEpochReader
 from chat.orchestrator.memory import memory_user_text
 from chat.orchestrator.repository import MongoChatTurnStore
 from chat.orchestrator.task import CANCEL_REASON, LiveTurns
@@ -92,8 +85,6 @@ class AcceptDeps:
     conversation: ConversationRuntime
     get_room: Callable[[str], Awaitable[RoomInfo | None]]
     get_messages: Callable[[list[str]], Awaitable[list[MessageRecord]]]
-    pending_questions: PendingQuestionReader
-    active_runs: ActiveRunReader
     epochs: RoomEpochReader
     event_publisher: EventPublisher
     request_ids: ClientRequestIdResolver
@@ -138,9 +129,6 @@ async def accept(request: ExecutionRequest, deps: AcceptDeps) -> ExecutionAck:
     replay = await _replay(send, deps)
     if replay is not None:
         return replay
-    refusal = await _refusal_for_room_state(send, deps)
-    if refusal is not None:
-        return await _replay(send, deps) or refusal
     epoch = await _active_epoch(send, deps)
     if epoch is None:
         return await _replay(send, deps) or _refusal(
@@ -206,38 +194,6 @@ async def _replay(send: _Send, deps: AcceptDeps) -> ExecutionAck | None:
         idempotency_fingerprint_version=IDEMPOTENCY_FINGERPRINT_VERSION,
     )
     return None if response is None else room_response_to_execution_ack(response)
-
-
-async def _refusal_for_room_state(send: _Send, deps: AcceptDeps) -> ExecutionAck | None:
-    """Step 2: a pending question, then a Run that has not ended."""
-
-    request = send.request
-    room_id = request.conversation_id
-    try:
-        pending = await deps.pending_questions.get_pending_requests(room_id)
-    except Exception as exc:
-        logger.emit(
-            E.PENDING_HITL_LOOKUP_FAILED,
-            conversation_id=log_id(send.request.conversation_id),
-            client_request_id=log_id(send.client_request_id),
-            error_class=type(exc).__name__,
-        )
-        return _refusal(request, 503, ROOM_STATE_UNAVAILABLE)
-    if pending:
-        return _refusal(request, 409, ROOM_WAITING)
-    try:
-        active = await deps.active_runs.get_runs_for_room(room_id)
-    except Exception as exc:
-        logger.emit(
-            E.ACTIVE_RUN_LOOKUP_FAILED,
-            conversation_id=log_id(send.request.conversation_id),
-            client_request_id=log_id(send.client_request_id),
-            error_class=type(exc).__name__,
-        )
-        return _refusal(request, 503, ROOM_STATE_UNAVAILABLE)
-    if active:
-        return _refusal(request, 409, ROOM_BUSY)
-    return None
 
 
 async def _active_epoch(send: _Send, deps: AcceptDeps) -> int | None:

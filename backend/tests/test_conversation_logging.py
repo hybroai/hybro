@@ -87,15 +87,10 @@ def _failing() -> MagicMock:
         "get_by_id",
         "get_by_owner",
         "get_user_message_by_id",
-        "get_user_messages_for_room",
         "get_agent_message_by_id",
-        "get_agent_messages_for_room",
-        "get_agent_messages_by_related_message_id",
         "save_agent_message",
         "save_user_message",
         "update_user_message",
-        "update_agent_message",
-        "update_agent_message_if_not_terminal",
         "find_one",
         "find_one_and_update",
         "update_one",
@@ -155,55 +150,6 @@ _STORE_CASES = [
         {"message_id": "msg-1"},
         False,
     ),
-    (
-        "reset_last_notified_state",
-        lambda s: s.reset_last_notified_state("msg-1"),
-        {"message_id": "msg-1"},
-        False,
-    ),
-    (
-        "update_agent_message_task_state",
-        lambda s: s.update_agent_message_task_state("msg-1", "working"),
-        {"message_id": "msg-1"},
-        False,
-    ),
-    (
-        "persist_hitl_request_id_on_message",
-        lambda s: s.persist_hitl_request_id_on_message("msg-1", "req-1"),
-        {"message_id": "msg-1", "hitl_request_id": "req-1"},
-        False,
-    ),
-    (
-        "persist_pending_hitl_on_agent_message",
-        lambda s: s.persist_pending_hitl_on_agent_message(
-            "msg-1",
-            request_id="req-1",
-            prompt=SECRET,
-            prompt_type="text",
-            choices=None,
-            a2a_task_id="task-1",
-            a2a_context_id="ctx-1",
-            interaction_id="int-1",
-            question_count=1,
-            question_index=0,
-        ),
-        {"message_id": "msg-1", "hitl_request_id": "req-1", "interaction_id": "int-1"},
-        False,
-    ),
-    (
-        "persist_hitl_user_answer",
-        lambda s: s.persist_hitl_user_answer("msg-1", SECRET),
-        {"message_id": "msg-1"},
-        False,
-    ),
-    (
-        "persist_hitl_interaction_metadata",
-        lambda s: s.persist_hitl_interaction_metadata(
-            "msg-1", interaction_id="int-1", question_count=1, question_index=0
-        ),
-        {"message_id": "msg-1", "interaction_id": "int-1"},
-        False,
-    ),
 ]
 
 
@@ -241,12 +187,6 @@ async def test_message_store_failure_emits_store_operation_failed(
             {"conversation_id": "room-1"},
             None,
         ),
-        (
-            "get_rooms_by_room_owner_id",
-            lambda s: s.get_rooms_by_room_owner_id("owner-1"),
-            {"user_id": "owner-1"},
-            [],
-        ),
     ],
 )
 async def test_room_store_failure_emits_store_operation_failed(
@@ -278,18 +218,6 @@ _INVALID_AGENT_DOC = {
 }
 
 
-def _facade_parse_user(doc):
-    from conversation.facade import _safe_parse_user_message as parse
-
-    return parse(doc)
-
-
-def _facade_parse_agent(doc):
-    from conversation.facade import _safe_parse_agent_message as parse
-
-    return parse(doc)
-
-
 @pytest.mark.parametrize(
     ("parse", "doc", "document_kind", "ids"),
     [
@@ -307,18 +235,6 @@ def _facade_parse_agent(doc):
         ),
         (
             _safe_parse_agent_message,
-            _INVALID_AGENT_DOC,
-            "room_agent_message",
-            {"conversation_id": "room-1", "message_id": "msg-1"},
-        ),
-        (
-            _facade_parse_user,
-            _INVALID_USER_DOC,
-            "room_user_message",
-            {"conversation_id": "room-1", "message_id": "msg-1"},
-        ),
-        (
-            _facade_parse_agent,
             _INVALID_AGENT_DOC,
             "room_agent_message",
             {"conversation_id": "room-1", "message_id": "msg-1"},
@@ -361,49 +277,6 @@ def _facade(
         now=lambda: NOW,
         epoch_store=epoch_store,
     )
-
-
-@pytest.mark.parametrize(
-    ("operation", "call", "ids", "fallback"),
-    [
-        (
-            "update_agent_message",
-            lambda f: f.update_agent_message("msg-1", _agent_message()),
-            {"message_id": "msg-1"},
-            False,
-        ),
-        (
-            "get_user_messages_for_room",
-            lambda f: f.get_user_messages_for_room("room-1"),
-            {"conversation_id": "room-1"},
-            [],
-        ),
-        (
-            "get_agent_messages_for_room",
-            lambda f: f.get_agent_messages_for_room("room-1"),
-            {"conversation_id": "room-1"},
-            [],
-        ),
-        (
-            "get_agent_messages_by_related_message_id",
-            lambda f: f.get_agent_messages_by_related_message_id("msg-1"),
-            {"related_message_id": "msg-1"},
-            [],
-        ),
-    ],
-)
-async def test_facade_read_failure_emits_store_operation_failed(
-    caplog, operation, call, ids, fallback
-):
-    caplog.set_level(logging.DEBUG)
-
-    assert await call(_facade()) == fallback
-
-    record = _one(caplog, "conversation_store_operation_failed")
-    _assert_failure(record, logging.ERROR)
-    assert record.operation == operation
-    _assert_ids(record, ids)
-    _assert_no_secret(caplog)
 
 
 async def test_facade_persist_failure_emits_store_operation_failed(caplog):
@@ -606,7 +479,7 @@ async def test_uncommitted_quote_deletion_failure_emits_quote_deletion_failed(ca
 # ── deletion ──
 
 
-def _deletion(*, epoch_store=None, files=None, room=None, orchestrator=None):
+def _deletion(*, epoch_store=None, files=None, room=None):
     return RoomDeletionService(
         room_lifecycle=room
         or SimpleNamespace(cleanup_room_owned_data=AsyncMock(return_value={})),
@@ -616,7 +489,6 @@ def _deletion(*, epoch_store=None, files=None, room=None, orchestrator=None):
             delete_room_state=AsyncMock(return_value=True),
         ),
         epoch_store=epoch_store,
-        orchestrator_epoch_cleanup=orchestrator,
         event_log=SimpleNamespace(delete_room=AsyncMock(return_value=0)),
     )
 
@@ -625,9 +497,12 @@ async def test_epoch_read_failure_emits_deletion_step_failed(caplog):
     caplog.set_level(logging.DEBUG)
     epoch_store = SimpleNamespace(read=AsyncMock(side_effect=_Failed(SECRET)))
 
-    assert await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
-        "room-1", "deletion-1"
-    ) == (False, None)
+    assert (
+        await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
+            "room-1", "deletion-1"
+        )
+        is False
+    )
 
     record = _one(caplog, "room_deletion_step_failed")
     _assert_failure(record, logging.WARNING)
@@ -649,9 +524,12 @@ async def test_epoch_deactivation_failure_emits_deletion_step_failed(caplog):
         deactivate=AsyncMock(side_effect=_Failed(SECRET)),
     )
 
-    assert await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
-        "room-1", "deletion-1"
-    ) == (False, 3)
+    assert (
+        await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
+            "room-1", "deletion-1"
+        )
+        is False
+    )
 
     record = _one(caplog, "room_deletion_step_failed")
     _assert_failure(record, logging.WARNING)
@@ -674,9 +552,12 @@ async def test_epoch_deactivation_conflict_emits_conflict_detected(caplog):
         deactivate=AsyncMock(return_value=("conflict", None)),
     )
 
-    assert await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
-        "room-1", "deletion-1"
-    ) == (False, 3)
+    assert (
+        await _deletion(epoch_store=epoch_store)._deactivate_room_epoch(
+            "room-1", "deletion-1"
+        )
+        is False
+    )
 
     record = _one(caplog, "room_epoch_deactivation_conflict_detected")
     assert record.levelno == logging.WARNING
@@ -699,14 +580,6 @@ async def test_epoch_deactivation_conflict_emits_conflict_detected(caplog):
             },
         ),
         (
-            "orchestrator_epoch_cleanup",
-            {
-                "orchestrator": SimpleNamespace(
-                    delete_by_epoch=AsyncMock(side_effect=_Failed(SECRET))
-                )
-            },
-        ),
-        (
             "owned_data_cleanup",
             {
                 "room": SimpleNamespace(
@@ -723,7 +596,7 @@ async def test_owned_data_cleanup_failure_emits_deletion_step_failed(
 
     assert (
         await _deletion(**kwargs)._delete_room_owned_data(
-            "room-1", deletion_id="deletion-1", epoch=3
+            "room-1", deletion_id="deletion-1"
         )
         is False
     )

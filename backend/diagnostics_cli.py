@@ -163,11 +163,8 @@ def duration(seconds: float) -> str:
     return f"{major}{units[0]}" + (f" {minor}{units[1]}" if minor else "")
 
 
-def plural(count: object, singular: str, plural_form: str | None = None) -> str:
-    if count is None:
-        return f"unknown {plural_form or singular + 's'}"
-    word = singular if count == 1 else (plural_form or singular + "s")
-    return f"{count} {word}"
+def plural(count: object, singular: str) -> str:
+    return f"{count} {singular if count == 1 else singular + 's'}"
 
 
 def _age(snapshot: Snapshot, value: object) -> str | None:
@@ -176,17 +173,6 @@ def _age(snapshot: Snapshot, value: object) -> str | None:
     if now is None or then is None:
         return None
     return duration((now - then).total_seconds()) + " ago"
-
-
-# The field holding when each outcome was last recorded; "ok" uses last_completed_at.
-_OUTCOME_STAMP = {
-    "failed": "last_failed_at",
-    "skipped_not_leader": "last_skipped_at",
-}
-
-
-def _number(value: float) -> str:
-    return f"{value:g}"
 
 
 class _Report:
@@ -233,8 +219,6 @@ class _Report:
         self.jobs()
         self.leader()
         self.sse()
-        self.recovery()
-        self.canary()
         self.store()
         # An error of a section that still has a value is a problem as well.
         for name, error_type in sorted(self.errors.items()):
@@ -253,7 +237,7 @@ class _Report:
             self.problems.append(f"provider: {text}")
 
     def health(self) -> None:
-        health = self.section("health", ["MongoDB", "Redis"])
+        health = self.section("health", ["MongoDB"])
         if health is None:
             return
         if health.get("mongo_connected"):
@@ -261,24 +245,6 @@ class _Report:
         else:
             self.line("MongoDB", "not connected")
             self.problems.append("mongodb: not connected")
-        if not health.get("redis_expected"):
-            self.line("Redis", "not configured")
-            return
-        down = [
-            flag
-            for flag in (
-                "delivery_pubsub",
-                "delivery_kv",
-                "redis_runtime",
-            )
-            if not health.get(f"{flag}_connected")
-        ]
-        if down:
-            text = f"not connected ({', '.join(down)})"
-            self.line("Redis", text)
-            self.problems.append(f"redis: {text}")
-        else:
-            self.line("Redis", "connected")
 
     def agents(self) -> None:
         agents = self.section("agents", ["Agents"])
@@ -297,7 +263,9 @@ class _Report:
         self.line("Jobs", f"{running} running, {len(failing)} failing")
         for job in jobs:
             outcome = job.get("last_outcome")
-            stamp = job.get(_OUTCOME_STAMP.get(outcome, "last_completed_at"))
+            stamp = job.get(
+                "last_failed_at" if outcome == "failed" else "last_completed_at"
+            )
             age = _age(self.snapshot, stamp) or "never"
             interval = job.get("interval_seconds")
             every = "" if interval is None else f"every {duration(float(interval))}"
@@ -310,14 +278,7 @@ class _Report:
             self.problems.append(f"job {job.get('job')}: last run failed{cause}")
 
     def leader(self) -> None:
-        leader = self.section("leader", ["Leader"])
-        if leader is None:
-            return
-        if leader.get("enabled"):
-            self.line(
-                "Leader", f"elected among workers, instance {leader.get('instance_id')}"
-            )
-        else:
+        if self.section("leader", ["Leader"]) is not None:
             self.line("Leader", "not used (single process)")
 
     def sse(self) -> None:
@@ -327,43 +288,6 @@ class _Report:
                 "SSE",
                 f"{plural(sse.get('connections'), 'connection')} in "
                 f"{plural(sse.get('rooms'), 'room')}",
-            )
-
-    def recovery(self) -> None:
-        recovery = self.section("recovery", ["Recovery"])
-        if recovery is None:
-            return
-        age = _age(self.snapshot, recovery.get("last_cycle_completed_at"))
-        parts = [
-            f"last cycle {age}" if age else "no cycle yet",
-            plural(recovery.get("non_terminal_runs"), "open run"),
-            plural(recovery.get("agent_calls_outstanding"), "outstanding agent call"),
-            plural(recovery.get("projection_outbox_blocked"), "blocked projection"),
-        ]
-        phases = list(recovery.get("last_cycle_failed_phases") or [])
-        if phases:
-            parts.append(f"failed phases: {', '.join(phases)}")
-            self.problems.append(f"recovery: failed phases: {', '.join(phases)}")
-        self.line("Recovery", ", ".join(parts))
-        blocked = recovery.get("projection_outbox_blocked")
-        if blocked:
-            self.problems.append(f"recovery: {plural(blocked, 'blocked projection')}")
-
-    def canary(self) -> None:
-        canary = self.section("canary", ["Canary"])
-        if canary is None:
-            return
-        breaches = canary.get("breaches") or []
-        job = "on" if canary.get("job_enabled") else "off"
-        self.line(
-            "Canary",
-            f"job {job}, {plural(len(breaches), 'breach', 'breaches')}",
-        )
-        for breach in breaches:
-            self.problems.append(
-                f"canary: {breach.get('metric')} at "
-                f"{_number(float(breach.get('observed', 0)))} "
-                f"(threshold {_number(float(breach.get('threshold', 0)))})"
             )
 
     def store(self) -> None:

@@ -12,23 +12,15 @@ from common.protocols.agent_protocols import (
     AgentRegistry,
 )
 from common.protocols.dal_protocols import (
-    LeaderElector,
     MongoChangeStream,
     MongoCollection,
     MongoDAL,
-    RedisKV,
-    RedisPubSub,
 )
 from common.protocols.delivery_protocols import (
     DeliveryEventPublisher,
     EventPublisher,
     SSEConnectionLike,
     SSERouteTransport,
-)
-from common.protocols.execution_protocols import (
-    ExecutionEngine,
-    HITLManager,
-    RoomDistributedLock,
 )
 from common.protocols.json_types import JsonMap, JsonScalar, JsonValue
 from common.protocols.llm_protocols import (
@@ -47,7 +39,6 @@ from common.protocols.repository_protocols import (
     RoomRepository,
 )
 from common.protocols.room_protocols import (
-    RoomHistoryReader,
     RoomOwnershipReader,
 )
 
@@ -59,11 +50,9 @@ __all__ = [
     "AgentRegistry",
     "DeliveryEventPublisher",
     "EventPublisher",
-    "ExecutionEngine",
     "FileStorage",
     "HealthCheck",
     "PreparedFileStream",
-    "HITLManager",
     "JsonMap",
     "JsonScalar",
     "JsonValue",
@@ -72,14 +61,9 @@ __all__ = [
     "LLMStreamGateway",
     "LLMStructuredGateway",
     "LLMTextGateway",
-    "LeaderElector",
     "MongoChangeStream",
     "MongoCollection",
     "MongoDAL",
-    "RedisKV",
-    "RedisPubSub",
-    "RoomHistoryReader",
-    "RoomDistributedLock",
     "RoomOwnershipReader",
     "RoomRepository",
     "RoomRouteRecord",

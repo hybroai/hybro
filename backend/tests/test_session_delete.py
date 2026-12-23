@@ -1,668 +1,284 @@
-"""Delete a Session's data (``DELETE /sessions/{session_id}``).
-
-A delete closes the Session, marks it ``deleting_at``, checks that no step
-has an active Run or start, deletes the container through the room deletion
-port, then the steps and the record. A deleting Session reads as not found on
-every route but the delete. A delete that cannot finish keeps ``deleting_at``
-and the sweep finishes it.
-"""
+"""Delete a Session: every record of it goes in one commit."""
 
 from __future__ import annotations
 
-import logging
+import asyncio
 
 import pytest
 
-from common.dto import RunInfo, RunState
-from common.errors import AppError
-from models.session import SessionOpenRequest
-from session.facade import DELETE_FINISH_AFTER_SECONDS
-from session.protocols import SessionOwner
-from tests.test_session_facade import (
-    CI,
-    NOW,
-    OTHER,
-    OTHER_AGENT,
-    OWNER,
-    STARTED,
-    Harness,
-    make_harness,
+from tests._step_rig import CommitHold, HeldAgent, until
+
+# The path a delete adds to ``/sessions/{session_id}``. The owner's reaches any
+# client's Session and does the same.
+BY = pytest.mark.parametrize("by", ["", "/record"], ids=["client", "owner"])
+
+CORE = (
+    "core_sessions",
+    "core_steps",
+    "core_agent_calls",
+    "core_questions",
+    "core_events",
+    "core_event_seq",
 )
 
 
-async def _delete(h: Harness, client=CI, session_id: str = "sess-1"):
-    return await h.facade.delete(session_id, owner=OWNER, client=client)
-
-
-async def _one_step(h: Harness) -> None:
-    h.engine.on_schedule = [STARTED]
-    await h.send(client=CI, client_label=None)
-
-
-def _active_run() -> RunInfo:
-    return RunInfo(
-        run_id="run-1",
-        conversation_id="conv-1",
-        state=RunState.PROCESSING,
-        trigger_message_id="msg-1",
-    )
-
-
-@pytest.mark.asyncio
-async def test_delete_closes_the_session_then_removes_its_container_and_data():
-    h = make_harness()
-    await _one_step(h)
-
-    deleted = await _delete(h)
-
-    assert deleted.session_id == "sess-1"
-    assert deleted.status == "deleted"
-    # The close cancels the step, and the delete stops it again before the
-    # container goes.
-    assert set(h.engine.causes) == {"room_closed"}
-    assert h.containers.deleted == [("conv-1", "session:sess-1")]
-    assert h.store.records == {}
-    assert h.store.steps_by_session.get("sess-1", []) == []
-
-
-@pytest.mark.asyncio
-async def test_a_deleted_session_is_not_found_and_a_retried_delete_too():
-    h = make_harness()
-    await _one_step(h)
-    await _delete(h)
-
-    for call in (
-        lambda: h.facade.check("sess-1", owner=OWNER, client=CI),
-        lambda: _delete(h),
-    ):
-        with pytest.raises(AppError) as error:
-            await call()
-        assert error.value.code == "session_not_found"
-
-
-@pytest.mark.asyncio
-async def test_another_clients_session_is_not_deleted():
-    h = make_harness()
-    await _one_step(h)
-
-    with pytest.raises(AppError) as error:
-        await _delete(h, client=OTHER)
-
-    assert error.value.code == "session_not_found"
-    assert h.containers.deleted == []
-    assert h.store.records["sess-1"].status == "open"
-    assert h.store.records["sess-1"].deleting_at is None
-
-
-@pytest.mark.asyncio
-async def test_a_session_without_a_container_is_deleted_without_the_port():
-    h = make_harness()
-    create_room = h.rooms.create_room
-
-    async def failing(request):
-        raise RuntimeError("down")
-
-    h.rooms.create_room = failing
-    with pytest.raises(RuntimeError):
-        await h.facade.open(
-            SessionOpenRequest(client_request_id="open-1"), owner=OWNER, client=CI
-        )
-    h.rooms.create_room = create_room
-
-    await _delete(h)
-
-    assert h.containers.deleted == []
-    assert h.store.records == {}
-
-
-@pytest.mark.asyncio
-async def test_an_active_run_leaves_the_delete_incomplete_and_the_session_hidden():
-    h = make_harness()
-    await _one_step(h)
-    h.engine.runs = [_active_run()]
-
-    with pytest.raises(AppError) as error:
-        await _delete(h)
-
-    assert error.value.code == "session_delete_incomplete"
-    assert h.containers.deleted == []
-    record = h.store.records["sess-1"]
-    assert record.status == "closed"
-    assert record.deleting_at is not None
-    with pytest.raises(AppError) as read:
-        await h.facade.check("sess-1", owner=OWNER, client=CI)
-    assert read.value.code == "session_not_found"
-    with pytest.raises(AppError) as owner_read:
-        await h.facade.record_for_owner("sess-1", owner=OWNER)
-    assert owner_read.value.code == "session_not_found"
-    assert (await h.facade.list_for_owner(owner=OWNER)).sessions == []
-
-
-@pytest.mark.asyncio
-async def test_a_pending_start_leaves_the_delete_incomplete():
-    h = make_harness()
-    await _one_step(h)
-    h.engine.pending_messages = {"msg-1"}
-
-    with pytest.raises(AppError) as error:
-        await _delete(h)
-
-    assert error.value.code == "session_delete_incomplete"
-    assert h.containers.deleted == []
-
-
-@pytest.mark.asyncio
-async def test_a_retried_delete_finishes_once_the_run_ended():
-    h = make_harness()
-    await _one_step(h)
-    h.engine.runs = [_active_run()]
-    with pytest.raises(AppError):
-        await _delete(h)
-    h.engine.runs = []
-
-    deleted = await _delete(h)
-
-    assert deleted.status == "deleted"
-    assert h.store.records == {}
-
-
-@pytest.mark.asyncio
-async def test_a_failed_container_deletion_keeps_the_record_for_a_retry():
-    h = make_harness()
-    await _one_step(h)
-    h.containers.result = False
-
-    with pytest.raises(AppError) as error:
-        await _delete(h)
-
-    assert error.value.code == "session_delete_incomplete"
-    assert "sess-1" in h.store.records
-    assert h.store.steps_by_session["sess-1"] != []
-
-
-@pytest.mark.asyncio
-async def test_a_send_to_a_deleting_session_is_not_found():
-    h = make_harness()
-    await _one_step(h)
-    h.engine.runs = [_active_run()]
-    with pytest.raises(AppError):
-        await _delete(h)
-
-    with pytest.raises(AppError) as error:
-        await h.send(
-            client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
-        )
-
-    assert error.value.code == "session_not_found"
-
-
-@pytest.mark.asyncio
-async def test_close_and_step_reads_of_a_deleting_session_are_not_found():
-    h = make_harness()
-    await _one_step(h)
-    h.engine.runs = [_active_run()]
-    with pytest.raises(AppError):
-        await _delete(h)
-
-    for call in (
-        lambda: h.facade.close("sess-1", owner=OWNER, client=CI),
-        lambda: h.facade.step_status("sess-1", "cr-1", owner=OWNER, client=CI),
-        lambda: h.facade.close_for_owner("sess-1", owner=OWNER),
-        lambda: h.facade.steps_for_owner("sess-1", owner=OWNER),
-    ):
-        with pytest.raises(AppError) as error:
-            await call()
-        assert error.value.code == "session_not_found"
-
-
-@pytest.mark.asyncio
-async def test_a_send_whose_session_is_deleted_before_its_step_write_keeps_no_step():
-    h = make_harness()
-    await _one_step(h)
-    original = h.store.record_step
-
-    async def delete_then_record(step):
-        await _delete(h)
-        return await original(step)
-
-    h.store.record_step = delete_then_record
-    scheduled = len(h.engine.scheduled)
-
-    with pytest.raises(AppError) as error:
-        await h.send(
-            client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
-        )
-
-    assert error.value.code == "session_not_found"
-    assert h.store.steps_by_session.get("sess-1", []) == []
-    assert len(h.engine.scheduled) == scheduled
-
-
-@pytest.mark.asyncio
-async def test_a_container_created_while_the_session_is_deleting_is_removed():
-    h = make_harness()
-    await h.facade.open(
-        SessionOpenRequest(client_request_id="open-1"), owner=OWNER, client=CI
-    )
-    h.store.records["sess-1"] = h.store.records["sess-1"].model_copy(
-        update={"conversation_id": None}
-    )
-    create_room = h.rooms.create_room
-
-    async def delete_during_create(request):
-        room = await create_room(request)
-        await _delete(h)
-        return room
-
-    h.rooms.create_room = delete_during_create
-
-    with pytest.raises(AppError) as error:
-        await h.send(client=CI, session_id="sess-1", client_label=None)
-
-    assert error.value.code == "session_not_found"
-    assert h.rooms.deleted == [("conv-2", OWNER.user_id)]
-
-
-@pytest.mark.asyncio
-async def test_the_session_closed_before_delete_keeps_its_close_time():
-    h = make_harness()
-    await _one_step(h)
-    await h.facade.close("sess-1", owner=OWNER, client=CI)
-    closed_at = h.store.records["sess-1"].closed_at
-    h.engine.runs = [_active_run()]
-
-    with pytest.raises(AppError):
-        await _delete(h)
-
-    assert h.store.records["sess-1"].closed_at == closed_at
-
-
-# -- The sweep --------------------------------------------------------------------
-
-
-async def _interrupted(h: Harness) -> None:
-    await _one_step(h)
-    h.containers.error = RuntimeError("down")
-    with pytest.raises(RuntimeError):
-        await _delete(h)
-    h.containers.error = None
-
-
-@pytest.mark.asyncio
-async def test_the_sweep_finishes_an_interrupted_delete_past_its_wait():
-    h = make_harness()
-    await _interrupted(h)
-    h.clock.now += DELETE_FINISH_AFTER_SECONDS + 1
-
-    finished = await h.facade.finish_deletes()
-
-    assert finished == 1
-    assert h.containers.deleted == [("conv-1", "session:sess-1")]
-    assert h.store.records == {}
-
-
-@pytest.mark.asyncio
-async def test_the_sweep_leaves_a_delete_still_within_its_wait():
-    h = make_harness()
-    await _interrupted(h)
-
-    assert await h.facade.finish_deletes() == 0
-    assert "sess-1" in h.store.records
-
-
-@pytest.mark.asyncio
-async def test_the_sweep_keeps_a_delete_that_still_cannot_finish(caplog):
-    h = make_harness()
-    await _interrupted(h)
-    h.engine.runs = [_active_run()]
-    h.clock.now += DELETE_FINISH_AFTER_SECONDS + 1
-    first = h.store.records["sess-1"].deleting_at
-
-    with caplog.at_level(logging.WARNING):
-        assert await h.facade.finish_deletes() == 0
-
-    record = h.store.records["sess-1"]
-    assert record.deleting_at is not None and record.deleting_at > first
-    assert "session_delete_finish_failed" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_the_sweep_goes_on_after_one_delete_raises(caplog):
-    h = make_harness()
-    await _interrupted(h)
-    await h.send(client=CI, client_label=None, client_request_id="cr-9")
-    h.containers.error = RuntimeError("down")
-    with pytest.raises(RuntimeError):
-        await _delete(h, session_id="sess-2")
-    h.clock.now += DELETE_FINISH_AFTER_SECONDS + 1
-    calls = 0
-    delete_container = h.containers.delete_container
-
-    async def failing_first(conversation_id, *, deletion_id):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise RuntimeError("down")
-        return await delete_container(conversation_id, deletion_id=deletion_id)
-
-    h.containers.error = None
-    h.containers.delete_container = failing_first
-
-    with caplog.at_level(logging.WARNING):
-        assert await h.facade.finish_deletes() == 1
-
-    assert len(h.store.records) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_deleting_session_from_an_earlier_close_sweep_is_not_reopened():
-    h = make_harness()
-    await _interrupted(h)
-    h.clock.now += DELETE_FINISH_AFTER_SECONDS + 1
-
-    await h.facade.finish_closes()
-
-    assert h.store.records["sess-1"].status == "closed"
-    assert h.store.records["sess-1"].deleting_at is not None
-
-
-@pytest.mark.asyncio
-async def test_a_send_whose_session_starts_deleting_before_its_step_write_runs_nothing():
-    h = make_harness()
-    await _one_step(h)
-    original = h.store.record_step
-
-    async def mark_then_record(step):
-        await h.store.mark_deleting("sess-1", h.store.records["sess-1"].opened_at)
-        return await original(step)
-
-    h.store.record_step = mark_then_record
-    scheduled = len(h.engine.scheduled)
-
-    with pytest.raises(AppError) as error:
-        await h.send(
-            client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
-        )
-
-    assert error.value.code == "session_not_found"
-    assert len(h.engine.scheduled) == scheduled
-    assert "sess-1" in h.store.records
-
-
-async def _deleting(h: Harness) -> None:
-    """sess-1 left deleting: a Run is still stopping."""
-    h.engine.runs = [_active_run()]
-    with pytest.raises(AppError):
-        await _delete(h)
-
-
-@pytest.mark.asyncio
-async def test_a_retried_open_of_a_deleting_session_is_not_found():
-    h = make_harness()
-    await h.facade.open(
-        SessionOpenRequest(client_request_id="open-1"), owner=OWNER, client=CI
-    )
-    await _deleting(h)
-
-    with pytest.raises(AppError) as error:
-        await h.facade.open(
-            SessionOpenRequest(client_request_id="open-1"), owner=OWNER, client=CI
-        )
-
-    assert error.value.code == "session_not_found"
-
-
-@pytest.mark.asyncio
-async def test_a_retried_first_send_of_a_deleting_session_is_not_found():
-    h = make_harness()
-    await _one_step(h)
-    await _deleting(h)
-
-    with pytest.raises(AppError) as error:
-        await h.send(client=CI, client_label=None)
-
-    assert error.value.code == "session_not_found"
-
-
-@pytest.mark.asyncio
-async def test_a_retried_step_whose_session_is_deleted_meanwhile_keeps_no_step():
-    h = make_harness()
-    await _one_step(h)
-    original = h.store.record_step
-
-    async def delete_then_rewrite(step):
-        await _delete(h)
-        return await original(step)
-
-    h.store.record_step = delete_then_rewrite
-    executed = len(h.engine.executed)
-
-    with pytest.raises(AppError) as error:
-        await h.send(client=CI, session_id="sess-1", client_label=None)
-
-    assert error.value.code == "session_not_found"
-    assert h.store.steps_by_session.get("sess-1", []) == []
-    assert len(h.engine.executed) == executed
-
-
-@pytest.mark.asyncio
-async def test_a_retried_step_of_a_session_that_starts_deleting_runs_nothing():
-    h = make_harness()
-    await _one_step(h)
-    original = h.store.record_step
-
-    async def mark_then_rewrite(step):
-        await h.store.mark_deleting("sess-1", h.store.records["sess-1"].opened_at)
-        return await original(step)
-
-    h.store.record_step = mark_then_rewrite
-    executed = len(h.engine.executed)
-
-    with pytest.raises(AppError) as error:
-        await h.send(client=CI, session_id="sess-1", client_label=None)
-
-    assert error.value.code == "session_not_found"
-    assert len(h.engine.executed) == executed
-
-
-def _gone(h: Harness) -> None:
-    h.store.records.pop("sess-1", None)
-    h.store.steps_by_session.pop("sess-1", None)
-
-
-@pytest.mark.asyncio
-async def test_a_send_that_reads_its_session_gone_after_scheduling_cancels_its_start():
-    h = make_harness()
-    await _one_step(h)
-    schedule = h.engine.schedule_orchestration
-
-    def schedule_then_delete(request, ack):
-        schedule(request, ack)
-        _gone(h)
-
-    h.engine.schedule_orchestration = schedule_then_delete
-    h.engine.canceled.clear()
-    h.engine.causes.clear()
-    adds = len(h.rooms.agent_adds)
-
-    with pytest.raises(AppError) as error:
-        await h.send(
-            client=CI,
-            session_id="sess-1",
-            client_label=None,
-            client_request_id="cr-2",
-            agent_id=OTHER_AGENT,
-        )
-
-    assert error.value.code == "session_not_found"
-    assert h.engine.canceled == [("conv-1", "msg-2", OWNER.user_id)]
-    assert h.engine.causes == ["room_closed"]
-    assert len(h.rooms.agent_adds) == adds
-
-
-@pytest.mark.asyncio
-async def test_a_failed_step_write_whose_session_is_then_gone_cancels_its_start():
-    h = make_harness()
-    await _one_step(h)
-
-    async def failing(step):
-        _gone(h)
-        raise RuntimeError("down")
-
-    h.store.record_step = failing
-    h.engine.canceled.clear()
-    h.engine.causes.clear()
-
-    with pytest.raises(RuntimeError):
-        await h.send(
-            client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
-        )
-
-    assert h.engine.canceled == [("conv-1", "msg-2", OWNER.user_id)]
-    assert h.engine.causes == ["room_closed"]
-
-
-@pytest.mark.asyncio
-async def test_a_retried_step_whose_message_is_stored_only_now_rechecks_the_session():
-    h = make_harness()
-    await _one_step(h)
-    execute = h.engine.execute
-
-    async def delete_during_execute(request):
-        ack = await execute(request)
-        await h.store.mark_deleting("sess-1", h.store.records["sess-1"].opened_at)
-        return ack
-
-    h.engine.execute = delete_during_execute
-    scheduled = len(h.engine.scheduled)
-
-    with pytest.raises(AppError) as error:
-        await h.send(client=CI, session_id="sess-1", client_label=None)
-
-    assert error.value.code == "session_not_found"
-    assert len(h.engine.scheduled) == scheduled
-
-
-def _deleting_now(h: Harness) -> None:
-    record = h.store.records["sess-1"]
-    h.store.records["sess-1"] = record.model_copy(
-        update={"status": "closed", "deleting_at": NOW}
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_send_that_reads_its_session_deleting_after_scheduling_is_not_found():
-    h = make_harness()
-    await _one_step(h)
-    schedule = h.engine.schedule_orchestration
-
-    def schedule_then_delete(request, ack):
-        schedule(request, ack)
-        _deleting_now(h)
-
-    h.engine.schedule_orchestration = schedule_then_delete
-    h.engine.canceled.clear()
-
-    with pytest.raises(AppError) as error:
-        await h.send(
-            client=CI, session_id="sess-1", client_label=None, client_request_id="cr-2"
-        )
-
-    assert error.value.code == "session_not_found"
-    assert h.engine.canceled == [("conv-1", "msg-2", OWNER.user_id)]
-
-
-@pytest.mark.asyncio
-async def test_a_waiting_session_that_starts_deleting_during_the_list_is_not_listed():
-    h = make_harness()
-    await _one_step(h)
-    h.engine.runs = [
-        RunInfo(
-            run_id="run-1",
-            conversation_id="conv-1",
-            state=RunState.AWAITING_INPUT,
-            trigger_message_id="msg-1",
-        )
+def _dropped(caplog) -> list[tuple[str, str]]:
+    return [
+        (r.change, r.why)
+        for r in caplog.records
+        if r.getMessage() == "step_write_dropped"
     ]
-    read_rooms = h.store.list_open_conversations
-
-    async def read_then_delete(
-        owner_user_id: str, *, client_ids: list[str] | None = None
-    ) -> dict[str, str]:
-        rooms = await read_rooms(owner_user_id, client_ids=client_ids)
-        _deleting_now(h)
-        return rooms
-
-    h.store.list_open_conversations = read_then_delete
-
-    assert (await h.facade.list_for_owner(owner=OWNER)).sessions == []
 
 
-# -- The owner's delete (``DELETE /sessions/{session_id}/record``) ------------
+async def _rows(rig) -> dict[str, list[dict]]:
+    return {name: await rig.mongo.collection(name).find({}) for name in CORE}
 
 
-async def _owner_delete(h: Harness, owner=OWNER, session_id: str = "sess-1"):
-    return await h.facade.delete_for_owner(session_id, owner=owner)
+def _empty() -> dict[str, list[dict]]:
+    return {name: [] for name in CORE}
 
 
-@pytest.mark.asyncio
-async def test_the_owner_deletes_a_session_a_client_opened():
-    h = make_harness()
-    await _one_step(h)
-
-    deleted = await _owner_delete(h)
-
-    assert (deleted.session_id, deleted.status) == ("sess-1", "deleted")
-    assert set(h.engine.causes) == {"room_closed"}
-    assert h.containers.deleted == [("conv-1", "session:sess-1")]
-    assert h.store.records == {}
-    with pytest.raises(AppError) as read:
-        await h.facade.check("sess-1", owner=OWNER, client=CI)
-    assert read.value.code == "session_not_found"
+async def _held_rig(make_rig):
+    agent = HeldAgent()
+    rig = await make_rig(stub=agent.stub, transport=agent.transport)
+    return rig, agent
 
 
-@pytest.mark.asyncio
-async def test_another_owners_delete_is_not_found():
-    h = make_harness()
-    await _one_step(h)
-
-    with pytest.raises(AppError) as error:
-        await _owner_delete(h, owner=SessionOwner(user_id="someone-else", name="x"))
-
-    assert error.value.code == "session_not_found"
-    assert h.containers.deleted == []
-    assert h.store.records["sess-1"].deleting_at is None
+async def _working(rig, agent: HeldAgent, client, step_id: str, **body) -> str:
+    held = agent.held
+    receipt = await rig.send(client, step_id, **body)
+    assert receipt.status_code == 200, receipt.text
+    await until(lambda: agent.held == held + 1)
+    return receipt.json()["session_id"]
 
 
-@pytest.mark.asyncio
-async def test_the_owners_retry_finishes_an_incomplete_delete():
-    h = make_harness()
-    await _one_step(h)
-    h.engine.runs = [_active_run()]
-    with pytest.raises(AppError) as error:
-        await _owner_delete(h)
-    assert error.value.code == "session_delete_incomplete"
-    assert h.store.records["sess-1"].deleting_at is not None
-    h.engine.runs = []
+@BY
+async def test_a_delete_leaves_no_record_and_tells_the_agent_once(make_rig, caplog, by):
+    rig, agent = await _held_rig(make_rig)
+    async with rig.client() as client:
+        agent.release.set()
+        session_id = (await rig.send(client, "done")).json()["session_id"]
+        await rig.settle()
+        agent.release.clear()
+        await _working(rig, agent, client, "a", session_id=session_id)
+        agent.log.clear()
 
-    deleted = await _owner_delete(h)
+        response = await client.delete(f"/sessions/{session_id}{by}")
+        assert response.status_code == 200, response.text
+        assert response.json() == {"session_id": session_id, "status": "deleted"}
+        await rig.settle()
+        assert await _rows(rig) == _empty()
+        assert agent.log == ["stream_closed", "CancelTask task-2"]
+        assert _dropped(caplog) == []
 
-    assert deleted.status == "deleted"
-    assert h.store.records == {}
+        path = f"/sessions/{session_id}"
+        answers = [
+            await client.get(path),
+            await client.get(f"{path}/steps/done"),
+            await client.get(f"{path}/events"),
+            await rig.send(client, "late", session_id=session_id),
+            await client.post(f"{path}/steps/a/cancel"),
+            await client.post(f"{path}/close"),
+            await client.post(f"{path}/record/close"),
+            await client.get(f"{path}/record"),
+            await client.get(f"{path}/steps"),
+            await client.delete(path),
+            await client.delete(f"{path}/record"),
+        ]
+        for answer in answers:
+            assert answer.status_code == 404, answer.text
+            assert answer.json()["detail"]["code"] == "session_not_found"
+        assert (await client.get("/sessions")).json()["sessions"] == []
+        assert await _rows(rig) == _empty()
+
+        # The request ids are forgotten with the Session.
+        agent.release.set()
+        again = (await rig.send(client, "done")).json()
+        assert again["status"] == "created"
+        assert again["session_id"] != session_id
 
 
-@pytest.mark.asyncio
-async def test_the_owners_retry_after_the_sweep_finished_is_not_found():
-    h = make_harness()
-    h.engine.runs = [_active_run()]
-    await _one_step(h)
-    with pytest.raises(AppError):
-        await _owner_delete(h)
-    h.engine.runs = []
-    h.clock.now += DELETE_FINISH_AFTER_SECONDS + 1
-    assert await h.facade.finish_deletes() == 1
+async def test_only_the_sessions_client_deletes_it_and_others_stay(make_rig):
+    rig = await make_rig()
+    robot = await rig.clients.create("Robot")
+    async with rig.client() as client, rig.client(token=robot.token) as other:
+        mine = (await rig.send(client, "a")).json()["session_id"]
+        theirs = (await rig.send(other, "b")).json()["session_id"]
+        await rig.settle()
+        await rig.rule(client, "ask")
+        await rig.send(client, "waits", session_id=mine)
+        await rig.send(other, "waits", session_id=theirs)
+        before = await _rows(rig)
 
-    with pytest.raises(AppError) as error:
-        await _owner_delete(h)
+        refused = await other.delete(f"/sessions/{mine}")
+        assert refused.status_code == 404
+        assert refused.json()["detail"]["code"] == "session_not_found"
+        assert await _rows(rig) == before
 
-    assert error.value.code == "session_not_found"
+        assert (await other.delete(f"/sessions/{theirs}")).status_code == 200
+        after = await _rows(rig)
+        for name, rows in before.items():
+            key = "_id" if name == "core_event_seq" else "session_id"
+            assert after[name] == [row for row in rows if row[key] == mine], name
+            assert after[name], name
+
+
+async def test_the_owner_deletes_any_clients_session_and_others_stay(make_rig):
+    rig = await make_rig()
+    robot = await rig.clients.create("Robot")
+    async with rig.client() as client, rig.client(token=robot.token) as other:
+        mine = (await rig.send(client, "a")).json()["session_id"]
+        theirs = (await rig.send(other, "b")).json()["session_id"]
+        await rig.settle()
+        await rig.rule(client, "ask")
+        await rig.send(client, "waits", session_id=mine)
+        await rig.send(other, "waits", session_id=theirs)
+        before = await _rows(rig)
+
+        unknown = await client.delete("/sessions/nope/record")
+        assert unknown.status_code == 404
+        assert unknown.json()["detail"] == {
+            "code": "session_not_found",
+            "message": "Session not found",
+            "session_id": "nope",
+        }
+        assert await _rows(rig) == before
+
+        response = await client.delete(f"/sessions/{theirs}/record")
+        assert response.status_code == 200, response.text
+        assert response.json() == {"session_id": theirs, "status": "deleted"}
+        assert (await other.get(f"/sessions/{theirs}")).status_code == 404
+        after = await _rows(rig)
+        for name, rows in before.items():
+            key = "_id" if name == "core_event_seq" else "session_id"
+            assert after[name] == [row for row in rows if row[key] == mine], name
+            assert after[name], name
+
+
+async def test_a_delete_tells_the_agent_of_every_waiting_call(make_rig, monkeypatch):
+    """The waiting calls are read in pages, and none is left out."""
+    monkeypatch.setattr("execution.repository.DELETE_PAGE", 2)
+    agent = HeldAgent(asks=3)
+    rig = await make_rig(stub=agent.stub, transport=agent.transport)
+    async with rig.client() as client:
+        session_id = (await rig.send(client, "a")).json()["session_id"]
+        for step_id in ("b", "c"):
+            await rig.send(client, step_id, session_id=session_id)
+        await rig.settle()
+        response = await client.delete(f"/sessions/{session_id}")
+        assert response.status_code == 200, response.text
+        await rig.settle()
+    assert await _rows(rig) == _empty()
+    assert sorted(agent.stub.canceled_task_ids) == ["task-1", "task-2", "task-3"]
+
+
+@BY
+async def test_a_closed_session_is_deleted(make_rig, by):
+    rig = await make_rig()
+    async with rig.client() as client:
+        session_id = (await rig.send(client, "a")).json()["session_id"]
+        await rig.settle()
+        await client.post(f"/sessions/{session_id}/close")
+        assert (await client.delete(f"/sessions/{session_id}{by}")).status_code == 200
+        assert await _rows(rig) == _empty()
+
+
+@pytest.mark.parametrize(
+    "second", ["delete", "record/delete", "close", "record/close", "cancel"]
+)
+async def test_a_write_that_commits_after_the_delete_is_404(make_rig, caplog, second):
+    rig, agent = await _held_rig(make_rig)
+    async with rig.client() as client:
+        session_id = await _working(rig, agent, client, "a")
+        path = f"/sessions/{session_id}"
+        late = CommitHold(rig.mongo, at="start")
+        requests = {
+            "delete": lambda: client.delete(path),
+            "record/delete": lambda: client.delete(f"{path}/record"),
+            "close": lambda: client.post(f"{path}/close"),
+            "record/close": lambda: client.post(f"{path}/record/close"),
+            "cancel": lambda: client.post(f"{path}/steps/a/cancel"),
+        }
+        writing = asyncio.create_task(requests[second]())
+        await late.wait()
+        assert (await client.delete(path)).status_code == 200
+        late.release.set()
+        response = await writing
+        assert response.status_code == 404, response.text
+        assert response.json()["detail"]["code"] == "session_not_found"
+        await rig.settle()
+        assert await _rows(rig) == _empty()
+    change = second.removeprefix("record/")
+    assert _dropped(caplog) == [(change, "lost")]
+    assert agent.log == ["stream_closed", "CancelTask task-1"]
+
+
+@BY
+async def test_a_result_after_the_delete_is_dropped(make_rig, caplog, by):
+    rig, agent = await _held_rig(make_rig)
+    async with rig.client() as client:
+        session_id = await _working(rig, agent, client, "a")
+        end = CommitHold(rig.mongo, at="start")
+        agent.release.set()
+        await end.wait()
+        assert (await client.delete(f"/sessions/{session_id}{by}")).status_code == 200
+        end.release.set()
+        await rig.settle()
+        # No counter is created either.
+        assert await _rows(rig) == _empty()
+    assert _dropped(caplog) == [("end", "lost")]
+    assert agent.log == ["stream_closed"]
+
+
+async def test_a_send_that_commits_before_the_delete_goes_with_it(make_rig, caplog):
+    rig = await make_rig()
+    async with rig.client() as client:
+        session_id = await rig.open(client)
+        delete = CommitHold(rig.mongo, at="start")
+        deleting = asyncio.create_task(client.delete(f"/sessions/{session_id}"))
+        await delete.wait()
+        send = CommitHold(rig.mongo, at="committed")
+        sending = asyncio.create_task(rig.send(client, "a", session_id=session_id))
+        await send.wait()
+        delete.release.set()
+        assert (await deleting).status_code == 200
+        send.release.set()
+        assert (await sending).status_code == 200
+        await rig.settle()
+        assert await _rows(rig) == _empty()
+    assert rig.stub.card_requests == []
+    assert "step_call_not_started" in caplog.text
+
+
+async def test_a_send_that_commits_after_the_delete_stores_nothing(make_rig):
+    rig = await make_rig()
+    async with rig.client() as client:
+        session_id = await rig.open(client)
+        send = CommitHold(rig.mongo, at="start")
+        sending = asyncio.create_task(rig.send(client, "a", session_id=session_id))
+        await send.wait()
+        assert (await client.delete(f"/sessions/{session_id}")).status_code == 200
+        send.release.set()
+        response = await sending
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "session_closed"
+        assert await _rows(rig) == _empty()
+    assert rig.stub.card_requests == []
+
+
+@BY
+async def test_a_failed_delete_commit_is_503_and_a_retry_deletes(make_rig, caplog, by):
+    rig, agent = await _held_rig(make_rig)
+    async with rig.client() as client:
+        session_id = await _working(rig, agent, client, "a")
+        before = await _rows(rig)
+        rig.mongo.fail_commit = RuntimeError("store down")
+        response = await client.delete(f"/sessions/{session_id}{by}")
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["code"] == "step_store_unavailable"
+        assert _dropped(caplog) == [("delete", "failed")]
+        assert await _rows(rig) == before
+        assert agent.log == []
+        assert (await client.delete(f"/sessions/{session_id}{by}")).status_code == 200
+        await rig.settle()
+        assert await _rows(rig) == _empty()

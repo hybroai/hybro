@@ -22,13 +22,11 @@ from typing import Any, Protocol
 
 from pymongo.errors import DuplicateKeyError
 
-from common.observability import events as E
 from common.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 _GRACE_DEFAULT = 5
-_ACCEPTED_SEND = {"kind": "processing_status", "payload_public.status": "processing"}
 _FALLBACK_INSERT_ATTEMPTS = 3
 
 
@@ -57,8 +55,6 @@ class RoomEventStore(Protocol):
     ) -> RoomEventAppend: ...
 
     async def latest_seq(self, conversation_id: str) -> int: ...
-
-    async def seal_hole(self, conversation_id: str, room_seq: int) -> bool: ...
 
     async def read_range(
         self,
@@ -96,12 +92,6 @@ class MongoRoomEventStore:
             unique=True,
         )
         await self._events.create_index([("room_id", 1), ("ts", 1)], name="room_id_ts")
-        # Accepted sends by time, across rooms, for the unstarted-send sweep.
-        await self._events.create_index(
-            [("ts", 1), ("_id", 1)],
-            name="processing_status_ts",
-            partialFilterExpression=_ACCEPTED_SEND,
-        )
 
     async def delete_room(self, conversation_id: str) -> int:
         """Delete a deleted room's events, then its sequence counter.
@@ -232,37 +222,15 @@ class MongoRoomEventStore:
             "room event fallback allocation repeatedly collided before persistence"
         )
 
-    async def _fill_skipped(self, conversation_id: str, room_seq: int) -> bool:
-        """Insert the skipped tombstone at ``room_seq``; False when the seq
-        already holds a record or a tombstone."""
+    async def _fill_skipped(self, conversation_id: str, room_seq: int) -> None:
+        """Insert the skipped tombstone at ``room_seq``, unless the seq already
+        holds a record or a tombstone."""
         try:
             await self._events.raw_collection.insert_one(
                 _skipped_doc(conversation_id, room_seq)
             )
         except DuplicateKeyError:
-            return False
-        return True
-
-    async def seal_hole(self, conversation_id: str, room_seq: int) -> bool:
-        """Fill a seq the counter has passed but no record holds.
-
-        The client event stream asks for it when a seq stays missing on a
-        quiet room, where only a later append would heal it. Only the
-        fallback path leaves such a seq: a transaction commits the counter
-        and the record together. A writer that still arrives finds the
-        tombstone at its seq and appends again at a fresh one with the same
-        key, so nothing is lost. Returns whether a tombstone was written.
-        """
-        if room_seq < 1 or room_seq > await self.latest_seq(conversation_id):
-            return False
-        sealed = await self._fill_skipped(conversation_id, room_seq)
-        if sealed:
-            logger.emit(
-                E.ROOM_EVENT_HOLE_SEALED,
-                conversation_id=conversation_id,
-                room_seq=room_seq,
-            )
-        return sealed
+            return
 
     async def _read_back(self, conversation_id: str, _id: str) -> RoomEventAppend:
         existing = await self._events.find_one({"_id": _id, "room_id": conversation_id})
@@ -329,44 +297,6 @@ class MongoRoomEventStore:
             return_document=True,
         )
 
-    async def list_accepted_sends(
-        self,
-        *,
-        oldest: datetime,
-        newest: datetime,
-        after: tuple[str, str] | None = None,
-        limit: int = 200,
-    ) -> list[dict[str, Any]]:
-        """``processing`` status records with ``oldest <= ts <= newest``.
-
-        Ordered by ``(ts, room_event_id)``; ``after`` is the last pair of the
-        previous page.
-        """
-        query: dict[str, Any] = {
-            **_ACCEPTED_SEND,
-            "ts": {"$gte": oldest.isoformat(), "$lte": newest.isoformat()},
-        }
-        if after is not None:
-            ts, event_id = after
-            query["$or"] = [
-                {"ts": {"$gt": ts}},
-                {"ts": ts, "_id": {"$gt": event_id}},
-            ]
-        docs = await self._events.find(
-            query,
-            sort=[("ts", 1), ("_id", 1)],
-            limit=limit,
-        )
-        return [
-            {
-                "room_event_id": str(doc.get("_id") or ""),
-                "conversation_id": doc.get("room_id"),
-                "ts": doc.get("ts"),
-                "payload_public": doc.get("payload_public") or {},
-            }
-            for doc in docs
-        ]
-
     async def has_status(
         self, conversation_id: str, message_id: str, statuses: Iterable[str]
     ) -> bool:
@@ -378,22 +308,6 @@ class MongoRoomEventStore:
                 "payload_public.message_id": message_id,
                 "payload_public.status": {"$in": list(statuses)},
             }
-        )
-        return doc is not None
-
-    async def has_run_started(self, conversation_id: str, message_id: str) -> bool:
-        """Whether the room logged a ``run_started`` run event for ``message_id``.
-
-        Matched by room and user message, as ``has_status`` is; no time bound.
-        """
-        doc = await self._events.find_one(
-            {
-                "room_id": conversation_id,
-                "kind": "run_event",
-                "payload_public.type": "run_started",
-                "payload_public.payload.user_message_id": message_id,
-            },
-            projection={"_id": 1},
         )
         return doc is not None
 

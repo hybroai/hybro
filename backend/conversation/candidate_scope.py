@@ -105,12 +105,6 @@ def normalize_candidate_scope(
     )
 
 
-def candidate_scope_items(candidate_scope: Any) -> list[Any]:
-    """Return canonical candidate items from envelope or snapshot scope shapes."""
-
-    return _raw_candidate_items(candidate_scope)
-
-
 def _candidate_agents_from_selected_set(
     selected_agent_set: Mapping[str, Any] | Sequence[Any],
 ) -> list[CandidateAgentSnapshot]:

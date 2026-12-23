@@ -135,11 +135,6 @@ class SseSection(_Model):
     connections: int
 
 
-class RecoveryRun(_Model):
-    last_cycle_completed_at: datetime | None
-    last_cycle_failed_phases: list[str]
-
-
 class RecoverySection(_Model):
     """The last cycle, plus canary metrics (null when no reading exists)."""
 
@@ -172,13 +167,6 @@ class CanaryBreachView(_Model):
     observed: float
 
 
-class CanaryReading(_Model):
-    job_enabled: bool
-    metrics: CanaryMetrics
-    breaches: list[CanaryBreachView]
-    non_terminal_runs: int
-
-
 class CanarySection(_Model):
     job_enabled: bool
     metrics: CanaryMetrics
@@ -208,6 +196,7 @@ class DiagnosticsSnapshot(_Model):
     jobs: list[JobRunView] | None = None
     leader: LeaderSection | None = None
     sse: SseSection | None = None
+    # Always null: a release has these two sections, and nothing fills them.
     recovery: RecoverySection | None = None
     canary: CanarySection | None = None
     store: StoreSection | None = None
@@ -222,7 +211,6 @@ __all__ = [
     "AgentsSection",
     "CanaryBreachView",
     "CanaryMetrics",
-    "CanaryReading",
     "CanarySection",
     "DiagnosticPage",
     "DiagnosticRecord",
@@ -234,7 +222,6 @@ __all__ = [
     "LogSource",
     "ProviderSection",
     "RecordQuery",
-    "RecoveryRun",
     "RecoverySection",
     "ServiceSection",
     "SnapshotError",

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import Link from 'next/link'
 import {
   Bot,
   ChevronRight,
@@ -12,6 +13,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
 import { cn } from '@/lib/utils'
 import type { TurnActivityItem, TurnProjection } from '@/lib/turn-lifecycle/types'
+import { awaitsOwner, OWNER_WAIT_LABEL } from '@/lib/turn-lifecycle/owner-wait'
+import { routes } from '@/lib/routes'
 import { useTurnPresentationStore } from '@/stores/turn-presentation-store'
 import { useTurnDurationLabel } from './turn-trace-time'
 
@@ -77,6 +80,7 @@ function ToolMarker({
 }) {
   const running = item.status === 'running'
   const waiting = item.status === 'suspended'
+  const waitsForOwner = awaitsOwner(item)
   const failed = item.status === 'failed'
   const canceled = item.status === 'canceled'
   const completed = item.status === 'completed'
@@ -88,7 +92,7 @@ function ToolMarker({
       ? `Called ${item.targetName ?? item.label}`
       : `Used ${item.label}`
   const state = waiting
-    ? 'Waiting for input'
+    ? waitsForOwner ? OWNER_WAIT_LABEL : 'Waiting for input'
     : running
       ? 'Running'
       : failed
@@ -112,6 +116,14 @@ function ToolMarker({
       <MarkerContent className="flex-1">
         <span className="conversation-trace-action-label">{action}</span>
         <span className="conversation-trace-action-status">{state}</span>
+        {waitsForOwner ? (
+          <Link
+            href={`${routes.sessions}?status=waiting_on_owner`}
+            className="conversation-trace-action-status underline underline-offset-4"
+          >
+            Open the Inbox
+          </Link>
+        ) : null}
       </MarkerContent>
     </Marker>
   )

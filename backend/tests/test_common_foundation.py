@@ -1,4 +1,3 @@
-import ast
 import inspect
 import json
 import tomllib
@@ -11,11 +10,7 @@ from pydantic import ValidationError as PydanticValidationError
 from common.dto import (
     AgentInfo,
     AgentMessageFinal,
-    AgentMessagePartial,
-    ArtifactUpdateEvent,
-    CancellationEvent,
     DeliveryEventBase,
-    ErrorEvent,
     HITLRequestEvent,
     HITLResolvedEvent,
     ProcessingStatusEvent,
@@ -89,28 +84,8 @@ def test_common_a2a_helpers_do_not_perform_storage_signing():
     assert not blockers
 
 
-def test_common_utils_dependency_seams_are_protocol_typed_not_any_globals():
-    seams = {
-        Path("common/utils/a2a_helpers.py"): {
-            "a2a_artifact_storage": "A2AArtifactFiles | None"
-        },
-    }
+def test_context_utils_holds_no_provider_global():
     violations: list[str] = []
-
-    for path, expected in seams.items():
-        tree = ast.parse(path.read_text(), filename=str(path))
-        for node in tree.body:
-            if not isinstance(node, ast.AnnAssign) or not isinstance(
-                node.target, ast.Name
-            ):
-                continue
-            if node.target.id not in expected:
-                continue
-            annotation = ast.unparse(node.annotation)
-            if annotation != expected[node.target.id] or "Any" in annotation:
-                violations.append(
-                    f"{path}:{node.lineno}: {node.target.id}: {annotation}"
-                )
 
     context_source = Path("common/utils/context_utils.py").read_text()
     if "turn_notes_llm_provider" in context_source:
@@ -118,9 +93,7 @@ def test_common_utils_dependency_seams_are_protocol_typed_not_any_globals():
     if "def bind_context_llm_provider" in context_source:
         violations.append("common/utils/context_utils.py: bind_context_llm_provider")
 
-    assert not violations, (
-        "Common utility dependency seams are broad globals:\n" + "\n".join(violations)
-    )
+    assert not violations
 
 
 def test_common_types_expose_sdk_free_task_parts():
@@ -357,15 +330,6 @@ def test_delivery_event_schemas_match_design_doc():
             "payload",
             "correlation_id",
         },
-        AgentMessagePartial: {
-            "conversation_id",
-            "timestamp",
-            "trace_id",
-            "event_type",
-            "message_id",
-            "agent_id",
-            "content_delta",
-        },
         AgentMessageFinal: {
             "conversation_id",
             "timestamp",
@@ -375,14 +339,6 @@ def test_delivery_event_schemas_match_design_doc():
             "agent_id",
             "content",
             "delivery_id",
-        },
-        CancellationEvent: {
-            "conversation_id",
-            "timestamp",
-            "trace_id",
-            "event_type",
-            "message_id",
-            "reason",
         },
         HITLRequestEvent: {
             "conversation_id",
@@ -435,7 +391,6 @@ def test_delivery_event_schemas_match_design_doc():
             "answer_text",
             "answered_by",
             "answered_by_client_id",
-            "answered_by_person",
             "related_message_id",
             "related_user_message_id",
             "client_request_id",
@@ -484,34 +439,6 @@ def test_delivery_event_schemas_match_design_doc():
             "parts",
             "client_request_id",
         },
-        ArtifactUpdateEvent: {
-            "conversation_id",
-            "timestamp",
-            "trace_id",
-            "event_type",
-            "message_id",
-            "agent_id",
-            "artifact",
-            "append",
-            "last_chunk",
-            "client_request_id",
-        },
-        ErrorEvent: {
-            "conversation_id",
-            "timestamp",
-            "trace_id",
-            "event_type",
-            "error",
-            "error_type",
-            "message_id",
-            "agent_id",
-            "retry_after_seconds",
-            "user_requests_used",
-            "user_requests_limit",
-            "system_requests_used",
-            "system_requests_limit",
-            "client_request_id",
-        },
     }
 
     for dto, fields in expected_fields.items():
@@ -528,14 +455,7 @@ def test_delivery_event_schemas_match_design_doc():
             "run_event_type",
             "payload",
         },
-        AgentMessagePartial: {
-            "conversation_id",
-            "message_id",
-            "agent_id",
-            "content_delta",
-        },
         AgentMessageFinal: {"conversation_id", "message_id", "agent_id"},
-        CancellationEvent: {"conversation_id", "message_id"},
         HITLRequestEvent: {
             "conversation_id",
             "request_id",
@@ -547,8 +467,6 @@ def test_delivery_event_schemas_match_design_doc():
         HITLResolvedEvent: {"conversation_id", "request_id", "message_id", "source"},
         TaskSubmittedEvent: {"conversation_id", "message_id", "task_id", "agent_name"},
         TaskUpdateEvent: {"conversation_id", "message_id", "status"},
-        ArtifactUpdateEvent: {"conversation_id", "message_id", "agent_id", "artifact"},
-        ErrorEvent: {"conversation_id", "error"},
     }
 
     for dto, fields in expected_required_fields.items():
@@ -594,43 +512,7 @@ def test_protocol_methods_match_design_doc():
         protocols.AgentMatcher: {"match_agents"},
         protocols.AgentNetworkTargetResolver: {"resolve_target"},
         protocols.AgentExclusionReader: {"get_excluded_agent_ids"},
-        protocols.RoomHistoryReader: {
-            "get_messages_for_room",
-            "get_messages_by_ids",
-            "get_message_thread",
-        },
-        protocols.RoomOwnershipReader: {
-            "get_room_owner",
-            "verify_room_agent_membership",
-        },
-        protocols.ExecutionEngine: {
-            "execute",
-            "start_orchestration",
-            "schedule_orchestration",
-            "is_orchestration_pending",
-            "pending_orchestration_message_ids",
-            "cancel",
-            "get_runs_for_room",
-            "has_settling_runs",
-            "get_latest_runs_for_rooms",
-            "get_runs_for_rooms",
-            "cancel_inflight_tasks",
-            "step_results",
-            "has_run",
-            "end_unstarted",
-            "release_unstarted",
-        },
-        protocols.HITLManager: {
-            "resolve_hitl_batch",
-            "answer_client_question",
-            "get_pending_hitl",
-            "get_client_questions",
-            "get_run_questions",
-            "get_pass_on_stages",
-            "forward_agent_question",
-            "reply_client_question",
-            "cancel_hitl_interaction",
-        },
+        protocols.RoomOwnershipReader: {"get_room_owner"},
         protocols.RoomRouteReader: {"get_room_by_room_id"},
         protocols.SSEStateReader: {"get_room_user_message_by_message_id"},
         protocols.EventPublisher: {"emit", "emit_checked"},
@@ -640,7 +522,6 @@ def test_protocol_methods_match_design_doc():
             "remove_connection",
             "get_room_status",
         },
-        protocols.RoomDistributedLock: {"acquire", "renew", "release"},
         protocols.LLMTextGateway: {"generate"},
         protocols.LLMStructuredGateway: {"generate_structured"},
         protocols.LLMEmbeddingGateway: {"embed", "embed_batch"},
@@ -666,6 +547,7 @@ def test_protocol_methods_match_design_doc():
             "close",
             "ping",
             "supports_transactions",
+            "start_session",
         },
         protocols.MongoCollection: {
             "find_one",
@@ -688,20 +570,6 @@ def test_protocol_methods_match_design_doc():
             "distinct",
             "watch",
         },
-        protocols.RedisKV: {
-            "get",
-            "set",
-            "delete",
-            "compare_delete",
-            "compare_set",
-            "increment",
-            "setnx",
-            "exists",
-            "ping",
-            "close",
-        },
-        protocols.RedisPubSub: {"publish", "subscribe", "ping", "close"},
-        protocols.LeaderElector: {"try_acquire", "renew", "release", "release_all"},
         protocols.RoomRepository: {
             "get_by_id",
             "get_by_owner",
@@ -710,8 +578,6 @@ def test_protocol_methods_match_design_doc():
             "update",
             "update_fields",
             "touch_activity",
-            "set_membership",
-            "add_agent_member",
             "delete",
         },
     }
@@ -767,32 +633,6 @@ def test_protocol_methods_match_design_doc():
             "respect_visibility",
             "requesting_user_id",
         ],
-    )
-    _assert_params(
-        protocols.ExecutionEngine.cancel,
-        ["self", "conversation_id", "message_id", "requested_by_user_id", "cause"],
-    )
-    _assert_params(
-        protocols.HITLManager.cancel_hitl_interaction,
-        ["self", "conversation_id", "interaction_id", "expected_version", "cause"],
-    )
-    _assert_params(
-        protocols.HITLManager.answer_client_question,
-        [
-            "self",
-            "conversation_id",
-            "interaction_id",
-            "items",
-            "answer",
-            "responder_id",
-            "answered_by_client_id",
-            "answered_by_person",
-            "granted",
-        ],
-    )
-    _assert_params(
-        protocols.HITLManager.reply_client_question,
-        ["self", "conversation_id", "interaction_id", "reply_id", "text", "granted"],
     )
     _assert_params(protocols.SSEConnectionLike.get_message, ["self", "timeout"])
     _assert_params(

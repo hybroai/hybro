@@ -1,4 +1,5 @@
 import type { AgentDisplayProps } from '@/lib/selectors/conversation-types'
+import { OWNER_WAIT_LABEL } from '@/lib/turn-lifecycle/owner-wait'
 import type { AgentResultViewModel } from './types'
 
 function make(
@@ -33,6 +34,6 @@ export function mapResultDisplayProps(
     case 'canceled':
       return make(name, 'Canceled', 'muted', false)
     case 'awaiting_input':
-      return make(name, 'Needs Input', 'warning', true)
+      return make(name, result.awaitsOwner ? OWNER_WAIT_LABEL : 'Needs Input', 'warning', true)
   }
 }

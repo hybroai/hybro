@@ -16,31 +16,22 @@ from agent.protocols import (
     AgentNetworkAccess,
     AgentSuggestionService,
 )
-from api_gateway.client_token import (
-    RequestClientDependency,
-    SignedInOwnerDependency,
-)
+from api_gateway.client_token import RequestClientDependency, SignedInOwnerDependency
 from chat.protocols import ChatOrchestratorPort, ChatRooms
 from common.protocols import (
     AgentExclusionReader,
     AgentMatcher,
     AgentRegistry,
-    ExecutionEngine,
     FileStorage,
-    HITLManager,
     RoomOwnershipReader,
     RoomRouteReader,
     SSERouteTransport,
     SSEStateReader,
 )
-from execution.ports import A2APushNotificationReceiver
+from files.protocols import AnyFileReader
 from local_agents.protocols import LocalAgentDiscovery
-from session.access import BoundOwnerSessionAccess, BoundSessionAccess
-from session.protocols import (
-    OwnerSessionAccess,
-    SessionAccess,
-    SessionService,
-)
+from session import BoundOwnerSessionAccess, BoundSessionAccess, SessionService
+from session.protocols import OwnerSessionAccess, SessionAccess
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,16 +43,14 @@ class APIGatewayDeps:
     agent_group_store: AgentGroupStore
     file_storage: FileStorage
     room_ownership_reader: RoomOwnershipReader
-    hitl_manager: HITLManager
     inspection_center: AgentInspection
     chat_rooms: ChatRooms
     room_store: RoomRouteReader
     agent_selection_service: AgentSuggestionService
-    execution_engine: ExecutionEngine
     sse_store: SSEStateReader
     sse_transport: SSERouteTransport
-    session_facade: SessionService
     agent_exclusion_reader: AgentExclusionReader
+    sessions: SessionService
     local_agent_discovery: LocalAgentDiscovery | None = None
 
 
@@ -137,16 +126,18 @@ def get_file_storage(
     return deps.file_storage
 
 
+def get_session_files(request: Request) -> AnyFileReader:
+    """The Files of every Session."""
+    files = getattr(request.app.state, "session_files", None)
+    if files is None:
+        raise HTTPException(status_code=503, detail="Session files are unavailable")
+    return files
+
+
 def get_room_ownership_reader(
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> RoomOwnershipReader:
     return deps.room_ownership_reader
-
-
-def get_hitl_manager(
-    deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
-) -> HITLManager:
-    return deps.hitl_manager
 
 
 def get_inspection_center(
@@ -173,12 +164,6 @@ def get_agent_selection_service(
     return deps.agent_selection_service
 
 
-def get_execution_engine(
-    deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
-) -> ExecutionEngine:
-    return deps.execution_engine
-
-
 def get_sse_store(
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> SSEStateReader:
@@ -191,14 +176,6 @@ def get_sse_transport(
     return deps.sse_transport
 
 
-def get_a2a_push_receiver(request: Request) -> A2APushNotificationReceiver:
-    """Execution's push ingress, bound after the orchestrator runtime is built."""
-    receiver = getattr(request.app.state, "a2a_push_receiver", None)
-    if receiver is None:
-        raise HTTPException(status_code=503, detail="Push ingress is unavailable")
-    return receiver
-
-
 def get_chat_orchestrator(request: Request) -> ChatOrchestratorPort:
     """Room chat's orchestrator, set on ``app.state`` at startup."""
     orchestrator = getattr(request.app.state, "chat_orchestrator", None)
@@ -207,44 +184,37 @@ def get_chat_orchestrator(request: Request) -> ChatOrchestratorPort:
     return orchestrator
 
 
-A2APushReceiverDependency = Annotated[
-    A2APushNotificationReceiver, Depends(get_a2a_push_receiver)
-]
-
-
 def get_agent_network(
     caller: RequestClientDependency,
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> AgentNetworkAccess:
     """The owner's agent network, for a Client API request."""
+    return _owners_agents(deps, caller.owner.user_id)
+
+
+AgentNetworkDependency = Annotated[AgentNetworkAccess, Depends(get_agent_network)]
+
+
+def _owners_agents(deps: APIGatewayDeps, user_id: str) -> AgentNetworkService:
+    """The owner's agents, where a Step's agent is looked up."""
     return AgentNetworkService(
         deps.agent_service,
         deps.agent_group_store,
         deps.agent_matcher,
         exclusion_reader=deps.agent_exclusion_reader,
-        requesting_user_id=caller.owner.user_id,
+        requesting_user_id=user_id,
     )
-
-
-AgentNetworkDependency = Annotated[AgentNetworkAccess, Depends(get_agent_network)]
 
 
 def get_session_access(
     caller: RequestClientDependency,
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> SessionAccess:
-    """Bind the session facade to one client and its owner for one request."""
+    """Bind the Sessions to one client and the owner's agents for one request."""
     return BoundSessionAccess(
-        deps.session_facade,
-        owner=caller.owner,
+        deps.sessions,
         client=caller.client,
-        resolver=AgentNetworkService(
-            deps.agent_service,
-            deps.agent_group_store,
-            deps.agent_matcher,
-            exclusion_reader=deps.agent_exclusion_reader,
-            requesting_user_id=caller.owner.user_id,
-        ),
+        resolver=_owners_agents(deps, caller.owner.user_id),
     )
 
 
@@ -255,12 +225,10 @@ def get_owner_session_access(
     owner: SignedInOwnerDependency,
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> OwnerSessionAccess:
-    """Bind the session facade to the signed-in owner for one request.
-
-    It is the identity the Client API acts for, so the owner sees the
-    sessions that clients opened.
-    """
-    return BoundOwnerSessionAccess(deps.session_facade, owner=owner)
+    """The Sessions for the signed-in owner, who sees every client's."""
+    return BoundOwnerSessionAccess(
+        deps.sessions, resolver=_owners_agents(deps, owner.user_id)
+    )
 
 
 OwnerSessionAccessDependency = Annotated[

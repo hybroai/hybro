@@ -65,6 +65,8 @@ function FieldRow({ field, draft, dirty, error, disabled, onChange, onReset }: {
   const id = useId()
   const errorId = `${id}-error`
   const shown = draft === undefined ? toDraft(field) : draft === null ? toDraft(field, field.default) : draft
+  // What an empty input stands for: the stored value, or once edited the default.
+  const empty = draft === undefined ? field.value : field.default
   const meta = dirty
     ? `Unsaved · saved value ${formatValue(field, field.value)}`
     : field.source === 'config' ? `Set in config.json · default ${formatValue(field, field.default)}` : null
@@ -85,7 +87,7 @@ function FieldRow({ field, draft, dirty, error, disabled, onChange, onReset }: {
         id={id}
         type="text"
         inputMode={field.kind === 'url' ? 'url' : field.kind === 'integer' ? 'numeric' : 'decimal'}
-        placeholder={field.kind === 'url' ? 'https://hybro.example.com' : field.nullable ? 'None' : undefined}
+        placeholder={field.kind === 'url' ? 'https://hybro.example.com' : field.nullable ? (empty === null ? 'None' : String(empty)) : undefined}
         value={String(shown)}
         disabled={disabled}
         onChange={event => onChange(event.target.value)}

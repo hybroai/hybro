@@ -23,7 +23,6 @@ from client.models import (
     token_digest,
 )
 from client.protocols import (
-    ClientBuiltIn,
     ClientManaged,
     ClientNotFound,
     ClientRevoked,
@@ -32,7 +31,6 @@ from client.protocols import (
     TokenRequirementUnset,
 )
 from common.observability import events as E
-from common.observability import log_id
 from common.utils.logger import get_logger
 from common.utils.time import utcnow
 
@@ -57,7 +55,6 @@ def _view(record: ClientRecord) -> ClientView:
         client_id=record.client_id,
         name=record.name,
         has_token=record.has_token,
-        answer_grant=record.answer_grant and record.has_token,
         token_last4=record.token_last4 if record.has_token else None,
         created_at=record.created_at,
         last_used_at=record.last_used_at,
@@ -148,8 +145,6 @@ class ClientService:
             {
                 "token_hash": None,
                 "token_last4": None,
-                # In the same write as the revoke, so no revoked client keeps it.
-                "answer_grant": False,
                 "revoked_at": now,
                 "updated_at": now,
             },
@@ -163,55 +158,22 @@ class ClientService:
             return _view(current)
         return _view(updated)
 
-    async def set_answer_grant(self, client_id: str, granted: bool) -> ClientView:
-        """Let a client answer permission questions, or stop it.
-
-        Never on a built-in client, nor on a client Hybro manages, on or off.
-        The write applies only while the client is live, so a grant that races
-        a revoke never leaves a revoked holder.
-        Rotate and rename keep it: it belongs to the client, not the token.
-        """
-        if client_id in BUILT_IN_CLIENT_IDS:
-            raise ClientBuiltIn
-        await self._refuse_managed(client_id)
-        updated = await self._store.update(
-            client_id,
-            {"answer_grant": granted, "updated_at": self._now()},
-            live_only=True,
-        )
-        if updated is None:
-            current = await self._store.get(client_id)
-            if current is None:
-                raise ClientNotFound
-            if granted:
-                raise ClientRevoked
-            # A revoked client holds no grant; clearing it changes nothing.
-            return _view(current)
-        logger.emit(
-            E.CLIENT_ANSWER_GRANT_CHANGED,
-            client_id=log_id(client_id),
-            granted=granted,
-        )
-        return _view(updated)
-
     async def ensure_managed_client(self) -> ManagedClientState:
-        """Make sure the bundled orchestrator's client exists, live and granted.
+        """Make sure the bundled orchestrator's client exists and is live.
 
         For the composition root only, never a route, and not on
         ``ClientRegistry``. Inserts the record when absent (``created``); a
         lost insert keeps the stored record. A stored managed record that was
-        revoked or lost its grant (only an older checkout on the same
-        database can do that) is restored in one write (``restored``);
-        otherwise it is ``kept``. A stored client with the id that is not
-        managed stops startup: no route can create one, since ids are
-        generated.
+        revoked (only an older checkout on the same database can do that) is
+        restored in one write (``restored``); otherwise it is ``kept``. A
+        stored client with the id that is not managed stops startup: no route
+        can create one, since ids are generated.
         """
         now = self._now()
         record = ClientRecord(
             client_id=MANAGED_CLIENT_ID,
             name=MANAGED_CLIENT_NAME,
             managed_by="hybro",
-            answer_grant=True,
             created_at=now,
             updated_at=now,
         )
@@ -222,13 +184,12 @@ class ClientService:
             raise RuntimeError(
                 f"The client {MANAGED_CLIENT_ID} exists and is not managed by Hybro."
             )
-        if stored.revoked_at is None and stored.answer_grant:
+        if stored.revoked_at is None:
             return "kept"
         restored = await self._store.update(
             MANAGED_CLIENT_ID,
             {
                 "revoked_at": None,
-                "answer_grant": True,
                 "name": MANAGED_CLIENT_NAME,
                 "updated_at": now,
             },
@@ -261,17 +222,6 @@ class ClientService:
         if updated is None:
             raise ClientNotFound
         return token
-
-    async def may_answer_permission_questions(self, client: ClientIdentity) -> bool:
-        """Whether this client may answer permission questions now.
-
-        False for a built-in client, an unknown one and a revoked one, whatever
-        a record carries; the stored record decides, not the identity passed in.
-        """
-        if client.client_id in BUILT_IN_CLIENT_IDS or not client.has_token:
-            return False
-        record = await self._store.get(client.client_id)
-        return record is not None and record.has_token and record.answer_grant
 
     async def resolve(self, token: str, *, via: Via = "api") -> ClientIdentity | None:
         """The client of a current token; ``None`` for any other value.

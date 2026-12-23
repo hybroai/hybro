@@ -6,6 +6,7 @@ Copied from ``execution/orchestrator/transcript.py``; the package may not import
 from __future__ import annotations
 
 import json
+import re
 
 from .models import (
     ArtifactRefPart,
@@ -298,6 +299,20 @@ def agent_messages_to_model(
 
 _HISTORICAL_TASK_MAX_CHARS = 2_400
 _HISTORICAL_COLLECTION_MAX_ITEMS = 20
+_HISTORICAL_TASK_LABEL = "[historical plan, not evidence]"
+_HISTORICAL_TASK_LABEL_CUT = "[historical plan, not evidence; middle omitted]"
+# Every leading label line ``_historical_tool_arguments`` writes.
+_COPIED_HISTORY_LABEL = re.compile(
+    r"\A(?:\s*\[historical plan, not evidence[^\]\n]*\][ \t]*(?:\n|\Z))+"
+)
+
+
+def strip_history_label(task: str) -> str:
+    """The task without the labels the transcript puts on earlier calls'
+    tasks: a model that copies such a task must not send the label to an
+    agent."""
+
+    return _COPIED_HISTORY_LABEL.sub("", task)
 
 
 def _historical_tool_arguments(arguments: dict[str, object]) -> dict[str, object]:
@@ -307,14 +322,11 @@ def _historical_tool_arguments(arguments: dict[str, object]) -> dict[str, object
     for key, value in arguments.items():
         if key == "task" and isinstance(value, str):
             if len(value) <= _HISTORICAL_TASK_MAX_CHARS:
-                bounded[key] = f"[historical plan, not evidence]\n{value}"
+                bounded[key] = f"{_HISTORICAL_TASK_LABEL}\n{value}"
             else:
                 head = value[:1_800].rstrip()
                 tail = value[-400:].lstrip()
-                bounded[key] = (
-                    "[historical plan, not evidence; middle omitted]\n"
-                    f"{head}\n…\n{tail}"
-                )
+                bounded[key] = f"{_HISTORICAL_TASK_LABEL_CUT}\n{head}\n…\n{tail}"
             continue
         if isinstance(value, list):
             bounded[key] = value[:_HISTORICAL_COLLECTION_MAX_ITEMS]

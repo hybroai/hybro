@@ -21,11 +21,11 @@ from chat.orchestrator.contracts.transcript import (
     TranscriptCorruptionError,
     agent_messages_to_model,
     resolved_user_answers,
+    strip_history_label,
     unresolved_call_ids,
 )
-from execution.orchestrator.models import AgentToolInput
 from tests._chat_model_helpers import user_message
-from tests._orchestrator_helpers import NOW
+from tests._kept_helpers import NOW
 
 
 def assistant(call_id="call-1"):
@@ -483,19 +483,41 @@ def test_resolved_user_answers_cover_agent_questions_and_ask_user():
     ]
 
 
-def test_agent_task_drops_a_copied_historical_plan_label():
-    assert (
-        AgentToolInput(task="[historical plan, not evidence]\nDraft emails").task
-        == "Draft emails"
+@pytest.mark.parametrize(
+    ("task", "expected"),
+    [
+        ("[historical plan, not evidence]\nPlan a trip", "Plan a trip"),
+        (
+            "[historical plan, not evidence; middle omitted]\nhead\n…\ntail",
+            "head\n…\ntail",
+        ),
+        # Copied twice, with leading space: every leading label goes.
+        (
+            "  [historical plan, not evidence]\n[historical plan, not evidence]\nGo",
+            "Go",
+        ),
+        ("Plan a trip", "Plan a trip"),
+        # Only a leading label is the transcript's; one inside the text stays.
+        (
+            "Quote: [historical plan, not evidence]\nx",
+            "Quote: [historical plan, not evidence]\nx",
+        ),
+        ("[historical plan, not evidence]", ""),
+    ],
+)
+def test_a_copied_history_label_is_stripped(task, expected):
+    assert strip_history_label(task) == expected
+
+
+def test_the_label_the_transcript_adds_is_the_one_stripped():
+    planned = assistant().model_copy(
+        update={
+            "tool_calls": [
+                ToolCall(call_id="call-1", tool_name="echo", arguments={"task": "Go"})
+            ]
+        }
     )
-    assert (
-        AgentToolInput(
-            task="[historical plan, not evidence; middle omitted]\nDraft\n…\nend"
-        ).task
-        == "Draft\n…\nend"
+    converted = agent_messages_to_model(
+        [planned, result()], prepare_orchestration_context=True
     )
-    # Only a leading label is platform-authored; quoted text stays intact.
-    task = "Quote [historical plan, not evidence] as written"
-    assert AgentToolInput(task=task).task == task
-    with pytest.raises(ValueError):
-        AgentToolInput(task="[historical plan, not evidence]\n")
+    assert strip_history_label(converted[0].content[1].arguments["task"]) == "Go"

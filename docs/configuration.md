@@ -203,8 +203,8 @@ The backend refuses with 421 `unknown_host` a request whose `Host` (or an
 entry of `X-Forwarded-Host`) is not one of its addresses, so a web
 page on a name pointed at this machine (DNS rebinding) reaches nothing.
 Trusted are `localhost`, `127.0.0.1`, `[::1]`, any IP address, and the hosts of
-`backend.frontend_origins` and `backend.a2a_push_callback_base_url`, on any
-port. `/health` answers any name.
+`backend.frontend_origins` and `backend.a2a_push_callback_base_url` (a setting
+with no other effect), on any port. `/health` answers any name.
 
 In the image the entrypoint sets `frontend_origins`: `localhost` and
 `127.0.0.1` on a loopback listener, `frontend.server_url` on a public one. A
@@ -252,42 +252,41 @@ Waits for the owner or for a remote Agent:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `backend.approval_deadline_hours` | `null` (no deadline) | Hours before an unanswered supervisor question expires and fails its Run. Must be greater than 0 when set. |
-| `backend.orchestrator_call_wait_ceiling_hours` | `168` (seven days) | Hours an acknowledged remote Agent task is polled with `tasks/get` before the call expires. Must be greater than 0. |
-| `backend.a2a_push_callback_base_url` | `""` (push disabled) | Base URL that remote Agents can reach. Must be `https`; plain `http` is accepted only for loopback (`localhost`, `127.0.0.0/8`, `::1`), `host.docker.internal`, or a private RFC 1918 address, because the per-call push token travels in a request header. When set, Hybro registers a per-call push notification URL with Agents whose card advertises push support, so late results arrive without waiting for the next poll. Polling stays the fallback. |
+| `backend.approval_deadline_hours` | `168` (seven days) | Hours a question waits for its answer. A check rule's question that expires fails its Step with `question_expired`, and the agent is not called; an agent's question that expires fails its Step with `question_expired` too; a question card in Room chat that expires fails its turn. Must be greater than 0. `null` means no limit. A question keeps the limit it was asked with. |
+| `backend.orchestrator_call_wait_ceiling_hours` | `168` (seven days) | Hours Hybro reads (`tasks/get`) a task that a remote Agent goes on with after its request ended, counted from the last message it was sent. When the task is still at work after them, the step fails with `agent_task_unfinished` and the agent is told to cancel it. Must be greater than 0. |
+| `backend.a2a_push_callback_base_url` | `""` | Has no effect, except that its host is one of the [addresses Hybro answers to](#addresses-hybro-answers-to): Hybro reads each task to its end and registers no push notification. A later release removes it. Still checked: it must be `https`, or plain `http` for loopback (`localhost`, `127.0.0.0/8`, `::1`), `host.docker.internal`, or a private RFC 1918 address. |
 
 ```json
 {
   "backend": {
     "approval_deadline_hours": 48,
-    "orchestrator_call_wait_ceiling_hours": 72.5,
-    "a2a_push_callback_base_url": "https://hybro.example.com"
+    "orchestrator_call_wait_ceiling_hours": 72.5
   }
 }
 ```
 
-A Run waiting for an answer or a remote Agent does not count that time against
-its profile deadline, so it can wait as long as these limits allow. While it
-waits it keeps the room's single active-Run slot.
+A chat turn waiting for an answer or a remote Agent does not count that time
+against its profile deadline, so it can wait as long as these limits allow.
+While it waits it keeps the room's single active-turn slot.
 
-Passthrough Runs (session sends, no orchestrator model turns):
+Steps (`POST /sessions/messages`):
 
 | Field | Default | Meaning |
 |---|---|---|
-| `backend.orchestrator_passthrough_deadline_seconds` | `300` | Active seconds a passthrough Run may take; time spent waiting for the owner or a remote Agent does not count. A step may set a shorter limit with `time_limit_seconds` on `POST /sessions/messages`; a larger one is cut to this value. Must be greater than 0. |
-| `backend.orchestrator_passthrough_max_transport_retries_per_call` | `2` | Transport retries for the single Agent call. Must be greater than 0. |
+| `backend.orchestrator_passthrough_deadline_seconds` | `600` | Seconds an agent may hold a step's request open, whether it streams or not; at the limit the step fails with `time_limit_exceeded`. A task the agent goes on with after that does not count (see `backend.orchestrator_call_wait_ceiling_hours`). A step may set a shorter limit with `time_limit_seconds` on `POST /sessions/messages`; a larger one is cut to this value. The open request also ends after 600 seconds without data from the agent, however high this is. Must be greater than 0. |
+| `backend.orchestrator_passthrough_max_transport_retries_per_call` | `2` | Has no effect. A later release removes it. Still checked: it must be greater than 0. |
 
 Sessions:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `backend.session_run_start_grace_seconds` | `10` | Seconds after a send without any lifecycle event for the request before the session reports `failed` with `run_not_started`, unless this process is still running the task that starts the run. Must be greater than 0. |
+| `backend.session_run_start_grace_seconds` | `10` | Has no effect. A later release removes it. Still checked: it must be greater than 0. |
 
 Background passes:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `backend.orchestrator_worker_interval_seconds` | `30` | Seconds between passes of the core's Run recovery, projection and canary workers, and of the chat orchestrator's recovery pass, which runs at least every 300 seconds whatever this value. Must be greater than 0. |
+| `backend.orchestrator_worker_interval_seconds` | `30` | Seconds between passes of the chat orchestrator's recovery pass, which runs at least every 300 seconds whatever this value. Must be greater than 0. |
 
 Local agent discovery (the image scans the Docker host for A2A Agents):
 
@@ -310,8 +309,9 @@ configuration fields.
 
 ## Deprecated settings
 
-The owner account is the only sign-in. These settings are still accepted, so
-no configuration file fails to load, and are removed in a later release:
+These settings are still accepted, so no configuration file fails to load, and
+are removed in a later release. The owner account is the only sign-in, one
+backend process is the supported setup, and Hybro connects to no Redis:
 
 | Field | Now |
 |---|---|
@@ -319,6 +319,10 @@ no configuration file fails to load, and are removed in a later release:
 | `backend.admin_user_ids` | Read only with `backend.auth_mode` set to `clerk`, as above. The admin rule is the signed-in owner. |
 | `clerk_secret_key`, `clerk_webhook_secret` (in `auth.json`) | Ignored. A Clerk token opens nothing. |
 | `frontend.clerk_*`, `frontend.enable_waitlist` | Ignored. |
+| `backend.redis_*`, `redis_url` (in `auth.json`) | Ignored. A `redis_url` in both files is still refused. |
+| `backend.terminal_redis_io_timeout_seconds`, `backend.dead_letter_memory_maxlen` | Ignored. |
+| `backend.delivery_started_ttl_seconds`, `backend.delivery_started_cache_maxsize` | Ignored. |
+| `backend.orchestrator_canary_*` | Ignored. |
 
 `hybro --insecure-no-auth` is deprecated too: it prints a notice and changes
 nothing, because a public listener needs no flag. `frontend.server_url` is not

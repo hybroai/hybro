@@ -1,9 +1,10 @@
 """Client sessions with the owner's agents, and the owner's session views.
 
-The Client API routes (open, send, check, close, delete, add a file, read and
-cancel one step, the answer to a permission question, and the event stream)
-take a client token; the owner's views (the list, the record, the steps, and the owner's
-close and delete) take the owner.
+The Client API routes (open, send, check, read one step, answer its agent's
+question, cancel one step, add and read a file, close, delete, and the event
+stream) take a client
+token; the owner's views (the list, the record and the steps), the owner's answer
+to a check rule's question and the owner's close and delete take the owner.
 """
 
 import json
@@ -30,14 +31,13 @@ from api_gateway.dependencies import (
     OwnerSessionAccessDependency,
     SessionAccessDependency,
 )
+from api_gateway.file_download import DOWNLOAD_CHUNK_BYTES, FileDownload
 from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
-from common.observability import events as E
-from common.observability import log_id
-from common.utils.logger import get_logger
 from models.session import (
     MAX_SESSION_FILE_BYTES,
     ClientIdFilter,
+    OwnerQuestionAnswer,
     SessionClosed,
     SessionDeleted,
     SessionErrorDetail,
@@ -53,30 +53,17 @@ from models.session import (
     SessionOwnerRecord,
     SessionQuestionAnswer,
     SessionQuestionAnswered,
-    SessionQuestionPassedOn,
-    SessionQuestionReplied,
-    SessionQuestionReply,
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
 )
-from session.protocols import (
-    RETRY_MS,
-    ClientFrame,
-    SessionAnswerInvalid,
-    SessionEventStream,
-    StreamSlot,
-    StreamSlots,
-)
+from session.protocols import RETRY_MS, ClientFrame, SessionEventStream
 
 router = APIRouter()
-logger = get_logger(__name__)
 
 _ERROR_STATUS = {
-    "request_rejected": 400,
+    "files_too_large": 400,
     "forbidden": 403,
-    "answer_not_granted": 403,
-    "question_owner_only": 403,
     "session_not_found": 404,
     "step_not_found": 404,
     "agent_not_found": 404,
@@ -88,25 +75,13 @@ _ERROR_STATUS = {
     "request_conflict": 409,
     "agent_unavailable": 409,
     "question_not_pending": 409,
-    "question_busy": 409,
-    "questions_not_held": 409,
-    "question_not_held": 409,
     "question_not_found": 404,
-    "reply_limit_reached": 409,
     "file_too_large": 413,
     "invalid_request": 422,
     "stream_limit": 429,
-    "answer_failed": 502,
-    "pass_on_failed": 502,
     "clients_unavailable": 503,
-    "questions_unavailable": 503,
-    "answer_unconfirmed": 503,
-    "pass_on_pending": 503,
-    "pass_on_unavailable": 503,
-    "reply_unavailable": 503,
-    "session_delete_incomplete": 503,
     "file_store_unavailable": 503,
-    "results_unavailable": 503,
+    "step_store_unavailable": 503,
 }
 _ERRORS = {
     status: {"model": SessionErrorResponse} for status in (400, 403, 404, 409, 422)
@@ -117,19 +92,25 @@ _CLIENT_AUTH = {
         "model": SessionErrorResponse,
         "description": "Refused, or sent without a token from another website",
     },
-    503: {"description": "Clients or the owner are unavailable"},
+    503: {
+        "description": "Clients or the owner are unavailable, or the step "
+        "store is (step_store_unavailable); retry"
+    },
 }
 # The client reads that carry a Step's result: one 503 entry names each cause.
 _RESULT_READ_UNAVAILABLE = {
     503: {
         "model": SessionErrorResponse,
-        "description": "Clients or the owner are unavailable, or a Step's "
-        "result could not be read (results_unavailable); retry",
+        "description": "Clients or the owner are unavailable, or the step "
+        "store is (step_store_unavailable); retry",
     },
 }
 _OWNER_AUTH = {
     401: {"description": "Authentication required"},
-    503: {"description": "The owner is not known yet"},
+    503: {
+        "description": "The owner is not known yet, or the step store is "
+        "unavailable (step_store_unavailable); retry"
+    },
 }
 
 
@@ -155,18 +136,47 @@ def _http_error(
     )
 
 
-@router.post(
-    "/sessions/messages",
-    responses={
-        413: {"description": "Request body exceeds 64 KiB"},
-        429: {
-            "description": "Session send concurrency limit reached; nothing "
-            "was recorded; retry after `Retry-After` seconds"
-        },
-        **_ERRORS,
-        **_CLIENT_AUTH,
-    },
-)
+def _body_fields(exc: RequestValidationError) -> list[str]:
+    """The body fields and path parameters at fault; ``body`` for a rule across
+    fields or a body that is not JSON, whose location is a character position."""
+    fields = set()
+    for error in exc.errors():
+        loc = [str(part) for part in error.get("loc", ())]
+        if loc[:1] == ["path"]:
+            fields.add(loc[1])
+        elif loc[:1] == ["body"]:
+            # A body that is not JSON has a character position for its
+            # location; an unknown key's name is the caller's own text.
+            if error.get("type") in {"json_invalid", "extra_forbidden"}:
+                fields.add("body")
+            else:
+                fields.add(".".join(loc[1:]) or "body")
+    return sorted(fields) or ["body"]
+
+
+class _BodyRoute(APIRoute):
+    """A route whose 422 names the fields at fault, never the input: the
+    default body repeats the prompt, or a file sent as text."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                return _invalid_request(_body_fields(exc), _BODY_FIELD_HINTS)
+
+        return handle
+
+
+_BODY_FIELD_HINTS = {
+    "body": "the request body",
+    "file": "file, one part of multipart/form-data with a filename",
+    "session_id": "session_id, 1 to 256 characters",
+}
+
+
 async def send_session_message(
     request: SessionMessageRequest,
     sessions: SessionAccessDependency,
@@ -179,7 +189,11 @@ async def send_session_message(
     steps of one session run at once, so a client that needs them in order
     waits for each step's state. The receipt carries the session's
     `created_at` and `updated_at`. The agents' responses come from
-    `GET /sessions/{session_id}`. Retrying with the same `client_request_id`
+    `GET /sessions/{session_id}`. The owner's check rules decide on the call
+    before it is made: `state` is `working`, `denied` (the agent is not called)
+    or `waiting_on_owner` until the owner decides. When the agent asks a question,
+    the step reads `waiting_on_client` until you answer it with
+    `POST /sessions/{session_id}/questions/{question_id}/answer`. Retrying with the same `client_request_id`
     returns the same receipt. At most sixteen send requests are handled at
     once on this Hybro (a step's run does not count); another is refused
     with 429, nothing recorded, retry after `Retry-After` seconds.
@@ -188,22 +202,16 @@ async def send_session_message(
     belongs to the client that opened it. `client_label` is required to open
     a session without a token, and deprecated with one.
 
-    `agent_questions` is `owner` (default) or `client`: on `client`, the
-    agent's questions are held for this client instead of the owner. It is
-    read only when this message opens the session and is fixed for the
-    session's life; a follow-up with another value is `request_rejected`.
-
     `files` points the step at files of this session, in the order the agent
     receives them as file parts: files added with
     `POST /sessions/{session_id}/files`, and files an earlier step's agent
-    returned. The prompt is sent as written; the agent gets each file itself,
-    named by its `file_id`. At most 10, no repeats, only with `session_id`
-    (422 otherwise). A file that is not a file of this session is
-    `file_not_found`; files over 25 MiB together are `request_rejected`. A
-    retry of the same `client_request_id` with other files is
-    `request_conflict`. A file removed while the step is sent reads as
-    `not_found` or, rarely, `execution_error`. An agent whose input modes do
-    not accept one of the files fails the step without calling it.
+    returned. The agent gets each file itself, named by its `file_id`. At most
+    10, no repeats, only with `session_id` (422 otherwise). An id that is no file
+    of this session is `file_not_found`; files over 25 MiB together are
+    `files_too_large`; both record nothing. A retry of the same
+    `client_request_id` with other files is `request_conflict`. An agent whose
+    card does not accept the type of one of the files fails the step without a
+    call, with `error.code` `file_not_accepted`.
 
     `skill_id` names the skill of the agent the step calls, as the catalog
     identifies it: the skill's `id` from the agent's card, or its `name` when
@@ -214,20 +222,19 @@ async def send_session_message(
     `skill_not_found`. A retry of the same `client_request_id` with another
     `skill_id` is `request_conflict`.
 
-    `time_limit_seconds` is the active seconds the step may take, a whole
-    number from 1 to 315360000 (422 otherwise). A value above the owner's
-    limit for a step (`orchestrator_passthrough_deadline_seconds`, default
-    300) is cut to it, without an error; left out, the owner's limit applies.
-    Time the step waits for a person, or for a task the agent acknowledged,
-    does not count. The limit stops the step before its call, while its files
-    load, and during a streaming call; it does not end a task the agent
-    acknowledged or the one blocking request of an agent that does not
-    stream, which only Hybro's transport timeout bounds. A step that runs out
-    of time reads `failed`: before the call, with `reason` "The run exhausted
-    its execution budget." and no `error`; once the call has started, with
-    the `error.code` call recovery settles the call with. A retry of the same
-    `client_request_id` with another `time_limit_seconds` is
-    `request_conflict`.
+    `time_limit_seconds`, a whole number from 1 to 315360000 (422
+    otherwise), limits how long the agent may hold the step's request open,
+    whether the agent streams or not. A value above the owner's limit is cut to
+    it; left out, the owner's limit applies. A task the agent goes on with after
+    the request does not count, and the step reads `working` until it ends; nor
+    does the wait for the answer to an agent's question. At the limit the step fails with `error.code`
+    `time_limit_exceeded`, and the agent is told to stop when it has given a
+    task id. A retry of the same `client_request_id` with another
+    `time_limit_seconds` is `request_conflict`.
+
+    On a 503 `step_store_unavailable`, retry with the same
+    `client_request_id`: if the send was recorded, the retry returns its
+    receipt.
     """
     try:
         return await sessions.send(request)
@@ -239,14 +246,23 @@ async def send_session_message(
         ) from exc
 
 
-@router.post(
-    "/sessions",
+router.add_api_route(
+    "/sessions/messages",
+    send_session_message,
+    methods=["POST"],
     responses={
         413: {"description": "Request body exceeds 64 KiB"},
+        429: {
+            "description": "Session send concurrency limit reached; nothing "
+            "was recorded; retry after `Retry-After` seconds"
+        },
         **_ERRORS,
         **_CLIENT_AUTH,
     },
+    route_class_override=_BodyRoute,
 )
+
+
 async def open_session(
     request: SessionOpenRequest, sessions: SessionAccessDependency
 ) -> SessionOpened:
@@ -256,21 +272,30 @@ async def open_session(
     with `POST /sessions/messages` and its `session_id`. `title` names the
     session for the owner; without it the first message does. Retrying with
     the same `client_request_id` returns the same session, with the title and
-    label of the first open and its current `state` and `updated_at`. A `client_request_id` that already opened a
-    session through `POST /sessions/messages` is `request_conflict`.
+    label of the first open and its current `state` and `updated_at`. An open's
+    `client_request_id` and a message's are separate: the same value may name
+    both.
 
     Send the client token as `Authorization: Bearer <token>`. `client_label`
     is required without a token, and deprecated with one.
-
-    `agent_questions` is `owner` (default) or `client`: on `client`, the
-    agent's questions are held for this client instead of the owner. It is
-    fixed for the session's life; a retry with another value is
-    `request_conflict`.
     """
     try:
         return await sessions.open(request)
     except AppError as exc:
         raise _http_error(exc, client_request_id=request.client_request_id) from exc
+
+
+router.add_api_route(
+    "/sessions",
+    open_session,
+    methods=["POST"],
+    responses={
+        413: {"description": "Request body exceeds 64 KiB"},
+        **_ERRORS,
+        **_CLIENT_AUTH,
+    },
+    route_class_override=_BodyRoute,
+)
 
 
 _OWNER_READ_FIELD_HINTS = {
@@ -320,15 +345,18 @@ async def list_sessions(
     sessions: OwnerSessionAccessDependency,
     client_id: Annotated[list[ClientIdFilter] | None, Query(max_length=100)] = None,
 ) -> SessionListResponse:
-    """List the owner's 100 most recently active sessions, plus the open ones
-    waiting on the owner that fall outside them.
+    """List the owner's 100 most recently active sessions. The sessions that wait
+    for the owner and are not among those come first, the longest wait first.
 
     `client_id`, repeatable, 1 to 100 values: only the sessions of these
-    clients. `no_token` also lists the sessions from before clients. An
+    clients; `no_token` names the callers without a token. An
     unknown id lists none. `has_more` is true when more sessions match than
-    the 100 listed. A bad `client_id` is 422 `invalid_request`.
+    the 100 most recently active. A bad `client_id` is 422 `invalid_request`.
     """
-    return await sessions.list_sessions(client_ids=client_id)
+    try:
+        return await sessions.list_sessions(client_ids=client_id)
+    except AppError as exc:
+        raise _http_error(exc) from exc
 
 
 router.add_api_route(
@@ -355,60 +383,20 @@ router.add_api_route(
 async def check_session(
     session_id: SessionIdentifier, sessions: SessionAccessDependency
 ) -> SessionStatus:
-    """Return the session state and its history: each client message and the
-    agents' final replies. The owner's decisions are never included.
+    """Return the session state and its history: each client message, oldest
+    first, and the agents' final replies.
 
-    For a client the owner allowed to answer permission questions, a waiting
-    session also carries `question`: its id, text, the agent it concerns, and
-    the answers `approve` and `refuse`.
-
-    Each history entry carries `reply_files`, the files the agent returned,
-    and `error`, why the call to the agent did not succeed."""
+    Each history entry carries `error`, why the call to the agent did not
+    succeed; `reason` of a failed entry is its error code. A message whose step
+    its client canceled reads `failed` with reason `canceled:client_canceled`,
+    one the session's close canceled reads `closed`, one the owner's check rule
+    denied reads `denied`, and one the owner refused reads `rejected`; these
+    have no `error`. While the owner has to allow a call, its message reads
+    `waiting_on_owner`. While the agent waits for your answer, it reads
+    `waiting_on_client` and has the agent's `question`. Without an answer in time
+    either fails with `question_expired`."""
     try:
         return await sessions.check(session_id)
-    except AppError as exc:
-        raise _http_error(exc, session_id=session_id) from exc
-
-
-@router.post("/sessions/{session_id}/close", responses={**_ERRORS, **_CLIENT_AUTH})
-async def close_session(
-    session_id: SessionIdentifier, sessions: SessionAccessDependency
-) -> SessionClosed:
-    """Close the session, then cancel every step that has not ended."""
-    try:
-        return await sessions.close(session_id)
-    except AppError as exc:
-        raise _http_error(exc, session_id=session_id) from exc
-
-
-@router.delete(
-    "/sessions/{session_id}",
-    responses={
-        **_ERRORS,
-        **_CLIENT_AUTH,
-        503: {
-            "model": SessionErrorResponse,
-            "description": (
-                "Clients or the owner are unavailable, or the delete is not "
-                "finished yet (session_delete_incomplete)"
-            ),
-        },
-    },
-)
-async def delete_session(
-    session_id: SessionIdentifier, sessions: SessionAccessDependency
-) -> SessionDeleted:
-    """Delete the session and all its data, permanently.
-
-    The session is closed first: every step that has not ended is canceled.
-    Then its messages, steps, replies, questions and answers, files and
-    events are deleted. From the start of the delete the session reads as
-    not found. While a step's run is still stopping the delete returns 503
-    `session_delete_incomplete`; retry later, or leave it: Hybro finishes it.
-    A delete of a session that is already gone is `session_not_found`.
-    """
-    try:
-        return await sessions.delete(session_id)
     except AppError as exc:
         raise _http_error(exc, session_id=session_id) from exc
 
@@ -425,21 +413,17 @@ async def check_session_step(
 ) -> SessionStepStatus:
     """Return one Step of the session: its message, agent, state and reply.
 
-    `step_id` is the message's `client_request_id`. A Step its client
-    canceled reads `failed` with reason `canceled:client_canceled`. For a
-    client the owner allowed to answer permission questions, a waiting Step
-    also carries its `question`. `reply_files` are the files the agent
-    returned; `error` says why the call to the agent did not succeed.
-
-    On a Session opened with `agent_questions: "client"`, `question_states`
-    says what became of each of the Step's questions the client may read, in
-    every state of the Step: `held`, `passing_on`, `passed_on`, `with_owner`,
-    `replied`, `answered` (with `answered_by`), `canceled` or `expired`, and
-    the question's `round`. A question held for the client is always listed;
-    a check rule's question only for a client allowed to answer permission
-    questions, which also reads the owner's `decision` (`approve` or
-    `reject`). No answer text is included. `question_states_partial: true`
-    means part of the list could not be read; read the Step again."""
+    `step_id` is the message's `client_request_id`. `error` says why the
+    call to the agent did not succeed; `reason` of a failed Step is its error
+    code. A Step its client canceled reads `failed` with reason
+    `canceled:client_canceled`, one the session's close canceled reads
+    `closed`, one the owner's check rule denied reads `denied`, and one the
+    owner refused reads `rejected`; these have no `error`. While the owner has
+    to allow the call, the Step reads `waiting_on_owner`. While the agent waits for
+    your answer, it reads `waiting_on_client`, and `question` is the question:
+    answer it with `POST /sessions/{session_id}/questions/{question_id}/answer`.
+    Right after an answer it can read `waiting_on_client` with no `question` for a
+    moment."""
     try:
         return await sessions.step(session_id, step_id)
     except AppError as exc:
@@ -448,12 +432,7 @@ async def check_session_step(
 
 @router.post(
     "/sessions/{session_id}/steps/{step_id:path}/cancel",
-    responses={
-        **_ERRORS,
-        **_CLIENT_AUTH,
-        **_RESULT_READ_UNAVAILABLE,
-        500: {"model": SessionErrorResponse, "description": "Not canceled"},
-    },
+    responses={**_ERRORS, **_CLIENT_AUTH, **_RESULT_READ_UNAVAILABLE},
 )
 async def cancel_session_step(
     session_id: SessionIdentifier,
@@ -462,14 +441,12 @@ async def cancel_session_step(
 ) -> SessionStepStatus:
     """Cancel one Step of the session and return it.
 
-    A working or waiting Step is canceled and reads `failed` with reason
-    `canceled:client_canceled`. A Step that has ended, or whose question the
-    owner already answered with a rejection, is returned as it reads; cancel
-    is idempotent. The Step carries its `question_states` as `GET` reads
-    them. While the agent call's cancel is still going, the Step may read
-    `working` for a moment. The other Steps of the session keep running.
-    A 503 `results_unavailable` can follow a cancel that was applied; a retry
-    is safe, since a repeated cancel of a Step is accepted.
+    A working Step, or one that waits, ends at once and reads
+    `failed` with reason `canceled:client_canceled`. Hybro then closes the call, if
+    there is one, and, when the agent has given a task id, tells it once to
+    cancel that task. The agent may ignore it; its result is dropped. A Step that has ended is returned as it
+    reads; cancel is idempotent. The other Steps of the session keep running.
+    After a 503 `step_store_unavailable` a retry is safe.
     """
     try:
         return await sessions.cancel_step(session_id, step_id)
@@ -477,16 +454,80 @@ async def cancel_session_step(
         raise _http_error(exc, session_id=session_id, step_id=step_id) from exc
 
 
-@router.post(
+@router.post("/sessions/{session_id}/close", responses={**_ERRORS, **_CLIENT_AUTH})
+async def close_session(
+    session_id: SessionIdentifier, sessions: SessionAccessDependency
+) -> SessionClosed:
+    """Close the session and cancel every step that has not ended.
+
+    Both happen at once: the canceled steps read `closed`. Hybro then stops
+    each step's call as a cancel does. A closed session takes no further
+    message (`session_closed`) and can still be read. Closing it again
+    changes nothing. After a 503 `step_store_unavailable` a retry is safe.
+    """
+    try:
+        return await sessions.close(session_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    responses={**_ERRORS, **_CLIENT_AUTH, **_RESULT_READ_UNAVAILABLE},
+)
+async def delete_session(
+    session_id: SessionIdentifier, sessions: SessionAccessDependency
+) -> SessionDeleted:
+    """Delete the session and all its data, permanently.
+
+    Its steps, replies, files and events are deleted at once, or nothing is. Hybro
+    then stops the call of each step that had not ended, as a cancel does. The
+    session reads as not found, and a second delete is `session_not_found`.
+    Hybro also forgets the session's request ids: a repeated send that opened
+    the session opens a new one and calls the agent again. After a 503
+    `step_store_unavailable` a retry is safe.
+    """
+    try:
+        return await sessions.delete(session_id)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+
+
+async def add_session_file(
+    session_id: SessionIdentifier,
+    file: UploadFile,
+    sessions: SessionAccessDependency,
+) -> SessionFile:
+    """Add one file to the session, for its steps to point at with `files`.
+
+    `multipart/form-data` with one part, `file`: at most 5 MiB, in a body of at
+    most 6 MiB. Returns the file's `file_id`, its `name` (the last part of the
+    path, cut to 255 characters), its `mime_type` and `size_bytes`. A file never
+    changes, and stays until the session is deleted. There is no idempotency key:
+    a retry stores a second copy.
+
+    At most four files are added at once on this Hybro; another is refused with
+    429; retry after `Retry-After` seconds.
+    """
+    try:
+        return await sessions.add_file(
+            session_id,
+            name=file.filename,
+            mime_type=file.content_type,
+            # One byte more than the limit shows a file over it.
+            content=await file.read(MAX_SESSION_FILE_BYTES + 1),
+        )
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id) from exc
+
+
+router.add_api_route(
     "/sessions/{session_id}/files",
+    add_session_file,
+    methods=["POST"],
     responses={
         **_ERRORS,
         **_CLIENT_AUTH,
-        404: {
-            "model": SessionErrorResponse,
-            "description": "The session is unknown or being deleted "
-            "(session_not_found)",
-        },
         409: {
             "model": SessionErrorResponse,
             "description": "The session is closed (session_closed)",
@@ -498,67 +539,60 @@ async def cancel_session_step(
         },
         429: {
             "description": "Session file add concurrency limit reached; "
-            "nothing was recorded; retry after `Retry-After` seconds"
+            "nothing was stored; retry after `Retry-After` seconds"
         },
         503: {
             "model": SessionErrorResponse,
             "description": "Clients or the owner are unavailable, or the file "
-            "could not be stored (file_store_unavailable); retry",
+            "store (file_store_unavailable) or the step store "
+            "(step_store_unavailable) is; retry",
+        },
+    },
+    route_class_override=_BodyRoute,
+)
+
+
+@router.get(
+    "/sessions/{session_id}/files/{file_id}/content",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "content": {
+                "application/octet-stream": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            },
+            "description": "The file's bytes, as an attachment of its own type",
+        },
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        503: {
+            "model": SessionErrorResponse,
+            "description": "Clients or the owner are unavailable, or the file "
+            "store (file_store_unavailable) or the step store "
+            "(step_store_unavailable) is; retry",
         },
     },
 )
-async def add_session_file(
-    session_id: SessionIdentifier,
-    file: UploadFile,
-    sessions: SessionAccessDependency,
-) -> SessionFile:
-    """Add one file to the session, for its steps to point at with `files`.
-
-    `multipart/form-data` with one part, `file`: at most 5 MiB, in a body of
-    at most 6 MiB. Returns the file's `file_id`, its sanitized `name`, its
-    `mime_type` and `size_bytes`. A session opened with `POST /sessions` gets
-    its container here if it has none yet. There is no idempotency key: a
-    retry stores a second copy, and a copy no step points at is removed after
-    a day. A file a step points at stays until the session is deleted.
-
-    At most four files are added at once on this Hybro; another is refused
-    with 429; retry after `Retry-After` seconds.
+async def read_session_file(
+    session_id: SessionIdentifier, file_id: str, sessions: SessionAccessDependency
+) -> FileDownload:
+    """Download a file of the session: one the client added, or one an agent
+    returned (`reply_files` of its step). A closed session's files can still be
+    read. An id that is no file of this session is 404 `file_not_found`.
     """
-    content = await file.read(MAX_SESSION_FILE_BYTES + 1)
-    if len(content) > MAX_SESSION_FILE_BYTES:
-        raise _http_error(
-            AppError("The file is larger than 5 MiB.", code="file_too_large"),
-            session_id=session_id,
-        )
     try:
-        return await sessions.add_file(
-            session_id,
-            content=content,
-            file_name=file.filename or "unnamed",
-            content_type=file.content_type,
+        file, content = await sessions.read_file(
+            session_id, file_id, chunk_size=DOWNLOAD_CHUNK_BYTES
         )
     except AppError as exc:
         raise _http_error(exc, session_id=session_id) from exc
-
-
-_ANSWER_PATH_FIELDS = frozenset({"session_id", "question_id"})
-_ANSWER_FIELD_HINTS = {
-    "answer": "answer, approve or refuse, and the only field",
-    "items": "items, one {item_id, value} per question item",
-    "by_person": "by_person, true when a person gave the answer",
-}
-
-
-def _answer_fields(exc: RequestValidationError) -> list[str]:
-    """The path parameter at fault, else the body's one field, ``answer``."""
-    names: set[str] = set()
-    for error in exc.errors():
-        loc = error.get("loc", ())
-        if len(loc) > 1 and loc[0] == "path" and loc[1] in _ANSWER_PATH_FIELDS:
-            names.add(str(loc[1]))
-        else:
-            names.add("answer")
-    return sorted(names)
+    return FileDownload(
+        content,
+        name=file.name,
+        mime_type=file.mime_type,
+        size_bytes=file.size_bytes,
+    )
 
 
 def _invalid_request(fields: list[str], hints: dict[str, str]) -> JSONResponse:
@@ -573,281 +607,6 @@ def _invalid_request(fields: list[str], hints: dict[str, str]) -> JSONResponse:
         },
         status_code=422,
     )
-
-
-class _AnswerRoute(APIRoute):
-    """A 422 that names the field at fault and never echoes the input."""
-
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        original = super().get_route_handler()
-
-        async def handle(request: Request) -> Response:
-            try:
-                return await original(request)
-            except SessionAnswerInvalid as exc:
-                return _invalid_request(exc.fields, _ANSWER_FIELD_HINTS)
-            except RequestValidationError as exc:
-                return _invalid_request(_answer_fields(exc), _ANSWER_FIELD_HINTS)
-
-        return handle
-
-
-async def answer_session_question(
-    session_id: SessionIdentifier,
-    question_id: SessionIdentifier,
-    body: SessionQuestionAnswer,
-    sessions: SessionAccessDependency,
-) -> SessionQuestionAnswered:
-    """Answer the session's question: approve or refuse, or item by item.
-
-    A permission question takes `{"answer": "approve" | "refuse"}`. A
-    question an opted-in session holds or has passed on takes
-    `{"items": [{"item_id", "value"}], "by_person": bool}`; `value` is typed
-    by the item: text, a choice, choices plus other, or a boolean for a
-    confirmation. A held question is passed to the owner first, then
-    answered, in this one request. `by_person` records that a person gave the
-    answer; an opted-in session requires it for a check rule's ask. A sign-in
-    request is never answered by a client: `question_owner_only`.
-
-    A permission question needs a client the owner allowed to answer
-    permission questions, in its own session. Other questions stay with the
-    owner. The session records which client gave the answer. A question that
-    is no longer waiting, also because the owner answered it first, is
-    refused with `question_not_pending`.
-    """
-    try:
-        return await sessions.answer(session_id, question_id, body)
-    except SessionAnswerInvalid:
-        # The route class maps this to its field-naming 422.
-        raise
-    except AppError as exc:
-        raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
-
-
-# Added directly: only this route names the invalid field in its 422.
-router.add_api_route(
-    "/sessions/{session_id}/questions/{question_id}/answer",
-    answer_session_question,
-    methods=["POST"],
-    responses={
-        **_ERRORS,
-        **_CLIENT_AUTH,
-        403: {
-            "model": SessionErrorResponse,
-            "description": "Not allowed to answer permission questions "
-            "(answer_not_granted), a question only the owner answers "
-            "(question_owner_only), or a token-less request from another "
-            "website",
-        },
-        404: {
-            "model": SessionErrorResponse,
-            "description": "The session or the question is unknown "
-            "(session_not_found, question_not_found)",
-        },
-        409: {
-            "model": SessionErrorResponse,
-            "description": "The session is closed (session_closed), the "
-            "question is no longer pending (question_not_pending), or the "
-            "step is still being processed (question_busy; retry shortly)",
-        },
-        422: {
-            "model": SessionInvalidRequest,
-            "description": 'The body is not {"answer": "approve" or "refuse"} '
-            'or {"items": [{"item_id", "value"}], "by_person": bool}, or a path '
-            "parameter is invalid",
-        },
-        502: {
-            "model": SessionErrorResponse,
-            "description": "The answer was not applied (answer_failed, pass_on_failed)",
-        },
-        503: {
-            "model": SessionErrorResponse,
-            "description": "Clients or the questions are unavailable "
-            "(clients_unavailable, questions_unavailable), the question is "
-            "being published (pass_on_pending), Hybro is shutting down or its "
-            "store is unreachable (pass_on_unavailable), or the delivery is "
-            "not confirmed (answer_unconfirmed)",
-        },
-    },
-    route_class_override=_AnswerRoute,
-)
-
-
-async def pass_on_session_question(
-    session_id: SessionIdentifier,
-    question_id: SessionIdentifier,
-    sessions: SessionAccessDependency,
-) -> SessionQuestionPassedOn:
-    """Pass a question its client holds on to the owner.
-
-    The Step's state becomes `waiting_on_owner` once the question is
-    published. A repeat returns the same receipt. A question that is not held
-    for this client, or no longer pending that way, is refused with
-    `question_not_held` or `question_not_pending`; while the Step's Run is
-    still processing the pass on it answers `question_busy`, and the client
-    retries shortly.
-
-    The Step's `question_states` show the pass on as `passing_on` from the
-    moment it is recorded until the question is published (`passed_on`). If
-    a read still shows `passing_on` more than 120 seconds later, send the
-    pass on again, with backoff: a repeat never delivers it twice, and past
-    that time it makes Hybro carry the recorded pass on through. A repeat
-    answers 200, a 503 (`pass_on_pending`, `clients_unavailable`,
-    `questions_unavailable`), a 409 `question_not_pending` that the next
-    Step read explains (`canceled`), or 429 (retry after `Retry-After`).
-    """
-    try:
-        return await sessions.pass_on(session_id, question_id)
-    except AppError as exc:
-        raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
-
-
-router.add_api_route(
-    "/sessions/{session_id}/questions/{question_id}/pass-on",
-    pass_on_session_question,
-    methods=["POST"],
-    responses={
-        **_ERRORS,
-        **_CLIENT_AUTH,
-        403: {
-            "model": SessionErrorResponse,
-            "description": "A token-less request from another website",
-        },
-        409: {
-            "model": SessionErrorResponse,
-            "description": "The question is not held for this client, is not "
-            "pending, or the step is still being processed (question_busy)",
-        },
-        413: {"description": "Request body exceeds 64 KiB"},
-        429: {
-            "description": "Pass-on concurrency limit reached; nothing was "
-            "recorded; retry after `Retry-After` seconds"
-        },
-        502: {"model": SessionErrorResponse, "description": "Not applied"},
-        503: {
-            "model": SessionErrorResponse,
-            "description": "The question is being published, Hybro is shutting "
-            "down, the client store is unavailable, or the session is "
-            "unavailable",
-        },
-    },
-)
-
-
-_REPLY_FIELDS = ("session_id", "question_id", "reply_id", "text")
-_REPLY_FIELD_HINTS = {
-    "session_id": "session_id",
-    "question_id": "question_id",
-    "reply_id": "reply_id, the client's id for this reply",
-    "text": "text, 1 to 10,000 characters, not only whitespace",
-    "body": 'body, {"reply_id", "text"} and nothing else',
-}
-
-
-def _reply_fields(exc: RequestValidationError) -> list[str]:
-    """The fields at fault, from a fixed list: a key the client named (an
-    extra field) maps to ``body``, so no client text is repeated."""
-    names: set[str] = set()
-    for error in exc.errors():
-        loc = error.get("loc", ())
-        name = loc[1] if len(loc) > 1 else None
-        names.add(name if name in _REPLY_FIELDS else "body")
-    return sorted(names)
-
-
-class _ReplyRoute(APIRoute):
-    """A 422 that names the field at fault and never echoes the reply."""
-
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        original = super().get_route_handler()
-
-        async def handle(request: Request) -> Response:
-            try:
-                return await original(request)
-            except RequestValidationError as exc:
-                return _invalid_request(_reply_fields(exc), _REPLY_FIELD_HINTS)
-
-        return handle
-
-
-async def reply_session_question(
-    session_id: SessionIdentifier,
-    question_id: SessionIdentifier,
-    body: SessionQuestionReply,
-    sessions: SessionAccessDependency,
-) -> SessionQuestionReplied:
-    """Reply to a question this client holds, in its own words.
-
-    The text goes to the agent unchanged, as the next message of its task.
-    202 means the reply is committed to the agent's call: it is sent at most
-    once, and if its delivery cannot be confirmed the Step fails. The
-    agent's next answer (a result, a new question, or the same question
-    again) comes on the Step: within seconds when the agent ends its task
-    within 15 seconds, otherwise when Hybro next checks the task, 30 to 90
-    seconds later. A retry with the same `reply_id` and text returns the same
-    receipt and sends nothing again; the same `reply_id` with other text is
-    `request_conflict`.
-
-    A question has at most two replies in all, however often the agent asks
-    it again, and a call at most 100 (`reply_limit_reached`). A permission
-    or sign-in question needs a client the owner allowed to answer
-    permission questions (`answer_not_granted`). While the Step's Run is still
-    processing, or the agent has just asked again, the route answers
-    `question_busy`; retry shortly. The text is never logged or echoed.
-    """
-    try:
-        return await sessions.reply(session_id, question_id, body)
-    except AppError as exc:
-        raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
-
-
-router.add_api_route(
-    "/sessions/{session_id}/questions/{question_id}/reply",
-    reply_session_question,
-    methods=["POST"],
-    status_code=202,
-    responses={
-        **_ERRORS,
-        **_CLIENT_AUTH,
-        403: {
-            "model": SessionErrorResponse,
-            "description": "Not allowed to answer permission questions "
-            "(answer_not_granted), or a token-less request from another website",
-        },
-        404: {
-            "model": SessionErrorResponse,
-            "description": "The session or the question is unknown "
-            "(session_not_found, question_not_found)",
-        },
-        409: {
-            "model": SessionErrorResponse,
-            "description": "The session is closed (session_closed), its "
-            "questions wait for the owner (questions_not_held), the question "
-            "is not held for this client (question_not_held), is no longer "
-            "pending (question_not_pending), the step is still being "
-            "processed (question_busy; retry shortly), the reply_id was used "
-            "for another reply (request_conflict), or the question has had "
-            "as many replies as it may take (reply_limit_reached)",
-        },
-        413: {"description": "Request body exceeds 128 KiB"},
-        422: {
-            "model": SessionInvalidRequest,
-            "description": 'The body is not {"reply_id", "text"} with text of '
-            "1 to 10,000 characters, or a path parameter is invalid",
-        },
-        429: {
-            "description": "Reply concurrency limit reached; nothing was "
-            "recorded; retry after `Retry-After` seconds"
-        },
-        503: {
-            "model": SessionErrorResponse,
-            "description": "Clients are unavailable (clients_unavailable), or "
-            "Hybro cannot take the reply now (reply_unavailable); retry with "
-            "the same reply_id",
-        },
-    },
-    route_class_override=_ReplyRoute,
-)
 
 
 # -- The event stream ---------------------------------------------------------
@@ -935,9 +694,9 @@ class SessionEventsResponse(StreamingResponse):
     """The stream's SSE response; it holds the stream's slot until it ends,
     also when the client goes away."""
 
-    def __init__(self, stream: SessionEventStream, slot: StreamSlot) -> None:
+    def __init__(self, stream: SessionEventStream) -> None:
         self._body = _encode(stream)
-        self._slot = slot
+        self._stream = stream
         super().__init__(
             self._body,
             media_type="text/event-stream",
@@ -953,28 +712,14 @@ class SessionEventsResponse(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             try:
-                # Ends the stream's loop and leaves its room listener.
+                # Ends the stream's loop and its wait on the log.
                 await self._body.aclose()
             finally:
-                self._slot.release()
-
-
-def get_stream_slots(request: Request) -> StreamSlots:
-    slots: StreamSlots | None = getattr(request.app.state, "session_event_slots", None)
-    if slots is None:
-        raise HTTPException(
-            503,
-            detail={
-                "code": "session_events_unavailable",
-                "message": "Session event streams are unavailable.",
-            },
-        )
-    return slots
+                self._stream.close()
 
 
 async def follow_session_events(
     session_id: SessionIdentifier,
-    request: Request,
     sessions: SessionAccessDependency,
     still_current: CallerCheckDependency,
     after: Annotated[int, Query(ge=0, le=_MAX_CURSOR)] = 0,
@@ -993,59 +738,38 @@ async def follow_session_events(
     set to the last one received to get only what came after it; `after=0`
     replays the session from its start. Events:
 
-    - `step_state` (`SessionStepEvent`): a Step is `working` or
-      `waiting_on_owner`; an ended state (`SessionStepEnded`) adds the text,
-      the agent, the reply and the times, as `GET` of the Step reads, and on
-      an opted-in Session its `question_states` at that point of the log.
-    - `question` (`SessionClientQuestion`), without an id: an opted-in
-      Session's client is shown a question, before its `step_state`.
+    - `step_state` (`SessionStepEvent`): a Step is `working`,
+      `waiting_on_owner`, or `waiting_on_client` with the agent's `question`; an
+      ended state
+      (`SessionStepEnded`) adds the text, the agent, the reply and the
+      times, as `GET` of the Step reads.
     - `session_closed` (`SessionClosedEvent`), without an id: the session is
-      closed; the Steps the close cancels follow.
+      closed. The steps the close canceled come before it, and nothing but
+      `stream_end` after it.
     - `stream_end` (`SessionStreamEnd`), without an id, the last event:
-      `closed`, `deleted`, `unauthorized`, `replaced` or `restart`.
+      `closed` when the session is closed and everything was sent, `deleted`
+      when the session is gone, `unauthorized` when the client's token is no
+      longer current, or `restart` when Hybro stops; reconnect with
+      `Last-Event-ID`.
 
-    Only what the other Client API routes show is sent: never the owner's
-    questions, answers or the agents' interim output. The one decision of the
-    owner an ended state carries is the `decision` (`approve` or `reject`) of
-    a check rule's question, in `question_states`, for a client allowed to
-    answer permission questions, as `GET` of the Step shows it. A comment line keeps
-    the connection open every 15 s. At most four streams of one session are
-    open; a fifth ends the oldest with `replaced`.
-
-    An ended event can differ from a later `GET` of the Step in two cases,
-    both `failed`: a cancel recorded after its agent call ended reads
-    `canceled:user_requested` here and `canceled:client_canceled` in `GET`;
-    and a Step that never started is reported when the log records it, up
-    to ten minutes after `GET` reads it `failed`.
+    Only what the other Client API routes show is sent. A comment line keeps
+    the connection open every 15 s. At most 256 streams are open on this
+    Hybro; another is refused with 429 `stream_limit`.
     """
     try:
         cursor = _cursor(after, last_event_id)
     except _BadLastEventId:
         return _invalid_request([_LAST_EVENT_ID], _EVENTS_FIELD_HINTS)
-    slots = get_stream_slots(request)
     try:
         stream = await sessions.follow(
             session_id, after=cursor, still_current=still_current
         )
     except AppError as exc:
-        raise _http_error(exc, session_id=session_id) from exc
-    slot = slots.acquire(session_id)
-    if slot is None:
-        logger.emit(
-            E.SESSION_EVENTS_STREAM_REFUSED,
-            reason="stream_limit",
-            client_id=log_id(stream.client_id),
-        )
-        error = _http_error(
-            AppError(
-                "Too many open event streams; retry shortly.", code="stream_limit"
-            ),
-            session_id=session_id,
-        )
-        error.headers = {"Retry-After": "5"}
-        raise error
-    stream.attach(slot)
-    return SessionEventsResponse(stream, slot)
+        error = _http_error(exc, session_id=session_id)
+        if exc.code == "stream_limit":
+            error.headers = {"Retry-After": "5"}
+        raise error from exc
+    return SessionEventsResponse(stream)
 
 
 # Added directly: only this route streams and names `after` in its 422.
@@ -1078,7 +802,8 @@ router.add_api_route(
         },
         503: {
             "model": SessionErrorResponse,
-            "description": "Clients, the owner or the event streams are unavailable",
+            "description": "Clients or the owner are unavailable, or the step "
+            "store is (step_store_unavailable); retry",
         },
     },
     route_class_override=_EventsRoute,
@@ -1092,7 +817,10 @@ router.add_api_route(
 async def get_session_record(
     session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
 ) -> SessionOwnerRecord:
-    """Return the owner's view of a session, including its conversation id."""
+    """Return the owner's view of a session; `conversation_id` is null.
+
+    `waiting_question` is the oldest check rule's question that waits for the
+    owner, with the whole prompt, or null."""
     try:
         return await sessions.get_record(session_id)
     except AppError as exc:
@@ -1106,7 +834,10 @@ async def get_session_steps(
     since: SessionIdentifier | None = None,
 ) -> SessionSteps:
     """Return the session's Steps, oldest first: each client message with its
-    agent, state, result, timing and the Questions it asked the owner.
+    agent, state, result and timing, and its questions with their outcome: the
+    check rule's, and the agent's with the client's answer. The answer to a
+    sign-in request is not stored and not shown. `duration_ms` is the call's time
+    without the waits for the client's answers.
 
     Without a parameter, every Step. `limit`, 1 to 200: the newest `limit`
     Steps. `since`, a step id: that Step and every later one; a `since` that
@@ -1142,6 +873,150 @@ router.add_api_route(
 )
 
 
+class _AnswerRoute(APIRoute):
+    """An answer, whose 422 names the field at fault, never the input."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                # The first part of a location is ours; a deeper one need not be.
+                fields = {field.split(".")[0] for field in _body_fields(exc)}
+                return _invalid_request(
+                    _owner_read_fields(exc) or sorted(fields), _ANSWER_FIELD_HINTS
+                )
+
+        return handle
+
+
+_ANSWER_FIELD_HINTS = {
+    "answer": "answer, approve or refuse, for a question that asks for approval",
+    "body": "the request body",
+    "items": "items, one value of the right form for each item of the question",
+    "text": "text, 1 to 10000 characters and not blank",
+    "session_id": "session_id, 1 to 256 characters",
+    "question_id": "question_id, 1 to 256 characters",
+}
+
+
+async def answer_agent_question(
+    session_id: SessionIdentifier,
+    question_id: SessionIdentifier,
+    body: SessionQuestionAnswer,
+    sessions: SessionAccessDependency,
+) -> Response | SessionQuestionAnswered:
+    """Answer the question of the agent that a step waits for.
+
+    The body is exactly one of:
+
+    - `{"text": "..."}`, 1 to 10000 characters, for every question: the agent gets
+      it as written.
+    - `{"items": [{"item_id", "value"}]}`, for a question with `items`: one entry
+      for each item, an optional one may be left out. `value` is text, `{"choice"}`
+      or `{"other"}`, `{"choices", "other"}`, or a boolean for a confirmation.
+    - `{"answer": "approve" | "refuse"}`, for a question of kind `permission`.
+
+    The response comes when the answer is recorded, before it is sent to the agent;
+    the step then reads `working`, and shows what follows. It is sent once. The
+    answer to a `sign_in` question is not stored.
+
+    A question that was answered, canceled or expired is 409
+    `question_not_pending`, also for the same answer again. After a lost response
+    or a 503 read the step: if it still shows this `question_id`, the answer was not
+    taken, so send it again. An unknown question, and one that a check rule asked
+    the owner, is 404 `question_not_found`. At most sixteen answers are handled at
+    once on this Hybro; another is refused with 429, nothing done.
+    """
+    try:
+        return await sessions.answer(session_id, question_id, body)
+    except AppError as exc:
+        if exc.code == "invalid_request":
+            return _invalid_request(exc.details["fields"], _ANSWER_FIELD_HINTS)
+        raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/questions/{question_id}/answer",
+    answer_agent_question,
+    methods=["POST"],
+    response_model=SessionQuestionAnswered,
+    responses={
+        **_ERRORS,
+        **_CLIENT_AUTH,
+        404: {
+            "model": SessionErrorResponse,
+            "description": "No such session (session_not_found), or no such "
+            "question for its client (question_not_found)",
+        },
+        409: {
+            "model": SessionErrorResponse,
+            "description": "The question no longer waits (question_not_pending)",
+        },
+        413: {"description": "Request body exceeds 32 MiB"},
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "The body is not one of text, items and answer, the "
+            "question does not take it, or a path parameter is invalid",
+        },
+        429: {
+            "description": "Answer concurrency limit reached; nothing was done; "
+            "retry after `Retry-After` seconds"
+        },
+    },
+    route_class_override=_AnswerRoute,
+)
+
+
+async def answer_session_question(
+    session_id: SessionIdentifier,
+    question_id: SessionIdentifier,
+    request: OwnerQuestionAnswer,
+    sessions: OwnerSessionAccessDependency,
+) -> SessionQuestionAnswered:
+    """Answer a check rule's question as the owner: allow the agent call or not.
+
+    `approve` looks the agent up again and calls it; the step then reads
+    `working`. An agent that a send would now refuse fails the step with that
+    error code. `refuse` ends the step, which reads `rejected`. A question that
+    was answered, canceled or expired is 409 `question_not_pending`, also for a
+    repeated answer. After a 503 `step_store_unavailable` read the record: the
+    question is there while it still waits.
+    """
+    try:
+        return await sessions.answer_question(session_id, question_id, request.answer)
+    except AppError as exc:
+        raise _http_error(exc, session_id=session_id, question_id=question_id) from exc
+
+
+router.add_api_route(
+    "/sessions/{session_id}/record/questions/{question_id}/answer",
+    answer_session_question,
+    methods=["POST"],
+    responses={
+        **_ERRORS,
+        **_OWNER_AUTH,
+        404: {
+            "model": SessionErrorResponse,
+            "description": "No such session (session_not_found), or no such "
+            "question in it (question_not_found)",
+        },
+        409: {
+            "model": SessionErrorResponse,
+            "description": "The question no longer waits (question_not_pending)",
+        },
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "The body is not one `answer`, or a path parameter "
+            "is invalid",
+        },
+    },
+    route_class_override=_AnswerRoute,
+)
+
+
 @router.post(
     "/sessions/{session_id}/record/close",
     responses={**_ERRORS, **_OWNER_AUTH},
@@ -1149,8 +1024,8 @@ router.add_api_route(
 async def close_session_record(
     session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
 ) -> SessionClosed:
-    """Close any client's session as the owner, then cancel every step that
-    has not ended."""
+    """Close any client's session as the owner, and cancel every step that has
+    not ended."""
     try:
         return await sessions.close(session_id)
     except AppError as exc:
@@ -1159,28 +1034,16 @@ async def close_session_record(
 
 @router.delete(
     "/sessions/{session_id}/record",
-    responses={
-        **_ERRORS,
-        **_OWNER_AUTH,
-        503: {
-            "model": SessionErrorResponse,
-            "description": (
-                "The owner is not known yet, or the delete is not finished "
-                "yet (session_delete_incomplete)"
-            ),
-        },
-    },
+    responses={**_ERRORS, **_OWNER_AUTH},
 )
 async def delete_session_record(
     session_id: SessionIdentifier, sessions: OwnerSessionAccessDependency
 ) -> SessionDeleted:
     """Delete any client's session and all its data as the owner, permanently.
 
-    Works like the client's delete: the session is closed first, then its
-    data is deleted. While a step's run is still stopping the delete returns
-    503 `session_delete_incomplete`; retry later, or leave it: Hybro
-    finishes it. A delete of a session that is already gone is
-    `session_not_found`.
+    Works like the client's delete: all of it goes at once, or nothing does, and
+    Hybro then stops the call of each step that had not ended. A second delete is
+    `session_not_found`. After a 503 `step_store_unavailable` a retry is safe.
     """
     try:
         return await sessions.delete(session_id)

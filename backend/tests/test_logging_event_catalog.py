@@ -27,14 +27,10 @@ SYSTEM_EVENTS = frozenset(
         "agent_reactivated",
         "local_agents_deactivated",
         "job_run_completed",
-        "job_skipped_not_leader",
         "job_iteration_failed",
-        "recovery_cycle_completed",
         "sse_subscription_refused",
-        "orchestrator_canary_threshold_breached",
-        "redis_lock_operation_failed",
         "client_token_not_required_on_public_listener",
-        "session_steps_copied",
+        "released_sessions_copied",
     }
 )
 
@@ -227,27 +223,6 @@ def test_transport_events_carry_their_call_site_fields():
         "duration_ms",
     }
     assert {spec.name for spec in events.CATALOG if spec.system} == SYSTEM_EVENTS
-
-
-def test_the_step_result_events_are_defined_with_their_levels():
-    assert (
-        events.SESSION_REPLY_FILE_MISSING.name,
-        events.SESSION_REPLY_FILE_MISSING.level,
-    ) == (
-        "session_reply_file_missing",
-        logging.DEBUG,
-    )
-    assert events.SESSION_REPLY_FILE_MISSING.required >= {
-        "session_id",
-        "step_id",
-        "file_id",
-    }
-    assert events.SESSION_RESULTS_READ_FAILED.name == "session_results_read_failed"
-    assert events.SESSION_RESULTS_READ_FAILED.level == logging.WARNING
-    assert events.SESSION_RESULTS_READ_FAILED.required >= {"session_id"}
-    assert events.STEP_RESULT_PARSE_FAILED.name == "step_result_parse_failed"
-    assert events.STEP_RESULT_PARSE_FAILED.level == logging.WARNING
-    assert events.STEP_RESULT_PARSE_FAILED.required >= {"run_id"}
 
 
 def test_the_chat_file_recopied_event_names_the_turn_and_the_step():

@@ -1,4 +1,5 @@
-// Owner-side session API: list, read the record and its Steps, close, delete.
+// Owner-side session API: list, read the record and its Steps, answer a check
+// rule's question, close, delete.
 import { getApiUrl } from '../utils'
 import { apiDelete, apiGet, apiPost } from '../api-client'
 
@@ -47,11 +48,17 @@ export interface SessionListResponse {
   has_more: boolean
 }
 
+/** A check rule's question that waits for the owner: its text, then the prompt. */
+export interface SessionWaitingQuestion {
+  question_id: string
+  step_id: string
+  asked_at: string
+  text: string
+}
+
 export interface SessionRecord {
   session_id: string
   state: SessionState
-  /** Whether the session's agent questions wait for the owner or its client. */
-  agent_questions: 'owner' | 'client'
   paused_agent_id: string | null
   reason: string | null
   agents: SessionAgent[]
@@ -63,19 +70,11 @@ export interface SessionRecord {
   status: 'open' | 'closed'
   conversation_id: string | null
   closed_at: string | null
+  /** The oldest one; its Step may be older than the loaded Steps. */
+  waiting_question: SessionWaitingQuestion | null
 }
 
-/** How a Question ended. `unanswered`: the Step ended before anyone answered. */
-export type QuestionOutcome =
-  | 'pending'
-  | 'answered'
-  | 'canceled'
-  | 'expired'
-  | 'error'
-  | 'unanswered'
-  | 'with_client'
-  | 'dropped'
-  | 'replied'
+export type QuestionOutcome = 'pending' | 'answered' | 'canceled' | 'expired'
 
 export interface SessionStepItem {
   /** The question's short header, when it has one. */
@@ -87,22 +86,27 @@ export interface SessionStepQuestion {
   question_id: string
   /** `agent`, or `system` for a check rule's question. */
   asked_by: string | null
+  /** `approval` for a check rule's; else `information`, `permission` or `sign_in`. */
   prompt_type: string | null
   asked_at: string | null
   items: SessionStepItem[]
   outcome: QuestionOutcome
   resolved_at: string | null
+  // Empty for an answered sign-in: its answer is not stored.
   answers: SessionStepItem[]
   // Who answered an answered Question; null when it was not answered or the
   // record does not say.
   answered_by: 'owner' | 'client' | null
   // The client that answered, when answered_by is 'client'.
   answered_by_client_id: string | null
-  // The answering client's claim that a person gave the answer.
-  answered_by_person: boolean | null
-  // The client's replies to the question, in order: a short summary of each,
-  // or a fixed label for a sign-in request.
-  replies: string[]
+}
+
+/** A File of the Session: one its client added, or one an agent returned. */
+export interface SessionFile {
+  file_id: string
+  name: string
+  mime_type: string
+  size_bytes: number
 }
 
 /** One prompt from a client for one agent, with its result. */
@@ -110,6 +114,8 @@ export interface SessionStep {
   step_id: string
   client_id: string | null
   prompt: string
+  /** The files the client pointed the Step at. */
+  files: SessionFile[]
   agent_id: string | null
   agent_name: string | null
   skill: string | null
@@ -117,6 +123,8 @@ export interface SessionStep {
   state: SessionState
   reason: string | null
   result: string | null
+  /** The files the agent returned. */
+  reply_files: SessionFile[]
   sent_at: string
   started_at: string | null
   finished_at: string | null
@@ -131,12 +139,11 @@ export interface SessionSteps {
   total_steps: number
 }
 
-export interface SessionQuestionPassedOn {
+export interface SessionQuestionAnswered {
   session_id: string
-  step_id: string
   question_id: string
-  client_request_id: string
-  status: 'passed_on'
+  answer: 'approve' | 'refuse'
+  status: 'accepted'
 }
 
 export interface SessionClosed {
@@ -192,6 +199,20 @@ export function getSessionSteps(
   return apiGet<SessionSteps>(withQuery(sessionUrl(sessionId, '/steps'), params), getToken, signal)
 }
 
+/** Allow or refuse the agent call a check rule asked about. */
+export function answerSessionQuestion(
+  sessionId: string,
+  questionId: string,
+  answer: 'approve' | 'refuse',
+  getToken?: () => Promise<string | null>,
+): Promise<SessionQuestionAnswered> {
+  return apiPost<SessionQuestionAnswered>(
+    sessionUrl(sessionId, `/record/questions/${encodeURIComponent(questionId)}/answer`),
+    { answer },
+    getToken,
+  )
+}
+
 /** Close the session as its owner; the client's own close route needs its token. */
 export function closeSession(
   sessionId: string,
@@ -200,10 +221,7 @@ export function closeSession(
   return apiPost<SessionClosed>(sessionUrl(sessionId, '/record/close'), undefined, getToken)
 }
 
-/**
- * Delete the session and all its data as its owner, permanently. A 503
- * `session_delete_incomplete` means the delete finishes in the background.
- */
+/** Delete the session and all its data as its owner, permanently. */
 export function deleteSession(
   sessionId: string,
   getToken?: () => Promise<string | null>,

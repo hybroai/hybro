@@ -15,10 +15,7 @@ import pytest
 
 from common.dto import (
     AgentMessageFinal,
-    AgentMessagePartial,
-    ErrorEvent,
     ProcessingStatusEvent,
-    TaskSubmittedEvent,
 )
 from delivery.sse.connection import SSEConnection
 from delivery.translator import to_sse_frame
@@ -58,25 +55,12 @@ def test_sse_frames_name_the_conversation_conversation_id() -> None:
         ProcessingStatusEvent(
             conversation_id="room-1", message_id="msg-1", status="processing"
         ),
-        AgentMessagePartial(
-            conversation_id="room-1",
-            message_id="msg-1",
-            agent_id="agent-1",
-            content_delta="hi",
-        ),
         AgentMessageFinal(
             conversation_id="room-1",
             message_id="msg-1",
             agent_id="agent-1",
             content={"content": "hi"},
         ),
-        TaskSubmittedEvent(
-            conversation_id="room-1",
-            message_id="msg-1",
-            task_id="task-1",
-            agent_name="Agent",
-        ),
-        ErrorEvent(conversation_id="room-1", error="boom"),
     ]
 
     for event in events:

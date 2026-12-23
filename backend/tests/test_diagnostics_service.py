@@ -15,14 +15,10 @@ from bson import ObjectId
 from common.observability.sinks import LogEntry, RingBufferSink
 from diagnostics import service as service_module
 from diagnostics.models import (
-    CanaryBreachView,
-    CanaryMetrics,
-    CanaryReading,
     HealthSection,
     LeaderSection,
     ProviderSection,
     RecordQuery,
-    RecoveryRun,
     SseSection,
     StoreSection,
 )
@@ -53,35 +49,6 @@ def _health() -> HealthSection:
     )
 
 
-def _metrics(**overrides) -> CanaryMetrics:
-    values = {
-        "runs_by_status": {"running": 2, "completed": 5},
-        "runs_by_status_window": {"completed": 1},
-        "projection_outbox_pending": 3,
-        "projection_outbox_blocked": 1,
-        "projection_outbox_blocked_oldest_at": None,
-        "agent_calls_outstanding": 4,
-        "observation_conflicts_open": 0,
-        "recovery_cycle_last_run_at": None,
-        "collected_at": T0,
-    }
-    values.update(overrides)
-    return CanaryMetrics.model_validate(values)
-
-
-def _reading() -> CanaryReading:
-    return CanaryReading(
-        job_enabled=False,
-        metrics=_metrics(),
-        breaches=[
-            CanaryBreachView(
-                metric="projection_outbox_blocked", threshold=0, observed=1
-            )
-        ],
-        non_terminal_runs=2,
-    )
-
-
 def _store(ready: bool = True) -> StoreSection:
     return StoreSection(
         ready=ready,
@@ -101,8 +68,6 @@ class _Sources:
 
     def __init__(self) -> None:
         self.agent_records: list[dict[str, object]] = []
-        self.canary_calls = 0
-        self.canary_delay = 0.0
         self.health_delay = 0.0
         self.agents_delay = 0.0
         self.store_ready = True
@@ -126,37 +91,20 @@ class _Sources:
         await asyncio.sleep(self.agents_delay)
         return self.agent_records
 
-    def leader(self) -> LeaderSection:
-        self._check("leader")
-        return LeaderSection(enabled=False, instance_id="ab12cd34")
-
     def sse(self) -> SseSection:
         self._check("sse")
         return SseSection(rooms=1, connections=2)
-
-    def recovery_run(self) -> RecoveryRun:
-        self._check("recovery")
-        return RecoveryRun(last_cycle_completed_at=T0, last_cycle_failed_phases=["x"])
-
-    async def canary(self) -> CanaryReading:
-        self.canary_calls += 1
-        self._check("canary")
-        await asyncio.sleep(self.canary_delay)
-        return _reading()
 
     def store(self) -> StoreSection:
         self._check("store")
         return _store(self.store_ready)
 
-    def build(self, *, canary: bool = True) -> SnapshotSources:
+    def build(self) -> SnapshotSources:
         return SnapshotSources(
             health=self.health,
             provider=self.provider,
             agents=self.agents,
-            leader=self.leader,
             sse=self.sse,
-            recovery_run=self.recovery_run,
-            canary=self.canary if canary else None,
             store=self.store,
         )
 
@@ -184,12 +132,11 @@ def _service(
     token: str = TOKEN,
     auth_mode: str = "clerk",
     clock: _Clock | None = None,
-    canary: bool = True,
     log_level: Callable[[], str] = lambda: "INFO",
 ) -> DiagnosticsService:
     sources = sources or _Sources()
     return DiagnosticsService(
-        sources.build(canary=canary),
+        sources.build(),
         repository=repository or _Repository(),
         ring=ring,
         token=token,
@@ -241,17 +188,9 @@ async def test_snapshot_maps_every_section():
     assert snapshot.agents.items[0].name == "Echo"
     assert snapshot.leader == LeaderSection(enabled=False, instance_id="ab12cd34")
     assert snapshot.sse == SseSection(rooms=1, connections=2)
-    assert snapshot.recovery is not None
-    assert snapshot.recovery.last_cycle_completed_at == T0
-    assert snapshot.recovery.last_cycle_failed_phases == ["x"]
-    assert snapshot.recovery.non_terminal_runs == 2
-    assert snapshot.recovery.agent_calls_outstanding == 4
-    assert snapshot.recovery.projection_outbox_pending == 3
-    assert snapshot.recovery.projection_outbox_blocked == 1
-    assert snapshot.recovery.observation_conflicts_open == 0
-    assert snapshot.canary is not None
-    assert snapshot.canary.metrics == _metrics()
-    assert [b.metric for b in snapshot.canary.breaches] == ["projection_outbox_blocked"]
+    # A release has both sections; nothing fills them.
+    assert snapshot.recovery is None
+    assert snapshot.canary is None
     assert snapshot.store == _store()
     assert isinstance(snapshot.jobs, list)
 
@@ -262,10 +201,7 @@ async def test_snapshot_maps_every_section():
         ("health", "health"),
         ("provider", "provider"),
         ("agents", "agents"),
-        ("leader", "leader"),
         ("sse", "sse"),
-        ("recovery", "recovery"),
-        ("canary", "canary"),
         ("store", "store"),
     ],
 )
@@ -279,30 +215,9 @@ async def test_a_raising_source_is_null_with_an_error(raising, section):
     assert [(e.section, e.error_type) for e in snapshot.errors] == [
         (section, "RuntimeError")
     ]
-    others = {"health", "provider", "agents", "leader", "sse", "store"}
+    others = {"health", "provider", "agents", "sse", "store"}
     for other in others - {section}:
         assert getattr(snapshot, other) is not None
-
-
-async def test_a_failed_canary_nulls_only_the_metric_backed_recovery_fields():
-    sources = _Sources()
-    sources.raising = {"canary"}
-
-    snapshot = await _service(sources).snapshot()
-
-    assert snapshot.recovery is not None
-    assert snapshot.recovery.last_cycle_completed_at == T0
-    assert snapshot.recovery.non_terminal_runs is None
-    assert snapshot.recovery.agent_calls_outstanding is None
-
-
-async def test_without_a_canary_source_canary_is_null_without_an_error():
-    snapshot = await _service(canary=False).snapshot()
-
-    assert snapshot.canary is None
-    assert snapshot.errors == []
-    assert snapshot.recovery is not None
-    assert snapshot.recovery.projection_outbox_pending is None
 
 
 async def test_uptime_follows_the_clock():
@@ -391,34 +306,6 @@ async def test_agent_names_are_redacted():
     assert agents is not None
     assert agents.truncated is False
     assert "hunter2" not in agents.items[0].name
-
-
-async def test_canary_reading_is_cached_for_thirty_seconds():
-    sources = _Sources()
-    clock = _Clock()
-    service = _service(sources, clock=clock)
-
-    await service.snapshot()
-    clock.now = T0 + timedelta(seconds=29)
-    await service.snapshot()
-    assert sources.canary_calls == 1
-
-    clock.now = T0 + timedelta(seconds=31)
-    await service.snapshot()
-    assert sources.canary_calls == 2
-
-
-async def test_a_slow_canary_times_out_into_errors(monkeypatch):
-    monkeypatch.setattr(service_module, "SOURCE_TIMEOUT_SECONDS", 0.05)
-    sources = _Sources()
-    sources.canary_delay = 5.0
-
-    snapshot = await _service(sources).snapshot()
-
-    assert snapshot.canary is None
-    assert [(e.section, e.error_type) for e in snapshot.errors] == [
-        ("canary", "TimeoutError")
-    ]
 
 
 # ── Store queries ─────────────────────────────────────────────────────────
@@ -706,32 +593,3 @@ async def test_a_raising_jobs_source_is_null_with_an_error(monkeypatch):
     assert [(e.section, e.error_type) for e in snapshot.errors] == [
         ("jobs", "RuntimeError")
     ]
-
-
-async def test_concurrent_snapshots_share_one_canary_reading():
-    sources = _Sources()
-    sources.canary_delay = 0.05
-    service = _service(sources)
-
-    await asyncio.gather(service.snapshot(), service.snapshot(), service.snapshot())
-
-    assert sources.canary_calls == 1
-
-
-async def test_waiting_for_a_hanging_canary_is_bounded(monkeypatch):
-    monkeypatch.setattr(service_module, "SOURCE_TIMEOUT_SECONDS", 0.05)
-    sources = _Sources()
-    sources.canary_delay = 10
-    service = _service(sources)
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-
-    snapshots = await asyncio.gather(*(service.snapshot() for _ in range(6)))
-
-    # Serialised waits would take at least 6 bounds (0.3 s).
-    assert loop.time() - started < 0.1
-    for snapshot in snapshots:
-        assert snapshot.canary is None
-        assert ("canary", "TimeoutError") in [
-            (e.section, e.error_type) for e in snapshot.errors
-        ]

@@ -27,7 +27,6 @@ from common.middleware.request_size import RequestBodyLimitMiddleware
 from instance_settings import SettingsRequestError
 from llm_gateway.errors import ProviderNotConfigured
 from llm_gateway.setup_api import SetupRequestError
-from session.events import StreamSlots
 from container import (
     create_application_runtime,
     create_health_check_service,
@@ -50,25 +49,13 @@ SESSION_MESSAGE_MAX_CONCURRENT = 16
 SESSION_FILE_MAX_BODY_BYTES = 6 * 1024 * 1024
 # Each add reads up to 5 MiB into memory, so adds keep a smaller pool.
 SESSION_FILE_MAX_CONCURRENT = 4
-# A pass on holds its request for a pass; it gets its own pool so a send is
-# never refused because of it.
-SESSION_PASS_ON_MAX_CONCURRENT = SESSION_MESSAGE_MAX_CONCURRENT
 # The answer route's largest valid body: 100 items of 100 choice ids of up to
 # 256 characters plus 1,000 characters of Other, at 12 bytes per character,
 # plus framing.
 SESSION_ANSWER_MAX_BYTES = 32 * 1024 * 1024
-# The reply route's largest valid body: 10,000 characters at up to 12 bytes
-# each, plus framing. A reply holds its slot only for the gate and the commit;
-# it gets its own pool so a send or a pass on is never refused because of it.
-SESSION_REPLY_MAX_BYTES = 128 * 1024
-SESSION_REPLY_MAX_CONCURRENT = 16
-# A Session's event streams belong to its one client: a fifth ends the oldest.
-# The instance's streams belong to many Sessions: past the limit, refuse.
-SESSION_EVENTS_MAX_PER_SESSION = 4
-SESSION_EVENTS_MAX_STREAMS = 256
-# Remote Agents post A2A push notifications without a user session; admission
-# bounds how many bodies one worker reads at once.
-A2A_PUSH_MAX_CONCURRENT = 8
+# An answer holds its slot while its body arrives and for its commit. It gets its own
+# pool, so that a send is never refused because of it.
+SESSION_ANSWER_MAX_CONCURRENT = 16
 
 
 class _RequestLoggingFastAPI(FastAPI):
@@ -96,37 +83,25 @@ async def lifespan(app: FastAPI):
         await shutdown_runtime(app, runtime)
 
 
-def compute_health_status(
-    *,
-    delivery_pubsub_connected: bool,
-    delivery_kv_connected: bool,
-    redis_runtime_connected: bool,
-    redis_url: str,
-    agent_search_index_ready: bool = False,
-) -> dict:
-    redis_expected = bool(redis_url)
-    redis_degraded = redis_expected and not (
-        delivery_pubsub_connected and delivery_kv_connected and redis_runtime_connected
-    )
-    degraded = redis_degraded or not agent_search_index_ready
+def compute_health_status(*, agent_search_index_ready: bool) -> dict:
     return {
         "body": {
-            "status": "degraded" if degraded else "ok",
-            "delivery_pubsub_connected": delivery_pubsub_connected,
-            "delivery_kv_connected": delivery_kv_connected,
-            "redis_runtime_connected": redis_runtime_connected,
-            "redis_expected": redis_expected,
-            "broker_connected": delivery_pubsub_connected,
-            "broker_expected": redis_expected,
-            "redis_service_connected": redis_runtime_connected,
+            "status": "ok" if agent_search_index_ready else "degraded",
+            # Hybro uses no Redis; a release has these fields.
+            "delivery_pubsub_connected": False,
+            "delivery_kv_connected": False,
+            "redis_runtime_connected": False,
+            "redis_expected": False,
+            "broker_connected": False,
+            "broker_expected": False,
+            "redis_service_connected": False,
             "agent_search_index_ready": agent_search_index_ready,
         },
-        "status_code": 503 if degraded else 200,
+        "status_code": 200 if agent_search_index_ready else 503,
     }
 
 
 health_check_service = create_health_check_service(
-    redis_url=settings.redis_url,
     compute_health_status=compute_health_status,
 )
 
@@ -153,10 +128,6 @@ def create_app(
     # runtime only, and the Client API's address. Production passes neither.
     app.state.llm_turn_gateway = llm_turn_gateway
     app.state.orchestrator_origin = orchestrator_origin
-    app.state.session_event_slots = StreamSlots(
-        per_session=SESSION_EVENTS_MAX_PER_SESSION,
-        per_instance=SESSION_EVENTS_MAX_STREAMS,
-    )
     app.add_exception_handler(ProviderNotConfigured, provider_not_configured_handler)
     app.add_exception_handler(SetupRequestError, setup_request_error_handler)
     app.add_exception_handler(SettingsRequestError, settings_request_error_handler)
@@ -210,35 +181,15 @@ def create_app(
         method="POST",
         max_bytes=SESSION_MESSAGE_MAX_BYTES,
     )
-    app.add_middleware(
-        RequestBodyLimitMiddleware,
-        path=f"{settings.api_prefix}/sessions",
-        path_pattern=(
-            rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/"
-            r"[^/]+/pass-on$"
-        ),
-        method="POST",
-        max_bytes=SESSION_MESSAGE_MAX_BYTES,
+    session_answer = (
+        rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/[^/]+/answer$"
     )
     app.add_middleware(
         RequestBodyLimitMiddleware,
         path=f"{settings.api_prefix}/sessions",
-        path_pattern=(
-            rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/"
-            r"[^/]+/answer$"
-        ),
+        path_pattern=session_answer,
         method="POST",
         max_bytes=SESSION_ANSWER_MAX_BYTES,
-    )
-    session_reply = (
-        rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/[^/]+/reply$"
-    )
-    app.add_middleware(
-        RequestBodyLimitMiddleware,
-        path=f"{settings.api_prefix}/sessions",
-        path_pattern=session_reply,
-        method="POST",
-        max_bytes=SESSION_REPLY_MAX_BYTES,
     )
     session_files = rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/files$"
     app.add_middleware(
@@ -260,18 +211,8 @@ def create_app(
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,
         path=f"{settings.api_prefix}/sessions",
-        path_pattern=(
-            rf"^{re.escape(settings.api_prefix)}/sessions/[^/]+/questions/"
-            r"[^/]+/pass-on$"
-        ),
-        max_concurrent=SESSION_PASS_ON_MAX_CONCURRENT,
-        check=client_token_refusal,
-    )
-    app.add_middleware(
-        RequestConcurrencyLimitMiddleware,
-        path=f"{settings.api_prefix}/sessions",
-        path_pattern=session_reply,
-        max_concurrent=SESSION_REPLY_MAX_CONCURRENT,
+        path_pattern=session_answer,
+        max_concurrent=SESSION_ANSWER_MAX_CONCURRENT,
         check=client_token_refusal,
     )
     app.add_middleware(
@@ -280,12 +221,6 @@ def create_app(
         path_pattern=session_files,
         max_concurrent=SESSION_FILE_MAX_CONCURRENT,
         check=client_token_refusal,
-    )
-    app.add_middleware(
-        RequestConcurrencyLimitMiddleware,
-        path=f"{settings.api_prefix}/a2a/push",
-        max_concurrent=A2A_PUSH_MAX_CONCURRENT,
-        include_subpaths=True,
     )
     # Added last, so the outermost added here (only the path check and the
     # request log wrap it): a request on a name this Hybro does not answer to

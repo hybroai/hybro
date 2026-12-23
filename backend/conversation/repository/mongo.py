@@ -6,7 +6,6 @@ from typing import Any
 
 from pymongo.errors import DuplicateKeyError
 
-from common.a2a_constants import TERMINAL_STATES
 from common.idempotency import (
     MAX_CLIENT_REQUEST_ID_LENGTH,
     normalize_client_request_id,
@@ -25,7 +24,6 @@ from conversation.idempotency import (
     UnexpectedUserMessageDuplicateError,
     stored_fingerprint_matches,
 )
-from conversation.message_graph import normalize_history_rows, status_update_payload
 from conversation.repository.indexes import (
     ensure_room_timeline_indexes,
     ensure_user_message_indexes,
@@ -34,25 +32,7 @@ from conversation.timeline import (
     SOURCE_RANK,
     normalize_timeline_document,
     timeline_key,
-    timeline_sort_us_from_value,
 )
-
-_TASK_STATE_PATH = "message_content.message_task.status.state"
-_TERMINAL_TASK_STATES = tuple(sorted(state.value for state in TERMINAL_STATES))
-
-
-def _updated_task_state(updates: dict[str, Any]) -> str | None:
-    state = updates.get(_TASK_STATE_PATH)
-    if state is None:
-        task = updates.get("message_content.message_task")
-        if not isinstance(task, dict):
-            content = updates.get("message_content")
-            task = content.get("message_task") if isinstance(content, dict) else None
-        status = task.get("status") if isinstance(task, dict) else None
-        state = status.get("state") if isinstance(status, dict) else None
-    if state is None:
-        return None
-    return str(getattr(state, "value", state))
 
 
 def _canonical_user_message_document(message: dict) -> dict:
@@ -199,51 +179,6 @@ class RoomMongoRepository:
                 ],
             },
             {"$max": {"last_activity_at": activity_at}},
-        )
-
-    async def set_membership(
-        self,
-        conversation_id: str,
-        *,
-        agent_set: dict[str, str],
-        membership_origin: str,
-        membership_origin_status: str,
-        source_group_id: str | None = None,
-        source_group_name: str | None = None,
-    ) -> dict | None:
-        return await self.update_fields(
-            conversation_id,
-            {
-                "room_agent_set": dict(agent_set),
-                "membership_origin": membership_origin,
-                "membership_origin_status": membership_origin_status,
-                "source_group_id": source_group_id,
-                "source_group_name": source_group_name,
-            },
-        )
-
-    async def add_agent_member(
-        self,
-        conversation_id: str,
-        *,
-        agent_id: str,
-        agent_name: str,
-        membership_origin: str,
-        membership_origin_status: str,
-    ) -> dict | None:
-        """Add one agent to the set in one write, so concurrent adds all stay.
-
-        The agent id becomes a field name, so it must be one plain field.
-        """
-        if not agent_id or "." in agent_id or "\x00" in agent_id or agent_id[0] == "$":
-            raise ValueError("Invalid agent ID")
-        return await self.update_fields(
-            conversation_id,
-            {
-                f"room_agent_set.{agent_id}": agent_name,
-                "membership_origin": membership_origin,
-                "membership_origin_status": membership_origin_status,
-            },
         )
 
     async def delete(self, conversation_id: str) -> bool:
@@ -576,26 +511,6 @@ class MessageMongoRepository:
         }
         return [by_id[message_id] for message_id in message_ids if message_id in by_id]
 
-    async def get_for_room(
-        self, conversation_id: str, limit: int, before: datetime | None = None
-    ) -> list[dict]:
-        if limit <= 0:
-            return []
-        query: dict[str, Any] = {"room_id": conversation_id}
-        if before is not None:
-            query["timeline_sort_us"] = {"$lt": timeline_sort_us_from_value(before)}
-        sort = [("timeline_sort_us", -1), ("message_id", -1)]
-        user_messages = await self._user_messages.find(query, sort=sort, limit=limit)
-        agent_messages = await self._agent_messages.find(query, sort=sort, limit=limit)
-        merged = [
-            *[("user", row) for row in user_messages],
-            *[("agent", row) for row in agent_messages],
-        ]
-        merged.sort(key=_typed_row_key, reverse=True)
-        selected = merged[:limit]
-        selected.reverse()
-        return [{**row, "message_type": source} for source, row in selected]
-
     async def get_timeline_page(
         self,
         conversation_id: str,
@@ -646,78 +561,6 @@ class MessageMongoRepository:
     async def get_agent_message_by_id(self, message_id: str) -> dict | None:
         return await self._agent_messages.find_one({"message_id": message_id})
 
-    async def get_user_messages_for_room(
-        self, conversation_id: str, limit: int = 100, before: datetime | None = None
-    ) -> list[dict]:
-        rows = await self._user_messages.find(
-            _room_message_query(conversation_id, before),
-            sort=[("timeline_sort_us", -1), ("message_id", -1)],
-            limit=limit,
-        )
-        rows.reverse()
-        return rows
-
-    async def get_agent_messages_for_room(
-        self, conversation_id: str, limit: int = 100, before: datetime | None = None
-    ) -> list[dict]:
-        rows = await self._agent_messages.find(
-            _room_message_query(conversation_id, before),
-            sort=[("timeline_sort_us", -1), ("message_id", -1)],
-            limit=limit,
-        )
-        rows.reverse()
-        return rows
-
-    async def get_agent_messages_by_related_message_id(
-        self, related_message_id: str
-    ) -> list[dict]:
-        return await self._agent_messages.find(
-            {"related_message_id": related_message_id}
-        )
-
-    async def get_thread(self, parent_message_id: str) -> list[dict]:
-        thread: list[dict[str, Any]] = []
-        frontier = [parent_message_id]
-        seen = {parent_message_id}
-
-        while frontier:
-            query = {
-                "$or": [
-                    {"related_message_id": {"$in": frontier}},
-                    {"parent_message_id": {"$in": frontier}},
-                ]
-            }
-            rows = [
-                *await self._user_messages.find(query),
-                *await self._agent_messages.find(query),
-            ]
-            next_frontier: list[str] = []
-            for row in normalize_history_rows([], rows):
-                message_id = row.get("message_id")
-                if not message_id or message_id in seen:
-                    continue
-                seen.add(message_id)
-                thread.append(row)
-                next_frontier.append(str(message_id))
-            frontier = next_frontier
-
-        return thread
-
-    async def update_status(
-        self, target_message_id: str, status: str, **fields
-    ) -> bool:
-        payload = status_update_payload(
-            status,
-            _without_timeline_identity(fields),
-        )
-        return await self._agent_messages.update_one(
-            {
-                "message_id": target_message_id,
-                _TASK_STATE_PATH: {"$nin": list(_TERMINAL_TASK_STATES)},
-            },
-            {"$set": payload},
-        )
-
     async def update_user_message(self, message_id: str, updates: dict) -> bool:
         candidate = dict(updates)
         for immutable_field in (
@@ -735,104 +578,12 @@ class MessageMongoRepository:
             {"$set": candidate},
         )
 
-    async def update_agent_message(self, message_id: str, updates: dict) -> bool:
-        candidate = _without_timeline_identity(updates)
-        desired_task_state = _updated_task_state(candidate)
-        query: dict[str, Any] = {"message_id": message_id}
-        if desired_task_state is not None:
-            query[_TASK_STATE_PATH] = {"$nin": list(_TERMINAL_TASK_STATES)}
-        updated = await self._agent_messages.update_one(
-            query,
-            {"$set": candidate},
-        )
-        if updated:
-            return True
-        current = await self._agent_messages.find_one({"message_id": message_id})
-        if current is None:
-            return False
-        current_state = _updated_task_state(current)
-        # A writer may discover that another path committed the same terminal
-        # state first, then still need to backfill final response text/artifacts.
-        # Never replay the full stale task snapshot: enrich only empty public
-        # output fields behind an exact-state/value fence, preserving the task
-        # id, history, projection winner, and any artifacts already committed.
-        if desired_task_state is not None and current_state in _TERMINAL_TASK_STATES:
-            if desired_task_state != current_state:
-                return False
-            content = candidate.get("message_content")
-            current_content = current.get("message_content")
-            content = content if isinstance(content, dict) else {}
-            current_content = (
-                current_content if isinstance(current_content, dict) else {}
-            )
-            safe_updates: dict[str, Any] = {}
-            safe_query: dict[str, Any] = {
-                "message_id": message_id,
-                _TASK_STATE_PATH: current_state,
-            }
-            candidate_text = content.get("message_text")
-            current_text = current_content.get("message_text")
-            if (
-                isinstance(candidate_text, str)
-                and candidate_text.strip()
-                and not (isinstance(current_text, str) and current_text.strip())
-            ):
-                safe_updates["message_content.message_text"] = candidate_text
-                safe_query["message_content.message_text"] = current_text
-
-            candidate_task = content.get("message_task")
-            current_task = current_content.get("message_task")
-            candidate_task = candidate_task if isinstance(candidate_task, dict) else {}
-            current_task = current_task if isinstance(current_task, dict) else {}
-            candidate_artifacts = candidate_task.get("artifacts")
-            current_artifacts = current_task.get("artifacts")
-            if candidate_artifacts and not current_artifacts:
-                safe_updates["message_content.message_task.artifacts"] = (
-                    candidate_artifacts
-                )
-                safe_query["message_content.message_task.artifacts"] = current_artifacts
-
-            if not safe_updates:
-                return True
-            return bool(
-                await self._agent_messages.update_one(
-                    safe_query,
-                    {"$set": safe_updates},
-                )
-            )
-        return True
-
-    async def update_agent_message_if_not_terminal(
-        self, message_id: str, updates: dict, terminal_states: list[str]
-    ) -> bool:
-        return await self._agent_messages.update_one(
-            {
-                "message_id": message_id,
-                "message_content.message_task.status.state": {
-                    "$nin": list(terminal_states)
-                },
-            },
-            {"$set": _without_timeline_identity(updates)},
-        )
-
-    async def count_agent_messages(self, query: dict) -> int:
-        return await self._agent_messages.count(dict(query))
-
     async def delete_for_room(self, conversation_id: str) -> dict[str, int]:
         user_count = await self._user_messages.delete_many({"room_id": conversation_id})
         agent_count = await self._agent_messages.delete_many(
             {"room_id": conversation_id}
         )
         return {"user_messages": user_count, "agent_messages": agent_count}
-
-
-def _room_message_query(
-    conversation_id: str, before: datetime | None
-) -> dict[str, Any]:
-    query: dict[str, Any] = {"room_id": conversation_id}
-    if before is not None:
-        query["timeline_sort_us"] = {"$lt": timeline_sort_us_from_value(before)}
-    return query
 
 
 def _timeline_query(
@@ -883,16 +634,3 @@ def _typed_row_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, str]:
         source=source,
         message_id=_valid_message_id(row),
     )
-
-
-def _without_timeline_identity(updates: dict[str, Any]) -> dict[str, Any]:
-    candidate = dict(updates)
-    for field in (
-        "room_id",
-        "message_id",
-        "message_created_at",
-        "timeline_sort_us",
-        "terminal_projection_event_id",
-    ):
-        candidate.pop(field, None)
-    return candidate

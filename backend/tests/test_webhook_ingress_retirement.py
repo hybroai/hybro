@@ -1,8 +1,8 @@
-"""C2 retired the unauthenticatable webhook ingress; C12 replaced it.
+"""The unauthenticatable webhook ingress is gone.
 
 The old room-message webhook (global signing key, token hash on the message,
-``/webhooks`` routes) stays gone. The only push ingress is the per-call A2A
-route whose token digest lives on the call ledger record.
+``/webhooks`` routes) stays gone. The only push route is the deprecated A2A one,
+which rejects every request.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def test_application_serves_no_webhook_route():
     assert not any("/webhooks" in path for path in app.openapi()["paths"])
 
 
-def test_only_push_ingress_is_the_per_call_ledger_authenticated_route():
+def test_the_only_push_route_is_the_deprecated_one():
     from fastapi.routing import APIRoute
 
     from main import app
@@ -57,49 +57,14 @@ def test_only_push_ingress_is_the_per_call_ledger_authenticated_route():
     assert [(route.path, sorted(route.methods)) for route in push_routes] == [
         ("/api/v1/a2a/push/{call_record_id}", ["POST"])
     ]
-    dependencies = {
-        dependency.call.__name__ for dependency in push_routes[0].dependant.dependencies
-    }
-    # Authentication belongs to Execution against the ledger digest; the route
-    # only resolves the receiver and never trusts a Clerk session.
-    assert dependencies == {"get_a2a_push_receiver"}
-
-
-def test_routing_has_no_webhook_ingress():
-    import execution.orchestrator_routing as routing
-    from execution.facade import ExecutionFacade
-
-    assert not hasattr(routing, "WebhookAuthenticationError")
-    assert not hasattr(routing, "WebhookTokenVerifier")
-    for name in (
-        "route_webhook",
-        "record_observation",
-        "_authenticate_webhook",
-        "_resolve_webhook_call",
-    ):
-        assert not hasattr(routing.DualRuntimeRouter, name), name
-    assert (
-        "webhook_token_verifier"
-        not in inspect.signature(routing.DualRuntimeRouter).parameters
-    )
-    assert not hasattr(ExecutionFacade, "route_webhook")
+    assert push_routes[0].deprecated is True
+    assert push_routes[0].dependant.dependencies == []
 
 
 def test_webhook_receiver_protocol_is_gone():
     import common.protocols as protocols
 
     assert not hasattr(protocols, "WebhookReceiver")
-
-
-def test_push_authentication_is_bound_to_the_call_ledger_not_a_global_key():
-    import execution.orchestrator.a2a_runtime.push as push
-    from execution.orchestrator.a2a_runtime.models import AgentCallLedgerRecord
-
-    assert "push_token_digest" in AgentCallLedgerRecord.model_fields
-    assert not hasattr(push, "WebhookObservationIngressAuthenticator")
-    source = inspect.getsource(push)
-    assert "hmac.compare_digest" in source
-    assert "webhook_signing_key" not in source
 
 
 def test_task_lifecycle_store_keeps_only_correlation():

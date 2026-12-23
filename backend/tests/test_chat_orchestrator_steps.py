@@ -20,7 +20,9 @@ from chat.orchestrator.client import (
 from chat.orchestrator.contracts.models import TextPart, ToolResult
 from chat.orchestrator.contracts.run_state import (
     _AGENT_CALL_DENIED_TEXT,
+    _AGENT_CALL_REFUSED_TEXT,
     AGENT_CALL_DENIED,
+    AGENT_CALL_REFUSED,
 )
 from chat.orchestrator.host import HostWriteError
 from chat.orchestrator.steps import (
@@ -30,10 +32,7 @@ from chat.orchestrator.steps import (
     step_tool_result,
 )
 from chat.orchestrator.task import TurnWriteConflict
-from execution.orchestrator.models import StoredStepResult
-from execution.orchestrator_routing import step_result_from_stored
 from models.session import SessionStepError, SessionStepEvent, SessionStepStatus
-from session import projection
 from tests._chat_model_helpers import final_events, profile, tool_events
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
@@ -59,32 +58,25 @@ QUESTION_REPEATED_TEXT = (
 # -- 9.6: the result the model sees -------------------------------------------------
 
 
+# The core's Step reasons, frozen from ``session/projection.py`` before the old
+# step path was removed.
+RUN_NOT_STARTED = "run_not_started"
+CLIENT_CANCELED = "canceled:client_canceled"
+DENIED_RULE_1 = "The owner's check rule rule-1 denied this agent call."
+DISPATCH_FAILED_TEXT = "Hybro could not complete the call to the agent."
+
+
 def _core_step(
     state: str,
     *,
     reason: str | None = None,
-    stored: ToolResult | None = None,
-    terminal_reason: str | None = None,
+    error: dict[str, str] | None = None,
     reply: str | None = None,
 ) -> SessionStepStatus:
-    """A Step as the core builds it from a kernel result (``step_result_from_stored``
-    and ``session/facade.py``'s ``SessionStepError``)."""
+    """A Step as the core built it. ``error`` was frozen from the core's
+    ``step_result_from_stored`` over a kernel result and ``session/facade.py``'s
+    ``SessionStepError``, before the old step path was removed."""
 
-    error = None
-    if stored is not None:
-        result = step_result_from_stored(
-            StoredStepResult(
-                run_id="run-1",
-                status="completed" if stored.status == "completed" else "failed",
-                terminal_reason=terminal_reason,
-                result_status=stored.status,
-                error_code=stored.error_code,
-                agent_error_code=stored.agent_error_code,
-                agent_error_message=stored.agent_error_message,
-            )
-        )
-        if result.error is not None:
-            error = SessionStepError(**result.error.model_dump())
     return SessionStepStatus(
         step_id="step-1",
         text="task",
@@ -92,20 +84,7 @@ def _core_step(
         reason=reason,
         reply=reply,
         sent_at=NOW,
-        error=error,
-    )
-
-
-def _kernel(status: str, code: str | None = None, **agent: str) -> ToolResult:
-    return ToolResult(
-        call_id="model-1",
-        tool_name="agent_x",
-        status=status,  # type: ignore[arg-type]
-        content=[TextPart(text="the kernel's own message")],
-        artifact_refs=[],
-        error_code=code,
-        error_message="the kernel's own message" if code else None,
-        **agent,
+        error=SessionStepError(**error) if error is not None else None,
     )
 
 
@@ -132,12 +111,12 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             _core_step(
                 "failed",
                 reason="dispatch failed",
-                stored=_kernel(
-                    "failed",
-                    "dispatch_failed",
-                    agent_error_code="E42",
-                    agent_error_message="the agent's words",
-                ),
+                error={
+                    "code": "dispatch_failed",
+                    "message": DISPATCH_FAILED_TEXT,
+                    "agent_code": "E42",
+                    "agent_message": "the agent's words",
+                },
             ),
             (
                 "failed",
@@ -153,7 +132,7 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             _core_step(
                 "failed",
                 reason="secret free text from a settlement",
-                stored=_kernel("failed", None, agent_error_code="E7"),
+                error={"code": "agent_failed", "agent_code": "E7"},
             ),
             ("failed", [], "agent_failed", None, "E7", None),
             id="failed-without-stored-code",
@@ -162,8 +141,10 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             _core_step(
                 "failed",
                 reason="dispatch failed",
-                stored=_kernel("failed", "dispatch_failed"),
-                terminal_reason="passthrough_file_not_accepted",
+                error={
+                    "code": "file_not_accepted",
+                    "message": "The agent does not accept one of the step's files.",
+                },
             ),
             (
                 "failed",
@@ -179,8 +160,10 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             _core_step(
                 "failed",
                 reason="x",
-                stored=_kernel("failed", "dispatch_failed"),
-                terminal_reason="passthrough_skill_not_found",
+                error={
+                    "code": "skill_not_found",
+                    "message": "The agent has no skill with this id.",
+                },
             ),
             (
                 "failed",
@@ -196,8 +179,10 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             _core_step(
                 "failed",
                 reason="The run could not be completed.",
-                stored=_kernel("canceled", "interaction_abandoned"),
-                terminal_reason="agent_question_repeated",
+                error={
+                    "code": "agent_question_repeated",
+                    "message": QUESTION_REPEATED_TEXT,
+                },
             ),
             (
                 "failed",
@@ -210,7 +195,7 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             id="agent-question-repeated",
         ),
         pytest.param(
-            _core_step("failed", reason=projection.RUN_NOT_STARTED),
+            _core_step("failed", reason=RUN_NOT_STARTED),
             ("failed", [FIXED_TEXT], "run_not_started", FIXED_TEXT, None, None),
             id="run-not-started",
         ),
@@ -218,8 +203,8 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
             # A canceled Step carries an error too; the reason row wins.
             _core_step(
                 "failed",
-                reason=projection.CLIENT_CANCELED,
-                stored=_kernel("canceled", None, agent_error_code="E1"),
+                reason=CLIENT_CANCELED,
+                error={"code": "agent_canceled", "agent_code": "E1"},
             ),
             ("canceled", [FIXED_TEXT], "step_canceled", FIXED_TEXT, None, None),
             id="canceled-with-error",
@@ -241,11 +226,18 @@ def _seen(result: ToolResult) -> tuple[Any, ...]:
         ),
         pytest.param(
             _core_step("rejected"),
-            ("canceled", [FIXED_TEXT], "owner_rejected", FIXED_TEXT, None, None),
+            (
+                "rejected",
+                [_AGENT_CALL_REFUSED_TEXT],
+                AGENT_CALL_REFUSED,
+                _AGENT_CALL_REFUSED_TEXT,
+                None,
+                None,
+            ),
             id="rejected",
         ),
         pytest.param(
-            _core_step("denied", reason=projection.denied_reason("rule-1")),
+            _core_step("denied", reason=DENIED_RULE_1),
             (
                 "rejected",
                 [_AGENT_CALL_DENIED_TEXT],
@@ -297,7 +289,7 @@ def test_a_refused_send_carries_the_cores_code():
 
 
 def test_run_not_started_matches_the_core():
-    assert steps.RUN_NOT_STARTED == projection.RUN_NOT_STARTED
+    assert steps.RUN_NOT_STARTED == RUN_NOT_STARTED
 
 
 def test_the_new_codes_are_listed_once():
@@ -306,11 +298,10 @@ def test_the_new_codes_are_listed_once():
         "step_canceled",
         "step_failed",
         "session_closed",
-        "owner_rejected",
         "file_not_found",
         "file_too_large",
         "files_too_large",
-        "agent_question_unsupported",
+        "agent_question_too_long",
     }
 
 
@@ -375,7 +366,7 @@ def _model_results(wired, request_index: int) -> list[Any]:
         ("completed", "completed", None),
         ("failed", "failed", "execution"),
         ("closed", "canceled", None),
-        ("rejected", "canceled", None),
+        ("rejected", "failed", "rejected"),
         ("denied", "failed", "rejected"),
     ],
 )
@@ -417,8 +408,6 @@ async def test_a_denied_call_is_not_a_declaration_failure():
     assert call.result is not None
     assert call.result["status"] == "rejected"
     assert call.result["error_code"] == AGENT_CALL_DENIED
-    entry = (await wired.stored()).loop_state.tool_batches[0].entries[0]
-    assert entry.denied_by_rule is None or entry.denied_by_rule is False
 
 
 # -- 9.1: checks before sending ----------------------------------------------------
@@ -449,7 +438,16 @@ async def test_unknown_tool_and_later_call_are_rejected_without_a_send():
     assert (await wired.stored()).status == "completed"
 
 
-@pytest.mark.parametrize("arguments", [{}, {"task": "   "}, {"task": 3}])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"task": "   "},
+        {"task": 3},
+        # Nothing is left once the copied history label is dropped.
+        {"task": "[historical plan, not evidence]\n  "},
+    ],
+)
 async def test_a_schema_error_is_rejected_before_any_send(arguments):
     wired = await wire(
         [
@@ -705,6 +703,281 @@ async def test_a_held_step_keeps_the_batch_waiting(held):
     core.end(step_id)
     await runner
 
+    assert (await wired.stored()).status == "completed"
+
+
+# -- the owner's decision on a check rule's ask ----------------------------------------
+
+OWNER_WAIT = ("suspended", "Waiting for the owner's decision.")
+# The owner decided, whatever they decided: the call no longer waits for them.
+DECIDED = ("running", "")
+
+
+async def _updates(wired) -> list[tuple[str, str]]:
+    return [
+        (event["status"], event["partial_result"])
+        for event in await _run_events(wired)
+        if event["type"] == "tool_execution_update"
+    ]
+
+
+def _reads(step_id: str, state: str) -> SessionStepStatus:
+    return SessionStepStatus(
+        step_id=step_id,
+        text="task",
+        state=state,  # type: ignore[arg-type]
+        sent_at=NOW,
+    )
+
+
+async def _asked():
+    """A turn whose one Step waits for the owner, its frame written."""
+
+    core = FakeCore()
+    core.auto_end = None
+    core.receipt_state = "waiting_on_owner"
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+    step_id = core.sends[0]["client_request_id"]
+    core.statuses[step_id] = [_reads(step_id, "waiting_on_owner")]
+    core.waiting(step_id, "waiting_on_owner")
+    await _until_updates(wired, 1)
+    return wired, core, runner, step_id
+
+
+async def _until_updates(wired, count: int) -> None:
+    for _ in range(1000):
+        if len(await _updates(wired)) >= count:
+            return
+        await asyncio.sleep(0)
+    raise AssertionError(f"not {count} updates: {await _updates(wired)}")
+
+
+async def test_a_step_that_waits_for_the_owner_is_a_plain_wait():
+    wired, core, runner, step_id = await _asked()
+
+    for count in range(2, 7):
+        core.waiting(step_id, "waiting_on_owner")
+        await until(lambda count=count: len(core.reads) == count)
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+    assert core.cancels == []
+    assert await _updates(wired) == [OWNER_WAIT]
+    assert (await wired.stored()).status == "waiting"
+    # No card, and no timed read: the stream reports the decision.
+    assert wired.turn.questions == []
+    assert wired.manual.now == 0
+
+    core.statuses[step_id] = [_reads(step_id, "working")]
+    core.waiting(step_id, "working")
+    await _until_updates(wired, 2)
+    core.waiting(step_id, "working")
+    core.end(step_id, reply="sent")
+    await runner
+
+    assert await _updates(wired) == [OWNER_WAIT, DECIDED]
+    indexes = [
+        event["update_index"]
+        for event in await _run_events(wired)
+        if event["type"] == "tool_execution_update"
+    ]
+    assert indexes == [1, 2]
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.calls[0].result["content"][0]["text"] == "sent"
+
+
+@pytest.mark.parametrize(
+    ("state", "fields", "code"),
+    [
+        ("rejected", {}, AGENT_CALL_REFUSED),
+        (
+            "failed",
+            {
+                "error": SessionStepError(
+                    code="question_expired",
+                    message="The owner did not answer in time.",
+                )
+            },
+            "question_expired",
+        ),
+    ],
+)
+async def test_the_turn_goes_on_after_a_refused_or_expired_ask(state, fields, code):
+    wired, core, runner, step_id = await _asked()
+
+    core.end(step_id, state, **fields)
+    await runner
+
+    stored = await wired.stored()
+    assert stored.status == "completed"
+    assert stored.calls[0].result["error_code"] == code
+    assert len(wired.runtime.requests) == 2
+    (end,) = await _ends(wired)
+    assert (end["outcome"], end["error_code"]) == ("failed", code)
+    assert await _updates(wired) == [OWNER_WAIT, DECIDED]
+
+
+async def test_a_decided_call_stops_waiting_while_another_ask_is_open():
+    core = FakeCore()
+    core.auto_end = None
+    core.receipt_state = "waiting_on_owner"
+    wired = await wire(
+        [tool_events(task_call("c1"), task_call("c2")), final_events("done")],
+        core=core,
+    )
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 2)
+    first, second = (send["client_request_id"] for send in core.sends)
+    for step_id in (first, second):
+        core.statuses[step_id] = [_reads(step_id, "waiting_on_owner")]
+        core.waiting(step_id, "waiting_on_owner")
+    await _until_updates(wired, 2)
+
+    core.end(first, "rejected")
+    await _until_updates(wired, 3)
+
+    # The batch is still open, so the refused call has no end frame yet.
+    assert await _ends(wired) == []
+    assert await _updates(wired) == [OWNER_WAIT, OWNER_WAIT, DECIDED]
+    core.end(second, reply="sent")
+    await runner
+    assert await _updates(wired) == [OWNER_WAIT, OWNER_WAIT, DECIDED, DECIDED]
+    assert (await wired.stored()).status == "completed"
+
+
+@pytest.mark.parametrize("approved", [False, True], ids=["still-waits", "approved"])
+async def test_a_restart_repeats_no_owner_wait_frame(approved):
+    from tests.test_chat_orchestrator_choices import _recovering
+    from tests.test_chat_orchestrator_recovery import restart
+
+    wired, core, runner, step_id = await _asked()
+    runner.cancel()
+    await asyncio.wait({runner})
+    restart(wired)
+
+    if approved:
+        core.statuses[step_id] = [_reads(step_id, "working")]
+    reads = len(core.reads)
+    recovering = await _recovering(wired)
+    await until(lambda: len(core.reads) > reads + 1)
+    if not approved:
+        for _ in range(50):
+            await asyncio.sleep(0)
+        assert await _updates(wired) == [OWNER_WAIT]
+        core.statuses[step_id] = [_reads(step_id, "working")]
+        core.waiting(step_id, "working")
+    await _until_updates(wired, 2)
+    core.end(step_id, reply="sent")
+    await recovering
+
+    assert await _updates(wired) == [OWNER_WAIT, DECIDED]
+    assert (await wired.stored()).status == "completed"
+
+
+@pytest.mark.parametrize("lost", ["the-write", "the-frame", "the-frames-return"])
+@pytest.mark.parametrize(
+    ("at", "decided"),
+    [(1, False), (1, True), (2, True)],
+    ids=["suspended-still-waits", "suspended-decided", "running"],
+)
+async def test_a_crash_at_an_owner_wait_loses_and_repeats_no_frame(
+    monkeypatch, at, lost, decided
+):
+    """The app stops before the turn's write, after it, or after the frame;
+    the owner may decide before the next start."""
+    from tests.test_chat_orchestrator_choices import _recovering
+    from tests.test_chat_orchestrator_recovery import restart
+
+    core = FakeCore()
+    core.auto_end = None
+    core.receipt_state = "waiting_on_owner"
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    name = "_write_entry" if lost == "the-write" else "write_owner_wait"
+    original = getattr(steps, name)
+    calls = 0
+
+    async def crash(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == at and lost != "the-frames-return":
+            raise asyncio.CancelledError
+        result = await original(*args, **kwargs)
+        if calls == at:
+            raise asyncio.CancelledError
+        return result
+
+    with monkeypatch.context() as patched:
+        patched.setattr(steps, name, crash)
+        runner = asyncio.create_task(wired.run())
+        await until(lambda: len(core.sends) == 1)
+        step_id = core.sends[0]["client_request_id"]
+        core.statuses[step_id] = [_reads(step_id, "waiting_on_owner")]
+        core.waiting(step_id, "waiting_on_owner")
+        if at == 2:
+            await _until_updates(wired, 1)
+            core.statuses[step_id] = [_reads(step_id, "working")]
+            core.waiting(step_id, "working")
+        await asyncio.wait({runner}, timeout=5)
+    assert runner.cancelled()
+    restart(wired)
+
+    if decided:
+        core.statuses[step_id] = [_reads(step_id, "working")]
+    recovering = await _recovering(wired)
+    if at == 1 and lost == "the-write" and decided:
+        # Nothing was shown, and there is no wait to show.
+        expected = []
+    else:
+        expected = [OWNER_WAIT, DECIDED]
+        await _until_updates(wired, 2 if at == 2 or decided else 1)
+        core.statuses[step_id] = [_reads(step_id, "working")]
+        core.waiting(step_id, "working")
+        await _until_updates(wired, 2)
+    core.end(step_id, reply="sent")
+    await recovering
+
+    assert await _updates(wired) == expected
+    assert (await wired.stored()).status == "completed"
+
+
+@pytest.mark.parametrize("reported", ["working", "completed"])
+async def test_a_decision_during_the_first_read_leaves_no_suspended(reported):
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    read_step = core.read_step
+
+    async def decided_meanwhile(session_id, step_id, **kwargs):
+        # The stream reports the decision while the read is under way.
+        first = not core.reads
+        status = await read_step(session_id, step_id, **kwargs)
+        if first:
+            if reported == "working":
+                core.waiting(step_id, "working")
+            else:
+                core.end(step_id, reply="sent")
+            seen = until(lambda: wired.notes.steps[step_id].state == reported)
+            await kwargs["waits"].wait(seen)
+        return status
+
+    core.read_step = decided_meanwhile  # type: ignore[method-assign]
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+    step_id = core.sends[0]["client_request_id"]
+    core.statuses[step_id] = [
+        _reads(step_id, "waiting_on_owner"),
+        _reads(step_id, "working"),
+    ]
+    core.waiting(step_id, "waiting_on_owner")
+    await until(lambda: len(core.reads) == 1)
+    if reported == "working":
+        core.end(step_id, reply="sent")
+    await runner
+
+    assert await _updates(wired) == []
     assert (await wired.stored()).status == "completed"
 
 

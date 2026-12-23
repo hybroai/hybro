@@ -1,23 +1,21 @@
 [
   {
     "auth_dependencies": [],
-    "dependencies": [
-      "get_a2a_push_receiver"
-    ],
+    "dependencies": [],
     "methods": [
       "POST"
     ],
     "module": "api_gateway.routes.a2a_push_routes",
     "name": "receive_a2a_push",
     "openapi_response_codes": [
-      "202",
-      "default"
+      "401",
+      "422"
     ],
-    "owning_protocol": "execution.ports.A2APushNotificationReceiver",
+    "owning_protocol": "none",
     "path": "/api/v1/a2a/push/{call_record_id}",
-    "response_class": "Response",
+    "response_class": "JSONResponse",
     "response_model": null,
-    "status_code": 202,
+    "status_code": 401,
     "streaming_response": null,
     "supporting_protocols": []
   },
@@ -779,7 +777,8 @@
     ],
     "dependencies": [
       "get_current_user",
-      "get_file_storage"
+      "get_file_storage",
+      "get_session_files"
     ],
     "methods": [
       "GET"
@@ -1060,8 +1059,7 @@
     "dependencies": [
       "get_chat_orchestrator",
       "get_chat_rooms",
-      "get_current_user",
-      "get_execution_engine"
+      "get_current_user"
     ],
     "methods": [
       "GET"
@@ -1078,7 +1076,6 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.ExecutionEngine",
       "chat.protocols.ChatOrchestratorPort"
     ]
   },
@@ -1170,7 +1167,6 @@
       "get_chat_orchestrator",
       "get_chat_rooms",
       "get_current_user",
-      "get_execution_engine",
       "get_room_store"
     ],
     "methods": [
@@ -1189,7 +1185,6 @@
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.ExecutionEngine",
       "common.protocols.RoomRouteReader",
       "chat.protocols.ChatOrchestratorPort"
     ]
@@ -1229,7 +1224,6 @@
     "dependencies": [
       "get_chat_orchestrator",
       "get_current_user",
-      "get_execution_engine",
       "get_room_store"
     ],
     "methods": [
@@ -1241,15 +1235,14 @@
       "200",
       "422"
     ],
-    "owning_protocol": "common.protocols.ExecutionEngine",
+    "owning_protocol": "chat.protocols.ChatOrchestratorPort",
     "path": "/api/v1/rooms/{conversation_id}/active-runs",
     "response_class": null,
     "response_model": null,
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomRouteReader",
-      "chat.protocols.ChatOrchestratorPort"
+      "common.protocols.RoomRouteReader"
     ]
   },
   {
@@ -1284,7 +1277,6 @@
     "dependencies": [
       "get_chat_orchestrator",
       "get_current_user",
-      "get_hitl_manager",
       "get_room_ownership_reader"
     ],
     "methods": [
@@ -1296,15 +1288,14 @@
       "200",
       "422"
     ],
-    "owning_protocol": "common.protocols.HITLManager",
+    "owning_protocol": "chat.protocols.ChatOrchestratorPort",
     "path": "/api/v1/rooms/{conversation_id}/hitl/interactions/{interaction_id}/cancel",
     "response_class": null,
     "response_model": null,
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomOwnershipReader",
-      "chat.protocols.ChatOrchestratorPort"
+      "common.protocols.RoomOwnershipReader"
     ]
   },
   {
@@ -1314,7 +1305,6 @@
     "dependencies": [
       "get_chat_orchestrator",
       "get_current_user",
-      "get_hitl_manager",
       "get_room_ownership_reader"
     ],
     "methods": [
@@ -1326,15 +1316,14 @@
       "200",
       "422"
     ],
-    "owning_protocol": "common.protocols.HITLManager",
+    "owning_protocol": "chat.protocols.ChatOrchestratorPort",
     "path": "/api/v1/rooms/{conversation_id}/hitl/pending",
     "response_class": null,
     "response_model": null,
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomOwnershipReader",
-      "chat.protocols.ChatOrchestratorPort"
+      "common.protocols.RoomOwnershipReader"
     ]
   },
   {
@@ -1344,7 +1333,6 @@
     "dependencies": [
       "get_chat_orchestrator",
       "get_current_user",
-      "get_hitl_manager",
       "get_room_ownership_reader"
     ],
     "methods": [
@@ -1356,15 +1344,14 @@
       "200",
       "422"
     ],
-    "owning_protocol": "common.protocols.HITLManager",
+    "owning_protocol": "chat.protocols.ChatOrchestratorPort",
     "path": "/api/v1/rooms/{conversation_id}/hitl/respond-batch",
     "response_class": null,
     "response_model": null,
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.RoomOwnershipReader",
-      "chat.protocols.ChatOrchestratorPort"
+      "common.protocols.RoomOwnershipReader"
     ]
   },
   {
@@ -1641,33 +1628,6 @@
   {
     "auth_dependencies": [],
     "dependencies": [
-      "get_session_access"
-    ],
-    "methods": [
-      "POST"
-    ],
-    "module": "api_gateway.routes.session_routes",
-    "name": "close_session",
-    "openapi_response_codes": [
-      "200",
-      "400",
-      "401",
-      "403",
-      "404",
-      "409",
-      "422",
-      "503"
-    ],
-    "owning_protocol": "session.protocols.SessionAccess",
-    "path": "/api/v1/sessions/{session_id}/close",
-    "response_class": null,
-    "response_model": "SessionClosed",
-    "status_code": null,
-    "streaming_response": null
-  },
-  {
-    "auth_dependencies": [],
-    "dependencies": [
       "get_caller_check",
       "get_session_access"
     ],
@@ -1706,42 +1666,13 @@
   {
     "auth_dependencies": [],
     "dependencies": [
-      "get_session_access"
+      "get_owner_session_access"
     ],
     "methods": [
-      "POST"
+      "DELETE"
     ],
     "module": "api_gateway.routes.session_routes",
-    "name": "add_session_file",
-    "openapi_response_codes": [
-      "200",
-      "400",
-      "401",
-      "403",
-      "404",
-      "409",
-      "413",
-      "422",
-      "429",
-      "503"
-    ],
-    "owning_protocol": "session.protocols.SessionAccess",
-    "path": "/api/v1/sessions/{session_id}/files",
-    "response_class": null,
-    "response_model": "SessionFile",
-    "status_code": null,
-    "streaming_response": null
-  },
-  {
-    "auth_dependencies": [],
-    "dependencies": [
-      "get_session_access"
-    ],
-    "methods": [
-      "POST"
-    ],
-    "module": "api_gateway.routes.session_routes",
-    "name": "answer_session_question",
+    "name": "delete_session_record",
     "openapi_response_codes": [
       "200",
       "400",
@@ -1750,13 +1681,12 @@
       "404",
       "409",
       "422",
-      "502",
       "503"
     ],
-    "owning_protocol": "session.protocols.SessionAccess",
-    "path": "/api/v1/sessions/{session_id}/questions/{question_id}/answer",
+    "owning_protocol": "session.protocols.OwnerSessionAccess",
+    "path": "/api/v1/sessions/{session_id}/record",
     "response_class": null,
-    "response_model": "SessionQuestionAnswered",
+    "response_model": "SessionDeleted",
     "status_code": null,
     "streaming_response": null
   },
@@ -1784,60 +1714,6 @@
     "path": "/api/v1/sessions/{session_id}/record",
     "response_class": null,
     "response_model": "SessionOwnerRecord",
-    "status_code": null,
-    "streaming_response": null
-  },
-  {
-    "auth_dependencies": [],
-    "dependencies": [
-      "get_owner_session_access"
-    ],
-    "methods": [
-      "POST"
-    ],
-    "module": "api_gateway.routes.session_routes",
-    "name": "close_session_record",
-    "openapi_response_codes": [
-      "200",
-      "400",
-      "401",
-      "403",
-      "404",
-      "409",
-      "422",
-      "503"
-    ],
-    "owning_protocol": "session.protocols.OwnerSessionAccess",
-    "path": "/api/v1/sessions/{session_id}/record/close",
-    "response_class": null,
-    "response_model": "SessionClosed",
-    "status_code": null,
-    "streaming_response": null
-  },
-  {
-    "auth_dependencies": [],
-    "dependencies": [
-      "get_owner_session_access"
-    ],
-    "methods": [
-      "DELETE"
-    ],
-    "module": "api_gateway.routes.session_routes",
-    "name": "delete_session_record",
-    "openapi_response_codes": [
-      "200",
-      "400",
-      "401",
-      "403",
-      "404",
-      "409",
-      "422",
-      "503"
-    ],
-    "owning_protocol": "session.protocols.OwnerSessionAccess",
-    "path": "/api/v1/sessions/{session_id}/record",
-    "response_class": null,
-    "response_model": "SessionDeleted",
     "status_code": null,
     "streaming_response": null
   },
@@ -1890,34 +1766,6 @@
     ],
     "owning_protocol": "session.protocols.SessionAccess",
     "path": "/api/v1/sessions/{session_id}/steps/{step_id:path}",
-    "response_class": null,
-    "response_model": "SessionStepStatus",
-    "status_code": null,
-    "streaming_response": null
-  },
-  {
-    "auth_dependencies": [],
-    "dependencies": [
-      "get_session_access"
-    ],
-    "methods": [
-      "POST"
-    ],
-    "module": "api_gateway.routes.session_routes",
-    "name": "cancel_session_step",
-    "openapi_response_codes": [
-      "200",
-      "400",
-      "401",
-      "403",
-      "404",
-      "409",
-      "422",
-      "500",
-      "503"
-    ],
-    "owning_protocol": "session.protocols.SessionAccess",
-    "path": "/api/v1/sessions/{session_id}/steps/{step_id:path}/cancel",
     "response_class": null,
     "response_model": "SessionStepStatus",
     "status_code": null,
@@ -2413,34 +2261,6 @@
       "get_owner_clients"
     ],
     "methods": [
-      "PUT"
-    ],
-    "module": "api_gateway.routes.client_routes",
-    "name": "set_client_answer_grant",
-    "openapi_response_codes": [
-      "200",
-      "401",
-      "403",
-      "404",
-      "409",
-      "422",
-      "503"
-    ],
-    "owning_protocol": "client.protocols.ClientRegistry",
-    "path": "/api/v1/clients/{client_id}/answer-grant",
-    "response_class": null,
-    "response_model": "ClientView",
-    "status_code": null,
-    "streaming_response": null
-  },
-  {
-    "auth_dependencies": [
-      "get_owner_clients"
-    ],
-    "dependencies": [
-      "get_owner_clients"
-    ],
-    "methods": [
       "POST"
     ],
     "module": "api_gateway.routes.client_routes",
@@ -2517,13 +2337,205 @@
     "streaming_response": null
   },
   {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "close_session",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/close",
+    "response_class": null,
+    "response_model": "SessionClosed",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "answer_agent_question",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "413",
+      "422",
+      "429",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/questions/{question_id}/answer",
+    "response_class": null,
+    "response_model": "SessionQuestionAnswered",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "add_session_file",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "413",
+      "422",
+      "429",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/files",
+    "response_class": null,
+    "response_model": "SessionFile",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "GET"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "read_session_file",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/files/{file_id}/content",
+    "response_class": "StreamingResponse",
+    "response_model": null,
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "answer_session_question",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.OwnerSessionAccess",
+    "path": "/api/v1/sessions/{session_id}/record/questions/{question_id}/answer",
+    "response_class": null,
+    "response_model": "SessionQuestionAnswered",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "close_session_record",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.OwnerSessionAccess",
+    "path": "/api/v1/sessions/{session_id}/record/close",
+    "response_class": null,
+    "response_model": "SessionClosed",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_session_access"
+    ],
+    "methods": [
+      "POST"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "cancel_session_step",
+    "openapi_response_codes": [
+      "200",
+      "400",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/{session_id}/steps/{step_id:path}/cancel",
+    "response_class": null,
+    "response_model": "SessionStepStatus",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
     "auth_dependencies": [
       "get_current_user"
     ],
     "dependencies": [
       "get_chat_orchestrator",
       "get_current_user",
-      "get_execution_engine",
       "get_sse_store"
     ],
     "methods": [
@@ -2535,15 +2547,14 @@
       "200",
       "422"
     ],
-    "owning_protocol": "common.protocols.ExecutionEngine",
+    "owning_protocol": "chat.protocols.ChatOrchestratorPort",
     "path": "/api/v1/sse/message/{message_id}/cancel",
     "response_class": null,
     "response_model": null,
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": [
-      "common.protocols.SSEStateReader",
-      "chat.protocols.ChatOrchestratorPort"
+      "common.protocols.SSEStateReader"
     ]
   },
   {
@@ -2723,65 +2734,6 @@
     "response_class": null,
     "response_model": null,
     "status_code": null,
-    "streaming_response": null
-  },
-  {
-    "auth_dependencies": [],
-    "dependencies": [
-      "get_session_access"
-    ],
-    "methods": [
-      "POST"
-    ],
-    "module": "api_gateway.routes.session_routes",
-    "name": "pass_on_session_question",
-    "openapi_response_codes": [
-      "200",
-      "400",
-      "401",
-      "403",
-      "404",
-      "409",
-      "413",
-      "422",
-      "429",
-      "502",
-      "503"
-    ],
-    "owning_protocol": "session.protocols.SessionAccess",
-    "path": "/api/v1/sessions/{session_id}/questions/{question_id}/pass-on",
-    "response_class": null,
-    "response_model": "SessionQuestionPassedOn",
-    "status_code": null,
-    "streaming_response": null
-  },
-  {
-    "auth_dependencies": [],
-    "dependencies": [
-      "get_session_access"
-    ],
-    "methods": [
-      "POST"
-    ],
-    "module": "api_gateway.routes.session_routes",
-    "name": "reply_session_question",
-    "openapi_response_codes": [
-      "202",
-      "400",
-      "401",
-      "403",
-      "404",
-      "409",
-      "413",
-      "422",
-      "429",
-      "503"
-    ],
-    "owning_protocol": "session.protocols.SessionAccess",
-    "path": "/api/v1/sessions/{session_id}/questions/{question_id}/reply",
-    "response_class": null,
-    "response_model": "SessionQuestionReplied",
-    "status_code": 202,
     "streaming_response": null
   }
 ]

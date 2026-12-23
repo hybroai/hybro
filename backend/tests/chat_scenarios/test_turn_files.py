@@ -22,7 +22,10 @@ from tests.chat_scenarios.checks import (
 )
 from tests.chat_scenarios.proxy import Fault, coded
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+]
 
 MESSAGES = "/api/v1/sessions/messages"
 FILES = r"/api/v1/sessions/[^/]+/files"
@@ -85,7 +88,7 @@ def _copies(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A Session's copies of chat files (named ``<n>-a.txt``), without the
     files its Steps returned."""
 
-    return [file for file in files if file["file_name"] != OUT_CSV[0]]
+    return [file for file in files if file["name"] != OUT_CSV[0]]
 
 
 def _texts(request: dict[str, Any]) -> str:
@@ -180,7 +183,9 @@ async def test_a_returned_file_reaches_the_model_the_detail_and_a_later_call(rig
     assert _enum(request, "artifact_refs") == [_ref(returned["file_id"])]
     assert second["file_refs"] == [_ref(returned["file_id"])]
     assert agent.received_files(1) == [(returned["file_id"], "text/csv", OUT_CSV[2])]
-    assert _copies(await rig.session_files(done.turn["session_id"])) == []
+    kept = await rig.session_files(done.turn["session_id"])
+    assert returned["file_id"] in [file["file_id"] for file in kept]
+    assert _copies(kept) == []
 
 
 async def test_the_next_turn_offers_the_earlier_files_and_reuses_the_copy(rig):
@@ -278,16 +283,14 @@ async def test_a_steps_text_is_cut_at_ten_thousand_characters(rig):
 # -- 8, 9: refusals of a copy --------------------------------------------------------
 
 
-async def test_a_swept_copy_is_copied_again_once(rig):
-    room_id, agent = await _room(rig, "SweptCopyAgent")
+async def test_a_copy_that_is_gone_is_copied_again_once(rig):
+    room_id, agent = await _room(rig, "GoneCopyAgent")
     contents = [b"one", b"two"]
     ids = await _uploads(rig, room_id, *contents)
     await _turn(rig, room_id, "summarize", "files_in", ids)
     old = (await rig.link(room_id))["files"]
     first = sorted(ids)[0]
-    await rig.update(
-        "room_files", {"file_id": old[first]}, {"$set": {"status": "delete_pending"}}
-    )
+    await rig.remove_session_file(old[first])
     log_start = rig.log_path.stat().st_size
 
     done, _ = await _turn(rig, room_id, "again", "all_attachments")

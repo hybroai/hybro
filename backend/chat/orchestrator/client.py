@@ -29,8 +29,6 @@ from models.session import (
     SessionClosedEvent,
     SessionFile,
     SessionQuestionAnswered,
-    SessionQuestionPassedOn,
-    SessionQuestionReplied,
     SessionState,
     SessionStepEnded,
     SessionStepEvent,
@@ -62,16 +60,9 @@ _CANCEL_ROUTE = "POST /sessions/{session_id}/steps/{step_id}/cancel"
 _EVENTS_ROUTE = "GET /sessions/{session_id}/events"
 _DELETE_ROUTE = "DELETE /sessions/{session_id}"
 _FILES_ROUTE = "POST /sessions/{session_id}/files"
-_PASS_ON_ROUTE = "POST /sessions/{session_id}/questions/{question_id}/pass-on"
 _ANSWER_ROUTE = "POST /sessions/{session_id}/questions/{question_id}/answer"
-_REPLY_ROUTE = "POST /sessions/{session_id}/questions/{question_id}/reply"
-# A reply retries these as it retries a 5xx: the Step's Run is busy.
-_REPLY_RETRIED = frozenset({(409, "question_busy")})
-# The answers that end a Session's delete: gone, already gone, or one Hybro
-# finishes on its own.
-_DELETE_DONE = frozenset(
-    {(404, "session_not_found"), (503, "session_delete_incomplete")}
-)
+# The refusal that ends a Session's delete: it is already gone.
+_DELETE_DONE = frozenset({(404, "session_not_found")})
 
 
 class TurnWaits(Protocol):
@@ -142,7 +133,7 @@ class PayloadTooLarge(ClientApiError):
 
 
 class FileNotFound(ClientApiError):
-    """404 ``file_not_found``: a file the Step points at is not a ready file
+    """404 ``file_not_found``: a file the Step points at is not a File
     of the Session. The core recorded nothing for the send."""
 
     message = "a file of the Step is not a file of the Session"
@@ -307,7 +298,6 @@ class ClientApi:
 
         body: dict[str, Any] = {
             "client_request_id": client_request_id,
-            "agent_questions": "client",
         }
         if title is not None:
             body["title"] = title
@@ -348,7 +338,7 @@ class ClientApi:
         """Add one file to the Session, as one multipart part ``file``.
 
         No idempotency key: a retry after a lost answer stores a second
-        copy, which the core sweeps after a day when no Step points at it.
+        copy, which stays until the Session is deleted.
         """
 
         return await self._request(
@@ -404,22 +394,6 @@ class ClientApi:
             deadline=deadline,
         )
 
-    async def pass_on(
-        self, session_id: str, question_id: str, *, waits: TurnWaits, deadline: float
-    ) -> CallOutcome:
-        """Pass a held question on to the owner: one attempt, every outcome
-        returned. The caller reads the Step after each and decides whether
-        to send again (a repeat returns the same receipt)."""
-
-        return await self._once(
-            _PASS_ON_ROUTE,
-            _question_path(session_id, question_id) + "/pass-on",
-            None,
-            SessionQuestionPassedOn,
-            waits=waits,
-            deadline=deadline,
-        )
-
     async def answer(
         self,
         session_id: str,
@@ -428,53 +402,39 @@ class ClientApi:
         body: dict[str, Any],
         waits: TurnWaits,
         deadline: float,
+        retry: bool = False,
     ) -> CallOutcome:
-        """Answer a question with ``body`` exactly as given: one attempt,
-        every outcome returned (a retry never applies an answer twice)."""
+        """Answer a question with ``body`` exactly as given: one attempt, every
+        outcome returned. With ``retry``, as ``_request`` sends: again until a
+        definite outcome, a refusal raised. The core takes one answer."""
 
-        return await self._once(
+        path = _question_path(session_id, question_id) + "/answer"
+        if not retry:
+            return await self._once(
+                _ANSWER_ROUTE,
+                path,
+                body,
+                SessionQuestionAnswered,
+                waits=waits,
+                deadline=deadline,
+            )
+        receipt = await self._request(
             _ANSWER_ROUTE,
-            _question_path(session_id, question_id) + "/answer",
+            path,
             body,
             SessionQuestionAnswered,
             waits=waits,
             deadline=deadline,
         )
-
-    async def reply(
-        self,
-        session_id: str,
-        question_id: str,
-        *,
-        reply_id: str,
-        text: str,
-        waits: TurnWaits,
-        deadline: float,
-    ) -> SessionQuestionReplied:
-        """Reply to a held question in the orchestrator's words.
-
-        Retried as a send is, and on 409 ``question_busy``, with the same
-        ``reply_id`` and text, so a retry never sends the reply twice.
-        """
-
-        return await self._request(
-            _REPLY_ROUTE,
-            _question_path(session_id, question_id) + "/reply",
-            {"reply_id": reply_id, "text": text},
-            SessionQuestionReplied,
-            waits=waits,
-            deadline=deadline,
-            retried=_REPLY_RETRIED,
-        )
+        return CallOutcome(200, receipt=receipt)
 
     async def delete_session(self, session_id: str) -> bool:
         """Delete a Session, once: whether the delete is done.
 
         Not through ``_request``'s retry: one attempt, its 30-s timeout, no
-        backoff. A 2xx, 404 ``session_not_found`` and 503
-        ``session_delete_incomplete`` (Hybro finishes it) are done; any other
-        answer, a 404 with no code included, or no answer is not, and is
-        logged: some callers drop the answer.
+        backoff. A 2xx and 404 ``session_not_found`` are done; any other answer,
+        a 404 with no code included, or no answer is not, and is logged: some
+        callers drop the answer.
         """
 
         try:
@@ -633,12 +593,10 @@ class ClientApi:
         method: str = "POST",
         params: dict[str, str] | None = None,
         files: dict[str, tuple[str, bytes, str]] | None = None,
-        retried: frozenset[tuple[int, str]] = frozenset(),
     ) -> M:
         """Send ``body`` until a final answer or until no retry may start.
 
-        A 5xx, a 429, no response, and each ``(status, code)`` of
-        ``retried`` are retried; any other answer is final.
+        A 5xx, a 429 and no response are retried; any other answer is final.
 
         ``deadline`` bounds when an attempt may start, not one that runs: a
         running attempt ends at the 30-s timeouts or when the caller's
@@ -656,11 +614,7 @@ class ClientApi:
                 return self._receipt(response, receipt)
             if response is not None and response.status_code == 429:
                 pause = _retry_after(response)
-            elif (
-                response is None
-                or response.status_code >= 500
-                or (response.status_code, _code(response)) in retried
-            ):
+            elif response is None or response.status_code >= 500:
                 pause, delay = delay, min(delay * 2, _MAX_DELAY)
             else:
                 raise self._refusal(route, response)
@@ -801,13 +755,6 @@ def _question_path(session_id: str, question_id: str) -> str:
         f"/sessions/{quote(session_id, safe='')}"
         f"/questions/{quote(question_id, safe='')}"
     )
-
-
-def _code(response: httpx.Response) -> str | None:
-    detail = _detail(response)
-    if isinstance(detail, dict) and isinstance(detail.get("code"), str):
-        return detail["code"]
-    return None
 
 
 def _step_path(session_id: str, step_id: str) -> str:

@@ -11,10 +11,6 @@ from common.observability import events as E
 from conversation.dto import SavedAgentGroupSnapshot
 from conversation.membership import normalize_room_agent_set, resolve_membership_seed
 from conversation.membership_source import RepositoryRoomMembershipSeedSource
-from conversation.message_graph import (
-    sort_messages,
-    status_update_payload,
-)
 from conversation.translators import (
     create_room_doc,
     message_info_from_doc,
@@ -202,29 +198,6 @@ def test_membership_source_default_constructor_does_not_import_database_service(
         source = RepositoryRoomMembershipSeedSource()
 
     assert source._store is not None
-
-
-def test_message_graph_sort_and_status_payload_helpers():
-    older = datetime(2026, 5, 10, tzinfo=UTC)
-    newer = datetime(2026, 5, 11, tzinfo=UTC)
-    rows = [
-        {"message_id": "missing"},
-        {"message_id": "a2", "message_created_at": older, "step_number": 2},
-        {"message_id": "a1", "message_created_at": older, "step_number": 1},
-        {"message_id": "u2", "message_created_at": newer},
-    ]
-
-    assert [row["message_id"] for row in sort_messages(rows)] == [
-        "a1",
-        "a2",
-        "u2",
-        "missing",
-    ]
-    now = newer
-    assert status_update_payload("completed", {"task_updated_at": now}) == {
-        "message_content.message_task.status.state": "completed",
-        "task_updated_at": now,
-    }
 
 
 def test_saved_group_snapshot_dto_fields_and_runtime_protocol_export():

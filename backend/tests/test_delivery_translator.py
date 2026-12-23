@@ -2,16 +2,10 @@ from datetime import UTC, datetime
 
 from common.dto import (
     AgentMessageFinal,
-    AgentMessagePartial,
-    ArtifactUpdateEvent,
-    CancellationEvent,
-    ErrorEvent,
     HITLRequestEvent,
     HITLResolvedEvent,
     ProcessingStatusEvent,
     RunEventNotification,
-    TaskSubmittedEvent,
-    TaskUpdateEvent,
 )
 from delivery.translator import to_sse_frame
 
@@ -113,26 +107,6 @@ def test_run_event_translation_always_includes_correlation_id():
     }
 
 
-def test_agent_message_partial_translation():
-    event = AgentMessagePartial(
-        conversation_id="room-1",
-        message_id="msg-1",
-        agent_id="agent-1",
-        content_delta="hello",
-    )
-
-    assert to_sse_frame(event, timestamp=NOW) == {
-        "type": "agent_response_partial",
-        "timestamp": NOW.isoformat(),
-        "conversation_id": "room-1",
-        "data": {
-            "message_id": "msg-1",
-            "agent_id": "agent-1",
-            "content_delta": "hello",
-        },
-    }
-
-
 def test_agent_message_final_translation_merges_content():
     event = AgentMessageFinal(
         conversation_id="room-1",
@@ -166,22 +140,6 @@ def test_agent_message_final_translation_drops_reserved_timestamp_from_content()
 
     assert frame["timestamp"] == NOW.isoformat()
     assert "timestamp" not in frame["data"]
-
-
-def test_cancellation_translation():
-    event = CancellationEvent(
-        conversation_id="room-1", message_id="msg-1", reason="user"
-    )
-
-    assert to_sse_frame(event, timestamp=NOW) == {
-        "type": "cancellation",
-        "timestamp": NOW.isoformat(),
-        "conversation_id": "room-1",
-        "data": {
-            "message_id": "msg-1",
-            "reason": "user",
-        },
-    }
 
 
 def test_hitl_request_translation():
@@ -380,121 +338,3 @@ def test_hitl_public_frames_strip_execution_run_fields_for_all_sources():
         }
         assert private_keys.isdisjoint(request_frame["data"])
         assert private_keys.isdisjoint(resolved_frame["data"])
-
-
-def test_task_submitted_translation():
-    event = TaskSubmittedEvent(
-        conversation_id="room-1",
-        message_id="agent-msg-1",
-        task_id="task-1",
-        agent_name="Agent",
-        agent_id="agent-1",
-        status="working",
-        related_message_id="user-msg-1",
-        created_at="created",
-        step_number=1,
-        total_steps=2,
-        task_content="do work",
-        client_request_id="cr-1",
-    )
-
-    assert to_sse_frame(event, timestamp=NOW) == {
-        "type": "task_submitted",
-        "timestamp": NOW.isoformat(),
-        "conversation_id": "room-1",
-        "data": {
-            "message_id": "agent-msg-1",
-            "task_id": "task-1",
-            "agent_name": "Agent",
-            "agent_id": "agent-1",
-            "status": "working",
-            "related_message_id": "user-msg-1",
-            "created_at": "created",
-            "step_number": 1,
-            "total_steps": 2,
-            "task_content": "do work",
-            "client_request_id": "cr-1",
-        },
-    }
-
-
-def test_task_update_translation():
-    event = TaskUpdateEvent(
-        conversation_id="room-1",
-        message_id="agent-msg-1",
-        status="input-required",
-        content="content",
-        error=None,
-        requires_input=True,
-        requires_auth=False,
-        status_message="waiting",
-        agent_name="Agent",
-        agent_id="agent-1",
-        related_message_id="user-msg-1",
-        created_at="created",
-        step_number=1,
-        total_steps=2,
-        task_content="do work",
-        parts=[{"kind": "text"}],
-        client_request_id="cr-1",
-    )
-
-    frame = to_sse_frame(event, timestamp=NOW)
-    assert frame["type"] == "task_update"
-    assert frame["data"]["message_id"] == "agent-msg-1"
-    assert frame["data"]["requires_input"] is True
-    assert frame["data"]["created_at"] == "created"
-    assert frame["data"]["parts"] == [{"kind": "text"}]
-    assert "timestamp" not in frame["data"]
-
-
-def test_task_update_delivery_id_is_exposed_in_frame():
-    event = TaskUpdateEvent(
-        conversation_id="room-1",
-        message_id="agent-msg-1",
-        status="completed",
-        delivery_id="terminal:event-1:system-task",
-        client_request_id="request-1",
-    )
-
-    frame = to_sse_frame(event, timestamp=NOW)
-
-    assert frame["data"]["delivery_id"] == "terminal:event-1:system-task"
-    assert frame["data"]["client_request_id"] == "request-1"
-
-
-def test_artifact_update_translation():
-    event = ArtifactUpdateEvent(
-        conversation_id="room-1",
-        message_id="agent-msg-1",
-        agent_id="agent-1",
-        artifact={"kind": "file"},
-        append=True,
-        last_chunk=False,
-        client_request_id="cr-1",
-    )
-
-    assert to_sse_frame(event, timestamp=NOW)["data"] == {
-        "message_id": "agent-msg-1",
-        "agent_id": "agent-1",
-        "artifact": {"kind": "file"},
-        "append": True,
-        "last_chunk": False,
-        "client_request_id": "cr-1",
-    }
-
-
-def test_error_event_translation():
-    event = ErrorEvent(
-        conversation_id="room-1",
-        error="slow down",
-        error_type="rate_limit_exceeded",
-        message_id="msg-1",
-        agent_id="agent-1",
-        retry_after_seconds=5,
-        client_request_id="cr-1",
-    )
-
-    frame = to_sse_frame(event, timestamp=NOW)
-    assert frame["type"] == "error"
-    assert frame["data"]["error_type"] == "rate_limit_exceeded"

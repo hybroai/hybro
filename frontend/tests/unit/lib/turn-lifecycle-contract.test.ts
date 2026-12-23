@@ -65,6 +65,9 @@ describe('canonical HITL frames as the backend translator sends them', () => {
       header: 'Sender',
       choice_options: [{ value: 'a', label: 'A', description: 'First' }],
     })).toBe(true)
+    expect(isCanonicalHITLRequestData({ ...request, interaction_version: 1 })).toBe(true)
+    expect(isCanonicalHITLRequestData({ ...request, interaction_version: 0 })).toBe(false)
+    expect(isCanonicalHITLRequestData({ ...request, interaction_version: '1' })).toBe(false)
     expect(isCanonicalHITLRequestData({ ...request, required: 'yes' })).toBe(false)
     expect(isCanonicalHITLRequestData({ ...request, choice_options: [{ value: 'a', secret: 'x' }] })).toBe(false)
     expect(isCanonicalHITLRequestData({ ...request, agent_id: 'private' })).toBe(false)
@@ -96,7 +99,5 @@ describe('canonical HITL frames as the backend translator sends them', () => {
     expect(isCanonicalHITLResponseData({ ...response, answered_by: 'owner' })).toBe(true)
     expect(isCanonicalHITLResponseData({ ...response, answered_by: 'someone' })).toBe(false)
     expect(isCanonicalHITLResponseData({ ...response, answered_by_person: true })).toBe(true)
-    expect(isCanonicalHITLResponseData({ ...response, answered_by_person: null })).toBe(true)
-    expect(isCanonicalHITLResponseData({ ...response, answered_by_person: 42 })).toBe(false)
   })
 })

@@ -80,9 +80,40 @@ def test_container_binds_narrow_timeline_projector_dependencies():
     source = Path("container.py").read_text()
 
     assert "RoomTimelineProjector(" in source
-    assert "get_hitl_request=hitl_store.get_hitl_request" in source
+    assert "hitl_reader=StoredHITLRequestReader(" in source
+    assert 'mongo_dal.collection("hitl_requests")' in source
     assert "get_for_room_file=file_storage.get_for_room_file" in source
     assert "conversation_runtime.bind_timeline_projector(" in source
+
+
+class _HITLRequests:
+    """A ``hitl_requests`` collection holding one stored 0.4.x request."""
+
+    def __init__(self, document: dict) -> None:
+        self.document = document
+        self.filters: list[dict] = []
+
+    async def find_one(self, query: dict, *args, **kwargs):
+        self.filters.append(query)
+        if query == {"request_id": self.document["request_id"]}:
+            return dict(self.document)
+        return None
+
+
+async def test_the_stored_request_reader_reads_by_request_id():
+    from conversation.repository.hitl_requests import (
+        HITL_REQUESTS_COLLECTION,
+        StoredHITLRequestReader,
+    )
+
+    stored = {"request_id": "hitl-1", "room_id": "room-1", "status": "answered"}
+    collection = _HITLRequests(stored)
+    reader = StoredHITLRequestReader(collection)  # type: ignore[arg-type]
+
+    assert await reader.get_hitl_request("hitl-1") == stored
+    assert await reader.get_hitl_request("hitl-2") is None
+    assert collection.filters == [{"request_id": "hitl-1"}, {"request_id": "hitl-2"}]
+    assert HITL_REQUESTS_COLLECTION == "hitl_requests"
 
 
 def test_missing_projector_fails_fast():

@@ -10,8 +10,9 @@ import json
 import pytest
 
 from common.utils.time import utcnow
+from container import create_delivery_facade
+from delivery.config import DeliveryConfig
 from delivery.sse.connection import SSEConnection
-from tests.fakes.delivery import make_delivery_facade
 
 # =============================================================================
 # SSEConnection Tests
@@ -79,7 +80,7 @@ class TestDeliveryFacadeConnections:
 
     @pytest.mark.asyncio
     async def test_add_and_remove_connection(self):
-        mgr = make_delivery_facade()
+        mgr = create_delivery_facade(config=DeliveryConfig(), instance_id="worker-1")
         conn = await mgr.add_connection("room-1")
         assert "room-1" in mgr.room_connections
         assert conn.connection_id in mgr.room_connections["room-1"]

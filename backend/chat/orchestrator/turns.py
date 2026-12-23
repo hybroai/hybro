@@ -102,12 +102,12 @@ class TurnSettlement(_Record):
 
 
 QuestionSource = Literal["step", "user_input"]
-QuestionKind = Literal["information", "permission", "sign_in", "rule_ask", "user_input"]
+QuestionKind = Literal["information", "permission", "sign_in", "user_input"]
 QuestionStatus = Literal[
-    "passing_on", "queued", "shown", "answered", "canceled", "expired", "dropped"
+    "queued", "shown", "answered", "canceled", "expired", "dropped"
 ]
 # The open statuses of a card; the others are its end.
-OPEN_QUESTION_STATUSES = ("passing_on", "queued", "shown")
+OPEN_QUESTION_STATUSES = ("queued", "shown")
 QuestionCause = Literal["card", "read", "end", "cancel", "expiry", "drop"]
 
 
@@ -115,7 +115,8 @@ class QuestionRequest(_Record):
     """One request of a card: one item of the question, as the room shows it."""
 
     request_id: str
-    # The question's item; ``None`` for a rule's ask and ``request_user_input``.
+    # The question's item; ``None`` for a question with no items and for
+    # ``request_user_input``.
     item_id: str | None = None
     prompt: str
     prompt_type: str
@@ -129,23 +130,18 @@ class QuestionRequest(_Record):
 
 
 class TurnQuestion(_Record):
-    """One card the turn has or had (plan 4.2).
-
-    Written only by the turn's task. Two may share an ``interaction_id`` and
-    round; at most one of them is open.
-    """
+    """One card the turn has or had. Written only by the turn's task."""
 
     interaction_id: str
     source: QuestionSource
     kind: QuestionKind
     step_id: str | None = None
     call_id: str | None = None
-    round: int = Field(default=0, ge=0)
     # The assistant message of the batch that opened the card.
     message_id: str | None = None
     status: QuestionStatus
     cause: QuestionCause | None = None
-    # The question status of the read or frame that decided the close.
+    # What decided the close: the Step's read, or the answer.
     decided_by: str | None = None
     # 1 when shown; one more on each status change after.
     interaction_version: int = Field(default=0, ge=0)
@@ -189,8 +185,7 @@ class TurnCall(_Record):
 
     A join (a reply to the parked question of an earlier call) has
     ``join_of``, the parked call's id, the parked call's ``step_id``, no
-    ``send_body``, and its ``reply_id``; its reply text is its ``task``
-    argument.
+    ``send_body``; its reply text is its ``task`` argument.
     """
 
     call_id: str
@@ -216,7 +211,6 @@ class TurnCall(_Record):
     # The one re-copy after a send's ``file_not_found`` was used.
     files_recopied: bool = False
     join_of: str | None = None
-    reply_id: str | None = None
     # The call's entry closed while its Step's cancel failed: the turn's end
     # cancels the Step again.
     cancel_pending: bool = False

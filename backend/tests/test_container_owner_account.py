@@ -12,7 +12,7 @@ import pytest
 import container
 from account.protocols import OwnerAccount, OwnerCreate
 from common.config.loader import Settings
-from orchestrator_composition import configured_public_secret_values
+from container import configured_public_secret_values
 from tests.fakes.account import FAST_SCRYPT
 
 

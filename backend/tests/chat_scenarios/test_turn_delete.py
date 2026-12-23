@@ -13,7 +13,10 @@ import pytest
 from tests.chat_scenarios.checks import finished, marker
 from tests.chat_scenarios.proxy import Fault
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+]
 
 SESSIONS = "/api/v1/sessions"
 SESSION_DELETE = r"/api/v1/sessions/[^/]+"
@@ -44,7 +47,7 @@ async def _gone(rig, room_id: str, session_ids: list[str]) -> None:
     assert await rig.link(room_id) is None
     assert await rig.find("rooms", {"room_id": room_id}) == []
     for session_id in session_ids:
-        assert await rig.find("sessions", {"session_id": session_id}) == []
+        assert await rig.find("core_sessions", {"session_id": session_id}) == []
 
 
 async def test_deleting_a_room_with_a_turn_open_deletes_its_turns_and_sessions(rig):
@@ -59,7 +62,7 @@ async def test_deleting_a_room_with_a_turn_open_deletes_its_turns_and_sessions(r
     try:
         await _until(called)
         turn = await rig.turn(room_id, request_id)
-        assert await rig.find("sessions", {"session_id": turn["session_id"]}) != []
+        assert await rig.find("core_sessions", {"session_id": turn["session_id"]}) != []
         steps_cancelled = rig.proxy.seen("POST", r"/api/v1/sessions/[^/]+/steps/.*")
         status = await rig.delete_room(room_id)
     finally:
@@ -113,7 +116,7 @@ async def test_a_session_delete_not_done_is_finished_by_the_stale_retry(rig):
     tag = marker("one_call")
     done = await finished(rig, room_id, await _send(rig, room_id, tag), tag)
     session_id = done.turn["session_id"]
-    assert await rig.find("sessions", {"session_id": session_id}) != []
+    assert await rig.find("core_sessions", {"session_id": session_id}) != []
     rig.proxy.add(Fault("DELETE", SESSION_DELETE, status=500))
     try:
         status = await rig.delete_room(room_id)

@@ -1,15 +1,11 @@
-"""Passthrough request mode, from ExecutionRequest to the kernel profile.
+"""Passthrough request mode on the room path and its settings.
 
-Session sends run as ``mode="passthrough"``: zero orchestrator model turns and
-one call to the single mentioned Agent. These tests pin the production path:
-the request mode is accepted, persisted on the user message, mapped to the
-passthrough profile, resolved without a model route or prompt, and refused by
-the chat route.
+The request mode is persisted on the user message, refused by the chat route,
+and the passthrough settings keep their bounds.
 """
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -18,104 +14,13 @@ from pydantic import ValidationError
 
 from api_gateway.routes.room_routes import send_message
 from common.config.loader import Settings
-from common.dto import ExecutionAck, ExecutionRequest
-from common.dto.turn_lifecycle import RunStartedPayload
 from conversation.dto import UserMessageInsertResult
 from conversation.message_sending import RoomMessageSender
 from conversation.preflight import MessagePreflight
 from conversation.runtime import ConversationRuntime
-from execution.facade import ExecutionFacade
-from execution.orchestrator.models import TextPart
-from execution.orchestrator.profiles import resolve_passthrough_profile
-from execution.orchestrator_routing import (
-    DualRuntimeRouter,
-    RoomMessageEnvelopeResolver,
-    UnsupportedEnvelopeError,
-    _run_user_message,
-    map_mode_to_profile,
-)
 from models.request import RoomCenterUserMessageRequest
-from models.room import MessageContent, Room, RoomUserMessage, UserAttachment
+from models.room import MessageContent, Room, RoomUserMessage
 from tests.conftest import FakeChatOrchestrator
-from tests.test_execution_facade import _make_facade
-from tests.test_orchestrator_passthrough import passthrough_profile
-
-
-def _passthrough_request(**overrides) -> ExecutionRequest:
-    values = {
-        "conversation_id": "room-1",
-        "sender_id": "owner-1",
-        "client_request_id": "cr-1",
-        "message": {"message_content": {"message_text": "plan a trip"}},
-        "mode": "passthrough",
-        "agent_scope": {"source": "mention", "agent_ids": ["agent-1"]},
-    }
-    values.update(overrides)
-    return ExecutionRequest(**values)
-
-
-def test_execution_request_accepts_passthrough_mode():
-    request = _passthrough_request()
-
-    assert request.mode == "passthrough"
-    assert request.agent_scope.source == "mention"
-    assert ExecutionFacade._room_request_extend_info(request) == {
-        "execution_mode": "passthrough",
-        "agent_scope": {"source": "mention", "agent_ids": ["agent-1"]},
-    }
-
-
-def test_execution_request_rejects_unknown_mode():
-    with pytest.raises(ValidationError):
-        _passthrough_request(mode="autonomous")
-
-
-def test_run_started_payload_accepts_passthrough_mode():
-    payload = RunStartedPayload.model_validate(
-        {
-            "hybro_turn_id": "turn-1",
-            "user_message_id": "msg-1",
-            "started_at": "2026-10-14T00:00:00Z",
-            "mode": "passthrough",
-        }
-    )
-
-    assert payload.mode == "passthrough"
-
-
-def test_passthrough_mode_maps_to_passthrough_profile():
-    assert map_mode_to_profile("passthrough") == "passthrough"
-
-
-@pytest.mark.parametrize("mode", ["direct", "supervisor"])
-def test_a_chat_mode_maps_to_no_profile(mode):
-    with pytest.raises(UnsupportedEnvelopeError, match="unsupported execution mode"):
-        map_mode_to_profile(mode)
-
-
-@pytest.mark.asyncio
-async def test_schedule_orchestration_carries_passthrough_mode():
-    facade, _deps = _make_facade()
-    facade._route_orchestration = AsyncMock()
-    request = _passthrough_request()
-    ack = ExecutionAck(
-        conversation_id="room-1",
-        message_id="msg-1",
-        success=True,
-        should_start_orchestration=True,
-        preflight_outcome="ready",
-    )
-
-    facade.schedule_orchestration(request, ack)
-    await asyncio.sleep(0)
-
-    routed, message_id = facade._route_orchestration.call_args.args
-    assert message_id == "msg-1"
-    assert routed.mode == "passthrough"
-    assert routed.agent_scope.model_dump(mode="json") == {
-        "source": "mention",
-        "agent_ids": ["agent-1"],
-    }
 
 
 def _user_message(extend_info: dict) -> RoomUserMessage:
@@ -126,79 +31,6 @@ def _user_message(extend_info: dict) -> RoomUserMessage:
         message_content=MessageContent(message_text="plan a trip"),
         extend_info=extend_info,
     )
-
-
-@pytest.mark.asyncio
-async def test_router_resolves_passthrough_profile_for_one_agent_mention():
-    profile = passthrough_profile()
-    message = _user_message(
-        {
-            "execution_mode": "passthrough",
-            "candidate_scope_source": "mention",
-            "candidate_agent_ids": ["agent-1"],
-        }
-    )
-    resolver = RoomMessageEnvelopeResolver(
-        get_user_message=AsyncMock(return_value=message),
-    )
-    router = DualRuntimeRouter(
-        runtime=SimpleNamespace(profiles={"passthrough": profile}),
-        envelope_source=resolver,
-    )
-
-    envelope, resolved = await router._resolve_envelope_and_profile(
-        ExecutionRequest(
-            conversation_id="room-1",
-            sender_id="owner-1",
-            client_request_id="cr-1",
-            mode="passthrough",
-            agent_scope={"source": "mention", "agent_ids": ["agent-1"]},
-        ),
-        message_id="msg-1",
-    )
-
-    assert envelope.mode == "passthrough"
-    assert envelope.candidate_agent_ids == ["agent-1"]
-    assert resolved is profile
-    assert resolved.max_model_turns == 0
-
-
-def _message_with_a_text_file() -> RoomUserMessage:
-    return RoomUserMessage(
-        conversation_id="room-1",
-        message_id="msg-1",
-        user_id="owner-1",
-        message_content=MessageContent(
-            message_text="summarize this",
-            attachments=[
-                UserAttachment(
-                    file_id="a" * 32,
-                    mime_type="text/plain",
-                    file_name="notes.txt",
-                    size_bytes=5,
-                    sha256="digest",
-                )
-            ],
-        ),
-        extend_info={},
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_steps_file_reaches_the_manifest_and_not_the_prompt():
-    resolver = RoomMessageEnvelopeResolver(
-        get_user_message=AsyncMock(return_value=_message_with_a_text_file()),
-    )
-
-    envelope = await resolver.load_envelope(_passthrough_request(), message_id="msg-1")
-
-    assert [attachment.file_id for attachment in envelope.attachments] == ["a" * 32]
-    texts = [
-        part.text
-        for part in _run_user_message("msg-1", envelope).content
-        if isinstance(part, TextPart)
-    ]
-    assert texts == ["summarize this"]
 
 
 # -- Persisted mode on the user message -------------------------------------
@@ -357,38 +189,13 @@ async def test_chat_route_still_rejects_passthrough_mode():
     assert orchestrator.accepted == []
 
 
-# -- Profile resolution and configuration ------------------------------------
-
-
-def test_the_passthrough_profile_has_no_model_and_no_prompt():
-    profile = resolve_passthrough_profile(
-        Settings.model_validate(
-            {
-                "orchestrator_passthrough_deadline_seconds": 120.0,
-                "orchestrator_passthrough_max_transport_retries_per_call": 4,
-            }
-        )
-    )
-
-    assert profile.profile_id == "passthrough"
-    assert profile.model is None
-    assert profile.prompt is None
-    assert profile.max_model_turns == 0
-    assert profile.grace_model_turns == 0
-    assert profile.max_agent_calls == 1
-    assert profile.max_parallel_calls == 1
-    assert profile.max_compactions == 0
-    assert profile.deadline_seconds == 120.0
-    assert profile.max_transport_retries_per_call == 4
-    assert profile.tool_execution == "sequential"
-    assert profile.initial_routing == "explicit_agent_first"
-    assert profile.finalization == "pass_through"
+# -- Configuration ----------------------------------------------------------
 
 
 def test_passthrough_settings_defaults():
     settings = Settings()
 
-    assert settings.orchestrator_passthrough_deadline_seconds == 300.0
+    assert settings.orchestrator_passthrough_deadline_seconds == 600.0
     assert settings.orchestrator_passthrough_max_transport_retries_per_call == 2
 
 

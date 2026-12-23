@@ -33,9 +33,6 @@ from typing import Any
 import httpx
 import uvicorn
 
-from execution.orchestrator.a2a_runtime.models import TERMINAL_AGENT_CALL_STATES
-from execution.orchestrator.persistence import NON_TERMINAL_RUN_STATUSES
-from tests.chat_scenarios.faults import PARK_PHASES
 from tests.chat_scenarios.proxy import FaultProxy
 from tests.chat_scenarios.scripted_model import hold_key
 from tests.fakes.a2a_v1 import make_agent_card
@@ -56,7 +53,7 @@ LOG_DUMP_BYTES = 2_000_000
 SCRIPT_MODULE = "tests.chat_scenarios.scripts"
 TURN_END_SECONDS = 60.0
 OPEN_TURN_STATUSES = ("accepted", "running", "waiting", "canceling", "settling")
-# The core's worker and the chat recovery pass run this often in the rig.
+# The chat recovery pass runs this often in the rig.
 WORKER_INTERVAL_SECONDS = 2
 HOLD_SECONDS = 30.0
 # MongoDB keeps a transaction whose client died, and its locks, until the
@@ -64,41 +61,6 @@ HOLD_SECONDS = 30.0
 # app inside a room event's append would leave the room's next events waiting
 # for that long.
 RIG_TRANSACTION_LIFETIME_SECONDS = 5
-
-
-_CALL_FIELDS = (
-    "call_record_id",
-    "run_id",
-    "invocation_id",
-    "state",
-    "state_version",
-    "claim_owner",
-    "claim_expires_at",
-    "next_attempt_at",
-    "accepted_at",
-    "updated_at",
-)
-_RUN_FIELDS = (
-    "run_id",
-    "client_request_id",
-    "status",
-    "state_version",
-    "recovery_claim",
-    "created_at",
-    "updated_at",
-)
-_INBOX_FIELDS = (
-    "observation_id",
-    "call_record_id",
-    "state",
-    "state_version",
-    "delivery_route",
-    "delivery_state",
-    "claim_owner",
-    "claim_expires_at",
-    "next_attempt_at",
-    "attempt_count",
-)
 
 
 def free_port() -> int:
@@ -121,9 +83,13 @@ class ScenarioAgent(A2A10AgentStub):
 
     Each streamed request answers ``reply`` (the request's text when
     ``echo``), after ``delay`` seconds and after ``gate`` is set when given.
-    ``fail`` ends the task ``failed`` with that text instead. ``acknowledge``
-    makes a non-streaming agent whose send answers a working task; the task
-    completes on ``GetTask`` once ``gate`` is set. ``open_now`` and ``open_most`` count requests waiting;
+    ``fail`` ends the task ``failed`` with that text instead. With a ``gate``
+    the stream names its task in a working frame first. ``acknowledge``
+    makes a non-streaming agent whose send answers a working task. ``GetTask``
+    answers a working task until ``gate`` is set, and then its end, also when
+    nobody waits for the stream any more; with ``loses_tasks`` it knows no task,
+    as an agent that keeps them in memory and started again.
+    ``open_now`` and ``open_most`` count requests waiting;
     ``shared`` counts them across agents. ``files`` (``(name, mime, bytes)``)
     adds one file artifact each to a completed task; ``received_files(i)``
     gives request ``i``'s file parts.
@@ -135,7 +101,10 @@ class ScenarioAgent(A2A10AgentStub):
     question) and optional ``"metadata"`` (the status message's metadata,
     for Hybro's interaction spec) and optional ``"message_id"`` (the status
     message's id, else a fresh one); ``"sign_in": True`` leaves the task
-    ``auth-required`` (with an ``auth_challenge`` spec in the metadata). Follow-ups' texts are in ``follow_ups``.
+    ``auth-required`` (with an ``auth_challenge`` spec in the metadata).
+    Follow-ups' texts are in ``follow_ups``; ``follow_up_gate``, when given,
+    holds what the agent says to one until it is set. ``cancels`` are the
+    tasks it was told to cancel.
     """
 
     def __init__(
@@ -147,22 +116,28 @@ class ScenarioAgent(A2A10AgentStub):
         gate: asyncio.Event | None = None,
         fail: str | None = None,
         acknowledge: bool = False,
+        loses_tasks: bool = False,
         shared: Concurrency | None = None,
         files: list[tuple[str, str, bytes]] | None = None,
         asks: list[dict[str, Any]] | None = None,
+        follow_up_gate: asyncio.Event | None = None,
         **stub_options: Any,
     ) -> None:
         super().__init__(**stub_options)
         self.asks = list(asks or [])
         self.follow_ups: list[str] = []
-        # Each task's latest state, for ``GetTask``.
+        self.follow_up_gate = follow_up_gate
+        # Each task that ended or asked, for ``GetTask``, and the context and
+        # text of every task.
         self._tasks: dict[str, dict[str, Any]] = {}
+        self._opened: dict[str, tuple[str, str]] = {}
         self.reply = reply
         self.echo = echo
         self.delay = delay
         self.gate = gate
         self.fail = fail
         self.acknowledge = acknowledge
+        self.loses_tasks = loses_tasks
         self.shared = shared
         self.files = list(files or [])
         self.open_now = 0
@@ -171,7 +146,6 @@ class ScenarioAgent(A2A10AgentStub):
         # Each request's message parts, in the order ``received`` has them.
         self.received_parts: list[list[dict[str, Any]]] = []
         self.started: list[str] = []
-        self._contexts: dict[str, str] = {}
 
     async def _rpc(self, request: Any) -> Any:
         body = await request.json()
@@ -182,6 +156,8 @@ class ScenarioAgent(A2A10AgentStub):
             # A follow-up to a task that asked: an answer or a reply.
             self.requests.append(body)
             self.follow_ups.append(_message_text(body))
+            if self.follow_up_gate is not None:
+                await self.follow_up_gate.wait()
             context_id = _context_id(body) or f"ctx-{secrets.token_hex(8)}"
             task = self._next(task_of, context_id)
             payload = {"jsonrpc": "2.0", "id": request_id, "result": {"task": task}}
@@ -192,13 +168,12 @@ class ScenarioAgent(A2A10AgentStub):
             return StreamingResponse(
                 _one_frame(payload), media_type="text/event-stream"
             )
-        if method == "GetTask" and not self.acknowledge:
-            task_id = str((body.get("params") or {}).get("id") or "")
-            if task_id in self._tasks:
-                self.requests.append(body)
-                return _json(
-                    {"jsonrpc": "2.0", "id": request_id, "result": self._tasks[task_id]}
-                )
+        if method == "GetTask":
+            self.requests.append(body)
+            task = self._read(str((body.get("params") or {}).get("id") or ""))
+            if task is None:
+                return self._error(request_id, -32001, "TASK_NOT_FOUND")
+            return _json({"jsonrpc": "2.0", "id": request_id, "result": task})
         if method == "SendStreamingMessage":
             self.requests.append(body)
             text = _message_text(body)
@@ -221,7 +196,7 @@ class ScenarioAgent(A2A10AgentStub):
             self.started.append(text)
             task_id = f"task-{secrets.token_hex(8)}"
             context_id = _context_id(body) or f"ctx-{secrets.token_hex(8)}"
-            self._contexts[task_id] = context_id
+            self._opened[task_id] = (context_id, text)
             return _json(
                 {
                     "jsonrpc": "2.0",
@@ -229,20 +204,15 @@ class ScenarioAgent(A2A10AgentStub):
                     "result": {"task": _working(task_id, context_id)},
                 }
             )
-        if method == "GetTask" and self.acknowledge:
-            self.requests.append(body)
-            task_id = str((body.get("params") or {}).get("id") or "")
-            context_id = self._contexts.get(task_id, "ctx-unknown")
-            done = self.gate is None or self.gate.is_set()
-            task = (
-                completed_task_payload(
-                    task_id=task_id, context_id=context_id, text=self.reply
-                )
-                if done
-                else _working(task_id, context_id)
-            )
-            return _json({"jsonrpc": "2.0", "id": request_id, "result": task})
         return await super()._rpc(request)
+
+    @property
+    def cancels(self) -> list[str]:
+        return [
+            body["params"]["id"]
+            for body in self.requests
+            if body.get("method") == "CancelTask"
+        ]
 
     def received_files(self, index: int) -> list[tuple[str, str, bytes]]:
         """Request ``index``'s file parts as ``(name, mime, bytes)``."""
@@ -277,6 +247,7 @@ class ScenarioAgent(A2A10AgentStub):
 
     async def _reply(self, request_id: Any, text: str, task_id: str, context_id: str):
         self.started.append(text)
+        self._opened[task_id] = (context_id, text)
         self.open_now += 1
         self.open_most = max(self.open_most, self.open_now)
         shared = self.shared
@@ -288,20 +259,40 @@ class ScenarioAgent(A2A10AgentStub):
             if self.delay:
                 await asyncio.sleep(self.delay)
             if self.gate is not None:
+                working = {"task": _working(task_id, context_id)}
+                yield _frame(request_id, working)
                 await self.gate.wait()
-            if self.fail is not None:
-                task = _failed(task_id, context_id, self.fail)
-            elif self.asks:
-                task = self._next(task_id, context_id)
-            else:
-                reply = text if self.echo else self.reply
-                task = self._completed(task_id, context_id, reply)
+            task = self._end(task_id)
         finally:
             self.open_now -= 1
             if shared is not None:
                 shared.now -= 1
-        payload = {"jsonrpc": "2.0", "id": request_id, "result": {"task": task}}
-        yield f"data: {json.dumps(payload)}\n\n"
+        yield _frame(request_id, {"task": task})
+
+    def _read(self, task_id: str) -> dict[str, Any] | None:
+        """The task as ``GetTask`` answers it; None when the agent has none."""
+
+        if self.loses_tasks or task_id not in self._opened:
+            return None
+        if self.gate is None or self.gate.is_set() or task_id in self._tasks:
+            return self._end(task_id)
+        return _working(task_id, self._opened[task_id][0])
+
+    def _end(self, task_id: str) -> dict[str, Any]:
+        """How the task's first exchange ended, whoever hears of it first."""
+
+        if task_id in self._tasks:
+            return self._tasks[task_id]
+        context_id, text = self._opened[task_id]
+        if self.fail is not None:
+            task = _failed(task_id, context_id, self.fail)
+        elif self.asks:
+            task = self._next(task_id, context_id)
+        else:
+            reply = text if self.echo else self.reply
+            task = self._completed(task_id, context_id, reply)
+        self._tasks[task_id] = task
+        return task
 
     def _next(self, task_id: str, context_id: str) -> dict[str, Any]:
         """The task after one more exchange: the next ask, else completed."""
@@ -325,6 +316,11 @@ class ScenarioAgent(A2A10AgentStub):
             task = self._completed(task_id, context_id, self.reply)
         self._tasks[task_id] = task
         return task
+
+
+def _frame(request_id: Any, result: dict[str, Any]) -> str:
+    payload = {"jsonrpc": "2.0", "id": request_id, "result": result}
+    return f"data: {json.dumps(payload)}\n\n"
 
 
 async def _one_frame(payload: dict[str, Any]):
@@ -376,16 +372,6 @@ def _turn_summary(turn: dict[str, Any] | None) -> str:
         },
         default=str,
     )
-
-
-def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
-    """A Step's Run document without its transcript and catalog."""
-
-    return {
-        key: value
-        for key, value in run.items()
-        if key not in {"transcript", "tool_catalog", "projection_outbox"}
-    }
 
 
 def _working(task_id: str, context_id: str) -> dict[str, Any]:
@@ -566,21 +552,15 @@ class Rig:
     def failure_dump(self) -> str:
         """What a failed scenario leaves for its diagnosis: for the last turn
         and every turn with a failed call, each call's result code and
-        message, its Step's Run document, and the proxy's requests that name
-        the turn's Session; the core's open Agent calls, open Runs and open
-        inbox rows, which show where a Step that never ran stopped; then the
-        scenario's own app log, at most ``LOG_DUMP_BYTES`` of its end, since
-        pytest removes older temporary folders and the log with them."""
+        message, and the proxy's requests that name the turn's Session; then
+        the scenario's own app log, at most ``LOG_DUMP_BYTES`` of its end,
+        since pytest removes older temporary folders and the log with them."""
 
         lines = [f"whole app log: {self.log_path}"]
         try:
             self._dump_turns(lines)
         except Exception as exc:
             lines.append(f"(dump stopped: {type(exc).__name__})")
-        try:
-            self._dump_open_work(lines)
-        except Exception as exc:
-            lines.append(f"(open work dump stopped: {type(exc).__name__})")
         lines.append(f"proxy requests (last 100): {self.proxy.requests[-100:]}")
         try:
             own = self.log_path.read_bytes()[self.log_mark :]
@@ -613,16 +593,6 @@ class Rig:
                     f"error_code={result.get('error_code')} "
                     f"error_message={str(result.get('error_message'))[:500]!r}"
                 )
-                if result.get("error_code"):
-                    runs = self._find(
-                        "orchestrator_runs",
-                        {"client_request_id": call.get("step_id")},
-                    )
-                    for run in runs[:2]:
-                        lines.append(
-                            "    step run "
-                            + json.dumps(_run_summary(run), default=str)[:12000]
-                        )
             session_id = turn.get("session_id")
             if session_id:
                 seen = [
@@ -631,45 +601,6 @@ class Rig:
                     if session_id in path
                 ]
                 lines.append(f"  proxy requests naming its Session: {seen[-100:]}")
-
-    def _dump_open_work(self, lines: list[str]) -> None:
-        calls = self._find(
-            "orchestrator_agent_calls",
-            {"state": {"$nin": sorted(TERMINAL_AGENT_CALL_STATES)}},
-        )
-        lines.append(f"open agent calls ({len(calls)}):")
-        for call in calls[:50]:
-            lines.append(
-                "  "
-                + json.dumps({key: call.get(key) for key in _CALL_FIELDS}, default=str)
-            )
-        runs = self._find(
-            "orchestrator_runs", {"status": {"$in": list(NON_TERMINAL_RUN_STATUSES)}}
-        )
-        lines.append(f"open runs ({len(runs)}):")
-        for run in runs[:50]:
-            entries = [
-                {
-                    "call_id": entry.get("call_id"),
-                    "state": entry.get("state"),
-                    "accepted": entry.get("acceptance") is not None,
-                }
-                for batch in run.get("tool_batches") or []
-                for entry in batch.get("entries") or []
-            ]
-            summary = {key: run.get(key) for key in _RUN_FIELDS}
-            summary["entries"] = entries
-            lines.append("  " + json.dumps(summary, default=str)[:4000])
-        rows = self._find(
-            "orchestrator_a2a_observations",
-            {"state": {"$nin": ["completed", "quarantined"]}},
-        )
-        lines.append(f"open inbox rows ({len(rows)}):")
-        for row in rows[:50]:
-            lines.append(
-                "  "
-                + json.dumps({key: row.get(key) for key in _INBOX_FIELDS}, default=str)
-            )
 
     # -- the scripted model's holds ------------------------------------------------
 
@@ -695,8 +626,7 @@ class Rig:
     def arm(self, point: str, action: str = "kill", *, content: str = "") -> None:
         """Make the app exit (``kill``) or raise (``raise``) at ``point``
         (``tests/chat_scenarios/faults.py``); ``content`` is what a point
-        reads from its file, such as ``event_commit``'s room. ``park``'s action
-        is the recovery phase to run there."""
+        reads from its file, such as ``event_commit``'s room."""
 
         directory = self.home / "faults"
         directory.mkdir(exist_ok=True)
@@ -708,7 +638,7 @@ class Rig:
         return (self.home / "faults" / f"{point}.{action}").exists()
 
     def disarm(self, point: str) -> None:
-        for action in ("kill", "raise", "write", *PARK_PHASES):
+        for action in ("kill", "raise"):
             (self.home / "faults" / f"{point}.{action}").unlink(missing_ok=True)
 
     async def exited(self, *, seconds: float = TURN_END_SECONDS) -> None:
@@ -752,6 +682,15 @@ class Rig:
         assert self.owner is not None
         response = await self.owner.post(
             f"{self.api_url}/sessions/{session_id}/record/close"
+        )
+        response.raise_for_status()
+
+    async def delete_session(self, session_id: str) -> None:
+        """The owner deletes a Session, as the Panel does."""
+
+        assert self.owner is not None
+        response = await self.owner.delete(
+            f"{self.api_url}/sessions/{session_id}/record"
         )
         response.raise_for_status()
 
@@ -986,14 +925,17 @@ class Rig:
         return response.json()["file_id"]
 
     async def session_files(self, session_id: str) -> list[dict[str, Any]]:
-        """The ``room_files`` documents of the Session's container."""
+        """The File records of a Session that exists."""
 
-        sessions = await self.find("sessions", {"session_id": session_id})
-        assert sessions, session_id
-        container = sessions[0].get("conversation_id")
-        if not container:
-            return []
-        return await self.find("room_files", {"room_id": container})
+        assert await self.find("core_sessions", {"session_id": session_id}), session_id
+        return await self.find("core_files", {"session_id": session_id})
+
+    async def remove_session_file(self, file_id: str) -> None:
+        """Take one File of a Session away, its record and its bytes."""
+
+        await self.remove("core_files", {"file_id": file_id})
+        (path,) = (self.home / "files" / "sessions").glob(f"*/{file_id}")
+        path.unlink()
 
     async def cancel(self, room_id: str, message_id: str) -> dict[str, Any]:
         """Stop, through ``POST /sse/message/{id}/cancel``; its status and
@@ -1071,6 +1013,28 @@ class Rig:
             },
         )
 
+    # -- a check rule's ask, through the Inbox's routes --------------------------------
+
+    async def waiting_question(self, session_id: str) -> dict[str, Any] | None:
+        """``GET /sessions/{id}/record``'s oldest question for the owner."""
+
+        assert self.owner is not None
+        response = await self.owner.get(f"{self.api_url}/sessions/{session_id}/record")
+        response.raise_for_status()
+        return response.json()["waiting_question"]
+
+    async def decide(
+        self, session_id: str, question_id: str, answer: str
+    ) -> httpx.Response:
+        """``POST /sessions/{id}/record/questions/{question_id}/answer``."""
+
+        assert self.owner is not None
+        return await self.owner.post(
+            f"{self.api_url}/sessions/{session_id}/record/questions/"
+            f"{question_id}/answer",
+            json={"answer": answer},
+        )
+
     async def turn(self, room_id: str, client_request_id: str) -> dict[str, Any] | None:
         return await asyncio.to_thread(
             self._find_one,
@@ -1097,6 +1061,23 @@ class Rig:
                     f"{_turn_summary(turn)}\n{self.log_tail()}"
                 )
             await asyncio.sleep(0.1)
+
+    async def task_stored(self, room_id: str, client_request_id: str) -> None:
+        """Wait until the turn's running calls have their agents' task ids, so
+        that a restart goes on with them."""
+
+        deadline = time.monotonic() + TURN_END_SECONDS
+        while time.monotonic() < deadline:
+            turn = await self.turn(room_id, client_request_id)
+            if turn is not None and turn.get("session_id"):
+                calls = await self.find(
+                    "core_agent_calls",
+                    {"session_id": turn["session_id"], "state": "running"},
+                )
+                if calls and all(call["task_id"] for call in calls):
+                    return
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"no call has its task id\n{self.log_tail()}")
 
     async def rows(self, room_id: str) -> list[dict[str, Any]]:
         """The room's events, as the chat page replays them."""

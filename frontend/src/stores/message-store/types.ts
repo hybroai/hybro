@@ -15,6 +15,7 @@ export interface ArtifactPart {
     sizeBytes?: number
     sha256?: string
   }
+  // The API takes any JSON value here; a room message only holds one of these.
   data?: Record<string, unknown> | unknown[]
 }
 

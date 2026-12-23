@@ -25,6 +25,7 @@ from a2a_adapter import (
     client_facade,
     inspection,
     remote_task,
+    step_call,
 )
 from a2a_adapter.agent_card_health import probe_agent_card_for_health
 from a2a_adapter.card_resolver import AgentCardResolverImpl
@@ -334,12 +335,10 @@ async def test_stream_and_cancel_and_task_fetch_apply_the_rule(monkeypatch):
     assert not await client_facade.cancel_remote_task(
         card, "task-1", registered_url="https://agent.example"
     )
-    assert (
-        await remote_task.fetch_remote_task(
+    with pytest.raises(address_policy.AddressRefusedError):
+        await remote_task.read_remote_task(
             card, "task-1", registered_url="https://agent.example"
         )
-        is None
-    )
     assert network.requests == []
 
 
@@ -531,6 +530,16 @@ async def test_card_fetch_refuses_link_local_urls(monkeypatch, agent_url):
     assert network.requests == []
 
 
+async def test_a_call_to_a_refused_card_address_says_so(monkeypatch):
+    """Not ``CardUnavailable``, which is tried again, nor ``CardInvalid``."""
+    _install_dns(monkeypatch)
+    network = _install_network(monkeypatch, _card_server("http://agent.example"))
+
+    with pytest.raises(address_policy.AddressRefusedError):
+        await step_call.fetch_card("http://169.254.169.254")
+    assert network.requests == []
+
+
 async def test_dispatch_card_refuses_public_agent_pointing_inward(monkeypatch):
     _install_dns(monkeypatch)
     _install_network(monkeypatch, _card_server("http://127.0.0.1:9001"))
@@ -612,14 +621,6 @@ async def test_compressed_card_is_refused(monkeypatch):
 
     assert await resolver.resolve_card("https://agent.example") is None
     assert seen and set(seen) == {"identity"}
-
-
-def test_orchestrator_dispatch_uses_the_checked_card_fetch():
-    import orchestrator_composition
-
-    assert orchestrator_composition.sdk_fetch_agent_card is (
-        client_facade.fetch_dispatch_card
-    )
 
 
 async def test_registered_host_rebinding_cannot_flip_the_classification(monkeypatch):

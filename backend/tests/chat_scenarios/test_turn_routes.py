@@ -13,9 +13,17 @@ import secrets
 import pytest
 
 from tests.chat_scenarios.checks import finished, marker
-from tests.chat_scenarios.test_turn_questions import _card, _card_frames, _rule
+from tests.chat_scenarios.test_turn_questions import (
+    _asked,
+    _card,
+    _card_frames,
+    _rule,
+)
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+]
 
 
 async def _send(rig, room_id: str, text: str, request_id: str | None = None):
@@ -25,20 +33,40 @@ async def _send(rig, room_id: str, text: str, request_id: str | None = None):
     return request_id, ack
 
 
-async def test_stop_with_a_card_shown_cancels_the_turn_and_closes_the_card(rig):
-    agent_id, _ = await rig.add_agent(name="StopCardAgent")
+async def test_stop_with_a_rules_ask_waiting_cancels_the_turn_and_the_ask(rig):
+    agent_id, agent = await rig.add_agent()
     rule_id = await _rule(rig, agent_id)
     room_id = await rig.create_room([agent_id])
     tag = marker("one_call")
     try:
         request_id, ack = await _send(rig, room_id, f"ask {tag}")
-        card = await _card(rig, room_id)
-        active = await rig.active([room_id])
-        badges = await rig.badges()
+        turn = await _asked(rig, room_id, request_id)
         stopped = await rig.cancel(room_id, ack["message_id"])
         done = await finished(rig, room_id, request_id, tag)
     finally:
         await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
+
+    assert (stopped["http_status"], stopped["outcome"]) == (200, "canceled")
+    assert done.turn["status"] == "canceled"
+    assert agent.received == []
+    session = {"session_id": turn["session_id"]}
+    (question,) = await rig.find("core_questions", session)
+    assert question["status"] == "canceled"
+    (step,) = await rig.find("core_steps", session)
+    assert (step["state"], step["call_id"]) == ("canceled", None)
+    assert await rig.waiting_question(turn["session_id"]) is None
+
+
+async def test_stop_with_a_card_shown_cancels_the_turn_and_closes_the_card(rig):
+    agent_id, _agent = await rig.add_agent()
+    room_id = await rig.create_room([agent_id])
+    tag = marker("ask_user")
+    request_id, ack = await _send(rig, room_id, f"ask {tag}")
+    card = await _card(rig, room_id)
+    active = await rig.active([room_id])
+    badges = await rig.badges()
+    stopped = await rig.cancel(room_id, ack["message_id"])
+    done = await finished(rig, room_id, request_id, tag)
 
     # While the card waits, the room reads as waiting on the person.
     assert [(ref["state"], ref["trigger_message_id"]) for ref in active] == [

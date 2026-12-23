@@ -30,7 +30,6 @@ ROOT_MODULES = {
     "main",
     "__main__",
     "container",
-    "orchestrator_composition",
     "runtime_entrypoint",
     "volume_migration",
     "diagnostics_cli",

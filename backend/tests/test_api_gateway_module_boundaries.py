@@ -16,6 +16,7 @@ MODULE_ROUTE_PROTOCOL_IMPORTS = {
     "policy.protocols",
     "session.protocols",
     "client.protocols",
+    "files.protocols",
 }
 FORBIDDEN_ROUTE_MODULE_ROOTS = {
     "account",
@@ -26,6 +27,7 @@ FORBIDDEN_ROUTE_MODULE_ROOTS = {
     "policy",
     "session",
     "client",
+    "files",
 }
 
 

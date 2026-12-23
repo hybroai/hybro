@@ -17,11 +17,11 @@ from common.errors import (
     RetryableFileStoragePlatformError,
 )
 from common.protocols import PreparedFileStream
+from common.utils.file_names import normalize_mime_type, sanitize_filename
 from common.utils.time import ensure_utc, utcnow
 from room_files.content_store import FileContentStore
 from room_files.errors import FileConflictError, FileOperationError, FileStorageError
 from room_files.leases import RoomWriteLeases
-from room_files.mime import normalize_mime_type
 from room_files.ports import RoomLifecycleStore
 
 
@@ -435,24 +435,6 @@ class RoomFiles:
             return None
         return dict(doc) | {"content_url": self.content_url(file_id)}
 
-    async def get_for_room_files(
-        self, conversation_id: str, file_ids: list[str]
-    ) -> list[FileInfo]:
-        """The ready files of the room among ``file_ids``, in one read.
-
-        An id of another room, not ready, or no longer stored is left out.
-        The read is bounded by the ids given.
-        """
-        ids = list(dict.fromkeys(file_ids))
-        if not ids:
-            return []
-        cursor = self._metadata.find(
-            {"room_id": conversation_id, "file_id": {"$in": ids}, "status": "ready"}
-        )
-        if inspect.isawaitable(cursor):
-            cursor = await cursor
-        return [self._file_info(doc) async for doc in _aiter_documents(cursor)]
-
     async def validate_agent_reference(
         self,
         *,
@@ -652,41 +634,6 @@ class RoomFiles:
                     "$inc": {"version": 1},
                 },
             )
-
-    async def keep_for_message(
-        self,
-        conversation_id: str,
-        message_id: str,
-        file_ids: list[str],
-    ) -> None:
-        """Give each ready file of the room a committed claim for ``message_id``.
-
-        A file that already has a claim for the message, or that is no longer a
-        ready file of the room, is left as it is. The version bump makes a sweep
-        delete that read the file before this claim miss it.
-        """
-        if not file_ids:
-            return
-        now = self._now()
-        await self._metadata.update_many(
-            {
-                "room_id": conversation_id,
-                "file_id": {"$in": list(file_ids)},
-                "status": "ready",
-                "reference_claims.message_id": {"$ne": message_id},
-            },
-            {
-                "$push": {
-                    "reference_claims": {
-                        "message_id": message_id,
-                        "state": "committed",
-                        "claimed_at": now,
-                    }
-                },
-                "$set": {"updated_at": now},
-                "$inc": {"version": 1},
-            },
-        )
 
     def stream(self, file_id: str, chunk_size: int) -> AsyncIterator[bytes]:
         return self._content.stream(file_id, chunk_size)
@@ -1166,11 +1113,6 @@ class RoomFiles:
             size_bytes=int(doc["size_bytes"]),
             url=self.content_url(file_id),
         )
-
-
-def sanitize_filename(filename: str) -> str:
-    safe_name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
-    return safe_name or "unnamed"
 
 
 async def _aiter_documents(cursor: AsyncIterator | Iterable):

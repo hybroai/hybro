@@ -68,7 +68,7 @@ Hybro AI allows developers and teams to deploy, coordinate, and inspect clusters
 | An API key for OpenAI, DeepSeek, or Anthropic, or a ChatGPT account for OAuth | For the LLM-backed agents and Room Chat; Echo Agent and MCP work without one |
 | Node.js | Only to install the CLI with npm |
 | Node.js 24+ | Only to run the frontend outside of Docker |
-| Python 3.12+ and MongoDB 4.2+ | Only to run the backend outside of Docker (the image embeds MongoDB 7.0) |
+| Python 3.12+ and MongoDB 4.2+ as a replica set | Only to run the backend outside of Docker (the image embeds MongoDB 7.0 as a one-member replica set) |
 
 ### 2. Install and start
 
@@ -219,8 +219,7 @@ from the top: the first rule that is on and matches decides, and with no match
 the call is allowed. They are checked when a new agent call is about to be
 sent, in chats and for sessions that clients open alike. Deny refuses the
 call: a chat's model is told, and a session request ends `denied`. Ask holds
-the call until you approve or reject it, or until a client you allowed to
-answer does so in its own session.
+the call until you approve or reject it in the Inbox.
 
 **Explore the network.** **Network** shows every registered agent and the
 subnets (teams) that group them. Use **Add agent** to register your own A2A
@@ -249,11 +248,8 @@ under **Access**, **Clients** (`/connect/clients`) and put it in place of
 `<client token>`. The Overview **MCP gateway**
 tile shows whether MCP is reachable. Add the server manually to your client;
 Hybro does not automatically discover or register MCP clients. Sessions that
-clients open this way appear under **Inbox**, where you answer any question or
-approval an agent or a check rule raises. To let a client answer permission questions itself (a
-check rule's ask and an agent's own approval question, in its own sessions),
-turn on **Can answer** for it under **Access**, **Clients**: `check_session`
-then shows the question, and the client answers with `answer_question`.
+clients open this way appear under **Inbox**, where you approve or reject a step
+that a check rule holds for you. Only you can: no client can answer for you.
 
 <p align="center">
   <img src="assets/screenshots/connect.png" alt="The Access page with the MCP address and client setup commands" width="800">
@@ -338,30 +334,18 @@ curl --header "Authorization: Bearer $HYBRO_TOKEN" \
 ```
 
 `state` goes from `working` to `completed`, and `history` holds the agent's
-`reply`. The session also appears under **Inbox** in the app. When an agent
-or a check rule needs your approval, `state` is `waiting_on_owner` and you
-answer it there. A Session a client opened with `agent_questions: "client"`
-shows `waiting_on_client` and lists the agent's questions in `questions`
-instead; the client passes each one on to you with
-`POST .../questions/<question_id>/pass-on`, or answers it item by item with
-`POST /api/v1/sessions/<session_id>/questions/<question_id>/answer` and
-`{"items": [{"item_id", "value"}], "by_person": true}`, or replies in its own
-words with `POST .../questions/<question_id>/reply` and
-`{"reply_id": "<its own id>", "text": "..."}`. The agent may answer a reply
-with the same question again; the record shows each reply. A
-client you allowed to answer permission questions (**Can answer** under
-**Access**, **Clients**) also gets the question in `question`, and answers it
-with the same route and `{"answer": "approve"}` or `{"answer": "refuse"}`.
-The Step read, `GET /api/v1/sessions/<session_id>/steps/<step_id>`, lists in
-`question_states` what became of each of the Step's questions the client may
-read: `held`, `passing_on`, `passed_on`, `with_owner`, `replied`, `answered`
-(with `answered_by`, and for a check rule's question the owner's `decision`,
-shown only to a client allowed to answer permission questions), `canceled`
-or `expired`, with the question's `round`. Answer text is never included.
-Take a question's items from `questions` and its fate from
-`question_states`; `question_states_partial: true` means read the Step again.
-If a question still reads `passing_on` more than 120 seconds after a pass
-on, send the pass on again with backoff; a repeat never passes it on twice.
+`reply`. The session also appears under **Inbox** in the app. When a check
+rule needs your approval, `state` is `waiting_on_owner` and you answer it
+there. When the agent asks a question,
+`state` is `waiting_on_client`: the client answers it, not you. The Step, in
+`history` or `GET /api/v1/sessions/<session_id>/steps/<step_id>`, carries the
+`question`, with its `items` when the agent sent a questionnaire. Answer it
+once with `POST /api/v1/sessions/<session_id>/questions/<question_id>/answer`
+and one of `{"text": "..."}`, `{"items": [{"item_id", "value"}]}`, or
+`{"answer": "approve"}` (or `"refuse"`) for a permission question. A second
+answer is refused with 409. The agent may ask again; each ask is a new
+question, and a Step takes 20. A sign-in answer is sent to the agent and not
+stored. After a lost response, read the Step before you answer again.
 
 To continue a session, send again with its `session_id` and a new
 `client_request_id`. Each message is a step, named by the receipt's `step_id`,
@@ -372,8 +356,9 @@ To give the agent a file, add it to the session with
 `POST /api/v1/sessions/<session_id>/files` (multipart part `file`, at most
 5 MiB), then list its `file_id` in the next send's `files`, with up to ten
 files of the session together at most 25 MiB; a file an earlier step's agent
-returned can be listed the same way. A file you added that no step points
-at is deleted by the daily sweep once it is 24 hours old.
+returned can be listed the same way. Read a file's bytes with
+`GET /api/v1/sessions/<session_id>/files/<file_id>/content`. Files stay until
+the session is deleted.
 A send's optional `skill_id` names the skill of the agent the step calls:
 one of the `skills[].skill_id` that `GET /api/v1/agents/discovery` lists for
 that agent (its `id` in the agent's card, or its `name` when its `id` is
@@ -381,28 +366,36 @@ missing, blank or not a string); left out, the step calls the agent's first
 skill, or the whole agent when its card lists none. A skill the card does not list
 fails the step with `error.code` `skill_not_found`.
 A send's optional `time_limit_seconds` (a whole number of seconds) gives the
-step a shorter active time limit than the owner's
-`orchestrator_passthrough_deadline_seconds`; a larger value is cut to it.
+step a shorter time limit than the owner's
+`orchestrator_passthrough_deadline_seconds`; a larger value is cut to it. At
+the limit the step fails with `error.code` `time_limit_exceeded`. The limit
+covers the request the agent holds open. When the agent goes on with its task
+after that, the step stays `working` while Hybro reads the task, for at most
+`orchestrator_call_wait_ceiling_hours` (7 days), also over a restart of Hybro.
+An agent that lost its task in the restart, as the bundled agents do, fails
+the step with `interrupted`.
 A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's
 (`agent_failed` and the other `agent_<status>` codes when the agent ended the
-call, `file_not_accepted`, `skill_not_found`, `agent_question_repeated`
-when the agent asked again a question it had already asked in the step, or
-another code that may be added later), and
+call, `file_not_accepted`, `agent_file_unusable` when Hybro cannot keep a file
+the agent returned or the reply is too large to read (about 135 MiB),
+`skill_not_found`, `agent_question_unusable`
+when Hybro cannot use the agent's question, `question_limit_reached` when the
+agent asked more than 20 questions in the step, `question_expired` when a
+question was not answered in time, or another code that may be added later), and
 `agent_code` and `agent_message` are the agent's own. A step run on Hybro
 0.4.10 or earlier may carry the agent's code in `code` instead. When the
-results cannot be read, the reads return 503 `results_unavailable`; retry.
+results cannot be read, the reads return 503 `step_store_unavailable`; retry.
 `POST /api/v1/sessions` with a `client_request_id` and an optional `title`
 opens a session before its first step; it reads `open` until then.
-`DELETE /api/v1/sessions/<session_id>` closes a session and permanently
-deletes it and all its data; while a step is still stopping it returns 503
-`session_delete_incomplete`, and Hybro finishes the delete.
+`DELETE /api/v1/sessions/<session_id>` permanently deletes a session and all
+its data, and stops its running steps.
 
 From an MCP client, the same loop is three tools: `discover_agents`,
-`send_message`, and `check_session`; `cancel_step` cancels one step,
-`delete_session` deletes a session, and a client with the grant answers with
-`answer_question`.
+`send_message`, and `check_session`; `answer_question` answers an agent's
+question, `cancel_step` cancels one step, and `delete_session` deletes a
+session.
 
 A new install requires a client token on these calls: without one they are
 refused with 401 `client_token_required`. An install that already had data when
@@ -447,10 +440,9 @@ Caddy's `dpanic`, `panic` and `fatal` lines count as `critical`. Filters apply
 after `docker logs`, so `--tail 50 --level error` shows the errors among the
 last 50 lines.
 
-`hybro doctor` prints one line per part of the running instance (provider,
-MongoDB, Redis, agents, background jobs, recovery, diagnostics store)
-and then its problems; it exits 0 with none, 1 with problems, and 2 when it
-cannot check. `--json` prints the raw snapshot. `hybro doctor --bundle` writes
+`hybro doctor` prints one line per part of the running instance, such as the
+provider, MongoDB, the agents and the background jobs, and then its problems; it
+exits 0 with none, 1 with problems, and 2 when it cannot check. `--json` prints the raw snapshot. `hybro doctor --bundle` writes
 `hybro-diagnostics-<time>.tar.gz` (or `--output <file>`) with the runtime
 snapshot, recent system events and logs, and the last 2,000 container log lines
 of the backend, MCP and Caddy; it also works while Hybro is stopped, with the
@@ -516,7 +508,8 @@ changes these for every install:
 
 - Sign-in is required on every install. The first visit after the upgrade
   needs the setup link that `hybro` prints, once; no data moves, and the new
-  account keeps the chats, sessions and settings of the install.
+  account keeps the chats, sessions and settings of the install. The sessions of
+  an install that used Clerk sign-in are not copied.
 - Connected clients (MCP clients and scripts on the Client API) are refused
   with 503 `no_account` until the account exists.
 - Clerk sign-in and the `?token=` query parameter on the event stream stop
@@ -536,6 +529,34 @@ changes these for every install:
 - An install reached by a name (a domain, a LAN or a MagicDNS name) must set
   `frontend.server_url` to that address, or every request on it is refused with 421 `unknown_host`.
   Loopback names and IP addresses need no setting.
+
+### Going back to 0.4.10
+
+The first start after the upgrade copies your sessions and keeps the old ones for
+this release, so you can go back:
+
+1. `hybro stop`.
+2. Take out of `~/.hybro/config.json` any setting you added after the upgrade,
+   such as `backend.proxy_hops`; 0.4.10 does not start with one it does not know.
+3. Install the 0.4.10 command: `npm install -g @hybroai/cli@0.4.10`, or put
+   `https://github.com/hybroai/hybro/releases/download/v0.4.10/hybro` in place of
+   your `hybro` file and make it executable (`chmod 755`).
+4. `hybro start`, with your `--port` and `--listen` if you used them. You may have to
+   choose the model again.
+
+0.4.10 does not show sessions from after the upgrade, nor what was sent in a session
+after it, and its room chat has lost its memory of earlier turns. Unless you used
+Clerk, it has no sign-in and refuses a `--listen` address that other machines reach
+unless you add `--insecure-no-auth`; anyone who reaches the port then controls Hybro.
+
+When you upgrade again, sessions you opened on 0.4.10 are copied; what you do there in
+a session that was already copied is not. A message sent again on the other version may
+run again.
+
+On 0.4.10, a session you deleted after the upgrade is still there, and so is a
+question that waited at the upgrade. The agent gets your answer to it, but the session,
+or the chat turn, may stay `working` until the next message. 0.4.10 may still show what
+the upgrade could not read (`released_session_unreadable` in the log).
 
 ### Upgrading from 0.3
 
@@ -599,7 +620,7 @@ port:
 - `backend/`: The FastAPI platform backend using MongoDB for persistence, plus the image entrypoint (`runtime_entrypoint.py`) that writes each service's configuration and starts the processes.
 - `frontend/`: A Next.js 16 application for chat, local agent discovery, agent management, and inspection.
 - `default_agents/`: Ready-to-use A2A agents, each running as a process in the container. The backend registers them at startup from `default_agents/agents.yaml`.
-- `MCP/`: An adapter exposing eight backend tools over Streamable HTTP at `/mcp`: four for listing and finding agents, three for opening, checking, and closing sessions, and one for answering a permission question.
+- `MCP/`: An adapter exposing ten backend tools over Streamable HTTP at `/mcp`: four for listing and finding agents, five for sending, checking, and canceling steps and closing and deleting sessions, and one for answering an agent's question.
 - `scripts/hybro`: The POSIX shell CLI that starts the container; `install.sh` installs it.
 
 For module boundaries, data flow, and streaming, see

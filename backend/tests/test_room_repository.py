@@ -19,14 +19,13 @@ from models.room import MessageContent, RoomAgentMessage, RoomUserMessage
 
 
 class _ConversationStores:
-    """Serve message and room calls from the conversation stores, agent calls
-    from the agent store, and HITL calls from the approval stores."""
+    """Serve message and room calls from the conversation stores and agent
+    calls from the agent store."""
 
     def __init__(
         self, *, mongo, room_repository, message_repository, agent_repository
     ) -> None:
         from agent.repository import AgentRuntimeStore
-        from approval.repository import HITLLifecycleStore, HITLRequestStore
         from conversation.repository import (
             ConversationMessageStore,
             ConversationRoomStore,
@@ -43,15 +42,6 @@ class _ConversationStores:
             AgentRuntimeStore(
                 agent_groups=mongo.collection("agent_groups"),
                 agent_repository=agent_repository,
-            ),
-            HITLRequestStore(
-                hitl_requests=mongo.collection("hitl_requests"),
-                message_writer=message_store,
-            ),
-            HITLLifecycleStore(
-                interactions=mongo.collection("hitl_interactions"),
-                resume_commands=mongo.collection("hitl_resume_commands"),
-                hitl_requests=mongo.collection("hitl_requests"),
             ),
         )
 
@@ -255,30 +245,17 @@ async def test_room_repository_uses_rooms_collection_and_query_shapes():
 
 
 @pytest.mark.asyncio
-async def test_room_repository_create_update_update_fields_set_membership_and_delete():
+async def test_room_repository_create_update_update_fields_and_delete():
     repo, _, rooms = _room_repo([{"room_id": "r1", "room_name": "Old"}])
 
     created_id = await repo.create({"room_id": "r2", "room_name": "New"})
     updated = await repo.update("r1", {"room_name": "Changed"})
     updated_doc = await repo.update_fields("r1", {"pin_order": 2.0})
-    membership_doc = await repo.set_membership(
-        "r1",
-        agent_set={"a1": "Agent One"},
-        membership_origin="saved_group",
-        membership_origin_status="seeded_never_edited",
-        source_group_id="g1",
-        source_group_name="Group One",
-    )
     deleted = await repo.delete("r2")
 
     assert created_id == "r2"
     assert updated is True
     assert updated_doc["pin_order"] == 2.0
-    assert membership_doc["room_agent_set"] == {"a1": "Agent One"}
-    assert membership_doc["membership_origin"] == "saved_group"
-    assert membership_doc["membership_origin_status"] == "seeded_never_edited"
-    assert membership_doc["source_group_id"] == "g1"
-    assert membership_doc["source_group_name"] == "Group One"
     assert deleted is True
     assert rooms.insert_one_calls == [{"room_id": "r2", "room_name": "New"}]
     assert rooms.update_one_calls[0] == (
@@ -614,11 +591,10 @@ async def test_user_message_update_cannot_rewrite_persistent_identity_fields():
 
 
 @pytest.mark.asyncio
-async def test_message_updates_strip_immutable_timeline_identity():
+async def test_user_message_update_strips_immutable_timeline_identity():
     created_at = datetime(2026, 1, 1, tzinfo=UTC)
-    repo, _, users, agents = _message_repo(
+    repo, _, users, _ = _message_repo(
         user_docs=[{"message_id": "u1", "room_id": "r1"}],
-        agent_docs=[{"message_id": "a1", "room_id": "r1"}],
     )
     updates = {
         "message_id": "rewritten",
@@ -629,82 +605,9 @@ async def test_message_updates_strip_immutable_timeline_identity():
     }
 
     assert await repo.update_user_message("u1", updates) is True
-    assert await repo.update_agent_message("a1", updates) is True
     assert users.update_one_calls[-1][1]["$set"] == {
         "message_content": {"message_text": "allowed"}
     }
-    assert agents.update_one_calls[-1][1]["$set"] == {
-        "message_content": {"message_text": "allowed"}
-    }
-
-
-@pytest.mark.asyncio
-async def test_task_state_update_cannot_overwrite_durable_terminal_projection_winner():
-    terminal = {
-        "message_id": "a1",
-        "room_id": "r1",
-        "terminal_projection_event_id": "evt-cancel",
-        "message_content": {"message_task": {"status": {"state": "canceled"}}},
-    }
-    repo, _, _, agents = _message_repo(agent_docs=[terminal])
-
-    updated = await repo.update_agent_message(
-        "a1",
-        {"message_content": {"message_task": {"status": {"state": "completed"}}}},
-    )
-
-    assert updated is False
-    assert agents.docs[0] == terminal
-    query = agents.update_one_calls[-1][0]
-    assert "canceled" in query["message_content.message_task.status.state"]["$nin"]
-
-
-@pytest.mark.asyncio
-async def test_same_terminal_state_can_backfill_final_agent_response():
-    terminal = {
-        "message_id": "a1",
-        "room_id": "r1",
-        "terminal_projection_event_id": "winner-1",
-        "message_content": {
-            "message_text": None,
-            "message_task": {
-                "id": "durable-task",
-                "status": {"state": "completed"},
-                "artifacts": [{"artifactId": "durable-artifact"}],
-            },
-        },
-    }
-    repo, _, _, agents = _message_repo(agent_docs=[terminal])
-
-    updated = await repo.update_agent_message(
-        "a1",
-        {
-            "message_content": {
-                "message_text": "Final travel plan",
-                "message_task": {
-                    "id": "stale-task",
-                    "status": {"state": "completed"},
-                    "artifacts": [{"artifactId": "stale-artifact"}],
-                },
-            }
-        },
-    )
-
-    assert updated is True
-    durable = agents.docs[0]
-    assert durable["message_content"]["message_text"] == "Final travel plan"
-    assert durable["message_content"]["message_task"]["id"] == "durable-task"
-    assert durable["message_content"]["message_task"]["artifacts"] == [
-        {"artifactId": "durable-artifact"}
-    ]
-    assert durable["terminal_projection_event_id"] == "winner-1"
-    query, update, _ = agents.update_one_calls[-1]
-    assert query == {
-        "message_id": "a1",
-        "message_content.message_task.status.state": "completed",
-        "message_content.message_text": None,
-    }
-    assert update == {"$set": {"message_content.message_text": "Final travel plan"}}
 
 
 @pytest.mark.asyncio
@@ -735,30 +638,6 @@ async def test_message_repository_get_by_ids_combines_collections_and_preserves_
         {"message_id": "u2"},
         {"message_id": "u1"},
     ]
-
-
-@pytest.mark.asyncio
-async def test_message_repository_direct_room_history_methods_pass_limits():
-    repo, _, user_messages, agent_messages = _message_repo(
-        user_docs=[{"message_id": "u1", "room_id": "r1"}],
-        agent_docs=[{"message_id": "a1", "room_id": "r1"}],
-    )
-
-    assert await repo.get_user_messages_for_room("r1", limit=3) == [
-        {"message_id": "u1", "room_id": "r1"}
-    ]
-    assert await repo.get_agent_messages_for_room("r1", limit=4) == [
-        {"message_id": "a1", "room_id": "r1"}
-    ]
-    expected_sort = [("timeline_sort_us", -1), ("message_id", -1)]
-    assert user_messages.find_calls[-1] == (
-        {"room_id": "r1"},
-        {"sort": expected_sort, "limit": 3},
-    )
-    assert agent_messages.find_calls[-1] == (
-        {"room_id": "r1"},
-        {"sort": expected_sort, "limit": 4},
-    )
 
 
 @pytest.mark.asyncio
@@ -846,10 +725,6 @@ async def test_runtime_store_room_runtime_methods_use_repositories_and_dal():
         agent_repository=object(),
     )
 
-    assert [
-        room.conversation_id
-        for room in await store.get_rooms_by_room_owner_id("owner-1")
-    ] == ["r1"]
     user_message = RoomUserMessage(
         conversation_id="r1",
         message_id="u1",
@@ -877,58 +752,6 @@ async def test_runtime_store_room_runtime_methods_use_repositories_and_dal():
         ]
         == "updated"
     )
-
-
-@pytest.mark.asyncio
-async def test_message_repository_combines_history_sorted_with_before_filter():
-    older = datetime(2026, 5, 10, tzinfo=UTC)
-    newer = datetime(2026, 5, 11, tzinfo=UTC)
-    older_us = int(older.timestamp() * 1_000_000)
-    newer_us = int(newer.timestamp() * 1_000_000)
-    repo, _, user_messages, agent_messages = _message_repo(
-        user_docs=[
-            {
-                "message_id": "u2",
-                "room_id": "r1",
-                "message_created_at": newer,
-                "timeline_sort_us": newer_us,
-            },
-            {
-                "message_id": "u1",
-                "room_id": "r1",
-                "message_created_at": older,
-                "timeline_sort_us": older_us,
-            },
-        ],
-        agent_docs=[
-            {
-                "message_id": "a1",
-                "room_id": "r1",
-                "message_created_at": older,
-                "timeline_sort_us": older_us,
-                "step_number": 2,
-            },
-            {
-                "message_id": "a0",
-                "room_id": "r1",
-                "message_created_at": older,
-                "timeline_sort_us": older_us,
-                "step_number": 1,
-            },
-        ],
-    )
-
-    history = await repo.get_for_room("r1", limit=3, before=newer)
-
-    assert [doc["message_id"] for doc in history] == ["u1", "a0", "a1"]
-    assert [doc["message_type"] for doc in history] == ["user", "agent", "agent"]
-    expected_query = {"room_id": "r1", "timeline_sort_us": {"$lt": newer_us}}
-    expected_options = {
-        "sort": [("timeline_sort_us", -1), ("message_id", -1)],
-        "limit": 3,
-    }
-    assert user_messages.find_calls[-1] == (expected_query, expected_options)
-    assert agent_messages.find_calls[-1] == (expected_query, expected_options)
 
 
 @pytest.mark.asyncio
@@ -1027,87 +850,6 @@ async def test_timeline_continuation_ignores_later_concurrent_append():
 
 
 @pytest.mark.asyncio
-async def test_message_repository_get_thread_walks_descendants_and_stops_cycles():
-    repo, _, _, _ = _message_repo(
-        agent_docs=[
-            {"message_id": "a1", "related_message_id": "u1"},
-            {"message_id": "a2", "parent_message_id": "a1"},
-            {
-                "message_id": "cycle",
-                "related_message_id": "a2",
-                "parent_message_id": "cycle",
-            },
-            {"message_id": "other", "related_message_id": "not-u1"},
-        ]
-    )
-
-    thread = await repo.get_thread("u1")
-
-    assert [doc["message_id"] for doc in thread] == ["a1", "a2", "cycle"]
-
-
-@pytest.mark.asyncio
-async def test_message_repository_update_status_sets_task_state_and_extra_fields():
-    repo, _, _, agent_messages = _message_repo(
-        agent_docs=[
-            {
-                "message_id": "a1",
-                "room_id": "room-1",
-                "message_created_at": "2026-01-01T00:00:00Z",
-                "timeline_sort_us": 1767225600000000,
-                "message_content": {"message_task": {"status": {"state": "working"}}},
-            }
-        ]
-    )
-
-    assert (
-        await repo.update_status(
-            "a1",
-            "completed",
-            task_updated_at="now",
-            room_id="other-room",
-            message_id="rewritten",
-            message_created_at="2030-01-01T00:00:00Z",
-            timeline_sort_us=1,
-        )
-        is True
-    )
-
-    assert (
-        agent_messages.docs[0]["message_content"]["message_task"]["status"]["state"]
-        == "completed"
-    )
-    assert agent_messages.docs[0]["task_updated_at"] == "now"
-    assert agent_messages.docs[0]["room_id"] == "room-1"
-    assert agent_messages.docs[0]["message_id"] == "a1"
-    assert agent_messages.docs[0]["message_created_at"] == "2026-01-01T00:00:00Z"
-    assert agent_messages.docs[0]["timeline_sort_us"] == 1767225600000000
-    assert agent_messages.update_one_calls == [
-        (
-            {
-                "message_id": "a1",
-                "message_content.message_task.status.state": {
-                    "$nin": [
-                        "canceled",
-                        "completed",
-                        "expired",
-                        "failed",
-                        "rejected",
-                    ]
-                },
-            },
-            {
-                "$set": {
-                    "message_content.message_task.status.state": "completed",
-                    "task_updated_at": "now",
-                }
-            },
-            {},
-        )
-    ]
-
-
-@pytest.mark.asyncio
 async def test_message_repository_delete_for_room_deletes_both_collections():
     repo, _, user_messages, agent_messages = _message_repo(
         user_docs=[
@@ -1196,71 +938,3 @@ def _unset_dotted(doc: dict[str, Any], key: str) -> None:
         if not isinstance(current, dict):
             return
     current.pop(parts[-1], None)
-
-
-@pytest.mark.asyncio
-async def test_add_agent_member_sets_one_field_of_the_agent_set():
-    from types import SimpleNamespace
-
-    from tests._in_memory_mongo import collection
-
-    rooms = collection("rooms")
-    await rooms.insert_one(
-        {
-            "room_id": "r1",
-            "room_agent_set": {"a1": "Agent One"},
-            "membership_origin": "manual",
-            "membership_origin_status": "manual",
-        }
-    )
-    repo = RoomMongoRepository(mongo=SimpleNamespace(collection=lambda _: rooms))
-
-    first = await repo.add_agent_member(
-        "r1",
-        agent_id="a2",
-        agent_name="Agent Two",
-        membership_origin="manual",
-        membership_origin_status="manual",
-    )
-    second = await repo.add_agent_member(
-        "r1",
-        agent_id="a3",
-        agent_name="Agent Three",
-        membership_origin="manual",
-        membership_origin_status="manual",
-    )
-    missing = await repo.add_agent_member(
-        "r2",
-        agent_id="a2",
-        agent_name="Agent Two",
-        membership_origin="manual",
-        membership_origin_status="manual",
-    )
-
-    assert first["room_agent_set"] == {"a1": "Agent One", "a2": "Agent Two"}
-    assert second["room_agent_set"] == {
-        "a1": "Agent One",
-        "a2": "Agent Two",
-        "a3": "Agent Three",
-    }
-    assert missing is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("agent_id", ["", "a.b", "$a", "a\x00b"])
-async def test_add_agent_member_refuses_an_id_that_is_not_one_field(agent_id):
-    from types import SimpleNamespace
-
-    from tests._in_memory_mongo import collection
-
-    rooms = collection("rooms")
-    repo = RoomMongoRepository(mongo=SimpleNamespace(collection=lambda _: rooms))
-
-    with pytest.raises(ValueError, match="Invalid agent ID"):
-        await repo.add_agent_member(
-            "r1",
-            agent_id=agent_id,
-            agent_name="Agent",
-            membership_origin="manual",
-            membership_origin_status="manual",
-        )

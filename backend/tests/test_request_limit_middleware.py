@@ -445,20 +445,20 @@ async def test_existing_json_and_upload_parsers_keep_streamed_body_limits(multip
         assert accepted.json() == {"bytes": 5}
 
 
-# -- The pass-on path pattern and its own pool --------------------------------
+# -- A pool by path pattern ---------------------------------------------------
 
 
-PASS_ON_PATTERN = r"^/api/v1/sessions/[^/]+/questions/[^/]+/pass-on$"
-PASS_ON = "/api/v1/sessions/sess-1/questions/inter-1/pass-on"
+ANSWER_PATTERN = r"^/api/v1/sessions/[^/]+/questions/[^/]+/answer$"
+ANSWER = "/api/v1/sessions/sess-1/questions/inter-1/answer"
 
 
-async def test_pass_on_pattern_admits_four_and_refuses_the_fifth():
+async def test_a_pattern_admits_four_and_refuses_the_fifth():
     started: asyncio.Queue[str] = asyncio.Queue()
     release = asyncio.Event()
     app = FastAPI()
 
-    @app.post("/api/v1/sessions/{session_id}/questions/{question_id}/pass-on")
-    async def pass_on(session_id: str, question_id: str):
+    @app.post("/api/v1/sessions/{session_id}/questions/{question_id}/answer")
+    async def answer(session_id: str, question_id: str):
         started.put_nowait(question_id)
         await release.wait()
         return {"ok": True}
@@ -466,49 +466,47 @@ async def test_pass_on_pattern_admits_four_and_refuses_the_fifth():
     app.add_middleware(
         RequestConcurrencyLimitMiddleware,
         path="/api/v1/sessions",
-        path_pattern=PASS_ON_PATTERN,
+        path_pattern=ANSWER_PATTERN,
         max_concurrent=MAX_CONCURRENT,
     )
     async with client_for(app) as client:
         tasks = [
-            asyncio.create_task(client.post(PASS_ON)) for _ in range(MAX_CONCURRENT)
+            asyncio.create_task(client.post(ANSWER)) for _ in range(MAX_CONCURRENT)
         ]
         try:
             async with asyncio.timeout(5):
                 entered = [await started.get() for _ in tasks]
             assert entered == ["inter-1"] * MAX_CONCURRENT
-            overflow = await client.post(PASS_ON)
+            overflow = await client.post(ANSWER)
             assert overflow.status_code == 429
             assert overflow.headers["retry-after"] == "1"
             assert overflow.headers["content-type"] == "application/json"
             assert overflow.json() == {"detail": "Too many concurrent requests"}
-            # The answer route is outside this pool.
-            answer = await client.post(
-                "/api/v1/sessions/sess-1/questions/inter-1/answer"
-            )
-            assert answer.status_code != 429
+            # Another path is outside this pool.
+            other = await client.post("/api/v1/sessions/sess-1/close")
+            assert other.status_code != 429
         finally:
             release.set()
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def test_pass_on_pattern_body_limit_is_64_kib():
+async def test_a_pattern_body_limit_is_64_kib():
     app = FastAPI()
 
-    @app.post("/api/v1/sessions/{session_id}/questions/{question_id}/pass-on")
-    async def pass_on(session_id: str, question_id: str):
+    @app.post("/api/v1/sessions/{session_id}/questions/{question_id}/answer")
+    async def answer(session_id: str, question_id: str):
         return {"ok": True}
 
     app.add_middleware(
         RequestBodyLimitMiddleware,
         path="/api/v1/sessions",
-        path_pattern=PASS_ON_PATTERN,
+        path_pattern=ANSWER_PATTERN,
         method="POST",
         max_bytes=MAX_BYTES,
     )
     async with client_for(app) as client:
         response = await client.post(
-            PASS_ON,
+            ANSWER,
             content=b"x" * (MAX_BYTES + 1),
             headers={"Content-Type": "application/json"},
         )

@@ -43,7 +43,7 @@ from llm_gateway.image_types import GatewayImageRequest
 from llm_gateway.provider_runtime import ProviderRuntime
 from llm_gateway.turn_types import GatewayTurnRequest
 from tests._chat_model_helpers import profile
-from tests._orchestrator_helpers import NOW, NeverCancelled
+from tests._kept_helpers import NOW, NeverCancelled
 from tests.fakes.llm_runtime import oauth_config, oauth_credential
 
 MODELS = {"openai": "gpt-6-luna", "deepseek": "deepseek-flash"}
@@ -161,7 +161,6 @@ def test_application_boots_with_an_empty_config_directory(tmp_path):
         "from common.config.loader import get_settings\n"
         "from common.config.runtime_store import current_store\n"
         "from chat.orchestrator.loop import resolve_chat_profiles\n"
-        "from execution.orchestrator.profiles import resolve_passthrough_profile\n"
         "from llm_gateway import LLMGatewayImpl, ModelRegistryImpl\n"
         "from llm_gateway.config import LLMGatewayConfig\n"
         "from llm_gateway.provider_runtime import ProviderRuntime\n"
@@ -171,7 +170,6 @@ def test_application_boots_with_an_empty_config_directory(tmp_path):
         "LLMGatewayImpl(model_registry=registry,\n"
         "    config=LLMGatewayConfig.from_settings(settings),\n"
         "    settings_obj=settings, provider_runtime=runtime)\n"
-        "resolve_passthrough_profile(settings)\n"
         "profiles = resolve_chat_profiles(registry, settings)\n"
         "for profile_id in ('fast', 'ultimate'):\n"
         "    profiles(profile_id)\n"

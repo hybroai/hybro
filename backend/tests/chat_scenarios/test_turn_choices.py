@@ -1,21 +1,29 @@
-"""The model's choices on an agent's question, end to end (B5 plan 6:
-scenarios 2, 3, 5, 6, 8, 9, 10, 11, 12 (the Inbox cancel of a passed-on
-question), 13 (a restart), 14 and 15).
+"""The choices on an agent's question, end to end.
 
-The fake agent asks (``ScenarioAgent(asks=...)``); the scripted model
-passes the question on, replies, drops it, or asks the person itself.
+The fake agent asks (``ScenarioAgent(asks=...)``); the scripted model shows
+the question to the person, replies, drops it, or asks the person itself. A
+permission and a sign-in go to the person at once.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+
+import httpx
 import pytest
 
 from chat.orchestrator.repository.mongo import CHAT_QUESTION_DECISIONS_COLLECTION
 from common.a2a_constants import HYBRO_A2A_INTERACTION_METADATA_KEY
 from common.utils.time import utcnow
-from tests.chat_scenarios.checks import finished, marker, with_message
+from tests.chat_scenarios.checks import (
+    finished,
+    marker,
+    with_message,
+)
 from tests.chat_scenarios.test_turn_questions import (
     _answer,
+    _asked,
     _card,
     _card_frames,
     _cards,
@@ -25,7 +33,63 @@ from tests.chat_scenarios.test_turn_questions import (
     _until,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+]
+
+
+def _spec(*questions):
+    """Hybro's interaction spec, as an agent sends it."""
+
+    return {
+        HYBRO_A2A_INTERACTION_METADATA_KEY: {
+            "schema_version": 1,
+            "interaction_id": "i-1",
+            "questions": list(questions),
+        }
+    }
+
+
+CITY = {
+    "question_id": "city",
+    "interaction_kind": "questionnaire",
+    "prompt": "Which city?",
+    "answer_kind": "single_choice",
+    "choices": [{"value": "Paris"}, {"value": "Rome"}],
+}
+DELETE = {
+    "question": "Delete the branch?",
+    "metadata": _spec(
+        {
+            "question_id": "delete",
+            "interaction_kind": "policy_decision",
+            "prompt": "Delete the branch?",
+            "answer_kind": "policy_decision",
+        }
+    ),
+}
+
+
+SIGN_IN = {
+    "question": "Sign in to continue.",
+    "sign_in": True,
+    "metadata": _spec(
+        {
+            "question_id": "auth",
+            "interaction_kind": "auth_challenge",
+            "prompt": "Sign in to continue.",
+            "answer_kind": "authorization_result",
+        }
+    ),
+}
+
+
+async def _told_to_cancel(agent):
+    async def told():
+        return agent.cancels
+
+    assert len(await _until(told)) == 1
 
 
 async def _decisions(done, decision):
@@ -36,13 +100,19 @@ async def _decisions(done, decision):
     ]
 
 
-# -- 2, 3, 15: pass on --------------------------------------------------------------
+# -- a question shown to the person ---------------------------------------------------
 
 
-async def test_a_question_passed_on_is_answered_on_the_card(rig):
-    agent_id, agent = await rig.add_agent(
-        reply="Paris it is", asks=[{"question": "Which city?"}]
-    )
+@pytest.mark.parametrize(
+    ("ask", "sent"),
+    [
+        ({"question": "Which city?"}, "Paris"),
+        ({"question": "Where to?", "metadata": _spec(CITY)}, "city: Paris"),
+    ],
+    ids=["text", "items"],
+)
+async def test_a_surfaced_question_is_answered_on_the_card(rig, ask, sent):
+    agent_id, agent = await rig.add_agent(reply="Paris it is", asks=[ask])
     room_id = await rig.create_room([agent_id])
     tag = marker("surface")
     request_id, _ack = await _send(rig, room_id, f"ask {tag}")
@@ -54,7 +124,7 @@ async def test_a_question_passed_on_is_answered_on_the_card(rig):
     assert response.status_code == 200, response.text
     done = await finished(rig, room_id, request_id, tag)
 
-    assert agent.follow_ups == ["Paris"]
+    assert agent.follow_ups == [sent]
     assert done.turn["status"] == "completed"
     assert done.snapshot["turns"][-1]["state"] == "completed"
     assert [q["status"] for q in done.turn["questions"]] == ["answered"]
@@ -65,44 +135,9 @@ async def test_a_question_passed_on_is_answered_on_the_card(rig):
     order = _order(done)
     assert order.index("hitl_response") < order.index("run_resumed")
     assert order.index("run_resumed") < order.index("run_settled")
-    # The call, the pass-on (its surface entry), both ended before turn_end.
+    # The call and its surface entry both ended before turn_end.
     assert len(done.of_type("tool_execution_end")) == 2
     assert await _cards(rig, room_id) == []
-
-
-async def test_a_passed_on_question_answered_in_the_inbox_shows_no_text(rig):
-    agent_id, agent = await rig.add_agent(
-        reply="Paris it is", asks=[{"question": "Which city?"}]
-    )
-    room_id = await rig.create_room([agent_id])
-    tag = marker("surface")
-    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-    card = await _card(rig, room_id)
-    turn = await rig.turn(room_id, request_id)
-    response = await rig.owner.get(
-        f"{rig.api_url}/sessions/{turn['session_id']}/record"
-    )
-    hitl = f"{rig.api_url}/rooms/{response.json()['conversation_id']}/hitl"
-    response = await rig.owner.get(f"{hitl}/pending")
-    (pending,) = response.json()["requests"]
-    assert pending["interaction_id"] == card["interaction_id"]
-    response = await rig.owner.post(
-        f"{hitl}/respond-batch",
-        json={
-            "interaction_id": pending["interaction_id"],
-            "answers": [{"request_id": pending["request_id"], "user_input": "Rome"}],
-            "client_request_id": pending["client_request_id"],
-        },
-    )
-    assert response.status_code == 200, response.text
-    done = await finished(rig, room_id, request_id, tag)
-
-    assert agent.follow_ups == ["Rome"]
-    assert done.turn["status"] == "completed"
-    _request, response_frame = _card_frames(done)
-    assert response_frame["status"] == "responded"
-    # The owner answered elsewhere: the card shows no text (4.6).
-    assert not response_frame.get("answer_text")
 
 
 async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model(rig):
@@ -124,73 +159,68 @@ async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model(rig):
     assert done.turn["calls"][0]["result"]["error_code"] == "interaction_abandoned"
 
 
+@pytest.mark.parametrize("restarts", [False, True], ids=["runs", "restarts"])
 @pytest.mark.parametrize(
-    ("question", "phase"),
-    [("first", "calls"), ("second", "calls"), ("second", "observations")],
+    ("second", "choice", "sent"),
+    [
+        (DELETE, "Approve", "delete: approve"),
+        (SIGN_IN, "Authentication complete", "Authentication complete"),
+    ],
+    ids=["permission", "sign_in"],
 )
-async def test_a_question_survives_a_recovery_pass_inside_its_park(
-    rig, question, phase
+async def test_a_card_after_a_surfaced_ones_answer_waits_for_the_step(
+    rig, second, choice, sent, restarts
 ):
-    """#350: another pass meets the call while it moves to the question. A first
-    question's observations pass is left out: it is returned to the Run by the
-    pass that asked, so that pass has nothing to lose."""
-
-    agent_id, _agent = await rig.add_agent(
-        asks=[{"question": "Which city?"}, {"question": "Which district?"}]
-    )
-    room_id = await rig.create_room([agent_id])
-    tag = marker("surface")
-    try:
-        if question == "first":
-            rig.arm("park", phase)
-        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        card = await _card(rig, room_id)
-        if question == "second":
-            rig.arm("park", phase)
-        response = await _answer(rig, room_id, card, "Paris")
-        assert response.status_code == 200, response.text
-        done = await finished(rig, room_id, request_id, tag)
-        assert not rig.armed("park", phase)
-    finally:
-        rig.disarm("park")
-
-    assert len(await _decisions(done, "interaction_received")) == 2
-    assert done.turn["status"] == "completed"
-
-
-@pytest.mark.parametrize("write", ["suspend-tool-batch:", "public-tool-suspended:"])
-async def test_a_first_question_is_shown_when_the_inbox_delivers_it_too(rig, write):
-    """The inbox delivers the question while the pass that got it still holds
-    the Run. The card must not wait for the Run's deadline."""
-
+    """The person answers both cards; the model is asked again only with what
+    the Step ended with, however long the agent works on the second answer."""
+    gate = asyncio.Event()
+    gate.set()
     agent_id, agent = await rig.add_agent(
-        reply="Paris it is", asks=[{"question": "Which city?"}]
+        reply="all done",
+        asks=[{"question": "Which city?"}, second],
+        follow_up_gate=gate,
     )
     room_id = await rig.create_room([agent_id])
     tag = marker("surface")
-    try:
-        rig.arm("suspended", "write", content=write)
-        request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        card = await _card(rig, room_id)
-        assert not rig.armed("suspended", "write")
-    finally:
-        rig.disarm("suspended")
-    response = await _answer(rig, room_id, card, "Paris")
+    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+    first_card = await _card(rig, room_id)
+    response = await _answer(rig, room_id, first_card, "Paris")
     assert response.status_code == 200, response.text
+    card = await _card(rig, room_id, other_than=first_card["interaction_id"])
+    assert card["prompt"] == second["question"]
+    if restarts:
+        await rig.restart(kill=True)
+    gate.clear()
+    await _answered_after_restart(rig, room_id, card, choice)
+
+    async def told():
+        return len(agent.follow_ups) == 2
+
+    await _until(told)
+    # Time for a turn that no longer waits to ask the model.
+    await asyncio.sleep(1)
+    assert len(rig.model_requests(tag)) == 2
+    gate.set()
     done = await finished(rig, room_id, request_id, tag)
 
-    assert agent.follow_ups == ["Paris"]
+    assert agent.follow_ups == ["Paris", sent]
+    assert agent.cancels == []
     assert done.turn["status"] == "completed"
-    assert len(await _decisions(done, "interaction_received")) == 1
+    assert [q["status"] for q in done.turn["questions"]] == ["answered", "answered"]
+    (call,) = done.turn["calls"]
+    assert call["step_state"] == "completed"
+    assert len(done.requests) == 3
+    assert "all done" in repr(done.requests[-1])
+    # The call and its surface entry both ended with the Step.
+    assert len(done.of_type("tool_execution_end")) == 2
 
 
 # -- 5: reply -----------------------------------------------------------------------
 
 
-async def test_replies_to_an_agent_stop_at_the_cores_and_the_hosts_limits(rig):
+async def test_replies_to_an_agent_stop_at_the_hosts_limit(rig):
     agent_id, agent = await rig.add_agent(
         reply="finally",
-        # The same question each round: the core takes two replies to it.
         asks=[{"question": "Which city?"} for _ in range(8)],
     )
     room_id = await rig.create_room([agent_id])
@@ -199,45 +229,90 @@ async def test_replies_to_an_agent_stop_at_the_cores_and_the_hosts_limits(rig):
     done = await finished(rig, room_id, request_id, tag)
 
     assert done.turn["status"] == "completed"
-    # Each re-ask is a new question to the core (its own fingerprint), so
-    # the core's two replies per question never refuse here (that is
-    # unit-tested); four joins in a row reach the agent and the fifth is
-    # refused by the host.
+    # Four replies in a row reach the agent, without the label the model
+    # copied; the fifth is refused.
     assert agent.follow_ups == ["reply 1", "reply 2", "reply 3", "reply 4"]
     (refused,) = await _decisions(done, "no_progress")
     assert refused["reason"] == "auto_reply_limit_reached"
     joins = [call for call in done.turn["calls"] if call.get("join_of")]
     assert len(joins) == 4
     assert all(call["send_body"] is None for call in joins)
-    assert all(call["reply_id"].endswith(":reply") for call in joins)
 
 
-# -- 8: a rule's ask with a passed-on question --------------------------------------
+# -- an agent's card and a rule's ask --------------------------------------------------
 
 
-async def test_a_rules_ask_and_a_passed_on_question_show_one_card_at_a_time(rig):
-    asking_id, _asking = await rig.add_agent(
-        name="Asking", reply="Paris it is", asks=[{"question": "Which city?"}]
+@pytest.mark.parametrize("first", ["card", "inbox"])
+async def test_an_agents_card_and_a_rules_ask_are_answered_in_either_order(rig, first):
+    """The agent's question is a card in the chat; the rule's is in the Inbox."""
+
+    asking_id, asking = await rig.add_agent(
+        name="Asking", reply="deleted", asks=[DELETE]
     )
     ruled_id, ruled = await rig.add_agent(name="Ruled", reply="sent")
     rule_id = await _rule(rig, ruled_id)
     room_id = await rig.create_room([asking_id, ruled_id])
     tag = marker("call_each")
+
+    async def answer_card():
+        response = await _answer(rig, room_id, card, "Approve")
+        assert response.status_code == 200, response.text
+
+    async def approve():
+        response = await rig.decide(
+            turn["session_id"], question["question_id"], "approve"
+        )
+        assert response.status_code == 200, response.text
+
     try:
         request_id, _ack = await _send(rig, room_id, f"both {tag}")
-        first = await _card(rig, room_id)
+        card = await _card(rig, room_id)
+        turn = await _asked(rig, room_id, request_id, 2)
+        question = await rig.waiting_question(turn["session_id"])
+        # Each question is in its own place only.
+        assert question["question_id"] != card["interaction_id"]
         assert len(await _cards(rig, room_id)) == 1
-        response = await _answer(rig, room_id, first, "Approve")
-        assert response.status_code == 200, response.text
+        for answer in (
+            (answer_card, approve) if first == "card" else (approve, answer_card)
+        ):
+            await answer()
         done = await finished(rig, room_id, request_id, tag)
     finally:
         await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
 
     assert len(ruled.received) == 1
+    assert asking.follow_ups == ["delete: approve"]
     assert done.turn["status"] == "completed"
-    frames = _card_frames(done)
-    shown = [frame["interaction_id"] for frame in frames if "status" not in frame]
-    assert len(shown) == len(set(shown))
+    assert len(_card_frames(done)) == 2
+
+
+# -- a permission ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("choice", "sent"), [("Approve", "delete: approve"), ("Reject", "delete: deny")]
+)
+async def test_a_permission_is_asked_at_once_and_not_shown_to_the_model(
+    rig, choice, sent
+):
+    agent_id, agent = await rig.add_agent(reply="as you say", asks=[DELETE])
+    room_id = await rig.create_room([agent_id])
+    tag = marker("one_call")
+    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+    card = await _card(rig, room_id)
+    assert (card["prompt"], card["prompt_type"]) == ("Delete the branch?", "approval")
+    assert len(rig.model_requests(tag)) == 1
+    response = await _answer(rig, room_id, card, choice)
+    assert response.status_code == 200, response.text
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert agent.follow_ups == [sent]
+    assert done.turn["status"] == "completed"
+    # The call, then the answer: no decision of the model in between.
+    assert len(done.requests) == 2
+    assert await _decisions(done, "interaction_received") == []
+    _request, response_frame = _card_frames(done)
+    assert response_frame["status"] == "responded"
 
 
 # -- 9, 10, 11: request_user_input ---------------------------------------------------
@@ -320,42 +395,49 @@ async def test_request_user_input_expired_fails_the_turn(rig):
     assert response_frame["status"] == "expired"
 
 
-async def test_request_user_input_shows_before_a_rules_ask_of_its_batch(rig):
+@pytest.mark.parametrize("first", ["card", "inbox"])
+async def test_request_user_input_and_a_rules_ask_of_its_batch(rig, first):
+    """The card in the chat and the ask in the Inbox, answered in either order."""
+
     agent_id, agent = await rig.add_agent(reply="sent")
     rule_id = await _rule(rig, agent_id)
     room_id = await rig.create_room([agent_id])
     tag = marker("ask_and_call")
+
+    async def answer_card():
+        response = await _answer(rig, room_id, card, "Paris")
+        assert response.status_code == 200, response.text
+
+    async def approve():
+        response = await rig.decide(
+            turn["session_id"], question["question_id"], "approve"
+        )
+        assert response.status_code == 200, response.text
+
     try:
         request_id, _ack = await _send(rig, room_id, f"ask {tag}")
-        first = await _card(rig, room_id)
-        assert first["prompt_type"] != "approval"
-
-        async def queued():
-            turn = await rig.turn(room_id, request_id)
-            cards = (turn or {}).get("questions") or []
-            return len(cards) == 2 and cards
-
-        cards = await _until(queued)
-        assert [card["status"] for card in cards] == ["shown", "queued"]
-        response = await _answer(rig, room_id, first, "Paris")
-        assert response.status_code == 200, response.text
-        second = await _card(rig, room_id, other_than=first["interaction_id"])
-        assert second["prompt_type"] == "approval"
-        response = await _answer(rig, room_id, second, "Approve")
-        assert response.status_code == 200, response.text
+        card = await _card(rig, room_id)
+        assert card["prompt_type"] != "approval"
+        turn = await _asked(rig, room_id, request_id)
+        question = await rig.waiting_question(turn["session_id"])
+        for answer in (
+            (answer_card, approve) if first == "card" else (approve, answer_card)
+        ):
+            await answer()
         done = await finished(rig, room_id, request_id, tag)
     finally:
         await rig.owner.delete(f"{rig.api_url}/rules/{rule_id}")
 
     assert agent.received == [with_message("first task", f"ask {tag}")]
     assert done.turn["status"] == "completed"
+    assert len(_card_frames(done)) == 2
 
 
 # -- 14: drop -----------------------------------------------------------------------
 
 
 async def test_a_final_answer_with_a_held_question_cancels_its_step(rig):
-    agent_id, _agent = await rig.add_agent(asks=[{"question": "Which city?"}])
+    agent_id, agent = await rig.add_agent(asks=[{"question": "Which city?"}])
     room_id = await rig.create_room([agent_id])
     tag = marker("one_call")
     request_id, _ack = await _send(rig, room_id, f"ask {tag}")
@@ -367,37 +449,20 @@ async def test_a_final_answer_with_a_held_question_cancels_its_step(rig):
     assert call["step_state"] == "canceled"
     assert call["result"]["error_code"] == "interaction_abandoned"
     assert len(await _decisions(done, "interaction_received")) == 1
+    await _told_to_cancel(agent)
 
 
-# -- 6 and 12: a sign-in on the card; a passed-on question that ends in the Inbox --
+# -- a cancel on the card, and a sign-in -------------------------------------------------
 
 
-async def _inbox(rig, room_id, request_id):
-    turn = await rig.turn(room_id, request_id)
-    response = await rig.owner.get(
-        f"{rig.api_url}/sessions/{turn['session_id']}/record"
-    )
-    hitl = f"{rig.api_url}/rooms/{response.json()['conversation_id']}/hitl"
-    response = await rig.owner.get(f"{hitl}/pending")
-    (pending,) = response.json()["requests"]
-    return hitl, pending
-
-
-async def test_an_inbox_cancel_of_a_passed_on_question_cancels_the_turn(rig):
-    agent_id, _agent = await rig.add_agent(asks=[{"question": "Which city?"}])
+async def test_a_cancel_on_the_card_cancels_the_turn(rig):
+    agent_id, agent = await rig.add_agent(asks=[{"question": "Which city?"}])
     room_id = await rig.create_room([agent_id])
     tag = marker("surface")
     request_id, _ack = await _send(rig, room_id, f"ask {tag}")
     card = await _card(rig, room_id)
-    hitl, pending = await _inbox(rig, room_id, request_id)
-    assert pending["interaction_id"] == card["interaction_id"]
-    response = await rig.owner.post(
-        f"{hitl}/interactions/{pending['interaction_id']}/cancel",
-        json={
-            "interaction_id": pending["interaction_id"],
-            "expected_interaction_version": pending["interaction_version"],
-            "client_request_id": pending["client_request_id"],
-        },
+    response = await rig.cancel_card(
+        room_id, card["interaction_id"], card["interaction_version"]
     )
     assert response.status_code == 200, response.text
     done = await finished(rig, room_id, request_id, tag)
@@ -408,49 +473,59 @@ async def test_an_inbox_cancel_of_a_passed_on_question_cancels_the_turn(rig):
     order = _order(done)
     assert order.index("hitl_response") < order.index("run_settled")
     assert "run_resumed" not in order
+    await _told_to_cancel(agent)
 
 
-async def test_a_sign_in_passed_on_cannot_be_answered_on_the_card(rig):
-    spec = {
-        "schema_version": 1,
-        "interaction_id": "sign-in-1",
-        "questions": [
-            {
-                "question_id": "auth",
-                "interaction_kind": "auth_challenge",
-                "prompt": "Sign in to continue.",
-                "answer_kind": "authorization_result",
-            }
-        ],
+async def test_a_sign_in_takes_only_its_two_choices(rig):
+    secret = "hunter2-typed-by-mistake"
+    link = "https://login.test/start?token=abc"
+    login = {
+        "question_id": "auth",
+        "interaction_kind": "auth_challenge",
+        "prompt": "Sign in to continue.",
+        "answer_kind": "authorization_result",
     }
-    agent_id, _agent = await rig.add_agent(
+    agent_id, agent = await rig.add_agent(
+        reply="signed in",
         asks=[
             {
-                "question": "Sign in to continue.",
+                "question": f"Sign in at {link}",
                 "sign_in": True,
-                "metadata": {HYBRO_A2A_INTERACTION_METADATA_KEY: spec},
+                "metadata": _spec(login),
             }
-        ]
+        ],
     )
     room_id = await rig.create_room([agent_id])
-    tag = marker("surface")
+    tag = marker("one_call")
     request_id, _ack = await _send(rig, room_id, f"ask {tag}")
     card = await _card(rig, room_id)
     assert card["prompt_type"] == "authentication"
-    response = await _answer(rig, room_id, card, "done")
-    assert response.status_code == 409, response.text
-    response = await rig.cancel_card(
-        room_id, card["interaction_id"], card["interaction_version"]
-    )
+    assert link in card["prompt"]
+    # The page offers its two choices for this prompt type, as in v0.4.10.
+    assert card["choices"] == []
+    refused = await _answer(rig, room_id, card, secret)
+    assert refused.status_code == 409, refused.text
+    assert agent.follow_ups == []
+    response = await _answer(rig, room_id, card, "Authentication complete")
     assert response.status_code == 200, response.text
     done = await finished(rig, room_id, request_id, tag)
 
-    assert done.turn["status"] == "canceled"
+    assert agent.follow_ups == ["Authentication complete"]
+    assert done.turn["status"] == "completed"
     _request, response_frame = _card_frames(done)
-    assert response_frame["status"] == "canceled"
+    assert response_frame["status"] == "responded"
+    assert not response_frame.get("answer_text")
+    stored = [
+        await rig.find(name, {"session_id": done.turn["session_id"]})
+        for name in ("core_questions", "core_steps", "core_events", "core_agent_calls")
+    ]
+    assert stored[0] and stored[1]
+    kept = [refused.text, done.turn, done.rows, done.snapshot, done.messages]
+    assert secret not in repr([*kept, done.requests, stored])
+    assert "Authentication complete" not in repr(stored)
 
 
-# -- 13: a restart -------------------------------------------------------------------
+# -- a restart ------------------------------------------------------------------------
 
 
 async def _answered_after_restart(rig, room_id, card, text):
@@ -482,6 +557,90 @@ async def test_a_restart_with_a_card_shown_keeps_it_and_takes_its_answer(rig):
     request_frame, response_frame = _card_frames(done)
     assert request_frame["interaction_id"] == card["interaction_id"]
     assert response_frame["status"] == "responded"
+
+
+async def test_a_restart_with_a_card_shown_and_a_question_held_keeps_both(rig):
+    """One agent's permission is a card, another's question is held for the
+    model, which is not asked while the card is open. A restart then has no
+    call in flight."""
+
+    deleting_id, deleting = await rig.add_agent(name="Deleting", asks=[DELETE])
+    asking_id, asking = await rig.add_agent(
+        name="Asking", reply="Paris it is", asks=[{"question": "Which city?"}]
+    )
+    room_id = await rig.create_room([deleting_id, asking_id])
+    tag = marker("each_twice")
+    request_id, _ack = await _send(rig, room_id, f"both {tag}")
+    card = await _card(rig, room_id)
+    await _asked(rig, room_id, request_id, 2)
+    assert len(rig.model_requests(tag)) == 1
+
+    await rig.restart(kill=True)
+    await _answered_after_restart(rig, room_id, card, "Approve")
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert deleting.follow_ups == ["delete: approve"]
+    # The model's "Paris" answered the held question, and was a new call to
+    # the agent whose question was answered on the card.
+    assert asking.follow_ups == ["Paris"]
+    assert deleting.received[-1].startswith("Paris")
+    assert done.turn["status"] == "completed"
+    assert {call["step_state"] for call in done.turn["calls"]} == {"completed"}
+    assert len(done.requests) == 3
+
+
+async def test_a_restart_with_an_agents_card_shown_takes_its_answer(rig):
+    agent_id, agent = await rig.add_agent(reply="deleted", asks=[DELETE])
+    room_id = await rig.create_room([agent_id])
+    tag = marker("one_call")
+    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+    card = await _card(rig, room_id)
+
+    await rig.restart(kill=True)
+    shown = await _card(rig, room_id)
+    assert shown["interaction_id"] == card["interaction_id"]
+    await _answered_after_restart(rig, room_id, card, "Approve")
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert agent.follow_ups == ["delete: approve"]
+    assert done.turn["status"] == "completed"
+    assert [q["status"] for q in done.turn["questions"]] == ["answered"]
+    assert len(_card_frames(done)) == 2
+
+
+async def test_a_restart_after_the_core_took_the_answer_closes_the_card(rig):
+    """The app stops after the answer's commit, before the turn writes it."""
+
+    gate = asyncio.Event()
+    agent_id, agent = await rig.add_agent(
+        asks=[DELETE], follow_up_gate=gate, loses_tasks=True
+    )
+    room_id = await rig.create_room([agent_id])
+    tag = marker("one_call")
+    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+    card = await _card(rig, room_id)
+    rig.arm("answer_taken")
+    try:
+        with contextlib.suppress(httpx.TransportError):
+            await _answer(rig, room_id, card, "Approve")
+        await rig.exited()
+        turn = await rig.turn(room_id, request_id)
+        assert [q["status"] for q in turn["questions"]] == ["shown"]
+
+        await rig.restart(kill=True)
+        done = await finished(rig, room_id, request_id, tag)
+    finally:
+        gate.set()
+
+    # The call was cut: the agent may have got the answer, and never twice.
+    assert len(agent.follow_ups) <= 1
+    (call,) = done.turn["calls"]
+    assert call["step_state"] == "failed"
+    assert done.turn["status"] == "completed"
+    assert [q["status"] for q in done.turn["questions"]] == ["answered"]
+    _request, response_frame = _card_frames(done)
+    assert response_frame["status"] == "responded"
+    assert await _cards(rig, room_id) == []
 
 
 async def test_a_restart_with_a_decision_stored_applies_it(rig):

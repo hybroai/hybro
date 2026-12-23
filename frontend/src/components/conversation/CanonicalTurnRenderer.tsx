@@ -4,6 +4,7 @@ import { memo, type Ref, useMemo } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import { useMessageStore } from '@/stores/message-store'
 import type { TurnProjection } from '@/lib/turn-lifecycle/types'
+import { awaitsOwner } from '@/lib/turn-lifecycle/owner-wait'
 import type { AgentResultViewModel, TurnViewModel } from '@/lib/room-timeline/types'
 import { MarkdownContent } from '@/components/markdown-content'
 import { Separator } from '@/components/ui/separator'
@@ -52,6 +53,7 @@ function canonicalAgentResults(turn: TurnProjection): AgentResultViewModel[] {
       clientRequestId: turn.clientRequestId,
       status,
       executionStatus: item.status === 'suspended' ? 'awaiting_input' : item.status,
+      awaitsOwner: awaitsOwner(item),
       content: '',
       artifacts: [],
       taskStatusMessage: item.requestSummary || undefined,

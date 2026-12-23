@@ -49,22 +49,22 @@ def test_the_test_transport_decodes_the_path_as_uvicorn_does():
 
 @pytest.mark.parametrize("suffix", SUFFIXES)
 async def test_a_send_is_refused(suffix):
-    app, facade, _ = make_app()
+    app, network, _ = make_app()
     async with client_for(app) as client:
         response = await client.post(f"{SEND}{suffix}", json=BODY)
 
     assert (response.status_code, response.json()) == (400, REFUSAL)
-    assert facade.calls == []
+    assert network.calls == []
 
 
 @pytest.mark.parametrize("suffix", SUFFIXES)
 async def test_an_add_file_is_refused(suffix):
-    app, facade, _ = make_app()
+    app, network, _ = make_app()
     async with client_for(app) as client:
         response = await client.post(f"{FILES}{suffix}", files=UPLOAD)
 
     assert (response.status_code, response.json()) == (400, REFUSAL)
-    assert facade.calls == []
+    assert network.calls == []
 
 
 @pytest.mark.parametrize("suffix", SUFFIXES)

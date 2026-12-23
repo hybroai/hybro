@@ -128,33 +128,6 @@ async def test_saving_messages_touches_durable_room_activity():
     )
 
 
-@pytest.mark.asyncio
-async def test_streaming_agent_message_updates_do_not_touch_room_activity():
-    room_repository = SimpleNamespace(touch_activity=AsyncMock(return_value=True))
-    message_repository = SimpleNamespace(
-        update_agent_message=AsyncMock(return_value=True)
-    )
-    facade = ConversationFacade(
-        repository=room_repository,
-        message_repository=message_repository,
-        agent_registry=AsyncMock(),
-        membership_source=AsyncMock(),
-        id_factory=lambda: "m1",
-        now=lambda: datetime(2026, 8, 10, tzinfo=UTC),
-    )
-    message = SimpleNamespace(
-        conversation_id="r1",
-        model_dump=lambda **_kwargs: {"room_id": "r1", "message_content": {}},
-    )
-
-    assert await facade.update_agent_message("m1", message) is True
-
-    message_repository.update_agent_message.assert_awaited_once_with(
-        "m1", {"room_id": "r1", "message_content": {}}
-    )
-    room_repository.touch_activity.assert_not_awaited()
-
-
 def _user(user_id: str = "owner") -> ClerkUser:
     return ClerkUser(user_id=user_id, session_id="session", claims={})
 
@@ -192,20 +165,18 @@ async def test_history_uses_repository_order_and_bulk_status():
             return_value=SimpleNamespace(success=True, room_list=rooms)
         )
     )
-    engine = SimpleNamespace(
-        get_latest_runs_for_rooms=AsyncMock(
-            return_value={
-                "pinned-one": SimpleNamespace(state="awaiting_input"),
-                "recent-new": SimpleNamespace(state="completed"),
-                "recent-old": SimpleNamespace(state="failed"),
-            }
-        )
+    orchestrator = FakeChatOrchestrator()
+    orchestrator.active_turns = AsyncMock(
+        return_value=[
+            SimpleNamespace(conversation_id="pinned-one", state="awaiting_input"),
+            SimpleNamespace(conversation_id="recent-new", state="completed"),
+            SimpleNamespace(conversation_id="recent-old", state="failed"),
+        ]
     )
 
     response = await get_room_history(
         user=_user(),
-        engine=engine,
-        orchestrator=FakeChatOrchestrator(),
+        orchestrator=orchestrator,
         rooms=chat_rooms,
     )
 
@@ -221,7 +192,7 @@ async def test_history_uses_repository_order_and_bulk_status():
         "idle",
         "idle",
     ]
-    engine.get_latest_runs_for_rooms.assert_awaited_once_with(
+    orchestrator.active_turns.assert_awaited_once_with(
         ["pinned-one", "pinned-two", "recent-new", "recent-old"]
     )
     chat_rooms.list_room_history.assert_awaited_once_with("owner")

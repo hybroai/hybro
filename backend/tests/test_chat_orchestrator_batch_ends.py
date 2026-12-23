@@ -6,7 +6,6 @@ import asyncio
 
 import pytest
 
-from chat.orchestrator.client import CallOutcome
 from tests._chat_model_helpers import final_events, tool_events
 from tests._chat_orchestrator_helpers import (
     five_second_limit,  # noqa: F401
@@ -21,6 +20,7 @@ from tests._chat_turn_harness import (
     task_call,
     wire,
 )
+from tests.test_chat_orchestrator_cards import _until_frame
 from tests.test_chat_orchestrator_choices import (
     _decided,
     ask_call,
@@ -38,9 +38,9 @@ class WaitedCore(FakeCore):
     async def send_step(self, body, *, waits, deadline):
         return await waits.wait(super().send_step(body, waits=waits, deadline=deadline))
 
-    async def reply(self, session_id, question_id, *, waits, **fields):
+    async def answer(self, session_id, question_id, *, waits, **fields):
         return await waits.wait(
-            super().reply(session_id, question_id, waits=waits, **fields)
+            super().answer(session_id, question_id, waits=waits, **fields)
         )
 
 
@@ -184,21 +184,15 @@ async def test_a_reply_and_the_call_it_answers_both_end_before_the_turn_end():
         (UNKNOWN_TARGET, "invalid_tool_call"),
         (ask_call(choices=["...", "Rome"]), "invalid_tool_call"),
         (ask_call(), "invalid_tool_call"),
-        (surface_call(), "surface_publication_failed"),
     ],
     ids=[
         "unknown_target",
         "placeholder_choices",
         "ask_while_an_agent_asks",
-        "refused_pass_on",
     ],
 )
 async def test_a_refused_call_leaves_no_open_row(call, code):
-    core = WaitedCore()
-    core.pass_on_outcomes = [CallOutcome(status=409, code="question_not_held")]
-    wired, core, runner = await _start(
-        tool_events(task_call("c1")), tool_events(call), core=core
-    )
+    wired, core, runner = await _start(tool_events(task_call("c1")), tool_events(call))
     await until(lambda: len(core.sends) == 1)
     await _decided(core, wired, core.sends[0]["client_request_id"])
     await runner
@@ -214,7 +208,7 @@ async def test_a_refused_call_leaves_no_open_row(call, code):
     assert await wired.folded() == "completed"
 
 
-async def test_a_question_is_passed_on_after_a_refused_question_of_the_models_own():
+async def test_a_question_is_surfaced_after_a_refused_question_of_the_models_own():
     wired, core, runner = await _start(
         tool_events(task_call("c1")),
         tool_events(ask_call()),
@@ -223,7 +217,7 @@ async def test_a_question_is_passed_on_after_a_refused_question_of_the_models_ow
     await until(lambda: len(core.sends) == 1)
     step_id = core.sends[0]["client_request_id"]
     await _decided(core, wired, step_id)
-    await until(lambda: core.pass_ons == ["q-1"])
+    await _until_frame(wired, "run_waiting_input", "q-1")
 
     ask = entry_of(wired, "u1").buffered_terminal_result
     assert ask.error_code == "invalid_tool_call"

@@ -9,7 +9,7 @@ startup share one set of rules.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 from annotated_types import Ge, Gt, Le
 from pydantic import BaseModel
@@ -98,7 +98,7 @@ def _spec(
         description=description,
         kind=kind,
         options=options,
-        nullable=info.default is None,
+        nullable=type(None) in get_args(info.annotation),
         minimum=minimum,
         maximum=maximum,
         exclusive_minimum=exclusive_minimum,
@@ -147,7 +147,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "number",
         "Approval deadline (hours)",
-        "How long a Run waits for your approval; empty means no deadline.",
+        "How long a question waits for you before it expires. For no limit, set "
+        "null in config.json.",
     ),
     _spec(
         "backend",
@@ -165,8 +166,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "url",
         "Push callback base URL",
-        "Public address at which remote agents reach this instance for push "
-        "notifications; empty uses polling only.",
+        "Has no effect: Hybro reads each remote task until it ends, and gives no "
+        "agent an address for push notifications. A later release removes it.",
     ),
     _spec(
         "backend",
@@ -252,8 +253,10 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "number",
         "Direct call deadline (seconds)",
-        "Active time a Run that calls one mentioned agent may take. A step may "
-        "set a shorter limit.",
+        "How long an agent may hold a step's request open, whether it streams or "
+        "not; a task it goes on with after that does not count. A step may set a "
+        "shorter limit. The open request also ends after 600 seconds without "
+        "data from the agent, however high this is.",
     ),
     _spec(
         "backend",
@@ -262,7 +265,7 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "integer",
         "Direct call transport retries",
-        "Retries of a failed connection to the mentioned agent.",
+        "Has no effect. A later release removes it.",
     ),
     _spec(
         "backend",
@@ -271,8 +274,7 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "number",
         "Session start grace (seconds)",
-        "How long after a send a step may show no activity before it reads "
-        "as not started.",
+        "Has no effect. A later release removes it.",
     ),
     _spec(
         "backend",

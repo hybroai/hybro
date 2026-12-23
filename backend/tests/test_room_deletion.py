@@ -14,9 +14,7 @@ from conversation.deletion import (
     RoomDeletionService,
     RoomFileDeletionLifecycle,
 )
-from tests.orchestrator_harness.a2a_in_memory import InMemoryRoomEpochStore
-
-from ._orchestrator_helpers import NOW
+from tests._kept_helpers import NOW, InMemoryRoomEpochStore
 
 
 def _room_lifecycle(*, owner: str | None = "owner", delete: bool = True):
@@ -144,7 +142,6 @@ async def test_production_deletion_preserves_strict_phase_and_cleanup_order():
 async def test_deletion_deactivates_epoch_tombstone_survives_and_recreation_increments():
     epoch_store = InMemoryRoomEpochStore()
     await epoch_store.activate("room-1", "create-1", activated_at=NOW)
-    epoch_cleanup = SimpleNamespace(delete_by_epoch=AsyncMock(return_value=1))
     room = _room_lifecycle()
     files = _file_lifecycle()
 
@@ -152,7 +149,6 @@ async def test_deletion_deactivates_epoch_tombstone_survives_and_recreation_incr
         room_lifecycle=room,
         file_lifecycle=files,
         epoch_store=epoch_store,
-        orchestrator_epoch_cleanup=epoch_cleanup,
         event_log=_event_log(),
     )
 
@@ -167,15 +163,13 @@ async def test_deletion_deactivates_epoch_tombstone_survives_and_recreation_incr
     assert tombstone.active is False
     assert tombstone.epoch == 1
     assert tombstone.deletion_id == "deletion-1"
-    epoch_cleanup.delete_by_epoch.assert_awaited_once_with("room-1", 1)
 
     outcome, recreated = await epoch_store.activate(
         "room-1", "create-2", activated_at=NOW
     )
     assert outcome == "accepted"
     assert recreated.epoch == 2
-    assert await epoch_store.verify_active("room-1", 2)
-    assert not await epoch_store.verify_active("room-1", 1)
+    assert (await epoch_store.read_active("room-1")).epoch == 2
 
 
 async def test_deletion_epoch_conflict_returns_409_before_cleanup():
@@ -350,111 +344,6 @@ def test_room_deletion_extraction_does_not_add_import_cycle():  # noqa: C901
         visit(root, ())
 
 
-# -- A Session container ------------------------------------------------------
-
-
-def _container_service(*, owner: str | None, epoch_store, files=None, room=None):
-    epoch_cleanup = SimpleNamespace(delete_by_epoch=AsyncMock(return_value=1))
-    event_log = _event_log()
-    service = RoomDeletionService(
-        room_lifecycle=room or _room_lifecycle(owner=owner),
-        file_lifecycle=files or _file_lifecycle(),
-        epoch_store=epoch_store,
-        orchestrator_epoch_cleanup=epoch_cleanup,
-        event_log=event_log,
-    )
-    return service, epoch_cleanup, event_log
-
-
-async def test_a_session_container_that_exists_is_deleted_as_any_room():
-    epoch_store = InMemoryRoomEpochStore()
-    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
-    room = _room_lifecycle(owner="owner")
-    service, epoch_cleanup, event_log = _container_service(
-        owner="owner", epoch_store=epoch_store, room=room
-    )
-
-    assert await service.delete_container("room-1", deletion_id="session:s-1")
-
-    room.delete_room.assert_awaited_once_with("room-1", "owner")
-    epoch_cleanup.delete_by_epoch.assert_awaited_once_with("room-1", 1)
-    event_log.delete_room.assert_awaited_once_with("room-1")
-    # The room's own deletion id fences the epoch, not the session's.
-    assert (await epoch_store.read("room-1")).deletion_id == "deletion-1"
-
-
-async def test_a_session_container_whose_deletion_fails_is_not_done():
-    files = _file_lifecycle(drained=False)
-    service, _cleanup, _log = _container_service(
-        owner="owner", epoch_store=InMemoryRoomEpochStore(), files=files
-    )
-
-    assert not await service.delete_container("room-1", deletion_id="session:s-1")
-
-
-async def test_a_removed_container_with_an_active_epoch_is_fenced_then_cleaned():
-    epoch_store = InMemoryRoomEpochStore()
-    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
-    files = _file_lifecycle()
-    service, epoch_cleanup, event_log = _container_service(
-        owner=None, epoch_store=epoch_store, files=files
-    )
-
-    assert await service.delete_container("room-1", deletion_id="session:s-1")
-    # A retry replays the same deactivation.
-    assert await service.delete_container("room-1", deletion_id="session:s-1")
-
-    tombstone = await epoch_store.read("room-1")
-    assert tombstone.active is False
-    assert tombstone.deletion_id == "session:s-1"
-    assert epoch_cleanup.delete_by_epoch.await_args_list[0].args == ("room-1", 1)
-    event_log.delete_room.assert_awaited_with("room-1")
-    files.begin_room_deletion.assert_not_awaited()
-
-
-async def test_a_removed_container_with_an_inactive_epoch_keeps_its_tombstone():
-    epoch_store = InMemoryRoomEpochStore()
-    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
-    await epoch_store.deactivate("room-1", 1, "deletion-9", deactivated_at=NOW)
-    service, epoch_cleanup, event_log = _container_service(
-        owner=None, epoch_store=epoch_store
-    )
-
-    assert await service.delete_container("room-1", deletion_id="session:s-1")
-
-    assert (await epoch_store.read("room-1")).deletion_id == "deletion-9"
-    epoch_cleanup.delete_by_epoch.assert_awaited_once_with("room-1", 1)
-    event_log.delete_room.assert_awaited_once_with("room-1")
-
-
-async def test_a_removed_container_without_an_epoch_row_deletes_its_event_log():
-    service, epoch_cleanup, event_log = _container_service(
-        owner=None, epoch_store=InMemoryRoomEpochStore()
-    )
-
-    assert await service.delete_container("room-1", deletion_id="session:s-1")
-
-    epoch_cleanup.delete_by_epoch.assert_not_awaited()
-    event_log.delete_room.assert_awaited_once_with("room-1")
-
-
-@pytest.mark.parametrize("failure", ["read", "cleanup", "event_log"])
-async def test_a_removed_container_whose_cleanup_fails_is_not_done(failure):
-    epoch_store = InMemoryRoomEpochStore()
-    await epoch_store.activate("room-1", "create-1", activated_at=NOW)
-    service, epoch_cleanup, event_log = _container_service(
-        owner=None, epoch_store=epoch_store
-    )
-    if failure == "read":
-        epoch_store.read = AsyncMock(side_effect=RuntimeError("down"))
-    elif failure == "cleanup":
-        epoch_cleanup.delete_by_epoch.side_effect = RuntimeError("down")
-    else:
-        event_log.delete_room.side_effect = RuntimeError("down")
-
-    assert not await service.delete_container("room-1", deletion_id="session:s-1")
-
-
 # -- Stale chat-room deletion recovery ----------------------------------------
 
 
@@ -608,45 +497,10 @@ def _seed_chat_room_state(mongo: _RecoveryMongo) -> None:
         "room_user_messages",
         "room_agent_messages",
         "room_quotes",
-        "hitl_requests",
-        "hitl_interactions",
-        "hitl_resume_commands",
     ):
         mongo.collection(name).docs.extend(
             [{"room_id": "room-1"}, {"room_id": "room-other"}]
         )
-    for name in (
-        "orchestrator_agent_tool_bindings",
-        "orchestrator_agent_calls",
-        "orchestrator_a2a_observations",
-        "orchestrator_a2a_observation_conflicts",
-        "orchestrator_run_events",
-    ):
-        mongo.collection(name).docs.extend(
-            [
-                {"room_id": "room-1", "room_epoch": 1},
-                {"room_id": "room-other", "room_epoch": 1},
-            ]
-        )
-    mongo.collection("orchestrator_hitl_interactions").docs.extend(
-        [
-            {"route": {"room_id": "room-1", "room_epoch": 1}},
-            {"route": {"room_id": "room-other", "room_epoch": 1}},
-        ]
-    )
-    mongo.collection("orchestrator_runs").docs.extend(
-        [
-            {"run_id": "run-1", "room_id": "room-1", "request": {"room_epoch": 1}},
-            {
-                "run_id": "run-other",
-                "room_id": "room-other",
-                "request": {"room_epoch": 1},
-            },
-        ]
-    )
-    mongo.collection("orchestrator_recovery_leases").docs.extend(
-        [{"run_id": "run-1"}, {"run_id": "run-other"}]
-    )
     mongo.collection("room_events").docs.extend(
         [{"room_id": "room-1", "room_seq": 1}, {"room_id": "room-other", "room_seq": 1}]
     )
@@ -682,40 +536,18 @@ def _seed_chat_room_state(mongo: _RecoveryMongo) -> None:
 
 
 def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
-    from approval.repository import HITLLifecycleStore, HITLRequestStore
     from conversation.repository import (
         MessageMongoRepository,
         RoomMongoRepository,
         RoomQuoteMongoRepository,
     )
     from delivery.room_events import MongoRoomEventStore
-    from execution.repository.orchestrator.epoch_bindings import (
-        EpochScopedOrchestratorCleanup,
-    )
-    from execution.repository.orchestrator.event_store import (
-        MongoOrchestratorEventStore,
-    )
-    from execution.repository.orchestrator.hitl import MongoHITLApplicationStore
-    from execution.repository.orchestrator.stores import (
-        MongoAgentCallLedgerStore,
-        MongoAgentToolBindingStore,
-        MongoObservationConflictStore,
-        MongoObservationInboxStore,
-    )
     from room_files import RoomFiles
     from tests.fakes.room_files import MemoryFileContentStore
 
     room_repo = RoomMongoRepository(mongo)
     msg_repo = MessageMongoRepository(mongo)
     quote_repo = RoomQuoteMongoRepository(mongo)
-    hitl_store = HITLRequestStore(
-        hitl_requests=mongo.collection("hitl_requests"), message_writer=object()
-    )
-    hitl_lifecycle = HITLLifecycleStore(
-        interactions=mongo.collection("hitl_interactions"),
-        resume_commands=mongo.collection("hitl_resume_commands"),
-        hitl_requests=mongo.collection("hitl_requests"),
-    )
     content_bytes = MemoryFileContentStore()
     files = RoomFiles(
         metadata=mongo.collection("room_files"),
@@ -726,30 +558,8 @@ def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
     )
     real_wait = files._leases.wait_until_drained
     files._leases.wait_until_drained = lambda cid: real_wait(cid, timeout_seconds=0.05)
-    files.bind_room_state_owners((msg_repo, quote_repo, hitl_store, hitl_lifecycle))
+    files.bind_room_state_owners((msg_repo, quote_repo))
     epoch_store = InMemoryRoomEpochStore()
-    orchestrator_cleanup = EpochScopedOrchestratorCleanup(
-        bindings=MongoAgentToolBindingStore(
-            mongo.collection("orchestrator_agent_tool_bindings").raw_collection
-        ),
-        calls=MongoAgentCallLedgerStore(
-            mongo.collection("orchestrator_agent_calls").raw_collection
-        ),
-        observations=MongoObservationInboxStore(
-            mongo.collection("orchestrator_a2a_observations").raw_collection
-        ),
-        conflicts=MongoObservationConflictStore(
-            mongo.collection("orchestrator_a2a_observation_conflicts").raw_collection
-        ),
-        runs=mongo.collection("orchestrator_runs").raw_collection,
-        run_events=MongoOrchestratorEventStore(
-            mongo.collection("orchestrator_run_events").raw_collection
-        ),
-        hitl_interactions=MongoHITLApplicationStore(
-            mongo.collection("orchestrator_hitl_interactions").raw_collection
-        ),
-        recovery_leases=mongo.collection("orchestrator_recovery_leases").raw_collection,
-    )
     event_log = MongoRoomEventStore(mongo=mongo)
 
     async def get_room_owner(cid: str) -> str | None:
@@ -787,7 +597,6 @@ def _build_recovery_rig(mongo: _RecoveryMongo, *, now_ref: list):
         ),
         event_log=event_log,
         epoch_store=epoch_store,
-        orchestrator_epoch_cleanup=orchestrator_cleanup,
     )
     files.bind_stale_room_deletion(service)
     return files, service, epoch_store
@@ -867,15 +676,6 @@ async def test_stale_chat_room_deletion_recovery_cleans_all_data_and_keeps_epoch
         "room_user_messages",
         "room_agent_messages",
         "room_quotes",
-        "hitl_requests",
-        "hitl_interactions",
-        "hitl_resume_commands",
-        "orchestrator_agent_tool_bindings",
-        "orchestrator_agent_calls",
-        "orchestrator_a2a_observations",
-        "orchestrator_a2a_observation_conflicts",
-        "orchestrator_run_events",
-        "orchestrator_runs",
         "room_events",
     ):
         remaining = [
@@ -883,22 +683,6 @@ async def test_stale_chat_room_deletion_recovery_cleans_all_data_and_keeps_epoch
         ]
         assert remaining == [], f"leftover rows in {name}: {remaining}"
         assert len(mongo.collection(name).docs) == 1, f"touched other room in {name}"
-
-    assert [
-        d
-        for d in mongo.collection("orchestrator_hitl_interactions").docs
-        if d.get("route", {}).get("room_id") == "room-1"
-    ] == []
-    assert len(mongo.collection("orchestrator_hitl_interactions").docs) == 1
-
-    assert [
-        d
-        for d in mongo.collection("orchestrator_recovery_leases").docs
-        if d.get("run_id") == "run-1"
-    ] == []
-    assert mongo.collection("orchestrator_recovery_leases").docs == [
-        {"run_id": "run-other"}
-    ]
 
     assert [
         d for d in mongo.collection("room_event_seq").docs if d.get("_id") == "room-1"

@@ -245,17 +245,12 @@ async def test_sse_cancel_refuses_session_container():
         )
     )
     db.get_room_by_room_id = AsyncMock(return_value=_room())
-    engine = MagicMock()
-    engine.cancel = AsyncMock()
     orchestrator = MagicMock()
     orchestrator.cancel = AsyncMock()
     with pytest.raises(HTTPException) as exc_info:
-        await cancel_message(
-            "msg-1", _user(), db=db, engine=engine, orchestrator=orchestrator
-        )
+        await cancel_message("msg-1", _user(), db=db, orchestrator=orchestrator)
 
     _assert_session_refused(exc_info)
-    engine.cancel.assert_not_called()
     orchestrator.cancel.assert_not_called()
 
 
@@ -286,8 +281,6 @@ async def test_file_upload_refuses_session_container():
 
 @pytest.mark.asyncio
 async def test_read_routes_serve_session_containers():
-    engine = MagicMock()
-    engine.get_runs_for_room = AsyncMock(return_value=[])
     rooms = MagicMock()
     rooms.get_room = AsyncMock(
         return_value=SimpleNamespace(success=True, active_runs=None)
@@ -299,7 +292,6 @@ async def test_read_routes_serve_session_containers():
         "room-1",
         user=_user(),
         store=store,
-        engine=engine,
         orchestrator=FakeChatOrchestrator(),
         rooms=rooms,
     )

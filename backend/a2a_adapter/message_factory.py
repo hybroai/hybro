@@ -154,14 +154,14 @@ def to_sdk_part(part: Any) -> SDKPart:
         uri = _field(file_content, "uri")
         sdk_part.media_type = str(_field(file_content, "mimeType", "mime_type") or "")
         sdk_part.filename = str(_field(file_content, "name") or "")
-        if raw_bytes:
+        if raw_bytes is not None and not uri:
             sdk_part.raw = _decode_bytes(
                 str(raw_bytes), name=_field(file_content, "name")
             )
         elif uri:
             sdk_part.url = str(uri)
     elif kind == "data" or (kind is None and _field(root, "data") is not None):
-        sdk_part.data.CopyFrom(ParseDict(_field(root, "data") or {}, _new_value()))
+        sdk_part.data.CopyFrom(ParseDict(_field(root, "data"), _new_value()))
         sdk_part.media_type = str(_field(root, "mime_type", "mimeType") or "")
     else:
         sdk_part.text = str(_field(root, "text") or "")
@@ -228,15 +228,11 @@ def _new_value():
     return Value()
 
 
-def _data_value(root: Any) -> dict[str, Any]:
+def _data_value(root: Any) -> Any:
+    """The part's data: any JSON value."""
     if isinstance(root, SDKPart):
-        return (
-            _normalize_numbers(MessageToDict(root.data))
-            if root.HasField("data")
-            else {}
-        )
-    data = _field(root, "data")
-    return _normalize_numbers(data) if isinstance(data, dict) else {}
+        return _normalize_numbers(MessageToDict(root.data))
+    return _normalize_numbers(_field(root, "data"))
 
 
 def _wire_part_content(root: Any) -> tuple[str | None, str | None, bytes, str | None]:

@@ -9,7 +9,6 @@ from api_gateway.dependencies import (
     get_agent_selection_service,
     get_chat_orchestrator,
     get_chat_rooms,
-    get_execution_engine,
     get_room_store,
 )
 from api_gateway.errors import require_chat_room
@@ -24,7 +23,7 @@ from common.idempotency import (
 )
 from common.observability import events as E
 from common.observability import log_id
-from common.protocols import ExecutionEngine, RoomRouteReader
+from common.protocols import RoomRouteReader
 from common.utils.logger import get_logger
 from models.file_upload import MAX_ATTACHMENT_REFS_PER_REQUEST
 from models.response import (
@@ -100,11 +99,10 @@ def _raise_room_error(response) -> None:
 
 async def _active_run_refs_for_room(
     conversation_id: str,
-    engine: ExecutionEngine,
     orchestrator: ChatOrchestratorPort,
 ) -> list[ActiveRunRef]:
-    """The room's open chat turn, then its open Runs (a pre-switch chat Run, a
-    Session room's). Each read that fails is logged and reads as empty."""
+    """The room's open chat turn. A read that fails is logged and reads as
+    empty."""
     try:
         turns = await orchestrator.active_turns([conversation_id])
     except Exception as exc:
@@ -114,14 +112,7 @@ async def _active_run_refs_for_room(
             error_class=type(exc).__name__,
         )
         turns = []
-    try:
-        runs = await engine.get_runs_for_room(conversation_id)
-    except Exception as exc:
-        logger.emit(
-            E.ACTIVE_RUN_LOOKUP_FAILED, exc=exc, conversation_id=conversation_id
-        )
-        runs = []
-    return [_run_info_to_active_run_ref(run) for run in [*turns, *runs]]
+    return [_run_info_to_active_run_ref(turn) for turn in turns]
 
 
 def _extract_attachments(request_data: dict, message: dict | None):
@@ -247,7 +238,6 @@ async def inquiry_room_setting(
     conversation_id: str,
     user: ClerkUser = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
-    engine: ExecutionEngine = Depends(get_execution_engine),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ):
@@ -258,7 +248,7 @@ async def inquiry_room_setting(
     response = await rooms.get_room(conversation_id)
     if response.success and conversation_id:
         response.active_runs = await _active_run_refs_for_room(
-            conversation_id, engine, orchestrator
+            conversation_id, orchestrator
         )
     return response
 
@@ -268,18 +258,14 @@ async def inquiry_active_runs(
     conversation_id: str,
     user: ClerkUser = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
-    engine: ExecutionEngine = Depends(get_execution_engine),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
 ):
-    """List a room's open chat turn and non-terminal orchestration runs — same
-    auth as room settings."""
+    """List a room's open chat turn — same auth as room settings."""
     await verify_room_ownership(conversation_id, user, store)
 
     return RoomCenterActiveRunsResponse(
         conversation_id=conversation_id,
-        active_runs=await _active_run_refs_for_room(
-            conversation_id, engine, orchestrator
-        ),
+        active_runs=await _active_run_refs_for_room(conversation_id, orchestrator),
         success=True,
         error=None,
         status_code=200,
@@ -289,7 +275,6 @@ async def inquiry_active_runs(
 @router.get("/rooms", response_model=RoomHistoryResponse)
 async def get_room_history(
     user: ClerkUser = Depends(get_current_user),
-    engine: ExecutionEngine = Depends(get_execution_engine),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ):
@@ -297,7 +282,6 @@ async def get_room_history(
     _raise_room_error(response)
     history = list(response.room_list or [])
     room_ids = [room.conversation_id for room in history if room.conversation_id]
-    latest_runs = dict(await engine.get_latest_runs_for_rooms(room_ids))
     try:
         turns = await orchestrator.active_turns(room_ids)
     except Exception as exc:
@@ -307,8 +291,7 @@ async def get_room_history(
             room_count=len(room_ids),
         )
         turns = []
-    # A room's open chat turn wins over its latest Run.
-    latest_runs.update({turn.conversation_id: turn for turn in turns})
+    latest_runs = {turn.conversation_id: turn for turn in turns}
     allowed_statuses = {"queued", "processing", "awaiting_input"}
     items = []
     for room in history:

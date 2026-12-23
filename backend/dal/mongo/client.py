@@ -3,9 +3,12 @@ from __future__ import annotations
 from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import OperationFailure
 
 from common.config import settings
 from common.protocols import MongoChangeStream
+
+_COMMAND_NOT_FOUND = 59
 
 
 class MongoCollectionAdapter:
@@ -195,15 +198,19 @@ class MongoDALImpl:
             return False
 
     async def supports_transactions(self) -> bool:
-        """Whether the deployment can run transactions; False when unknown.
+        """Whether the deployment can run transactions. A server that cannot be
+        asked raises: its error says more than False.
 
         Replica-set members report ``setName``; a ``mongos`` router reports
-        ``msg == "isdbgrid"``. A standalone server reports neither.
+        ``msg == "isdbgrid"``. A standalone server reports neither. A server
+        before 4.2.10 has no ``hello``; it answers the older ``isMaster``.
         """
         if self._client is None:
             return False
         try:
             hello = await self._client.admin.command("hello")
-        except Exception:
-            return False
+        except OperationFailure as exc:
+            if exc.code != _COMMAND_NOT_FOUND:
+                raise
+            hello = await self._client.admin.command("isMaster")
         return bool(hello.get("setName")) or hello.get("msg") == "isdbgrid"

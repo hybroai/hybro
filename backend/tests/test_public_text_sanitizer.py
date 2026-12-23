@@ -6,14 +6,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from chat.orchestrator.contracts.public_text import PublicTextCoalescer
-from execution.orchestrator.public_text import REDACTION
+from common.public_text import REDACTION
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
 
 
 @pytest.fixture(
     params=[
-        "execution.orchestrator.public_text",
+        "common.public_text",
         "chat.orchestrator.contracts.public_text",
     ]
 )
@@ -61,7 +61,7 @@ def test_configured_dsn_credentials_are_redacted_at_every_stream_split(
 def test_configured_secret_inventory_extracts_percent_decoded_dsn_credentials():
     from types import SimpleNamespace
 
-    from orchestrator_composition import configured_public_secret_values
+    from container import configured_public_secret_values
 
     class Config(SimpleNamespace):
         model_fields = {"mongodb_url": object(), "redis_url": object()}

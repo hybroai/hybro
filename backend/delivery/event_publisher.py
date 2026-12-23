@@ -1,30 +1,26 @@
-import asyncio
 import hashlib
 import json
-from collections import deque
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
 from common.dto import (
     AgentMessageFinal,
-    ClientQuestionEvent,
     DeliveryEmitStatus,
     DeliveryEvent,
     HITLRequestEvent,
     HITLResolvedEvent,
     ProcessingStatusEvent,
     RunEventNotification,
-    TaskSubmittedEvent,
-    TaskUpdateEvent,
 )
 from common.observability import (
     MetricsCollector,
     NoopMetricsCollector,
     get_current_trace_id,
-    trace_id_context,
-    traced_create_task,
+    get_logger,
+    log_id,
 )
+from common.observability import events as E
 from delivery.config import DeliveryConfig
 from delivery.room_events import RoomEventStore
 from delivery.sse.deduplication import (
@@ -34,6 +30,8 @@ from delivery.sse.deduplication import (
 )
 from delivery.sse.manager import SSETransportImpl
 from delivery.translator import to_sse_frame
+
+logger = get_logger(__name__)
 
 
 def _frame_data_digest(frame_data: dict[str, Any]) -> str:
@@ -46,35 +44,20 @@ class EventPublisherImpl:
         self,
         *,
         sse_transport: SSETransportImpl,
-        event_bus: Any,
         deduplicator: TerminalStatusDeduplicator,
         config: DeliveryConfig,
         now: Callable[[], datetime],
-        instance_id: str,
         metrics: MetricsCollector | None = None,
         room_events: RoomEventStore | None = None,
-        single_instance: bool = False,
     ) -> None:
         self.sse_transport = sse_transport
-        self.event_bus = event_bus
-        # Without Redis this process is the whole transport (startup refuses
-        # multiple workers), so a local broadcast with no subscriber is accepted
-        # the way a Redis publish with no subscriber is; clients replay the
-        # persisted frame when they connect.
-        self.single_instance = single_instance
         self.deduplicator = deduplicator
         self.config = config
         self._now = now
-        self.instance_id = instance_id
         self._metrics = metrics or NoopMetricsCollector()
         self.room_events = room_events
-        # Publisher-maintained per-stream monotonic counters used to build
-        # deterministic idempotency keys for non-terminal events (plan §5).
-        # Keyed by entity/stream identity, never a DTO field or caller kwarg.
-        self._stream_counters: dict[str, int] = {}
-        self.dead_letters: deque[dict[str, Any]] = deque(
-            maxlen=config.dead_letter_memory_maxlen
-        )
+        # How many statuses that end nothing were sent for each message id.
+        self._status_counters: dict[str, int] = {}
 
     async def emit(self, event: DeliveryEvent) -> bool:
         """Return ``True`` only for a fresh, transport-accepted delivery."""
@@ -99,7 +82,7 @@ class EventPublisherImpl:
 
         reservation: DeliveryReservation | None = None
         try:
-            reservation_status, reservation = await self._reserve_typed_delivery(event)
+            reservation_status, reservation = self._reserve_typed_delivery(event)
             if reservation_status == DeliveryReservationStatus.IN_FLIGHT:
                 return DeliveryEmitStatus.IN_FLIGHT, None
             if reservation_status == DeliveryReservationStatus.ALREADY_DELIVERED:
@@ -122,40 +105,41 @@ class EventPublisherImpl:
             )
         except Exception as exc:
             if reservation is not None:
-                await self._release_typed_delivery(event, reservation)
-            await self._dead_letter("translate", event, exc)
+                self.deduplicator.release(reservation)
+            self._log_failed(event, "persist", exc)
             return DeliveryEmitStatus.FAILED, None
 
         self._increment(
             "hybro_delivery_events_emitted_total",
             {"event_type": frame["type"]},
         )
-        delivered, lease_owned = await self._deliver_with_reservation(
-            event,
-            frame,
-            trace_id=trace_id,
-            reservation=reservation,
-        )
-        if not delivered:
-            await self._release_typed_delivery(event, reservation)
+        try:
+            # A room without an open stream takes the frame as well: clients
+            # replay the persisted frame when they connect.
+            await self.sse_transport.broadcast_frame_to_room(
+                event.conversation_id, frame
+            )
+        except Exception as exc:
+            if reservation is not None:
+                self.deduplicator.release(reservation)
+            self._log_failed(event, "broadcast", exc)
             return DeliveryEmitStatus.FAILED, room_event_id
 
-        # Transport acceptance is the delivery boundary. Losing the lease or
-        # Redis confirmation after fanout must not make durable reconciliation
-        # send the already-accepted terminal frame again.
+        # The broadcast's acceptance is the delivery boundary.
         if reservation is not None:
-            confirmed = False
-            if lease_owned and reservation.l2_owned:
-                try:
-                    confirmed = await self.deduplicator.confirm(reservation)
-                except Exception:
-                    confirmed = False
-            if not confirmed:
-                await self.deduplicator.mark_delivered_after_acceptance(
-                    reservation,
-                    status=self._dedup_status(event),
-                )
+            self.deduplicator.mark_delivered_after_acceptance(reservation)
         return DeliveryEmitStatus.DELIVERED, room_event_id
+
+    @staticmethod
+    def _log_failed(event: DeliveryEvent, stage: str, exc: Exception) -> None:
+        # A caller may ignore the status, and none gets the exception.
+        logger.emit(
+            E.DELIVERY_FAILED,
+            exc=exc,
+            conversation_id=log_id(event.conversation_id),
+            event_type=event.event_type,
+            stage=stage,
+        )
 
     async def _persist_frame(
         self,
@@ -200,120 +184,22 @@ class EventPublisherImpl:
         self._inject_typed_trace_id(frame, trace_id)
         return frame, append.room_seq, append.room_event_id
 
-    async def _deliver_with_reservation(
-        self,
-        event,
-        frame,
-        *,
-        trace_id,
-        reservation,
-    ) -> tuple[bool, bool]:
-        lease_lost = asyncio.Event()
-        heartbeat = (
-            traced_create_task(
-                self._heartbeat_reservation(reservation, lease_lost),
-                name=f"delivery-reservation:{reservation.dedup_key}",
-            )
-            if reservation is not None
-            else None
-        )
-        try:
-            delivered = await self._deliver_frontend(
-                event.conversation_id,
-                frame,
-                event,
-                "sse_fanout",
-                trace_id=trace_id,
-            )
-        finally:
-            if heartbeat is not None:
-                heartbeat.cancel()
-                try:
-                    await heartbeat
-                except asyncio.CancelledError:
-                    pass
-        return delivered, not lease_lost.is_set()
-
-    async def _heartbeat_reservation(
-        self,
-        reservation: DeliveryReservation,
-        lease_lost: asyncio.Event,
-    ) -> None:
-        interval = max(0.05, self.deduplicator.reservation_ttl_seconds / 3)
-        while True:
-            await asyncio.sleep(interval)
-            if not await self.deduplicator.renew(reservation):
-                lease_lost.set()
-                return
-
-    async def _deliver_frontend(
-        self,
-        conversation_id: str,
-        frame: dict[str, Any],
-        payload: Any,
-        failure_stage: str,
-        *,
-        trace_id: str | None,
-    ) -> bool:
-        local_delivered = False
-        try:
-            local_count = await self.sse_transport.broadcast_frame_to_room(
-                conversation_id, frame
-            )
-            if self.single_instance:
-                return isinstance(local_count, int)
-            local_delivered = isinstance(local_count, int) and local_count > 0
-        except Exception:
-            if self.single_instance:
-                return False
-
-        remote_delivered = False
-        with trace_id_context(trace_id):
-            try:
-                remote_delivered = (
-                    await self.event_bus.publish_sse(conversation_id, frame)
-                ) is True
-            except Exception as exc:
-                await self._dead_letter(failure_stage, payload, exc)
-        return local_delivered or remote_delivered
-
-    async def _reserve_typed_delivery(
+    def _reserve_typed_delivery(
         self, event: DeliveryEvent
     ) -> tuple[DeliveryReservationStatus | None, DeliveryReservation | None]:
         if not self._is_terminal_typed(event):
             return None, None
-        reservation = await self.deduplicator.reserve(
+        reservation = self.deduplicator.reserve(
             conversation_id=event.conversation_id,
             message_id=self._dedup_message_id(event),
-            status=self._dedup_status(event),
             delivery_id=getattr(event, "delivery_id", None),
         )
         return reservation.status, reservation
-
-    async def _release_typed_delivery(
-        self,
-        event: DeliveryEvent,
-        reservation: DeliveryReservation | None = None,
-    ) -> None:
-        if not self._is_terminal_typed(event):
-            return
-        await self.deduplicator.release(
-            conversation_id=event.conversation_id,
-            message_id=self._dedup_message_id(event),
-            status=self._dedup_status(event),
-            delivery_id=getattr(event, "delivery_id", None),
-            reservation=reservation,
-        )
 
     def _is_terminal_typed(self, event: DeliveryEvent) -> bool:
         return (
             (
                 isinstance(event, ProcessingStatusEvent)
-                and event.status in self.config.terminal_processing_statuses
-            )
-            or (
-                isinstance(event, TaskUpdateEvent)
-                and event.delivery_id is not None
                 and event.status in self.config.terminal_processing_statuses
             )
             or (
@@ -339,19 +225,10 @@ class EventPublisherImpl:
         delivery_id = getattr(event, "delivery_id", None)
         if delivery_id:
             return str(delivery_id)
-        if isinstance(event, TaskSubmittedEvent):
-            return event.task_id
-        if isinstance(event, TaskUpdateEvent) and event.run_id:
-            return (
-                event.delivery_id
-                or f"{event.run_id}:{event.opaque_public_call_id}:{event.status}"
-            )
         if isinstance(event, HITLRequestEvent):
             return f"{event.request_id}:{event.question_index}"
         if isinstance(event, HITLResolvedEvent):
             return f"{event.request_id}:{event.status}"
-        if isinstance(event, ClientQuestionEvent):
-            return _client_question_identity(event)
         message_id = getattr(event, "message_id", None)
         if message_id:
             return str(message_id)
@@ -385,69 +262,13 @@ class EventPublisherImpl:
                 f"hitl_response:{event.conversation_id}:{interaction}:"
                 f"{event.request_id}:{event.status}"
             )
-        if isinstance(event, ClientQuestionEvent):
-            return (
-                f"client_question:{event.conversation_id}:"
-                f"{_client_question_identity(event)}"
-            )
-        stable = self._persisted_event_id(event)
-        if stable is not None and isinstance(
-            event,
-            (
-                RunEventNotification,
-                TaskSubmittedEvent,
-                TaskUpdateEvent,
-                AgentMessageFinal,
-            ),
-        ):
-            return f"{event.event_type}:{stable}"
-        stream_key = self._stream_key(event)
-        counter = self._stream_counters.get(stream_key, 0) + 1
-        self._stream_counters[stream_key] = counter
+        if isinstance(event, RunEventNotification | AgentMessageFinal):
+            return f"{event.event_type}:{self._persisted_event_id(event)}"
+        # A status that repeats is a new record: a counter for each message.
+        counter = self._status_counters.get(event.message_id, 0) + 1
+        self._status_counters[event.message_id] = counter
         digest = _frame_data_digest(frame_data)
-        return f"{event.event_type}:{stream_key}:{counter}:{digest}"
-
-    @staticmethod
-    def _stream_key(event: DeliveryEvent) -> str:
-        """Per-stream identity for the monotonic idempotency component."""
-
-        if isinstance(event, HITLResolvedEvent):
-            return f"{event.request_id}:{event.status}"
-        if isinstance(event, ClientQuestionEvent):
-            return _client_question_identity(event)
-        message_id = getattr(event, "message_id", None)
-        if message_id:
-            return str(message_id)
-        request_id = getattr(event, "request_id", None)
-        if request_id:
-            return str(request_id)
-        event_id = getattr(event, "event_id", None)
-        if event_id:
-            return str(event_id)
-        return event.event_type
-
-    async def _dead_letter(self, stage: str, payload: Any, exc: Exception) -> None:
-        envelope = {
-            "origin": self.instance_id,
-            "failure_stage": stage,
-            "event_type": getattr(payload, "event_type", None)
-            or (payload.get("type") if isinstance(payload, dict) else None),
-            "trace_id": get_current_trace_id(),
-            "payload": self._serialize_payload(payload),
-            "exception_class": exc.__class__.__name__,
-            "exception_message": str(exc),
-            "timestamp": self._now().isoformat(),
-        }
-        self.dead_letters.append(envelope)
-        try:
-            await self.event_bus.publish_dead_letter(envelope)
-        except Exception:
-            return
-
-    def _serialize_payload(self, payload: Any) -> Any:
-        if hasattr(payload, "model_dump"):
-            return payload.model_dump(mode="json")
-        return payload
+        return f"{event.event_type}:{event.message_id}:{counter}:{digest}"
 
     def _inject_typed_trace_id(
         self, frame: dict[str, Any], trace_id: str | None
@@ -466,13 +287,3 @@ class EventPublisherImpl:
 
 
 __all__ = ["EventPublisherImpl"]
-
-
-def _client_question_identity(event: ClientQuestionEvent) -> str:
-    """Interaction, revision and action; the round only above 0.
-
-    Round 0 keeps the keys records were written with before replies had
-    rounds, so a replayed write finds its stored record.
-    """
-    identity = f"{event.interaction_id}:{event.interaction_revision}:{event.action}"
-    return f"{identity}:{event.round}" if event.round > 0 else identity

@@ -220,6 +220,18 @@ async def test_send_message_has_no_busy_status():
     assert not hasattr(server, "BUSY_NEXT_ACTION")
 
 
+async def test_send_message_says_how_far_a_request_id_is_unique():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        async with Client(create_server(http)) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    fields = tools["send_message"].input_schema["properties"]
+    text = fields["client_request_id"]["description"]
+
+    assert "within the session" not in text
+    assert "across all of this client's sessions" in text
+    assert "a different message with it is refused" in text
+
+
 async def test_instructions_say_steps_of_one_session_run_at_once():
     async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
         instructions = create_server(http).instructions
@@ -416,14 +428,14 @@ async def test_delete_session_sends_delete():
     assert result.structured_content == {"session_id": "s/1", "status": "deleted"}
 
 
-async def test_an_unfinished_delete_says_to_retry_later():
+async def test_a_delete_the_store_refused_gets_the_general_hint():
     def backend(request):
         return httpx.Response(
             503,
             json={
                 "detail": {
-                    "code": "session_delete_incomplete",
-                    "message": "not yet",
+                    "code": "step_store_unavailable",
+                    "message": "The step store is unavailable; retry.",
                     "session_id": "sess-1",
                 }
             },
@@ -434,7 +446,9 @@ async def test_an_unfinished_delete_says_to_retry_later():
     )
 
     assert result.is_error
-    assert "delete_session again later" in result.structured_content["next_action"]
+    assert result.structured_content["next_action"] == (
+        "Tell the user the Hybro request failed."
+    )
 
 
 async def test_a_delete_of_an_unknown_session_does_not_say_to_open_one():
@@ -504,28 +518,59 @@ async def test_cancel_step_posts_the_steps_cancel():
     assert "canceled" in summary["next_action"]
 
 
-async def test_cancel_step_passes_the_question_states_through():
-    states = [
-        {
-            "question_id": "inter-1",
-            "round": 0,
-            "asked_by": "agent",
-            "status": "canceled",
-            "seq": None,
-            "at": None,
-        }
-    ]
-    body = step_status(question_states=states, question_states_partial=True)
+OUT_CSV = {
+    "file_id": "a" * 32,
+    "name": "out.csv",
+    "mime_type": "text/csv",
+    "size_bytes": 8,
+}
 
-    result = await call_with_transport(
-        lambda _: httpx.Response(200, json=body),
+
+async def test_check_session_and_cancel_step_show_the_files_an_agent_returned():
+    entry = step_status(
+        client_request_id="cr/1",
+        state="completed",
+        reason=None,
+        reply="Here.",
+        reply_files=[OUT_CSV],
+    )
+    session = {
+        "session_id": "s1",
+        "state": "completed",
+        "reason": None,
+        "agents": [],
+        "created_at": "2026-10-14T00:00:00Z",
+        "updated_at": "2026-10-14T00:01:00Z",
+        "history": [entry],
+    }
+
+    checked = await call_with_transport(
+        lambda _: httpx.Response(200, json=session),
+        "check_session",
+        {"session_id": "s1"},
+    )
+    canceled = await call_with_transport(
+        lambda _: httpx.Response(200, json=entry),
         "cancel_step",
-        {"session_id": "s1", "step_id": "cr-1"},
+        {"session_id": "s1", "step_id": "cr/1"},
     )
 
-    assert not result.is_error
-    assert result.structured_content["question_states"] == states
-    assert result.structured_content["question_states_partial"] is True
+    assert checked.structured_content["history"][0]["reply_files"] == [OUT_CSV]
+    assert canceled.structured_content["reply_files"] == [OUT_CSV]
+
+
+async def test_the_tools_say_what_a_returned_file_holds():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        async with Client(create_server(http)) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+
+    check = tools["check_session"].output_schema
+    entry = check["$defs"]["SessionHistoryEntry"]["properties"]
+    step = tools["cancel_step"].output_schema["properties"]
+    for fields in (entry, step):
+        assert fields["reply_files"]["items"] == {"$ref": "#/$defs/SessionFile"}
+        assert "cannot be downloaded" in fields["reply_files"]["description"]
+    assert set(check["$defs"]["SessionFile"]["properties"]) == set(OUT_CSV)
 
 
 async def test_cancel_step_of_a_working_step_says_to_check_later():
@@ -1677,63 +1722,156 @@ async def test_check_session_denied_names_the_rule_reason():
 
 
 QUESTION = {
-    "question_id": "int/1",
-    "kind": "permission",
-    "text": "Allow this call to Travel Planner?",
-    "agent_id": "travel",
-    "agent_name": "Travel Planner",
-    "answers": ["approve", "refuse"],
+    "question_id": "q/1",
+    "kind": "information",
+    "text": "Plan the trip",
+    "items": [
+        {
+            "item_id": "day",
+            "label": "Day",
+            "text": "Which day?",
+            "answer_kind": "single_choice",
+            "choices": [{"value": "fri", "label": "Friday", "description": None}],
+            "allow_other": True,
+            "required": True,
+        }
+    ],
+    "asked_at": "2026-10-14T00:00:00Z",
+    "expires_at": None,
 }
+PERMISSION = QUESTION | {"kind": "permission", "text": "Book it?", "items": []}
+SIGN_IN = PERMISSION | {"kind": "sign_in", "text": "Open the link"}
 
 
-def waiting_status(**extra):
+def waiting_status(state="waiting_on_client", question=None):
+    """A session whose one step waits."""
+    step = step_status(state=state, reason=None, question=question)
     return {
         "session_id": "sess-1",
-        "state": "waiting_on_owner",
+        "state": state,
         "agents": [{"agent_id": "travel", "name": "Travel Planner"}],
         "created_at": "2026-10-14T00:00:00Z",
         "updated_at": "2026-10-14T00:00:00Z",
-        "history": [],
-        **extra,
+        "history": [step | {"client_request_id": "cr/1"}],
     }
 
 
-async def test_check_session_shows_a_question_the_client_may_answer():
+async def check(body):
     result = await call_with_transport(
-        lambda _: httpx.Response(200, json=waiting_status(question=QUESTION)),
+        lambda _: httpx.Response(200, json=body),
         "check_session",
         {"session_id": "sess-1"},
+    )
+    assert not result.is_error, result
+    return result.structured_content
+
+
+@pytest.mark.parametrize("question", [QUESTION, PERMISSION, SIGN_IN])
+async def test_check_session_shows_the_question_to_answer(question):
+    summary = await check(waiting_status(question=question))
+
+    assert summary["history"][0]["question"] == question
+    action = summary["next_action"]
+    assert "answer_question" in action and "cancel_step" in action
+    assert "permission" in action and "sign_in" in action
+    assert "always ask the user" in action
+
+
+async def test_a_wait_whose_question_does_not_show_yet_says_to_check_later():
+    """A Step reads waiting_on_client with no question for a moment after an
+    answer; there is nothing to answer yet."""
+    action = (await check(waiting_status()))["next_action"]
+
+    assert action == server.NO_QUESTION_YET
+    assert "check_session later" in action
+
+
+async def test_a_question_is_named_also_when_another_step_waits_for_the_owner():
+    body = waiting_status(question=QUESTION) | {"state": "waiting_on_owner"}
+
+    action = (await check(body))["next_action"]
+
+    assert "answer_question" in action
+    assert "owner's decision" in action
+
+
+async def test_a_step_status_shows_the_question():
+    body = step_status(state="waiting_on_client", reason=None, question=QUESTION)
+
+    result = await call_with_transport(
+        lambda _: httpx.Response(200, json=body),
+        "cancel_step",
+        {"session_id": "s1", "step_id": "cr-1"},
     )
 
     assert not result.is_error
-    summary = result.structured_content
-    assert summary["question"] == QUESTION
-    assert "answer_question" in summary["next_action"]
-    assert "the user" in summary["next_action"]
+    assert result.structured_content["question"] == QUESTION
+    assert "answer_question" in result.structured_content["next_action"]
 
 
-async def test_check_session_without_a_question_waits_for_the_owner():
+async def test_a_step_status_without_its_question_yet_says_to_check_later():
+    body = step_status(state="waiting_on_client", reason=None, question=None)
+
     result = await call_with_transport(
-        lambda _: httpx.Response(200, json=waiting_status()),
-        "check_session",
-        {"session_id": "sess-1"},
+        lambda _: httpx.Response(200, json=body),
+        "cancel_step",
+        {"session_id": "s1", "step_id": "cr-1"},
     )
 
-    summary = result.structured_content
-    assert summary.get("question") is None
+    assert result.structured_content["next_action"] == server.NO_QUESTION_YET
+
+
+async def test_check_session_leaves_a_check_rule_to_the_owner():
+    summary = await check(waiting_status("waiting_on_owner"))
+
+    assert summary["history"][0]["question"] is None
     assert "owner's decision" in summary["next_action"]
     assert "answer_question" not in summary["next_action"]
 
 
-@pytest.mark.parametrize("answer", ["approve", "refuse"])
-async def test_answer_question_posts_the_answer(answer):
+@pytest.mark.parametrize(
+    "form",
+    [
+        {"text": "Friday, by the window"},
+        {
+            "items": [
+                {"item_id": "day", "value": {"choice": "fri"}},
+                {"item_id": "extras", "value": {"choices": ["a"], "other": "b"}},
+                {"item_id": "note", "value": "quiet"},
+                {"item_id": "sure", "value": False},
+            ]
+        },
+        {"items": []},
+        {"answer": "approve"},
+        {"answer": "refuse"},
+    ],
+)
+async def test_answer_question_posts_each_form(form):
     calls = []
-    reply = {
-        "session_id": "s/1",
-        "question_id": "int/1",
-        "answer": answer,
-        "status": "accepted",
-    }
+    reply = {"session_id": "s/1", "question_id": "q/1", "status": "accepted"}
+    if "answer" in form:
+        reply["answer"] = form["answer"]
+
+    def backend(request):
+        calls.append(request)
+        return httpx.Response(200, json=reply)
+
+    result = await call_with_transport(
+        backend, "answer_question", {"session_id": "s/1", "question_id": "q/1", **form}
+    )
+
+    assert not result.is_error, result
+    assert calls[0].method == "POST"
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1/questions/q%2F1/answer"
+    assert json.loads(calls[0].content) == form
+    assert result.structured_content["status"] == "accepted"
+    assert "check_session" in result.structured_content["next_action"]
+
+
+@pytest.mark.parametrize("text", ['["Paris", "Rome"]', '{"a": 1}', "null", "42"])
+async def test_a_text_that_reads_as_json_is_sent_as_it_is(text):
+    calls = []
+    reply = {"session_id": "s1", "question_id": "q1", "status": "accepted"}
 
     def backend(request):
         calls.append(request)
@@ -1742,15 +1880,36 @@ async def test_answer_question_posts_the_answer(answer):
     result = await call_with_transport(
         backend,
         "answer_question",
-        {"session_id": "s/1", "question_id": "int/1", "answer": answer},
+        {"session_id": "s1", "question_id": "q1", "text": text},
     )
 
-    assert not result.is_error
-    assert calls[0].method == "POST"
-    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1/questions/int%2F1/answer"
-    assert json.loads(calls[0].content) == {"answer": answer}
-    assert result.structured_content["status"] == "accepted"
-    assert "check_session" in result.structured_content["next_action"]
+    assert not result.is_error, result
+    assert json.loads(calls[0].content) == {"text": text}
+
+
+async def test_two_forms_at_once_are_refused_by_the_backend_with_a_hint():
+    calls = []
+    error = {
+        "detail": {
+            "code": "invalid_request",
+            "message": "The request is not valid.",
+            "fields": ["body"],
+        }
+    }
+
+    def backend(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(422, json=error)
+
+    result = await call_with_transport(
+        backend,
+        "answer_question",
+        {"session_id": "s1", "question_id": "q1", "text": "a", "answer": "approve"},
+    )
+
+    assert result.is_error
+    assert calls == [{"text": "a", "answer": "approve"}]
+    assert "exactly one" in result.structured_content["next_action"]
 
 
 @pytest.mark.parametrize("answer", ["Approve", "yes", "reject", ""])
@@ -1760,7 +1919,7 @@ async def test_answer_question_takes_only_approve_or_refuse(answer):
     result = await call_with_transport(
         lambda request: calls.append(request) or httpx.Response(500),
         "answer_question",
-        {"session_id": "s1", "question_id": "int-1", "answer": answer},
+        {"session_id": "s1", "question_id": "q1", "answer": answer},
     )
 
     assert result.is_error
@@ -1768,52 +1927,130 @@ async def test_answer_question_takes_only_approve_or_refuse(answer):
 
 
 @pytest.mark.parametrize(
-    ("status", "code", "hint"),
+    "response",
     [
-        (403, "answer_not_granted", "Connect page"),
-        (403, "question_owner_only", "owner answers"),
-        (409, "question_not_pending", "check_session"),
-        (503, "answer_unconfirmed", "check_session"),
-        (502, "answer_failed", "check_session"),
-        (404, "session_not_found", "check_session"),
-        (409, "session_closed", "Tell the user"),
+        httpx.Response(
+            200, json={"session_id": "s1", "question_id": "q1", "status": "accepted"}
+        ),
+        httpx.Response(409, json={"detail": {"code": "question_not_pending"}}),
+        httpx.Response(503, json={"detail": {"code": "step_store_unavailable"}}),
+        httpx.Response(500, text="Internal Server Error"),
+        httpx.ConnectError("refused"),
     ],
+    ids=["taken", "409", "503", "500", "lost"],
 )
-async def test_answer_refusals_name_the_next_step(status, code, hint):
-    error = {"detail": {"code": code, "message": "Fixed text."}}
+async def test_an_answers_text_is_not_logged(caplog, response):
+    caplog.set_level(logging.DEBUG)
+
+    def backend(request):
+        if isinstance(response, Exception):
+            raise response
+        return response
 
     result = await call_with_transport(
-        lambda _: httpx.Response(status, json=error),
+        backend,
         "answer_question",
-        {"session_id": "s1", "question_id": "int-1", "answer": "approve"},
+        {"session_id": "s1", "question_id": "q1", "text": "one-time-code-4711"},
+    )
+
+    taken = isinstance(response, httpx.Response) and response.status_code == 200
+    assert result.is_error is not taken
+    for record in caplog.records:
+        assert "one-time-code-4711" not in repr(record.__dict__) + record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "hints"),
+    [
+        (409, "question_not_pending", ["check_session", "answered"]),
+        (503, "step_store_unavailable", ["check_session first", "question_id"]),
+        (404, "session_not_found", ["session_id"]),
+        (404, "question_not_found", ["check_session", "check rule"]),
+        (422, "invalid_request", ["exactly one", "fields", "Nothing was taken"]),
+        (429, None, ["Nothing was sent", "again"]),
+    ],
+)
+async def test_answer_refusals_name_the_next_step(status, code, hints):
+    """None says to send the message again: a refused answer sends nothing."""
+    detail = "Too many concurrent requests"
+    if code is not None:
+        detail = {"code": code, "message": "Fixed text."}
+
+    result = await call_with_transport(
+        lambda _: httpx.Response(status, json={"detail": detail}),
+        "answer_question",
+        {"session_id": "s1", "question_id": "q1", "answer": "approve"},
     )
 
     assert result.is_error
-    assert result.structured_content["detail"] == error["detail"]
-    assert hint in result.structured_content["next_action"]
+    assert result.structured_content["detail"] == detail
+    action = result.structured_content["next_action"]
+    for hint in hints:
+        assert hint in action
+    assert "new session" not in action and "send_message" not in action
 
 
-async def test_instructions_describe_answering_permission_questions():
-    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
-        mcp_server = create_server(http)
-    assert "answer_question" in mcp_server.instructions
-
-
-@pytest.mark.parametrize("code", ["session_not_found", "session_closed"])
-async def test_an_answer_refusal_never_says_to_start_a_new_session(code):
-    """A wrong question_id is no reason to send the user's message again."""
-    error = {"detail": {"code": code, "message": "Fixed text."}}
+@pytest.mark.parametrize(
+    "lost",
+    [
+        lambda request: httpx.ReadTimeout("slow", request=request),
+        lambda request: httpx.ConnectError("refused", request=request),
+        lambda request: httpx.RemoteProtocolError("cut", request=request),
+    ],
+    ids=["timeout", "connect", "cut"],
+)
+async def test_a_lost_response_says_to_read_the_session_first(lost):
+    def backend(request):
+        raise lost(request)
 
     result = await call_with_transport(
-        lambda _: httpx.Response(
-            404 if code == "session_not_found" else 409, json=error
-        ),
+        backend,
         "answer_question",
-        {"session_id": "s1", "question_id": "int-9", "answer": "approve"},
+        {"session_id": "s1", "question_id": "q1", "answer": "approve"},
     )
 
-    assert "new session" not in result.structured_content["next_action"]
-    assert "send_message" not in result.structured_content["next_action"]
+    assert result.is_error
+    assert "check_session first" in result.structured_content["next_action"]
+
+
+@pytest.mark.parametrize("status", [500, 502, 503])
+async def test_a_failure_that_is_not_json_says_to_read_the_session_first(status):
+    """The answer may have been taken before the backend failed."""
+
+    result = await call_with_transport(
+        lambda _: httpx.Response(status, text="Internal Server Error"),
+        "answer_question",
+        {"session_id": "s1", "question_id": "q1", "answer": "approve"},
+    )
+
+    assert result.is_error
+    assert result.structured_content["detail"]["code"] == "INVALID_BACKEND_RESPONSE"
+    assert result.structured_content["next_action"] == server.ANSWER_UNCLEAR
+
+
+async def test_the_texts_keep_the_two_kinds_of_question_apart():
+    """The owner answers a check rule's question, the client its agent's."""
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        mcp_server = create_server(http)
+        async with Client(mcp_server) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    answer = " ".join(tools["answer_question"].description.split())
+    instructions = mcp_server.instructions
+    assert "no client can answer" in instructions
+    assert "waiting_on_client" in instructions and "answer_question" in instructions
+    assert "never a check rule's" in answer
+    assert "always ask the user" in answer
+    texts = [answer, instructions, tools["check_session"].description]
+    answers = [
+        *server.ANSWER_NEXT_ACTIONS.values(),
+        server.ANSWER_UNCLEAR,
+        server.ANSWERED_NEXT_ACTION,
+        server.NO_QUESTION_YET,
+    ]
+    for text in [*texts, *server.NEXT_ACTIONS.values(), *answers]:
+        assert "allowed this client" not in text
+        assert "owner's answer" not in text and "as the owner's" not in text
+        assert "the agent needs the Hybro owner" not in text
 
 
 async def test_the_ci_image_check_lists_exactly_the_servers_tools():
@@ -1829,14 +2066,6 @@ async def test_the_ci_image_check_lists_exactly_the_servers_tools():
         async with Client(create_server(http)) as client:
             tools = {tool.name for tool in (await client.list_tools()).tools}
     assert listed == tools
-
-
-def test_waiting_on_client_names_the_http_and_cancel_actions():
-    from server import NEXT_ACTIONS
-
-    action = NEXT_ACTIONS["waiting_on_client"]
-    assert "HTTP" in action
-    assert "cancel_step" in action
 
 
 def test_the_session_states_match_the_backend_list():

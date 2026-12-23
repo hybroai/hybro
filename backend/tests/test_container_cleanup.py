@@ -29,8 +29,8 @@ async def test_cleanup_steps_preserve_first_failure_and_continue_all_stages():
         calls.append("cancellation")
         raise ValueError("cancellation close failed")
 
-    async def redis():
-        calls.append("redis")
+    async def files():
+        calls.append("files")
 
     async def mongo():
         calls.append("mongo")
@@ -39,13 +39,13 @@ async def test_cleanup_steps_preserve_first_failure_and_continue_all_stages():
         [
             ("delivery", delivery),
             ("cancellation", cancellation),
-            ("redis", redis),
+            ("files", files),
             ("mongo", mongo),
         ]
     )
 
     assert error is first
-    assert calls == ["delivery", "cancellation", "redis", "mongo"]
+    assert calls == ["delivery", "cancellation", "files", "mongo"]
 
 
 @pytest.mark.asyncio

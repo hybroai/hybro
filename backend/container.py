@@ -3,14 +3,14 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import Any
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from account import AccountService, MongoAccountRepository, ScryptParams
@@ -27,10 +27,10 @@ from api_gateway.machine_handoff import (
     machine_token_at_start,
     remove_checkout_handoff,
 )
+from approval import Approval, MongoQuestionRepository
 from chat import ChatFacade
 from chat.orchestrator.deletion import ChatRoomStateOwner
 from chat.orchestrator.facade import build_chat_orchestrator
-from chat.orchestrator.readers import DispatchingAgentCallReader
 from chat.orchestrator.repository import (
     MongoChatTurnStore,
     MongoQuestionDecisionStore,
@@ -38,16 +38,14 @@ from chat.orchestrator.repository import (
 )
 from client import ClientService, MongoClientRepository
 from client.models import TokenRequirement
+from client.protocols import ClientRegistry
 from client.service import MANAGED_CLIENT_ID
 from common.config.loader import settings
-from common.dto import AgentMessageFinal, DeliveryEmitStatus
-from common.dto.execution import OwnerCancelCause
 from common.health_check import RuntimeHealthCheck
 from common.observability import (
     MetricsCollector,
     get_instance_id,
     get_logger,
-    log_id,
     log_sinks,
     ring_buffer,
     traced_create_task,
@@ -60,27 +58,28 @@ from common.protocols import (
     AgentMatcher,
     AgentRegistry,
     EventPublisher,
-    ExecutionEngine,
     FileStorage,
-    HITLManager,
-    LeaderElector,
     MongoCollection,
     MongoDAL,
-    RedisKV,
-    RedisPubSub,
-    RoomDistributedLock,
-    RoomHistoryReader,
     RoomOwnershipReader,
 )
+from common.public_text import SecretValuesSource, resolve_secret_values
 from common.utils.time import utcnow
 from conversation import ConversationFacade, MessageMongoRepository, RoomMongoRepository
-from conversation.attachments import AttachmentMetadataReader
+from conversation.client_request_ids import SSEClientRequestIdResolver
 from conversation.membership import RoomMembershipSeedSource
 from conversation.membership_source import RepositoryRoomMembershipSeedSource
-from conversation.repository import RoomQuoteMongoRepository
+from conversation.repository import RoomQuoteMongoRepository, StoredHITLRequestReader
+from conversation.repository.room_epochs import (
+    ROOM_EPOCHS_COLLECTION,
+    MongoRoomEpochStore,
+    bind_room_epoch_store,
+    ensure_room_epoch_indexes,
+    require_room_epoch_store,
+    reset_room_epoch_store,
+)
 from conversation.retired_collections import drop_room_memory_collections
 from delivery.config import DeliveryConfig
-from delivery.event_bus import CrossInstanceEventBus
 from delivery.event_publisher import EventPublisherImpl
 from delivery.facade import DeliveryFacade
 from delivery.sse.deduplication import TerminalStatusDeduplicator
@@ -88,62 +87,31 @@ from delivery.sse.manager import SSETransportImpl
 from delivery.types import SSETransport, TaskRunner
 from diagnostics import DiagnosticsService, SnapshotSources, read_token
 from diagnostics.models import (
-    CanaryBreachView,
-    CanaryMetrics,
-    CanaryReading,
     HealthSection,
-    LeaderSection,
     ProviderSection,
-    RecoveryRun,
     SseSection,
     StoreSection,
 )
 from diagnostics.repository import DiagnosticsMongoRepository
 from diagnostics.store_sink import StoreSink
-from execution.adapters.canary_metrics import (
-    collect_metrics,
-    evaluate_canary_thresholds,
-)
-from execution.orchestrator.a2a_runtime.call_counting import AgentCallCounter
-from execution.orchestrator.persistence import TERMINAL_RUN_STATUSES
-from execution.orchestrator.public_text import sanitize_public_text
-from execution.repository.active_runs import has_settling_run
-from execution.repository.user_message_runs import UserMessageRunReader
+from events import MongoEventLog
+from execution import Execution, MongoAgentCallRepository
+from files import FileByteStore, Files, MongoFileRepository
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleanerDeps,
     orphaned_upload_cleaner,
 )
-from jobs.constants import AGENT_HEALTH_CHECKER, ALL_JOB_NAMES
-from jobs.orchestrator_workers import (
-    OrchestratorCanaryDeps,
-    OrchestratorProjectionDeps,
-    OrchestratorRecoveryDeps,
-    OrchestratorRecoveryJob,
-    orchestrator_canary_job,
-    orchestrator_projection_job,
-    orchestrator_recovery_job,
-)
-from jobs.session_close_sweep import SessionCloseSweep
-from jobs.stale_task_checker import stale_task_checker
+from jobs.constants import AGENT_HEALTH_CHECKER
 from models.room import UserAttachment
-from orchestrator_composition import (
-    OrchestratorCompositionError,
-    create_orchestrator_runtime,
-    public_secret_values_getter,
-    validate_orchestrator_runtime,
-)
 from policy import MongoRuleRepository, PolicyService
 from room_files import LocalFileContentStore, RoomFiles, RoomLifecycleStore
 from session import (
     MongoSessionRepository,
-    OwnerWait,
-    SessionFacade,
-    SessionWaiter,
+    MongoStepRepository,
+    SessionService,
+    copy_released_sessions,
 )
-from session.protocols import RoomManagement, RoomMessageStore, RoomRegistry
-
-if TYPE_CHECKING:
-    from dal.redis.streams import RedisStreamsImpl
+from session.protocols import AgentCallCounter, CallRules
 
 logger = get_logger(__name__)
 
@@ -167,54 +135,6 @@ def refuse_several_workers(*, is_gunicorn: bool) -> None:
             "Hybro runs as one process: the bundled orchestrator holds a token "
             "for this process only. Start one uvicorn worker."
         )
-
-
-# Pure function — trivially testable without lifespan/DB
-def check_multi_worker_safety(
-    *,
-    is_gunicorn: bool,
-    delivery_pubsub_connected: bool,
-    delivery_kv_connected: bool,
-    redis_service_connected: bool,
-    mongo_supports_transactions: bool,
-) -> None:
-    """Refuse to start under gunicorn without Redis or Mongo transactions.
-
-    Gunicorn workers are separate processes. Without Redis:
-    - SSE broadcast is local-only (cross-worker delivery fails)
-    - Background jobs run N times (no leader election)
-    - Room locks use asyncio.Lock only (no cross-process coordination)
-    Without Mongo transactions (a replica set or mongos), room events fall back
-    to a non-transactional write path that concurrent workers can interleave.
-
-    Raises:
-        RuntimeError: if gunicorn detected and any Redis service is not connected
-            or MongoDB cannot run transactions
-    """
-    if not is_gunicorn:
-        return
-
-    problems = []
-    if not delivery_pubsub_connected:
-        problems.append("Delivery Pub/Sub not connected")
-    if not delivery_kv_connected:
-        problems.append("Delivery KV not connected")
-    if not redis_service_connected:
-        problems.append("RedisService (key-value) not connected")
-    if not mongo_supports_transactions:
-        problems.append(
-            "MongoDB does not support transactions "
-            "(not a replica set or mongos, or the probe failed)"
-        )
-
-    if problems:
-        raise RuntimeError(
-            "Running under gunicorn requires all DAL Redis services and a "
-            "MongoDB replica set or mongos. Issues: " + "; ".join(problems) + ". "
-            "Fix: set REDIS_URL to a running Redis instance and run MongoDB as a "
-            "replica set, or use 'uvicorn main:app' for single-process mode."
-        )
-    logger.emit(E.MULTI_WORKER_SAFETY_CHECK_PASSED)
 
 
 @dataclass
@@ -242,7 +162,6 @@ def startup_summary(app_settings: Any) -> dict[str, Any]:
         "auth_mode": app_settings.auth_mode,
         "log_level": app_settings.log_level,
         "log_format": app_settings.log_format,
-        "redis_configured": bool(app_settings.redis_url),
         "local_agent_discovery_enabled": bool(
             app_settings.local_agent_discovery_enabled
         ),
@@ -326,13 +245,9 @@ def create_application_runtime(app_settings: Any = settings) -> ApplicationRunti
 
 def create_health_check_service(
     *,
-    redis_url: str,
     compute_health_status: Callable[..., dict[str, Any]],
 ) -> Any:
-    return RuntimeHealthCheck(
-        redis_url=redis_url,
-        compute_health_status=compute_health_status,
-    )
+    return RuntimeHealthCheck(compute_health_status=compute_health_status)
 
 
 async def drain_delivery_streams(facade: Any | None, seconds: float) -> None:
@@ -397,18 +312,11 @@ def validate_runtime_bindings(
         "delivery_facade",
         "room_event_store",
         "room_snapshot_service",
-        "execution_deps",
-        "orchestrator_runtime",
         "chat_orchestrator",
+        "session_files",
     ):
         if getattr(app.state, name, None) is None:
             errors.append(f"app.state.{name}")
-    execution_facade = getattr(app.state, "execution_facade", None)
-    if (
-        execution_facade is None
-        or getattr(execution_facade, "_orchestrator_router", None) is None
-    ):
-        errors.append("app.state.execution_facade.orchestrator_router")
 
     api_gateway_deps = getattr(app.state, "api_gateway_deps", None)
     for missing in missing_required_deps(api_gateway_deps):
@@ -424,246 +332,127 @@ def validate_runtime_bindings(
     logger.emit(E.STARTUP_BINDINGS_VERIFIED)
 
 
-def _latest_canonical_parent_id(records: list[dict[str, object]]) -> str | None:
-    """Recover the latest durable semantic parent after process restart."""
-
-    latest = max(records, key=lambda item: int(item.get("room_seq") or 0), default=None)
-    if latest is None:
-        return None
-    return str(latest.get("room_event_id") or "") or None
-
-
-def _canonical_final_message_end_parent_id(
-    records: list[dict[str, object]], message_id: str
-) -> str | None:
-    """Resolve the exact durable final message_end, independent of cache order."""
-
-    parent = next(
-        (
-            record
-            for record in sorted(
-                records,
-                key=lambda item: int(item.get("room_seq") or 0),
-                reverse=True,
-            )
-            if isinstance(record.get("payload_public"), dict)
-            and record["payload_public"].get("type") == "message_end"
-            and isinstance(record["payload_public"].get("payload"), dict)
-            and record["payload_public"]["payload"].get("message_id") == message_id
-            and record["payload_public"]["payload"].get("disposition") == "final"
-        ),
-        None,
-    )
-    return str(parent.get("room_event_id") or "") or None if parent else None
+def _handoff_tokens(settings_obj: Any) -> set[str]:
+    """The per-start handoff tokens; their settings name paths, not secrets."""
+    tokens = {
+        read_token(getattr(settings_obj, name, ""))
+        for name in ("diagnostics_handoff_file", "machine_handoff_file")
+    }
+    return tokens - {""}
 
 
-async def request_canonical_hitl_cancellation(
-    orchestrator_runtime: Any,
-    run_id: str,
+def configured_public_secret_values(
+    settings_obj: Any,
     *,
-    cause: OwnerCancelCause = "user_requested",
-) -> str:
-    """Claim cancellation of the Run that owns an approval-service question.
+    provider_secret_values: SecretValuesSource = (),
+) -> tuple[str, ...]:
+    """Collect configured credential values without logging or serializing them."""
 
-    Returns the Run's status after the claim, or "missing" when there is no Run.
-    """
-    if orchestrator_runtime is None:
-        return "missing"
-    run = await orchestrator_runtime.run_store.load(run_id)
-    if run is None:
-        return "missing"
-    command_id = f"cancel:{run_id}:{cause}"
-    for _attempt in range(4):
-        result = await orchestrator_runtime.run_store.request_cancellation(
-            run_id,
-            expected_state_version=run.state_version,
-            command_id=command_id,
-            cause=cause,
-            requested_at=datetime.now(UTC),
-        )
-        if result.run is None:
-            return "missing"
-        run = result.run
-        if result.outcome in {"accepted", "replayed"} or run.status not in {
-            "queued",
-            "running",
-            "waiting_external",
-            "awaiting_user",
-        }:
-            return run.status
-    raise RuntimeError("canonical HITL cancellation CAS did not converge")
+    values: set[str] = set()
+    for name in getattr(type(settings_obj), "model_fields", {}):
+        lowered = name.lower()
+        value = getattr(settings_obj, name, None)
+        getter = getattr(value, "get_secret_value", None)
+        if callable(getter):
+            value = getter()
+        if not isinstance(value, str):
+            continue
+        if (
+            any(
+                marker in lowered
+                for marker in ("api_key", "secret", "token", "password", "credential")
+            )
+            and len(value) >= 4
+        ):
+            values.add(value)
+        # Credentials embedded in configured DSNs are just as sensitive as
+        # explicitly named secrets. urlsplit handles mongodb(+srv), redis(s),
+        # AMQP, SQL, and HTTP-family schemes without maintaining a scheme list.
+        if "://" in value:
+            try:
+                parsed = urlsplit(value)
+            except ValueError:
+                continue
+            for credential in (parsed.username, parsed.password):
+                if credential is not None:
+                    decoded = unquote(credential)
+                    if len(decoded) >= 4:
+                        values.add(decoded)
+    values.update(_handoff_tokens(settings_obj))
+    values.update(
+        secret
+        for secret in resolve_secret_values(provider_secret_values)
+        if len(secret) >= 4
+    )
+    return tuple(sorted(values, key=len, reverse=True))
 
 
-async def terminalize_canonical_hitl_run(
-    orchestrator_runtime: Any,
-    request: Any,
+class _LiveSecretValues(Sequence[str]):
+    """Read-through view of current and recently replaced secret values."""
+
+    __slots__ = ("_getter",)
+
+    def __init__(self, getter: Callable[[], tuple[str, ...]]) -> None:
+        self._getter = getter
+
+    def __call__(self) -> tuple[str, ...]:
+        return self._getter()
+
+    def __getitem__(self, index: int | slice) -> str | tuple[str, ...]:  # type: ignore[override]
+        return self._getter()[index]
+
+    def __len__(self) -> int:
+        return len(self._getter())
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._getter())
+
+    def __repr__(self) -> str:
+        return "<_LiveSecretValues>"
+
+
+def public_secret_values_getter(
+    settings_obj: Any,
     *,
-    terminal_status: str,
-    reason: str,
-    session_listener: Callable[[Any], Awaitable[None]],
-) -> bool:
-    """Settle the canonical Run that owns a terminal HITL interaction.
-
-    Returns False when the request is not owned by a canonical Run. Agent calls
-    of the Run are canceled locally before it ends, so parallel calls do not
-    stay non-terminal. A canceled Run whose calls are still pending, or that
-    another writer changes while it settles, is left to cancellation recovery;
-    a failed one raises while its calls are pending.
-    """
-    from execution.orchestrator.a2a_runtime.ledger import TERMINAL_AGENT_CALL_STATES
-    from execution.orchestrator.lifecycle import SessionEvent
-    from execution.orchestrator.run_state import KernelCancellationPending
-
-    run_id = request.orchestration_run_id
-    if orchestrator_runtime is None or not run_id:
-        return False
-    run = await orchestrator_runtime.run_store.load(run_id)
-    if run is None:
-        return False
-    if run.tool_catalog is None:
-        raise RuntimeError("canonical HITL owner has no Tool catalog")
-    if terminal_status == "canceled":
-        command_id = run.cancellation_command_id
-        if run.status != "canceling" or command_id is None:
-            return run.status == "canceled"
-        results = await orchestrator_runtime.cancellation_coordinator.cancel_run(
-            run_id, reason="canonical_hitl_canceled", notify_remote=True
+    provider_secret_values: SecretValuesSource = (),
+) -> _LiveSecretValues:
+    """Build a live sequence/getter of startup and provider secret values."""
+    base = configured_public_secret_values(settings_obj)
+    if not callable(provider_secret_values):
+        fixed = configured_public_secret_values(
+            settings_obj, provider_secret_values=provider_secret_values
         )
-        if any(state not in TERMINAL_AGENT_CALL_STATES for state in results.values()):
-            return True
-        try:
-            await orchestrator_runtime.session_host.reconcile_cancellation(run)
-        except KernelCancellationPending as exc:
-            # Another writer changed the canceling Run under the kernel: a
-            # recovery pass that claimed it, a Stop, or another terminalizer.
-            # That writer settles and signals the Run; otherwise the Run's
-            # cancellation recovery claim stays due and recovery does.
-            logger.emit(
-                E.RUN_CANCELLATION_RECONCILIATION_DEFERRED,
-                exc=exc,
-                run_id=run.run_id,
-                conversation_id=run.conversation_id,
-                client_request_id=run.client_request_id,
-            )
-            return True
-        await orchestrator_runtime.session_host.signal_run_cancellation(run, command_id)
-        return True
+        return _LiveSecretValues(lambda: fixed)
 
-    results = await orchestrator_runtime.cancellation_coordinator.cancel_run(
-        run_id, reason="canonical_hitl_failed", notify_remote=True
-    )
-    if any(state not in TERMINAL_AGENT_CALL_STATES for state in results.values()):
-        raise RuntimeError("local Agent-call cancellation remains pending")
+    def current() -> tuple[str, ...]:
+        extra = {
+            secret
+            for secret in resolve_secret_values(provider_secret_values)
+            if len(secret) >= 4
+        }
+        if not extra:
+            return base
+        return tuple(sorted(set(base) | extra, key=len, reverse=True))
 
-    async def emit(event_type, current, payload):
-        await session_listener(
-            SessionEvent(
-                event_type=event_type,
-                session_id=f"hitl-terminal:{current.run_id}",
-                run_id=current.run_id,
-                causation_id=request.request_id,
-                sequence=current.state_version,
-                timestamp=datetime.now(UTC),
-                payload=payload,
-                conversation_id=current.conversation_id,
-                user_message_id=current.request.user_message_id,
-                client_request_id=current.client_request_id,
-            )
-        )
-
-    await orchestrator_runtime.kernel_factory(run.tool_catalog).terminalize(
-        run_id,
-        status="failed",
-        reason=reason,
-        lifecycle=emit,
-    )
-    # No pass ended this Run: report its end, as a pass would, so it is
-    # projected now.
-    orchestrator_runtime.pass_end_hooks.notify(
-        run_id, conversation_id=run.conversation_id
-    )
-    return True
-
-
-def _drop_event_for_ended_run(run: Any, event: Any) -> bool:
-    """Whether a public event for ``run`` arrived after the Run ended.
-
-    The terminal commit emits nothing after it, so a public event for an ended
-    Run comes from a pass that kept running past the end. Published after
-    ``run_settled``, it is one the Room's snapshot fold skips or refuses, and
-    a ``run_started`` would open a Turn that never settles.
-    """
-
-    if run.status not in TERMINAL_RUN_STATUSES:
-        return False
-    logger.emit(
-        E.ORCHESTRATOR_ENDED_RUN_EVENT_DROPPED,
-        run_id=log_id(run.run_id),
-        conversation_id=log_id(run.conversation_id),
-        event_type=log_id(event.event_type),
-        run_status=run.status,
-    )
-    return True
-
-
-class _RunEventOrder:
-    """Order one process's lifecycle and ``run_settled`` appends for each Run.
-
-    A lifecycle append loads the Run, drops the event if the Run has ended,
-    and appends it; ``run_settled`` is appended by the projection worker once
-    the Run has ended. Both take the Run's lock, so an append whose Run was
-    loaded before the end lands before ``run_settled``, and one that takes
-    the lock after it sees the ended Run and is dropped. The lock is held only
-    across one append. Work after a lifecycle append that may publish
-    ``run_settled`` (the projection nudge) runs after the lock is released.
-    """
-
-    def __init__(self) -> None:
-        self._locks: dict[str, asyncio.Lock] = {}
-
-    def _lock(self, run_id: str) -> asyncio.Lock:
-        return self._locks.setdefault(run_id, asyncio.Lock())
-
-    async def lifecycle(
-        self,
-        run_id: str,
-        append: Callable[[], Awaitable[None]],
-        *,
-        after: Callable[[], Awaitable[None]],
-    ) -> None:
-        async with self._lock(run_id):
-            await append()
-        await after()
-
-    async def settlement(
-        self, run_id: str, append: Callable[[], Awaitable[None]]
-    ) -> None:
-        async with self._lock(run_id):
-            await append()
+    return _LiveSecretValues(current)
 
 
 @asynccontextmanager
 async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C901
     """Lifespan context manager to handle startup and shutdown events.
 
-    Startup is split into two phases with a multi-worker safety guard:
-      Phase 1 — Infrastructure (DB + Redis, no background work)
-      Guard   — Fail if gunicorn without fully connected Redis
-      Phase 2 — Background services (only after guard passes)
+    Startup is split into two phases:
+      Phase 1 — Infrastructure (no background work)
+      Phase 2 — Background services
 
     Cleanup is split into two separate paths:
       Startup failure — tears down only what was opened, without entering
           the normal SSE draining path.
       Normal shutdown — full teardown including SSE draining
     """
-    _redis_runtime = None
-    _redis_service = None
-    _redis_streams_service = None
-    _leader = None
     _agent_deps = None
     _delivery_facade = None
     _delivery_config = None
-    _execution_deps = None
     _mongo_dal = None
     _local_agent_service = None
     _local_agent_card_resolver = None
@@ -672,12 +461,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
     _provider_runtime = None
     _browser_setup = None
     _diagnostics_sink = None
-    _collect_canary = None
     _bg_started = False
-    _session_close_sweep: SessionCloseSweep | None = None
+    _step_path: StepPath | None = None
     agent_health_service = None
-    redis_kv_ready = False
-    redis_streams_ready = False
     app.state.chat_orchestrator = None
     # Bound before the orchestrator is built; a deletion waits for the attach.
     chat_room_state_owner = ChatRoomStateOwner()
@@ -692,7 +478,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         # Before anything is written, the managed client's token included.
         refuse_several_workers(is_gunicorn=runtime.settings.is_gunicorn)
 
-        # ── Phase 1: Infrastructure (DB + Redis, no background work) ──
+        # ── Phase 1: Infrastructure (no background work) ──
 
         mongo_dal = create_mongo_dal()
         _mongo_dal = mongo_dal
@@ -701,7 +487,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
         if await mongo_dal.ping():
             from a2a_adapter import AgentCardResolverImpl
-            from a2a_adapter import artifact_storage as a2a_artifact_storage
             from agent.capability_issue import (
                 CapabilityIssueExclusionReader,
             )
@@ -713,30 +498,10 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             from agent.selection_service import AgentSelectionService
             from chat.service import chat_service
             from common.config.runtime_store import current_store
-            from common.utils.a2a_helpers import bind_a2a_artifact_files
             from conversation.deletion import RoomDeletionService
             from conversation.runtime import ConversationRuntime
             from conversation.timeline_projection import RoomTimelineProjector
             from conversation.user_message_persistence import UserMessageCommitService
-            from execution.repository.orchestrator.epoch_bindings import (
-                EpochScopedOrchestratorCleanup,
-                bind_room_epoch_store,
-                require_room_epoch_store,
-                reset_room_epoch_store,
-            )
-            from execution.repository.orchestrator.event_store import (
-                MongoOrchestratorEventStore,
-            )
-            from execution.repository.orchestrator.hitl import (
-                MongoHITLApplicationStore,
-            )
-            from execution.repository.orchestrator.stores import (
-                MongoAgentCallLedgerStore,
-                MongoAgentToolBindingStore,
-                MongoObservationConflictStore,
-                MongoObservationInboxStore,
-                MongoRoomEpochStore,
-            )
             from llm_gateway import LLMGatewayImpl, ModelRegistryImpl
             from llm_gateway.config import LLMGatewayConfig
             from llm_gateway.provider_runtime import ProviderRuntime
@@ -757,7 +522,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
             bind_room_epoch_store(
                 MongoRoomEpochStore(
-                    mongo_dal.collection("orchestrator_room_epochs").raw_collection
+                    mongo_dal.collection(ROOM_EPOCHS_COLLECTION).raw_collection
                 )
             )
 
@@ -773,8 +538,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 content_url_prefix=f"{runtime.settings.api_prefix.rstrip('/')}/files",
             )
 
-            a2a_artifact_storage.bind_artifact_files(file_storage)
-            bind_a2a_artifact_files(a2a_artifact_storage)
             index_readiness = await ensure_runtime_indexes(mongo=mongo_dal)
             app.state.agent_search_index_ready = index_readiness[
                 "agent_search_index_ready"
@@ -786,10 +549,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
             _delivery_config = create_delivery_config(runtime.settings)
             runtime_instance_id = get_instance_id()
-            delivery_redis_kv, delivery_redis_pubsub = create_delivery_redis_clients(
-                redis_url=runtime.settings.redis_url,
-                config=_delivery_config,
-            )
             # ── Room event log + snapshot materialization ────────────────
             # (Room Stream Snapshot plan §5). The snapshot service serves the
             # per-connect snapshot and the per-connection resync provider;
@@ -816,20 +575,15 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     return None
 
             _delivery_facade = create_delivery_facade(
-                redis_kv=delivery_redis_kv,
-                redis_pubsub=delivery_redis_pubsub,
                 config=_delivery_config,
                 instance_id=runtime_instance_id,
                 room_events=_room_event_store,
                 snapshot_provider=_snapshot_provider,
                 room_seq_reader=_room_seq_reader,
             )
-            await _delivery_facade.start()
             _delivery_deps = create_delivery_deps(_delivery_facade)
             app.state.delivery_facade = _delivery_facade
             app.state.delivery_deps = _delivery_deps
-
-            from approval.factory import create_hitl_service
 
             agent_capability_issue_repository = (
                 create_agent_capability_issue_repository(mongo_dal)
@@ -837,12 +591,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             agent_capability_issue_service = create_agent_capability_issue_service(
                 repository=agent_capability_issue_repository
             )
-            from approval.adapters import HITLDeliveryAdapter
             from conversation.attachment_projection import (
                 AttachmentProjectionService,
             )
-            from execution.adapters.hitl import HITLMessageCancellationAdapter
-            from execution.client_request_id import SSEClientRequestIdResolver
 
             # One holder owns the live Provider pair for every model consumer.
             _provider_runtime = ProviderRuntime(current_store())
@@ -979,7 +730,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 llm_reranker=agent_selection_llm_service,
             )
             agent_health_service = AgentHealthService(
-                repository=_agent_deps.agent_repository
+                repository=_agent_deps.agent_repository,
+                job_name=AGENT_HEALTH_CHECKER,
             )
             agent_catalog = AgentCatalogService(
                 _agent_facade,
@@ -996,7 +748,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 mongo=mongo_dal,
                 agent_registry=_agent_deps.agent_registry,
                 membership_source=membership_source,
-                attachment_metadata_reader=file_storage,
                 epoch_store=require_room_epoch_store(),
             )
             _room_facade = _room_deps.room_registry
@@ -1023,19 +774,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 room_repository=_room_deps.room_repository
             )
             client_request_id_store = ClientRequestIdStore(message_store=message_store)
-            from approval.repository import HITLLifecycleStore, HITLRequestStore
-
-            hitl_store = HITLRequestStore(
-                hitl_requests=mongo_dal.collection("hitl_requests"),
-                message_writer=message_store,
-            )
-            hitl_lifecycle_store = HITLLifecycleStore(
-                interactions=mongo_dal.collection("hitl_interactions"),
-                resume_commands=mongo_dal.collection("hitl_resume_commands"),
-                hitl_requests=mongo_dal.collection("hitl_requests"),
-            )
             # Room deletion asks each owning module to delete its own rows.
-            # Orchestrator collections are cleaned per room epoch instead.
             # The chat orchestrator's turns, link and Sessions go first,
             # through an owner it is attached to once built (B4 2.8).
             file_storage.bind_room_state_owners(
@@ -1043,69 +782,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     chat_room_state_owner,
                     _room_deps.message_repository,
                     RoomQuoteMongoRepository(mongo_dal),
-                    hitl_store,
-                    hitl_lifecycle_store,
                 )
-            )
-            # P3 runtime adapters keep startup wiring narrow. These SimpleNamespace
-            # boundaries are intentionally constrained to container assembly.
-            hitl_runtime_store = SimpleNamespace(
-                count_hitl_requests_for_message=(
-                    hitl_store.count_hitl_requests_for_message
-                ),
-                create_hitl_request=hitl_store.create_hitl_request,
-                update_agent_message_task_state=(
-                    hitl_store.update_agent_message_task_state
-                ),
-                persist_hitl_request_id_on_message=(
-                    hitl_store.persist_hitl_request_id_on_message
-                ),
-                find_pending_hitl_request_for_agent_message=(
-                    hitl_store.find_pending_hitl_request_for_agent_message
-                ),
-                create_or_reuse_pending_hitl_request=(
-                    hitl_store.create_or_reuse_pending_hitl_request
-                ),
-                claim_hitl_open_projection=hitl_store.claim_hitl_open_projection,
-                complete_hitl_open_projection=(
-                    hitl_store.complete_hitl_open_projection
-                ),
-                release_hitl_open_projection=hitl_store.release_hitl_open_projection,
-                persist_pending_hitl_on_agent_message=(
-                    hitl_store.persist_pending_hitl_on_agent_message
-                ),
-                get_room_user_message_by_message_id=(
-                    message_store.get_room_user_message_by_message_id
-                ),
-                resolve_client_request_id_for_message_id=(
-                    client_request_id_store.resolve_client_request_id_for_message_id
-                ),
-                persist_hitl_user_answer=hitl_store.persist_hitl_user_answer,
-                persist_hitl_interaction_metadata=(
-                    hitl_store.persist_hitl_interaction_metadata
-                ),
-                get_hitl_request=hitl_store.get_hitl_request,
-                update_hitl_request=hitl_store.update_hitl_request,
-                claim_hitl_request=hitl_store.claim_hitl_request,
-                fenced_update_hitl_request=hitl_store.fenced_update_hitl_request,
-                reset_last_notified_state=message_store.reset_last_notified_state,
-                get_room_agent_message_by_message_id=(
-                    message_store.get_room_agent_message_by_message_id
-                ),
-                get_pending_hitl_requests=hitl_store.get_pending_hitl_requests,
-                get_pending_hitl_requests_strict=(
-                    hitl_store.get_pending_hitl_requests_strict
-                ),
-                get_pending_hitl_requests_for_message=(
-                    hitl_store.get_pending_hitl_requests_for_message
-                ),
-                get_pending_hitl_requests_for_message_strict=(
-                    hitl_store.get_pending_hitl_requests_for_message_strict
-                ),
-                cas_update_hitl_request=hitl_store.cas_update_hitl_request,
-                cas_update_hitl_request_strict=(
-                    hitl_store.cas_update_hitl_request_strict
-                ),
             )
             room_runtime_store = SimpleNamespace(
                 add_room_agent_message=message_store.add_room_agent_message,
@@ -1127,169 +804,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             )
             app.state.execution_client_request_id_resolver = (
                 execution_client_request_id_resolver
-            )
-            from approval.adapters import HITLTerminalLifecycleAdapter
-            from approval.application import HITLApplicationCoordinator
-            from approval.reconciler import HITLLifecycleReconciler
-
-            hitl_application = HITLApplicationCoordinator(
-                lifecycle=hitl_lifecycle_store,
-            )
-
-            async def publish_canonical_hitl_control(
-                kind: str,
-                interaction: dict[str, Any],
-                request_ids: list[str],
-            ) -> None:
-                from common.dto import RunEventNotification
-
-                orchestrator_runtime = getattr(app.state, "orchestrator_runtime", None)
-                run_id = interaction.get("orchestration_run_id")
-                if orchestrator_runtime is None or not isinstance(run_id, str):
-                    return
-                run = await orchestrator_runtime.run_store.load(run_id)
-                if run is None or not run.client_request_id:
-                    return
-                if kind == "run_resumed" and run.status in {
-                    "canceling",
-                    *TERMINAL_RUN_STATUSES,
-                }:
-                    return
-                boundary_at = datetime.now(UTC)
-                payload = (
-                    {
-                        "interaction_id": interaction["interaction_id"],
-                        "request_ids": request_ids,
-                        "requested_at": boundary_at,
-                    }
-                    if kind == "run_waiting_input"
-                    else {
-                        "interaction_id": interaction["interaction_id"],
-                        "resolved_request_ids": request_ids,
-                        "resumed_at": boundary_at,
-                    }
-                )
-                event_id = f"public:{run_id}:{kind}:{interaction['interaction_id']}"
-                records = await _read_canonical_run_events(run.conversation_id, run_id)
-                parent_event_id = _latest_canonical_parent_id(
-                    records
-                ) or _canonical_parent_ids.get(run_id)
-                (
-                    status,
-                    room_event_id,
-                ) = await _delivery_deps.event_publisher.emit_checked_identified(
-                    RunEventNotification(
-                        conversation_id=run.conversation_id,
-                        event_id=event_id,
-                        run_id=run_id,
-                        seq=run.state_version,
-                        run_event_type=kind,
-                        payload=payload,
-                        correlation_id=run.client_request_id,
-                    ),
-                    parent_event_id=parent_event_id,
-                )
-                if room_event_id is None and status not in {
-                    DeliveryEmitStatus.ALREADY_DELIVERED,
-                }:
-                    raise RuntimeError(
-                        f"canonical HITL control event {kind} was not persisted"
-                    )
-                if room_event_id is not None:
-                    _canonical_parent_ids[run_id] = room_event_id
-                await _emit_canonical_processing_adapter(
-                    run,
-                    "awaiting_input" if kind == "run_waiting_input" else "processing",
-                )
-
-            async def publish_orchestrator_hitl_control(
-                kind: str,
-                run_id: str,
-                interaction_id: str,
-                request_ids: list[str],
-            ) -> None:
-                await publish_canonical_hitl_control(
-                    kind,
-                    {
-                        "orchestration_run_id": run_id,
-                        "interaction_id": interaction_id,
-                    },
-                    request_ids,
-                )
-
-            async def project_supervisor_run_answer(
-                hitl_result,
-                response,
-            ) -> None:
-                """Nothing to project for an answer; it must stay bound.
-
-                It only lets ``run_projection_status`` converge to applied,
-                without which an interaction is never ``applied``.
-                """
-                del hitl_result, response
-
-            hitl_application.bind_run_answer_projector(project_supervisor_run_answer)
-
-            async def read_canonical_run_state(run_id: str) -> str:
-                orchestrator_runtime = getattr(app.state, "orchestrator_runtime", None)
-                if orchestrator_runtime is None:
-                    return "missing"
-                run = await orchestrator_runtime.run_store.load(run_id)
-                return run.status if run is not None else "missing"
-
-            async def request_canonical_hitl_cancellation_port(
-                run_id: str, *, cause: OwnerCancelCause = "user_requested"
-            ) -> str:
-                return await request_canonical_hitl_cancellation(
-                    getattr(app.state, "orchestrator_runtime", None),
-                    run_id,
-                    cause=cause,
-                )
-
-            async def terminalize_canonical_hitl_run_port(
-                request: Any,
-                *,
-                terminal_status: str,
-                reason: str,
-            ) -> bool:
-                return await terminalize_canonical_hitl_run(
-                    getattr(app.state, "orchestrator_runtime", None),
-                    request,
-                    terminal_status=terminal_status,
-                    reason=reason,
-                    session_listener=_orchestrator_session_listener,
-                )
-
-            # The masks of every text a question shows the owner.
-            question_secrets = public_secret_values_getter(
-                runtime.settings,
-                provider_secret_values=(
-                    _provider_runtime.secret_values
-                    if _provider_runtime is not None
-                    else ()
-                ),
-            )
-            hitl_manager = create_hitl_service(
-                persistence=hitl_runtime_store,
-                delivery=HITLDeliveryAdapter(_delivery_deps.event_publisher),
-                terminal_lifecycle=HITLTerminalLifecycleAdapter(
-                    canonical_terminalizer=terminalize_canonical_hitl_run_port,
-                ),
-                lifecycle=hitl_lifecycle_store,
-                application=hitl_application,
-                room_files=file_storage,
-                canonical_control_publisher=publish_canonical_hitl_control,
-                canonical_run_state_reader=read_canonical_run_state,
-                canonical_cancellation_requester=request_canonical_hitl_cancellation_port,
-                public_secret_values=question_secrets,
-                public_text_sanitizer=sanitize_public_text,
-                approval_deadline_hours=runtime.settings.approval_deadline_hours,
-            )
-
-            hitl_reconciler = HITLLifecycleReconciler(
-                lifecycle=hitl_lifecycle_store,
-                service=hitl_manager,
-                application=hitl_application,
             )
             route_room_reader = SimpleNamespace(
                 get_room_by_room_id=room_store.get_room_by_room_id,
@@ -1319,8 +833,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             conversation_runtime.bind_attachment_metadata_reader(file_storage)
             conversation_runtime.bind_timeline_projector(
                 RoomTimelineProjector(
-                    hitl_reader=SimpleNamespace(
-                        get_hitl_request=hitl_store.get_hitl_request,
+                    hitl_reader=StoredHITLRequestReader(
+                        mongo_dal.collection("hitl_requests")
                     ),
                     attachment_metadata_reader=SimpleNamespace(
                         get_for_room_file=file_storage.get_for_room_file,
@@ -1349,162 +863,16 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 ),
                 event_log=_room_event_store,
                 epoch_store=require_room_epoch_store(),
-                orchestrator_epoch_cleanup=EpochScopedOrchestratorCleanup(
-                    bindings=MongoAgentToolBindingStore(
-                        mongo_dal.collection(
-                            "orchestrator_agent_tool_bindings"
-                        ).raw_collection
-                    ),
-                    calls=MongoAgentCallLedgerStore(
-                        mongo_dal.collection("orchestrator_agent_calls").raw_collection
-                    ),
-                    observations=MongoObservationInboxStore(
-                        mongo_dal.collection(
-                            "orchestrator_a2a_observations"
-                        ).raw_collection
-                    ),
-                    conflicts=MongoObservationConflictStore(
-                        mongo_dal.collection(
-                            "orchestrator_a2a_observation_conflicts"
-                        ).raw_collection
-                    ),
-                    runs=mongo_dal.collection("orchestrator_runs").raw_collection,
-                    run_events=MongoOrchestratorEventStore(
-                        mongo_dal.collection("orchestrator_run_events").raw_collection
-                    ),
-                    hitl_interactions=MongoHITLApplicationStore(
-                        mongo_dal.collection(
-                            "orchestrator_hitl_interactions"
-                        ).raw_collection
-                    ),
-                    recovery_leases=mongo_dal.collection(
-                        "orchestrator_recovery_leases"
-                    ).raw_collection,
-                ),
             )
             chat_service.bind_room_deletion(room_deletion)
             file_storage.bind_stale_room_deletion(room_deletion)
-
-            execution_facade = create_execution_facade(
-                room_center=conversation_runtime,
-                hitl_manager=hitl_manager,
-                hitl_message_cancellation=HITLMessageCancellationAdapter(hitl_manager),
-                event_publisher=_delivery_deps.event_publisher,
-                client_request_id_resolver=execution_client_request_id_resolver,
-            )
-            _execution_deps = create_execution_deps(execution_facade)
-
-            app.state.execution_facade = execution_facade
-            app.state.execution_deps = _execution_deps
         else:
             raise RuntimeError("MongoDAL ping failed after connect")
 
-        if _execution_deps is None:
-            raise RuntimeError("ExecutionDeps have not been bound")
-        await hitl_store.ensure_indexes()
-        await hitl_lifecycle_store.ensure_indexes()
-
-        # Init DAL Redis subsystems before the guard. Delivery-owned
-        # Pub/Sub/KV clients are constructed through container.py above.
-        _redis_runtime = create_redis_runtime_deps(
-            redis_url=runtime.settings.redis_url,
-            instance_id=(
-                _delivery_facade.instance_id if _delivery_facade is not None else None
-            ),
-        )
-        _redis_service = _redis_runtime.command_client
-        if _redis_service:
-            redis_kv_ready = await _redis_service.ping()
-            if redis_kv_ready:
-                logger.emit(E.REDIS_KV_CONNECTED)
-            else:
-                logger.emit(E.REDIS_KV_CONNECTION_FAILED)
-        else:
-            logger.emit(E.REDIS_DISABLED)
-        app.state.redis_runtime = _redis_runtime
-
-        _redis_streams_service = _redis_runtime.streams_client
-        if _redis_streams_service:
-            redis_streams_ready = await _redis_streams_service.ping()
-            if redis_streams_ready:
-                logger.emit(E.REDIS_STREAMS_CONNECTED)
-            else:
-                logger.emit(E.REDIS_STREAMS_CONNECTION_FAILED)
-
-        # ── Guard: fail if gunicorn without fully connected Redis ──
-        check_multi_worker_safety(
-            is_gunicorn=runtime.settings.is_gunicorn,
-            delivery_pubsub_connected=bool(
-                _delivery_facade and _delivery_facade.delivery_pubsub_connected
-            ),
-            delivery_kv_connected=bool(
-                _delivery_facade and _delivery_facade.delivery_kv_connected
-            ),
-            redis_service_connected=redis_kv_ready,
-            mongo_supports_transactions=(
-                await mongo_dal.supports_transactions()
-                if runtime.settings.is_gunicorn
-                else True
-            ),
-        )
-
-        # ── Phase 2: Background services (only after guard passes) ──
-
-        if redis_kv_ready:
-            _leader = _redis_runtime.leader
-            logger.emit(E.LEADER_ELECTION_ENABLED)
+        # ── Phase 2: Background services ──
 
         if agent_health_service is None:
             raise RuntimeError("Agent health service has not been initialized")
-        agent_health_service.set_leader_election(
-            _leader, lock_name=AGENT_HEALTH_CHECKER
-        )
-        stale_task_checker.set_leader_election(_leader)
-        # Before the first stale-task check: the unstarted sweep reads the
-        # Steps that wait for the owner.
-        session_repository = MongoSessionRepository(mongo_dal)
-        await session_repository.ensure_indexes()
-        # Before any route serves: existing sessions' steps move to their own
-        # collection, once; a failure stops startup.
-        await session_repository.copy_requests_to_steps()
-        user_message_runs = UserMessageRunReader(mongo_dal)
-        execution_facade.bind_user_message_runs(user_message_runs)
-        session_waiter = SessionWaiter(
-            _room_event_store,
-            start_grace_seconds=runtime.settings.session_run_start_grace_seconds,
-        )
-        owner_wait = OwnerWait(
-            store=session_repository,
-            engine=_execution_deps.execution_engine,
-            rules=app.state.policy_rules,
-            questions=hitl_manager,
-            waiter=session_waiter,
-            sanitize=sanitize_public_text,
-            secrets=question_secrets,
-        )
-        # Before approval's first pass, which applies the answers stored
-        # before this start.
-        hitl_manager.bind_step_questions(owner_wait)
-        if _execution_deps is not None:
-            from execution.unstarted_sends import UnstartedSendSweep
-            from jobs.stale_task_checker import StaleHITLDeps
-
-            unstarted_sends = UnstartedSendSweep(
-                sends=_room_event_store,
-                runs=user_message_runs,
-                holds=session_repository,
-                event_publisher=_delivery_deps.event_publisher,
-                client_request_id_resolver=execution_client_request_id_resolver,
-                is_orchestration_pending=execution_facade.is_orchestration_pending,
-                terminal_statuses=_delivery_config.terminal_processing_statuses,
-            )
-            stale_task_checker.set_hitl_deps(
-                StaleHITLDeps(
-                    reconcile_lifecycle=hitl_reconciler.reconcile_lifecycle,
-                    fail_unstarted_sends=unstarted_sends.sweep,
-                )
-            )
-        orphaned_upload_cleaner.set_leader_election(_leader)
         orphaned_upload_cleaner.set_cleanup_deps(
             OrphanedUploadCleanerDeps(
                 room_files=file_storage,
@@ -1522,38 +890,30 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             # the rest of startup never wait for it.
             _bundled_agents.start()
 
-        await stale_task_checker.start()
-        await stale_task_checker.check_stale_tasks()
-
         await orphaned_upload_cleaner.start()
 
-        # Sessions bind to the conversation container, Execution (engine and
-        # approvals), and the durable room event log for the bounded wait.
-        session_facade = SessionFacade(
-            store=session_repository,
-            rooms=_room_deps.room_management,
-            registry=_room_deps.room_registry,
-            history=_room_deps.room_history_reader,
-            messages=_room_deps.room_message_store,
-            engine=_execution_deps.execution_engine,
-            approvals=_execution_deps.hitl_manager,
-            waiter=session_waiter,
+        # The step path: indexes are made above; the start pass runs before
+        # the routes serve and before the chat orchestrator starts.
+        _step_path = create_step_path(
+            mongo=mongo_dal,
             clients=app.state.client_registry,
-            grants=app.state.client_registry,
-            containers=room_deletion,
-            # The client event stream's wake-ups ride the room transport.
-            wakeups=_delivery_facade.sse_transport,
-            # A Session's files are its container's room files.
-            files=file_storage,
-            owner_wait=owner_wait,
+            rules=app.state.policy_rules,
+            counter=_agent_deps.agent_registry_writer,
+            file_store=create_session_file_store(runtime.settings.hybro_file_dir),
+            secret_values=public_secret_values_getter(
+                runtime.settings,
+                provider_secret_values=getattr(
+                    llm_provider, "provider_secret_values", ()
+                ),
+            ),
+            time_limit_seconds=(
+                runtime.settings.orchestrator_passthrough_deadline_seconds
+            ),
+            wait_ceiling_hours=(runtime.settings.orchestrator_call_wait_ceiling_hours),
+            ask_deadline_hours=runtime.settings.approval_deadline_hours,
         )
-        # Finishes the closes, deletes and owner waits left pending.
-        _session_close_sweep = SessionCloseSweep(
-            session_facade.finish_closes,
-            finish_deletes=session_facade.finish_deletes,
-            finish_owner_waits=owner_wait.finish_due,
-        )
-        _session_close_sweep.set_leader_election(_leader)
+        await start_step_path(_step_path, mongo=mongo_dal)
+        app.state.session_files = _step_path.files
 
         bind_api_gateway_deps(
             app,
@@ -1565,665 +925,118 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 agent_group_store=agent_runtime_store,
                 file_storage=file_storage,
                 room_ownership_reader=_room_deps.room_registry,
-                hitl_manager=_execution_deps.hitl_manager,
                 inspection_center=route_inspection_center,
                 chat_rooms=chat_service,
                 room_store=route_room_reader,
                 agent_selection_service=agent_selection_service,
-                execution_engine=_execution_deps.execution_engine,
                 sse_store=sse_state_reader,
                 sse_transport=_delivery_facade,
-                session_facade=session_facade,
                 agent_exclusion_reader=CapabilityIssueExclusionReader(
                     agent_capability_issue_service
                 ),
+                sessions=_step_path.sessions,
                 local_agent_discovery=_local_agent_service,
             ),
         )
 
-        # ── Orchestrator runtime composition ──
-        #
-        # The canonical orchestrator is the only execution path. It is built
-        # eagerly so a misconfigured model route, prompt asset, or profile
-        # parameter fails startup instead of the first request.
-        from common.dto import RunEventNotification
-        from execution.orchestrator.projection import public_terminal_status
-        from execution.orchestrator.public_projection import (
-            PublicProjectionTranslator,
-            canonical_settlement_payload,
+        # A bad chat profile stops the start.
+        from chat.orchestrator.loop import (
+            ContextCompiler,
+            GatewayModelRuntime,
+            resolve_chat_profiles,
         )
-        from execution.orchestrator.public_summaries import PublicSummaryRegistry
-
-        canonical_public_secrets = public_secret_values_getter(
-            runtime.settings,
-            provider_secret_values=(
-                _provider_runtime.secret_values if _provider_runtime is not None else ()
-            ),
-        )
-        canonical_summary_registry = PublicSummaryRegistry(
-            secret_values=canonical_public_secrets
-        )
-        canonical_projection_translator = PublicProjectionTranslator(
-            summary_registry=canonical_summary_registry,
-            secret_values=canonical_public_secrets,
-        )
-        # Causal inspection links for canonical events. Durability and ordering
-        # do not rely on this process-local cache; deterministic event IDs and
-        # room-event readback remain authoritative after restart.
-        _canonical_parent_ids: dict[str, str] = {}
-
-        async def _emit_canonical_processing_adapter(run, status: str) -> None:
-            from delivery.producer_policy import canonical_processing_status_adapter
-
-            if _delivery_deps is None or not run.client_request_id:
-                return
-            emitted = await _delivery_deps.event_publisher.emit_checked(
-                canonical_processing_status_adapter(
-                    conversation_id=run.conversation_id,
-                    user_message_id=run.request.user_message_id,
-                    client_request_id=run.client_request_id,
-                    status=status,
-                )
-            )
-            if emitted not in {
-                DeliveryEmitStatus.DELIVERED,
-                DeliveryEmitStatus.ALREADY_DELIVERED,
-            }:
-                raise RuntimeError(
-                    "canonical processing_status event was not persisted"
-                )
-
-        # Lifecycle events are dispatched concurrently, and run_settled comes
-        # from the projection worker, so one per-run lock orders the
-        # listener's appends and run_settled for a Run in this process.
-        _run_event_order = _RunEventOrder()
-
-        async def publish_orchestrator_projection_status(run, intent) -> None:
-            del intent
-            await _run_event_order.settlement(
-                run.run_id, lambda: _publish_run_settled(run)
-            )
-
-        async def _publish_run_settled(run) -> None:
-            # SSE is non-authoritative: it is published only after the durable
-            # public run/processing projection has completed AND the Run
-            # reached projection_state == "settled" (all mandatory intents
-            # durable). The status is derived from the settled Run, never from
-            # the intent payload, so intent completion order cannot leak an
-            # early terminal event.
-            status = public_terminal_status(str(run.status or ""))
-            if status is None or _delivery_deps is None:
-                return
-            payload = canonical_settlement_payload(run)
-            settlement_parent_id = _canonical_parent_ids.get(run.run_id)
-            if settlement_parent_id is None:
-                records = await _read_canonical_run_events(
-                    run.conversation_id, run.run_id
-                )
-                final_message_id = run.proposed_final_message_id
-                parent = next(
-                    (
-                        record
-                        for record in reversed(records)
-                        if record.get("kind") == "agent_response"
-                        and isinstance(record.get("payload_public"), dict)
-                        and record["payload_public"].get("message_id")
-                        == final_message_id
-                    ),
-                    records[-1] if records else None,
-                )
-                if parent is not None:
-                    settlement_parent_id = (
-                        str(parent.get("room_event_id") or "") or None
-                    )
-            (
-                settlement_status,
-                settlement_event_id,
-            ) = await _delivery_deps.event_publisher.emit_checked_identified(
-                RunEventNotification(
-                    conversation_id=run.conversation_id,
-                    event_id=f"public:{run.run_id}:run_settled",
-                    delivery_id=f"orchestrator:{run.run_id}:run_settled",
-                    run_id=run.run_id,
-                    seq=run.state_version,
-                    run_event_type="run_settled",
-                    payload=payload,
-                    correlation_id=run.client_request_id,
-                ),
-                parent_event_id=settlement_parent_id,
-            )
-            if settlement_event_id is None and settlement_status not in {
-                DeliveryEmitStatus.ALREADY_DELIVERED,
-            }:
-                raise RuntimeError("canonical run_settled was not durably persisted")
-            await _emit_canonical_processing_adapter(
-                run,
-                "failed" if run.status == "budget_exhausted" else run.status,
-            )
-
-        async def _orchestrator_session_listener(event: Any) -> None:
-            await _run_event_order.lifecycle(
-                event.run_id,
-                lambda: _orchestrator_session_event(event),
-                after=lambda: _after_orchestrator_session_event(event),
-            )
-
-        async def _orchestrator_session_event(event: Any) -> None:  # noqa: C901
-            # Tool lifecycle remains solely in the canonical Run/event fold;
-            # no task-backed RoomAgentMessage status projection is created.
-            runtime = getattr(app.state, "orchestrator_runtime", None)
-
-            if _delivery_deps is None:
-                return
-            current_run = (
-                await runtime.run_store.load(event.run_id)
-                if runtime is not None
-                else None
-            )
-            if current_run is None:
-                raise RuntimeError(
-                    f"canonical lifecycle event has no durable Run for run_id={event.run_id}"
-                )
-            # Decision-visibility projection (Room Stream Snapshot plan §6,
-            # Phase 1): public run_event payload types for LLM calls, retries,
-            # orchestrator decisions, and tool calls. Payloads are produced
-            # exclusively by the PublicProjectionTranslator (redaction).
-            if event.conversation_id:
-                if current_run.tool_catalog is not None:
-                    canonical_summary_registry.register_catalog(
-                        current_run.tool_catalog
-                    )
-                public_event = canonical_projection_translator.translate(
-                    event, catalog=current_run.tool_catalog
-                )
-                if public_event is not None and not _drop_event_for_ended_run(
-                    current_run, event
-                ):
-                    notification = RunEventNotification(
-                        conversation_id=event.conversation_id,
-                        event_id=public_event.event_id,
-                        run_id=public_event.run_id,
-                        seq=public_event.seq,
-                        run_event_type=public_event.kind,
-                        payload=public_event.payload,
-                        correlation_id=public_event.client_request_id,
-                    )
-                    parent_event_id = _canonical_parent_ids.get(public_event.run_id)
-                    if parent_event_id is None:
-                        records = await _read_canonical_run_events(
-                            public_event.conversation_id, public_event.run_id
-                        )
-                        parent_event_id = _latest_canonical_parent_id(records)
-                        if parent_event_id is not None:
-                            _canonical_parent_ids[public_event.run_id] = parent_event_id
-                    (
-                        status,
-                        room_event_id,
-                    ) = await _delivery_deps.event_publisher.emit_checked_identified(
-                        notification,
-                        parent_event_id=(
-                            None
-                            if public_event.kind == "run_started"
-                            else parent_event_id
-                        ),
-                    )
-                    if room_event_id is None and status not in {
-                        DeliveryEmitStatus.ALREADY_DELIVERED,
-                    }:
-                        raise RuntimeError(
-                            f"canonical lifecycle event was not durably persisted: status={status}, "
-                            f"event={public_event.kind}, parent={parent_event_id}"
-                        )
-                    if room_event_id is not None:
-                        _canonical_parent_ids[public_event.run_id] = room_event_id
-                    if (
-                        public_event.kind == "run_started"
-                        and current_run is not None
-                        and status == DeliveryEmitStatus.DELIVERED
-                    ):
-                        await _emit_canonical_processing_adapter(
-                            current_run, "processing"
-                        )
-
-        async def _after_orchestrator_session_event(event: Any) -> None:
-            if _delivery_deps is None:
-                return
-            runtime = getattr(app.state, "orchestrator_runtime", None)
-            if event.event_type == "run_final_answer_ready" and runtime is not None:
-                # Deliver the final answer before the pass returns instead of
-                # at its pass-end nudge or the periodic projection pass. Runs
-                # after the work-log 'Preparing…' entry so the frontend shows
-                # the synthesis step before the terminal delivery. It runs
-                # outside the Run's event lock: it may publish this Run's
-                # run_settled, which takes that lock. ``nudge`` logs a
-                # failure and waits for a drain already running.
-                await runtime.projection_worker.nudge()
+        from delivery.producer_policy import canonical_processing_status_adapter
 
         try:
+            chat_profiles = resolve_chat_profiles(model_registry, runtime.settings)
+        except ValueError as exc:
+            # Only a bad model route, prompt, capability or limit.
+            raise RuntimeError("Chat orchestrator profiles are invalid") from exc
 
-            async def _orchestrator_user_message_text(
-                message_id: str,
-            ) -> str | None:
-                message = await message_store.get_room_user_message_by_message_id(
-                    message_id
+        # PDF projection reuses the attachment projection service; text/*
+        # attachments are decoded directly. Bounded to keep the turn within
+        # its context window.
+        attachment_projection = AttachmentProjectionService(content_reader=file_storage)
+        _MAX_ATTACHMENT_TEXT_CHARS = 120_000
+        _MAX_TEXT_BYTES = 1_000_000
+
+        async def _attachment_text(
+            attachment: Any,
+        ) -> str | None:
+            mime_type = attachment.mime_type or ""
+            if mime_type == "application/pdf":
+                _ref, payload = await attachment_projection.ensure_projection(
+                    UserAttachment(
+                        file_id=attachment.file_id,
+                        mime_type=mime_type,
+                        file_name="",
+                        size_bytes=attachment.size_bytes,
+                    )
                 )
-                if message is None:
+                return payload.text if payload is not None else None
+            if mime_type.startswith("text/"):
+                data = await file_storage.get_bytes(
+                    attachment.file_id, max_bytes=_MAX_TEXT_BYTES
+                )
+                if not data:
                     return None
-                content = getattr(message, "message_content", None)
-                text = getattr(content, "message_text", None)
-                return text if isinstance(text, str) and text.strip() else None
+                return data.decode("utf-8", errors="replace")[
+                    :_MAX_ATTACHMENT_TEXT_CHARS
+                ]
+            return None
 
-            async def _deliver_orchestrator_final_message(
-                run: Any,
-                final: Any,
-                content: str,
-            ) -> bool:
-                # The final checkpoint is causally owned by its exact
-                # message_end, never by a process-local latest-event cache
-                # that may already point at turn_end. Readback also keeps
-                # this parent stable after restart.
-                records = await _read_canonical_run_events(
-                    run.conversation_id, run.run_id
-                )
-                final_parent_id = _canonical_final_message_end_parent_id(
-                    records, final.message_id
-                )
-                if final_parent_id is None:
-                    raise RuntimeError(
-                        f"canonical final message_end parent is not durable for message_id={final.message_id}, "
-                        f"records_count={len(records)}"
-                    )
-                (
-                    status,
-                    room_event_id,
-                ) = await _delivery_deps.event_publisher.emit_checked_identified(
-                    AgentMessageFinal(
-                        conversation_id=run.conversation_id,
-                        message_id=final.message_id,
-                        agent_id="system:hybro",
-                        content={
-                            "content": content,
-                            "related_message_id": run.request.user_message_id,
-                            "client_request_id": run.client_request_id,
-                        },
-                        delivery_id=(
-                            f"orchestrator:{run.run_id}:final:{final.message_id}"
-                        ),
-                    ),
-                    parent_event_id=final_parent_id,
-                )
-                if room_event_id is None:
-                    records = await _read_canonical_run_events(
-                        run.conversation_id, run.run_id
-                    )
-                    persisted = next(
-                        (
-                            record
-                            for record in reversed(records)
-                            if record.get("kind") == "agent_response"
-                            and isinstance(record.get("payload_public"), dict)
-                            and record["payload_public"].get("message_id")
-                            == final.message_id
-                        ),
-                        None,
-                    )
-                    if persisted is not None:
-                        room_event_id = (
-                            str(persisted.get("room_event_id") or "") or None
-                        )
-                if room_event_id is not None:
-                    _canonical_parent_ids[run.run_id] = room_event_id
-                # Persisted room-event identity is the durable delivery
-                # boundary. A transient fanout miss self-heals through the
-                # heartbeat watermark/snapshot path and must not duplicate the
-                # outbox event.
-                if room_event_id is not None:
-                    return True
-                return status in {
-                    DeliveryEmitStatus.DELIVERED,
-                    DeliveryEmitStatus.ALREADY_DELIVERED,
-                }
+        # Nothing reads or writes the room memory any more.
+        await drop_room_memory_collections(mongo_dal)
 
-            async def _read_canonical_run_events(
-                conversation_id: str, run_id: str
-            ) -> list[dict[str, object]]:
-                if _room_event_store is None:
-                    return []
-                records: list[dict[str, object]] = []
-                after = -1
-                while True:
-                    page = await _room_event_store.read_range(
-                        conversation_id,
-                        after=after,
-                        limit=500,
-                        include_skipped=False,
-                    )
-                    if not page:
-                        break
-                    records.extend(
-                        record for record in page if record.get("run_id") == run_id
-                    )
-                    after = max(int(record.get("room_seq") or 0) for record in page)
-                    if len(page) < 500:
-                        break
-                return records
-
-            app.state.orchestrator_runtime = create_orchestrator_runtime(
-                mongo=mongo_dal,
-                settings_obj=runtime.settings,
-                llm_gateway=llm_provider,
-                agent_registry=_agent_deps.agent_registry,
-                agent_call_counter=_agent_deps.agent_call_counter,
-                exclusion_reader=CapabilityIssueExclusionReader(
-                    agent_capability_issue_service
+        # ── The bundled orchestrator (room chat's planner) ──
+        # Its managed client and a new token; the token goes only into the
+        # orchestrator's client. No HTTP call is made at startup.
+        managed_client = await app.state.client_registry.ensure_managed_client()
+        chat_orchestrator_token = await app.state.client_registry.issue_managed_token(
+            MANAGED_CLIENT_ID
+        )
+        app.state.chat_orchestrator = build_chat_orchestrator(
+            mongo=mongo_dal,
+            origin=app.state.orchestrator_origin or DEFAULT_ORCHESTRATOR_ORIGIN,
+            api_prefix=runtime.settings.api_prefix,
+            token=chat_orchestrator_token,
+            publisher=_delivery_deps.event_publisher,
+            event_publisher=_delivery_deps.event_publisher,
+            room_events=_room_event_store,
+            processing_status=canonical_processing_status_adapter,
+            conversation=conversation_runtime,
+            get_room=_room_facade.get_room,
+            get_messages=_room_facade.get_messages_by_ids,
+            message_writer=message_store,
+            profiles=chat_profiles,
+            model_runtime=GatewayModelRuntime(
+                app.state.llm_turn_gateway or llm_provider
+            ),
+            context_compiler=ContextCompiler(),
+            secret_values=public_secret_values_getter(
+                runtime.settings,
+                provider_secret_values=getattr(
+                    llm_provider, "provider_secret_values", ()
                 ),
-                room_ownership_reader=_room_deps.room_registry,
-                epoch_store=require_room_epoch_store(),
-                room_files=file_storage,
-                message_writer=message_store,
-                projection_listener=publish_orchestrator_projection_status,
-                session_listener=_orchestrator_session_listener,
-                user_message_text_reader=_orchestrator_user_message_text,
-                hitl_delivery=(
-                    None if _delivery_deps is None else _delivery_deps.event_publisher
-                ),
-                final_message_delivery=_deliver_orchestrator_final_message,
-                canonical_event_reader=_read_canonical_run_events,
-                canonical_hitl_control=publish_orchestrator_hitl_control,
-                supervisor_hitl_cancellation=(hitl_manager.cancel_requests_for_message),
-            )
-            missing = validate_orchestrator_runtime(app.state.orchestrator_runtime)
-            if missing:
-                raise OrchestratorCompositionError(
-                    "Orchestrator runtime composition incomplete: " + ", ".join(missing)
-                )
-            # Before the upgrade step cancels a Run: a bad chat profile stops
-            # the start with nothing changed.
-            from chat.orchestrator.loop import resolve_chat_profiles
-
-            try:
-                chat_profiles = resolve_chat_profiles(model_registry, runtime.settings)
-            except ValueError as exc:
-                # Only a bad model route, prompt, capability or limit.
-                raise OrchestratorCompositionError(
-                    f"orchestrator profile resolution failed: {exc}"
-                ) from exc
-            # Served by api_gateway.routes.a2a_push_routes.
-            app.state.a2a_push_receiver = app.state.orchestrator_runtime.push_ingress
-            from conversation.agent_call_detail import CanonicalAgentCallDetailService
-
-            app.state.canonical_agent_call_detail_reader = (
-                CanonicalAgentCallDetailService(
-                    app.state.orchestrator_runtime.run_store,
-                    artifact_metadata_reader=file_storage,
-                )
-            )
-            # Quotes of canonical Agent Cards validate against the call record.
-            _room_facade.bind_agent_call_reader(
-                app.state.canonical_agent_call_detail_reader
-            )
-            logger.emit(E.ORCHESTRATOR_RUNTIME_COMPOSED)
-        except OrchestratorCompositionError as exc:
-            raise RuntimeError("Canonical orchestrator runtime is required") from exc
-
-        # ── Orchestrator ingress adapter (single execution path) ──
-        # The execution facade and API routes reach the orchestrator through
-        # this adapter; it is attached here after the composition is ready.
-        _orchestrator_runtime = getattr(app.state, "orchestrator_runtime", None)
-        if _orchestrator_runtime is not None:
-            from execution.orchestrator.session import DefaultRunFactory
-            from execution.orchestrator_routing import (
-                DualRuntimeRouter,
-                RoomMessageEnvelopeResolver,
-            )
-
-            # PDF projection reuses the attachment projection service;
-            # text/* attachments are decoded directly. Bounded to keep the
-            # kernel turn within its context window.
-            attachment_projection = AttachmentProjectionService(
-                content_reader=file_storage
-            )
-            _MAX_ATTACHMENT_TEXT_CHARS = 120_000
-            _MAX_TEXT_BYTES = 1_000_000
-
-            async def _attachment_text(
-                attachment: Any,
-            ) -> str | None:
-                mime_type = attachment.mime_type or ""
-                if mime_type == "application/pdf":
-                    _ref, payload = await attachment_projection.ensure_projection(
-                        UserAttachment(
-                            file_id=attachment.file_id,
-                            mime_type=mime_type,
-                            file_name="",
-                            size_bytes=attachment.size_bytes,
-                        )
-                    )
-                    return payload.text if payload is not None else None
-                if mime_type.startswith("text/"):
-                    data = await file_storage.get_bytes(
-                        attachment.file_id, max_bytes=_MAX_TEXT_BYTES
-                    )
-                    if not data:
-                        return None
-                    return data.decode("utf-8", errors="replace")[
-                        :_MAX_ATTACHMENT_TEXT_CHARS
-                    ]
-                return None
-
-            envelope_source = RoomMessageEnvelopeResolver(
-                get_user_message=message_store.get_room_user_message_by_message_id,
-            )
-            orchestrator_router = DualRuntimeRouter(
-                runtime=_orchestrator_runtime,
-                envelope_source=envelope_source,
-                run_factory=DefaultRunFactory(),
-            )
-            execution_facade.bind_orchestrator_router(orchestrator_router)
-
-            class _CanonicalActiveRunReader:
-                _TERMINAL = list(TERMINAL_RUN_STATUSES)
-
-                @staticmethod
-                def _to_run_info(document: dict[str, Any]):
-                    from common.dto import RunInfo, RunState
-
-                    status = str(document.get("status") or "")
-                    state = {
-                        "queued": RunState.QUEUED,
-                        "awaiting_user": RunState.AWAITING_INPUT,
-                        "canceling": "canceling",
-                    }.get(status, RunState.PROCESSING)
-                    request = document.get("request") or {}
-                    return RunInfo(
-                        run_id=str(document.get("run_id") or ""),
-                        conversation_id=str(document.get("room_id") or ""),
-                        state=state,
-                        trigger_message_id=request.get("user_message_id"),
-                        seq=int(document.get("state_version") or 0),
-                        created_at=document.get("created_at"),
-                        updated_at=document.get("updated_at"),
-                    )
-
-                async def _read(self, room_ids: list[str]) -> list[dict[str, Any]]:
-                    if not room_ids:
-                        return []
-                    cursor = _orchestrator_runtime.run_store.collection.aggregate(
-                        [
-                            {
-                                "$match": {
-                                    "room_id": {"$in": room_ids},
-                                    "status": {"$nin": self._TERMINAL},
-                                }
-                            },
-                            {"$sort": {"updated_at": -1}},
-                            {
-                                "$project": {
-                                    "_id": 0,
-                                    "run_id": 1,
-                                    "room_id": 1,
-                                    "status": 1,
-                                    "request.user_message_id": 1,
-                                    "state_version": 1,
-                                    "created_at": 1,
-                                    "updated_at": 1,
-                                }
-                            },
-                        ]
-                    )
-                    return await cursor.to_list(length=None)
-
-                async def get_runs_for_room(self, conversation_id: str):
-                    documents = await self._read([conversation_id])
-                    return [self._to_run_info(document) for document in documents]
-
-                async def has_settling_runs(self, conversation_id: str) -> bool:
-                    return await has_settling_run(
-                        _orchestrator_runtime.run_store.collection,
-                        conversation_id,
-                        now=datetime.now(UTC),
-                    )
-
-                async def get_runs_for_rooms(self, room_ids: list[str]):
-                    documents = await self._read(room_ids)
-                    grouped: dict[str, list[Any]] = {}
-                    for document in documents:
-                        conversation_id = str(document.get("room_id") or "")
-                        if conversation_id:
-                            grouped.setdefault(conversation_id, []).append(
-                                self._to_run_info(document)
-                            )
-                    return grouped
-
-                async def get_latest_runs_for_rooms(self, room_ids: list[str]):
-                    documents = await self._read(room_ids)
-                    latest = {}
-                    for document in documents:
-                        conversation_id = str(document.get("room_id") or "")
-                        if conversation_id and conversation_id not in latest:
-                            latest[conversation_id] = self._to_run_info(document)
-                    return latest
-
-            active_runs = _CanonicalActiveRunReader()
-            execution_facade.bind_active_run_reader(active_runs)
-            execution_facade.bind_run_store(_orchestrator_runtime.run_store)
-            logger.emit(E.ORCHESTRATOR_INGRESS_ADAPTER_BOUND)
-
-            # Room chat runs on the bundled orchestrator. A chat Run that the
-            # old path left open is asked to cancel, as Stop asks, before the
-            # recovery and projection jobs start; recovery then ends it.
-            # So is a Run whose call an older build held for the owner: the
-            # Session's Step waits now, and nothing resumes such a Run.
-            from execution.model_loop_upgrade import end_held_runs, end_model_loop_runs
-
-            await end_model_loop_runs(_orchestrator_runtime.run_store)
-            await end_held_runs(_orchestrator_runtime.run_store)
-            # Nothing reads or writes the room memory any more.
-            await drop_room_memory_collections(mongo_dal)
-
-            # ── The bundled orchestrator (room chat's planner) ──
-            # Its managed client and a new token; the token goes only into the
-            # orchestrator's client. No HTTP call is made at startup.
-            from chat.orchestrator.loop import ContextCompiler, GatewayModelRuntime
-            from delivery.producer_policy import canonical_processing_status_adapter
-
-            managed_client = await app.state.client_registry.ensure_managed_client()
-            chat_orchestrator_token = (
-                await app.state.client_registry.issue_managed_token(MANAGED_CLIENT_ID)
-            )
-            app.state.chat_orchestrator = build_chat_orchestrator(
-                mongo=mongo_dal,
-                origin=app.state.orchestrator_origin or DEFAULT_ORCHESTRATOR_ORIGIN,
-                api_prefix=runtime.settings.api_prefix,
-                token=chat_orchestrator_token,
-                publisher=_delivery_deps.event_publisher,
-                event_publisher=_delivery_deps.event_publisher,
-                room_events=_room_event_store,
-                processing_status=canonical_processing_status_adapter,
-                conversation=conversation_runtime,
-                get_room=_room_facade.get_room,
-                get_messages=_room_facade.get_messages_by_ids,
-                message_writer=message_store,
-                profiles=chat_profiles,
-                model_runtime=GatewayModelRuntime(
-                    app.state.llm_turn_gateway or llm_provider
-                ),
-                context_compiler=ContextCompiler(),
-                secret_values=_orchestrator_runtime.public_secret_values,
-                pending_questions=hitl_manager,
-                active_runs=active_runs,
-                epochs=require_room_epoch_store(),
-                request_ids=execution_client_request_id_resolver,
-                message_statuses=_room_event_store,
-                find_message=_room_facade.get_user_message_by_idempotency_key,
-                interval_seconds=runtime.settings.orchestrator_worker_interval_seconds,
-                chat_files=file_storage,
-                attachment_text=_attachment_text,
-                ask_deadline_hours=runtime.settings.approval_deadline_hours,
-            )
-            logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)
-            # The detail route and the quote check read a turn's calls through
-            # the orchestrator, every other id through the core.
-            app.state.canonical_agent_call_detail_reader = DispatchingAgentCallReader(
-                core=app.state.canonical_agent_call_detail_reader,
-                turns=app.state.chat_orchestrator.call_details,
-            )
-            _room_facade.bind_agent_call_reader(
-                app.state.canonical_agent_call_detail_reader
-            )
-
-        # ── Mandatory canonical orchestrator background workers ──
-        if _orchestrator_runtime is not None:
-            orchestrator_recovery_job.set_leader_election(_leader)
-            orchestrator_recovery_job.interval_seconds = (
-                runtime.settings.orchestrator_worker_interval_seconds
-            )
-            orchestrator_recovery_job.set_recovery_deps(
-                OrchestratorRecoveryDeps(
-                    recover_once=_orchestrator_runtime.recovery_cycle.run_once
-                )
-            )
-            orchestrator_projection_job.set_leader_election(_leader)
-            orchestrator_projection_job.interval_seconds = (
-                runtime.settings.orchestrator_worker_interval_seconds
-            )
-            orchestrator_projection_job.set_projection_deps(
-                OrchestratorProjectionDeps(
-                    project_once=_orchestrator_runtime.projection_worker.run_once
-                )
-            )
-
-            async def collect_orchestrator_canary() -> dict[str, Any]:
-                return await collect_metrics(
-                    _orchestrator_runtime.run_store.collection,
-                    _orchestrator_runtime.call_ledger.collection,
-                    _orchestrator_runtime.observation_conflicts.collection,
-                    recovery_cycle_last_run_at=(
-                        orchestrator_recovery_job.last_completed_at
-                    ),
-                    window_seconds=(
-                        runtime.settings.orchestrator_canary_run_failure_window_seconds
-                    ),
-                )
-
-            _collect_canary = collect_orchestrator_canary
-            orchestrator_canary_job.set_leader_election(_leader)
-            orchestrator_canary_job.interval_seconds = (
-                runtime.settings.orchestrator_worker_interval_seconds
-            )
-            orchestrator_canary_job.set_canary_deps(
-                OrchestratorCanaryDeps(collect=collect_orchestrator_canary)
-            )
-            await orchestrator_recovery_job.start()
-            await orchestrator_projection_job.start()
-            await orchestrator_canary_job.start()
-
-        # Execution can run a Run now; the sweep starts what the owner approved
-        # before.
-        owner_wait.enable_starts()
-        # Started once Execution's router and active-Run reader are bound,
-        # which the sweep's cancels use.
-        await _session_close_sweep.start()
+            ),
+            epochs=require_room_epoch_store(),
+            request_ids=execution_client_request_id_resolver,
+            message_statuses=_room_event_store,
+            find_message=_room_facade.get_user_message_by_idempotency_key,
+            interval_seconds=runtime.settings.orchestrator_worker_interval_seconds,
+            chat_files=file_storage,
+            attachment_text=_attachment_text,
+            ask_deadline_hours=runtime.settings.approval_deadline_hours,
+        )
+        logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)
+        # The detail route and the quote check read a turn's calls through the
+        # orchestrator.
+        app.state.canonical_agent_call_detail_reader = (
+            app.state.chat_orchestrator.call_details
+        )
+        _room_facade.bind_agent_call_reader(
+            app.state.canonical_agent_call_detail_reader
+        )
 
         app.state.diagnostics_access = create_diagnostics_access(
             settings=runtime.settings,
@@ -2231,13 +1044,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 app_state=app.state,
                 mongo=mongo_dal,
                 delivery_facade=_delivery_facade,
-                redis_runtime=_redis_runtime,
-                leader=_leader,
                 agent_repository=_agent_deps.agent_repository,
-                recovery_job=orchestrator_recovery_job,
-                recovery_cycle=getattr(_orchestrator_runtime, "recovery_cycle", None),
-                collect_canary=_collect_canary,
-                settings=runtime.settings,
                 store_sink=_diagnostics_sink,
             ),
             repository=DiagnosticsMongoRepository(mongo_dal),
@@ -2261,17 +1068,11 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         startup_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []
         # Roll back in dependency-reverse order.
         startup_steps.append(("chat-orchestrator", close_chat_orchestrator))
-        if _session_close_sweep is not None:
-            startup_steps.append(("session-close-sweep", _session_close_sweep.stop))
+        if _step_path is not None:
+            startup_steps.append(("step-path", lambda: stop_step_path(_step_path)))
         if _bg_started:
-            startup_steps.extend(
-                [
-                    ("orchestrator-canary", orchestrator_canary_job.stop),
-                    ("orchestrator-projection", orchestrator_projection_job.stop),
-                    ("orchestrator-recovery", orchestrator_recovery_job.stop),
-                    ("orphan-upload-cleaner", orphaned_upload_cleaner.stop),
-                    ("stale-task-checker", stale_task_checker.stop),
-                ]
+            startup_steps.append(
+                ("orphan-upload-cleaner", orphaned_upload_cleaner.stop)
             )
             if _local_agent_service is not None:
                 startup_steps.append(("local-agent", _local_agent_service.stop))
@@ -2283,13 +1084,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 startup_steps.append(("provider-runtime", _provider_runtime.stop))
             if _browser_setup is not None:
                 startup_steps.append(("browser-setup", _browser_setup.aclose))
-        if _leader:
-            startup_steps.append(
-                ("leader-locks", lambda: _leader.release_all(ALL_JOB_NAMES))
-            )
-        startup_steps.append(
-            ("redis-runtime", lambda: close_redis_runtime_deps(_redis_runtime))
-        )
         if _local_agent_card_resolver is not None:
             startup_steps.append(
                 ("local-agent-card-resolver", _local_agent_card_resolver.aclose)
@@ -2315,6 +1109,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         app.state.owner_account = None
         app.state.client_registry = None
         app.state.policy_rules = None
+        app.state.session_files = None
         app.state.chat_orchestrator = None
         machine_token = getattr(app.state, "machine_token", "")
         remove_checkout_handoff(runtime.settings, machine_token)
@@ -2327,19 +1122,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
     finally:
         body_error = sys.exc_info()[1]
 
-        async def cancel_execution() -> None:
-            orchestrator_runtime = getattr(app.state, "orchestrator_runtime", None)
-            if orchestrator_runtime is not None:
-                # Settles in-flight Runs as failed/interrupted; Runs this
-                # cannot settle are settled by recovery once their lease lapses.
-                await orchestrator_runtime.session_host.shutdown()
-            execution_deps = app.state.execution_deps
-            cancelled = await execution_deps.execution_engine.cancel_inflight_tasks()
-            if cancelled:
-                logger.emit(
-                    E.SHUTDOWN_EXECUTION_TASKS_CANCELLED, cancelled_tasks=cancelled
-                )
-
         async def drain_delivery() -> None:
             await drain_delivery_streams(
                 _delivery_facade,
@@ -2348,30 +1130,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 else runtime.settings.shutdown_drain_seconds,
             )
 
-        async def stop_orchestrator_recovery() -> None:
-            try:
-                await orchestrator_recovery_job.stop()
-            finally:
-                orchestrator_runtime = getattr(app.state, "orchestrator_runtime", None)
-                if orchestrator_runtime is not None:
-                    # Before the agents stop: a sleeping follow-up never
-                    # inspects a stopped Agent, and a reply's kick is left
-                    # to continuation recovery.
-                    orchestrator_runtime.continuation_follow_ups.close()
-                    orchestrator_runtime.reply_kicks.close()
-
-        shutdown_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []
-        if _session_close_sweep is not None:
-            shutdown_steps.append(("session-close-sweep", _session_close_sweep.stop))
-        shutdown_steps.extend(
-            [
-                ("orchestrator-canary", orchestrator_canary_job.stop),
-                ("orchestrator-projection", orchestrator_projection_job.stop),
-                ("orchestrator-recovery", stop_orchestrator_recovery),
-                ("stale-task-checker", stale_task_checker.stop),
-                ("orphan-upload-cleaner", orphaned_upload_cleaner.stop),
-            ]
-        )
+        shutdown_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = [
+            ("orphan-upload-cleaner", orphaned_upload_cleaner.stop),
+        ]
         if agent_health_service is not None:
             shutdown_steps.append(("agent-health", agent_health_service.stop))
         if _local_agent_service is not None:
@@ -2390,31 +1151,19 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             shutdown_steps.append(("provider-runtime", _provider_runtime.stop))
         if _browser_setup is not None:
             shutdown_steps.append(("browser-setup", _browser_setup.aclose))
-        if _leader:
-            shutdown_steps.append(
-                ("leader-locks", lambda: _leader.release_all(ALL_JOB_NAMES))
-            )
-
-        async def close_pass_end_hooks() -> None:
-            orchestrator_runtime = getattr(app.state, "orchestrator_runtime", None)
-            if orchestrator_runtime is not None:
-                # Before execution: a new hook could start a pass over a Run
-                # that shutdown is settling.
-                orchestrator_runtime.pass_end_hooks.close()
 
         shutdown_steps.extend(
             [
-                ("run-pass-end-hooks-close", close_pass_end_hooks),
                 ("chat-orchestrator", close_chat_orchestrator),
-                ("execution", cancel_execution),
                 ("delivery-drain", drain_delivery),
             ]
         )
+        if _step_path is not None:
+            # Before the mongo close: call tasks are canceled (their records
+            # stay running for the start pass) and stream waiters are freed.
+            shutdown_steps.append(("step-path", lambda: stop_step_path(_step_path)))
         if _delivery_facade is not None:
             shutdown_steps.append(("delivery", _delivery_facade.stop))
-        shutdown_steps.append(
-            ("redis-runtime", lambda: close_redis_runtime_deps(_redis_runtime))
-        )
         if _diagnostics_sink is not None:
             shutdown_steps.append(("diagnostics-store", _diagnostics_sink.stop))
         if _mongo_dal is not None:
@@ -2428,6 +1177,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         app.state.owner_account = None
         app.state.client_registry = None
         app.state.policy_rules = None
+        app.state.session_files = None
         app.state.chat_orchestrator = None
         machine_token = getattr(app.state, "machine_token", "")
         remove_checkout_handoff(runtime.settings, machine_token)
@@ -2442,16 +1192,12 @@ class AgentDeps:
     agent_matcher: AgentMatcher
     agent_management: AgentFacade
     agent_registry_writer: AgentFacade
-    agent_call_counter: AgentCallCounter
     agent_repository: AgentRepository
 
 
 @dataclass(frozen=True)
 class RoomDeps:
-    room_registry: RoomRegistry
-    room_management: RoomManagement
-    room_message_store: RoomMessageStore
-    room_history_reader: RoomHistoryReader
+    room_registry: ConversationFacade
     room_ownership_reader: RoomOwnershipReader
     room_repository: Any
     message_repository: Any
@@ -2465,79 +1211,108 @@ class DeliveryDeps:
     sse_transport: SSETransport
 
 
-@dataclass(frozen=True)
-class ExecutionDeps:
-    execution_engine: ExecutionEngine
-    hitl_manager: HITLManager
-
-
-@dataclass(frozen=True)
-class RedisRuntimeDeps:
-    command_client: RedisKV | None
-    streams_client: RedisStreamsImpl | None
-    leader: LeaderElector | None
-    room_lock: RoomDistributedLock | None
-
-
-def create_redis_runtime_deps(
-    *,
-    redis_url: str,
-    instance_id: str | None = None,
-) -> RedisRuntimeDeps:
-    if not redis_url:
-        return RedisRuntimeDeps(
-            command_client=None,
-            streams_client=None,
-            leader=None,
-            room_lock=None,
-        )
-
-    from dal.redis.kv import RedisKVImpl
-    from dal.redis.lock import LeaderElectorImpl, RoomRedisDistributedLock
-    from dal.redis.streams import RedisStreamsImpl
-
-    command_client = RedisKVImpl(url=redis_url)
-    shared_command_client = command_client._ensure_client()
-    streams_client = RedisStreamsImpl(url=redis_url)
-    return RedisRuntimeDeps(
-        command_client=command_client,
-        streams_client=streams_client,
-        leader=(
-            LeaderElectorImpl(client=shared_command_client, instance_id=instance_id)
-            if instance_id is not None
-            else None
-        ),
-        room_lock=RoomRedisDistributedLock(client=shared_command_client),
-    )
-
-
-async def close_redis_runtime_deps(redis_runtime: RedisRuntimeDeps | None) -> None:
-    if redis_runtime is None:
-        return
-
-    closed: set[int] = set()
-    for attr in ("streams_client", "command_client", "leader", "room_lock"):
-        client = getattr(redis_runtime, attr, None)
-        close = getattr(client, "close", None)
-        close_target = getattr(client, "_client", None) or client
-        if close is None or id(close_target) in closed:
-            continue
-        closed.add(id(close_target))
-        await close()
-
-
 def create_mongo_dal() -> MongoDAL:
     from dal.mongo import MongoDALImpl
 
     return MongoDALImpl()
 
 
+@dataclass(frozen=True, slots=True)
+class StepPath:
+    """The core step path: the event log, the Agent calls, the Questions, the
+    Files and the Sessions."""
+
+    events: MongoEventLog
+    execution: Execution
+    approval: Approval
+    files: Files
+    sessions: SessionService
+
+
+def create_step_path(
+    *,
+    mongo: MongoDAL,
+    clients: ClientRegistry,
+    rules: CallRules,
+    counter: AgentCallCounter,
+    file_store: FileByteStore,
+    secret_values: Callable[[], Iterable[str]],
+    time_limit_seconds: float,
+    wait_ceiling_hours: float,
+    ask_deadline_hours: float | None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> StepPath:
+    """``time_limit_seconds`` is the owner's limit for the requests a Step's agent
+    holds open, ``wait_ceiling_hours`` how long a task it goes on with is read after
+    the last message, and ``ask_deadline_hours`` how long a question waits."""
+    events = MongoEventLog(mongo)
+    files = Files(MongoFileRepository(mongo), file_store)
+    execution = Execution(
+        MongoAgentCallRepository(mongo),
+        files=files,
+        secret_values=secret_values,
+        wait_ceiling_hours=wait_ceiling_hours,
+        sleep=sleep,
+    )
+    approval = Approval(
+        MongoQuestionRepository(mongo), deadline_hours=ask_deadline_hours
+    )
+    sessions = SessionService(
+        sessions=MongoSessionRepository(mongo),
+        steps=MongoStepRepository(mongo),
+        events=events,
+        execution=execution,
+        approval=approval,
+        files=files,
+        rules=rules,
+        clients=clients,
+        counter=counter,
+        time_limit_seconds=time_limit_seconds,
+    )
+    execution.bind(sessions)
+    approval.bind(sessions)
+    return StepPath(
+        events=events,
+        execution=execution,
+        approval=approval,
+        files=files,
+        sessions=sessions,
+    )
+
+
+async def ensure_step_path_indexes(mongo: MongoDAL) -> None:
+    await MongoEventLog(mongo).ensure_indexes()
+    await MongoAgentCallRepository(mongo).ensure_indexes()
+    await MongoQuestionRepository(mongo).ensure_indexes()
+    await MongoFileRepository(mongo).ensure_indexes()
+    await MongoSessionRepository(mongo).ensure_indexes()
+    await MongoStepRepository(mongo).ensure_indexes()
+
+
+async def start_step_path(step_path: StepPath, *, mongo: MongoDAL) -> None:
+    """Refuse a MongoDB without transactions, copy the Sessions of 0.4.10 and
+    earlier, then run the start pass and watch the pending Questions."""
+    if not await mongo.supports_transactions():
+        raise RuntimeError(
+            "Hybro needs MongoDB as a replica set (or mongos) for transactions. "
+            "Start mongod with --replSet and run rs.initiate(); the Hybro image "
+            "does this for its embedded MongoDB."
+        )
+    await copy_released_sessions(mongo, step_path.events)
+    await step_path.sessions.start_pass()
+    await step_path.approval.start()
+
+
+async def stop_step_path(step_path: StepPath) -> None:
+    await step_path.approval.stop()
+    await step_path.execution.stop()
+    await step_path.files.stop()
+    await step_path.events.close()
+
+
 async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
     """Ask each collection owner to create its indexes, in dependency order."""
     from agent.repository import AgentRuntimeStore
-    from execution.repository.orchestrator.indexes import (
-        ensure_orchestrator_indexes,
-    )
     from room_files import ensure_room_file_indexes
 
     agent_repository = AgentMongoRepository(mongo)
@@ -2547,7 +1322,7 @@ async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
         agent_repository=agent_repository,
     ).ensure_indexes()
     await create_agent_capability_issue_repository(mongo).ensure_indexes()
-    await ensure_orchestrator_indexes(mongo)
+    await ensure_room_epoch_indexes(mongo)
     await RoomQuoteMongoRepository(mongo).ensure_indexes()
     await RoomMongoRepository(mongo).ensure_indexes()
     await MessageMongoRepository(mongo).ensure_indexes()
@@ -2559,6 +1334,7 @@ async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
     await MongoRoomSessionLinkStore(mongo).ensure_indexes()
     await MongoQuestionDecisionStore(mongo).ensure_indexes()
     await MongoRuleRepository(mongo).ensure_indexes()
+    await ensure_step_path_indexes(mongo)
     return {
         "agent_search_index_ready": agent_search_index_ready,
         "diagnostics_store_ready": diagnostics_store_ready,
@@ -2582,41 +1358,22 @@ def start_diagnostics_store(
     return sink
 
 
-# Bound on each health probe of the diagnostics snapshot. A Redis ping can
-# take 5 s when Redis is unreachable; that must not hold the whole snapshot.
+# Bound on the diagnostics snapshot's database probe.
 _HEALTH_PROBE_SECONDS = 2.0
 
 
-async def _probe[T](awaitable: Awaitable[T]) -> tuple[bool, T | None]:
-    """Whether the call finished in time, and its result."""
+async def _health_section(*, app_state: Any, mongo: MongoDAL) -> HealthSection:
     try:
-        return True, await asyncio.wait_for(awaitable, _HEALTH_PROBE_SECONDS)
+        pinged = await asyncio.wait_for(mongo.ping(), _HEALTH_PROBE_SECONDS)
     except Exception:
-        return False, None
-
-
-async def _health_section(
-    *,
-    app_state: Any,
-    mongo: MongoDAL,
-    delivery_facade: DeliveryFacade,
-    redis_runtime: RedisRuntimeDeps,
-    settings: Any,
-) -> HealthSection:
-    """The flags ``/health`` reads, each probe bounded on its own."""
-    (delivery_ok, _), (_, pinged) = await asyncio.gather(
-        _probe(delivery_facade.refresh_health()),
-        _probe(mongo.ping()),
-    )
-    command_client = redis_runtime.command_client
+        pinged = False
     return HealthSection(
         mongo_connected=pinged is True,
-        redis_expected=bool(settings.redis_url),
-        delivery_pubsub_connected=delivery_ok
-        and bool(delivery_facade.delivery_pubsub_connected),
-        delivery_kv_connected=delivery_ok
-        and bool(delivery_facade.delivery_kv_connected),
-        redis_runtime_connected=bool(command_client and command_client.is_connected),
+        # Hybro uses no Redis; a release has these fields.
+        redis_expected=False,
+        delivery_pubsub_connected=False,
+        delivery_kv_connected=False,
+        redis_runtime_connected=False,
         agent_search_index_ready=bool(
             getattr(app_state, "agent_search_index_ready", False)
         ),
@@ -2639,51 +1396,11 @@ async def _agent_records(
     )
 
 
-def _leader_section(leader: LeaderElector | None) -> LeaderSection:
-    return LeaderSection(enabled=leader is not None, instance_id=get_instance_id())
-
-
 def _sse_section(delivery_facade: DeliveryFacade) -> SseSection:
     rooms = delivery_facade.room_connections
     return SseSection(
         rooms=len(rooms),
         connections=sum(len(connections) for connections in rooms.values()),
-    )
-
-
-def _recovery_run(
-    recovery_job: OrchestratorRecoveryJob, recovery_cycle: Any
-) -> RecoveryRun:
-    # None before the first cycle (the job sleeps one interval first).
-    failed_phases = getattr(recovery_cycle, "last_failed_phases", None)
-    return RecoveryRun(
-        last_cycle_completed_at=recovery_job.last_completed_at,
-        last_cycle_failed_phases=list(failed_phases or []),
-    )
-
-
-async def _canary_reading(
-    collect_canary: Callable[[], Awaitable[dict[str, Any]]], settings: Any
-) -> CanaryReading:
-    """A canary reading on demand, whether or not the canary job runs."""
-    metrics = await collect_canary()
-    breaches = evaluate_canary_thresholds(metrics, settings)
-    return CanaryReading(
-        job_enabled=bool(settings.orchestrator_canary_enabled),
-        metrics=CanaryMetrics.model_validate(metrics),
-        breaches=[
-            CanaryBreachView(
-                metric=breach.metric,
-                threshold=breach.threshold,
-                observed=breach.observed,
-            )
-            for breach in breaches
-        ],
-        non_terminal_runs=sum(
-            count
-            for status, count in metrics["runs_by_status"].items()
-            if status not in TERMINAL_RUN_STATUSES
-        ),
     )
 
 
@@ -2713,35 +1430,15 @@ def build_snapshot_sources(
     app_state: Any,
     mongo: MongoDAL,
     delivery_facade: DeliveryFacade,
-    redis_runtime: RedisRuntimeDeps,
-    leader: LeaderElector | None,
     agent_repository: AgentRepository,
-    recovery_job: OrchestratorRecoveryJob,
-    recovery_cycle: Any,
-    collect_canary: Callable[[], Awaitable[dict[str, Any]]] | None,
-    settings: Any,
     store_sink: StoreSink | None,
 ) -> SnapshotSources:
     """The diagnostics snapshot's readers over this runtime's objects."""
     return SnapshotSources(
-        health=partial(
-            _health_section,
-            app_state=app_state,
-            mongo=mongo,
-            delivery_facade=delivery_facade,
-            redis_runtime=redis_runtime,
-            settings=settings,
-        ),
+        health=partial(_health_section, app_state=app_state, mongo=mongo),
         provider=partial(_provider_section, app_state),
         agents=partial(_agent_records, agent_repository),
-        leader=partial(_leader_section, leader),
         sse=partial(_sse_section, delivery_facade),
-        recovery_run=partial(_recovery_run, recovery_job, recovery_cycle),
-        canary=(
-            partial(_canary_reading, collect_canary, settings)
-            if collect_canary is not None
-            else None
-        ),
         store=partial(_store_section, store_sink),
     )
 
@@ -2795,35 +1492,9 @@ def create_client_registry(*, settings: Any, mongo: MongoDAL) -> ClientService:
 
 
 def create_policy_rules(*, mongo: MongoDAL) -> PolicyService:
-    """The owner's check rules, over their own collection. The orchestrator
-    runtime asks them before each new Agent call."""
+    """The owner's check rules, over their own collection. ``session`` asks them
+    before it stores a new Step."""
     return PolicyService(MongoRuleRepository(mongo))
-
-
-class ClientQuestionActionBusy(RuntimeError):
-    """A driver holds the Run's lease; the client retries shortly."""
-
-
-def client_question_action_busy(run: Any) -> bool:
-    """Whether any driver holds the Run's lease, expired or not."""
-    return getattr(run.recovery_claim, "owner_id", None) is not None
-
-
-async def _deliver_client_question_action(runtime: Any, run: Any, observation: Any):
-    """Deliver a pass on through the run-addressed sink, never a live session.
-
-    A passthrough Run's session may still be registered after its pass, and a
-    pass on under that session's lease would be settled interrupted on a crash
-    or shutdown.
-    """
-    return await runtime.observation_sink.deliver(run.run_id, observation)
-
-
-async def deliver_client_question_action(runtime: Any, run: Any, observation: Any):
-    """Refuse a pass on while a driver holds the Run's lease, else deliver."""
-    if client_question_action_busy(run):
-        raise ClientQuestionActionBusy("the Run is executing")
-    return await _deliver_client_question_action(runtime, run, observation)
 
 
 # The collections whose documents show the install was used before the switch.
@@ -2874,6 +1545,20 @@ def create_agent_capability_issue_service(*, repository: Any) -> Any:
     return AgentCapabilityIssueService(repository=repository)
 
 
+def _file_root(file_dir: str) -> Path:
+    from platformdirs import user_data_path
+
+    if file_dir:
+        return Path(file_dir)
+    return user_data_path("hybro", appauthor=False) / "files"
+
+
+def create_session_file_store(file_dir: str) -> FileByteStore:
+    """The bytes of the Sessions' Files, beside the room files' own. The room
+    store's recovery reads two levels under the root, so it never sees them."""
+    return LocalFileContentStore(_file_root(file_dir) / "sessions")
+
+
 def create_file_storage(
     *,
     room_files_collection: MongoCollection,
@@ -2884,12 +1569,9 @@ def create_file_storage(
     max_upload_bytes: int = 5 * 1024 * 1024,
     content_url_prefix: str = "/api/v1/files",
 ) -> FileStorage:
-    from platformdirs import user_data_path
-
-    root = file_dir or str(user_data_path("hybro", appauthor=False) / "files")
     return RoomFiles(
         metadata=room_files_collection,
-        content=LocalFileContentStore(root),
+        content=LocalFileContentStore(_file_root(file_dir)),
         room_lifecycle=room_lifecycle,
         messages=room_messages_collection,
         agent_messages=room_agent_messages_collection,
@@ -2921,30 +1603,8 @@ def create_delivery_config(app_settings: Any = settings) -> DeliveryConfig:
     return DeliveryConfig(**values)
 
 
-def create_delivery_redis_clients(
-    *,
-    redis_url: str,
-    config: DeliveryConfig,
-) -> tuple[RedisKV | None, RedisPubSub | None]:
-    if not redis_url:
-        return None, None
-
-    from dal.redis.kv import RedisKVImpl
-    from dal.redis.pubsub import RedisPubSubImpl
-
-    return (
-        RedisKVImpl(url=redis_url),
-        RedisPubSubImpl(
-            url=redis_url,
-            max_connections=config.redis_max_connections,
-        ),
-    )
-
-
 def create_delivery_facade(
     *,
-    redis_kv: RedisKV | None = None,
-    redis_pubsub: RedisPubSub | None = None,
     config: DeliveryConfig | None = None,
     now: Callable[[], Any] | None = None,
     id_factory: Callable[[], str] | None = None,
@@ -2963,15 +1623,7 @@ def create_delivery_facade(
     )
     resolved_task_runner = task_runner or traced_create_task
 
-    event_bus = CrossInstanceEventBus(
-        redis_pubsub=redis_pubsub,
-        config=resolved_config,
-        instance_id=resolved_instance_id,
-        task_runner=resolved_task_runner,
-        now=resolved_now,
-    )
     sse_transport = SSETransportImpl(
-        event_bus=event_bus,
         config=resolved_config,
         now=resolved_now,
         id_factory=resolved_id_factory,
@@ -2982,27 +1634,20 @@ def create_delivery_facade(
         snapshot_provider=snapshot_provider,
     )
     deduplicator = TerminalStatusDeduplicator(
-        redis_kv=redis_kv,
         config=resolved_config,
     )
     event_publisher = EventPublisherImpl(
         sse_transport=sse_transport,
-        event_bus=event_bus,
         deduplicator=deduplicator,
         config=resolved_config,
         now=resolved_now,
-        instance_id=resolved_instance_id,
         metrics=metrics,
         room_events=room_events,
-        single_instance=redis_pubsub is None,
     )
-    event_bus.set_sse_callback(sse_transport.broadcast_frame_to_room)
 
     return DeliveryFacade(
         event_publisher=event_publisher,
         sse_transport=sse_transport,
-        event_bus=event_bus,
-        redis_kv=redis_kv,
         config=resolved_config,
         instance_id=resolved_instance_id,
     )
@@ -3012,19 +1657,6 @@ def create_delivery_deps(facade: DeliveryFacade) -> DeliveryDeps:
     return DeliveryDeps(
         event_publisher=facade.event_publisher,
         sse_transport=facade.sse_transport,
-    )
-
-
-def create_execution_facade(**kwargs: Any):
-    from execution.facade import ExecutionFacade
-
-    return ExecutionFacade(**kwargs)
-
-
-def create_execution_deps(facade) -> ExecutionDeps:
-    return ExecutionDeps(
-        execution_engine=facade,
-        hitl_manager=facade,
     )
 
 
@@ -3081,7 +1713,6 @@ def create_agent_deps(
         agent_matcher=facade,
         agent_management=facade,
         agent_registry_writer=facade,
-        agent_call_counter=facade,
         agent_repository=repository,
     )
 
@@ -3091,7 +1722,6 @@ def create_room_deps(
     mongo: MongoDAL,
     agent_registry: AgentRegistry,
     membership_source: RoomMembershipSeedSource,
-    attachment_metadata_reader: AttachmentMetadataReader | None = None,
     epoch_store: Any | None = None,
 ) -> RoomDeps:
     repository = RoomMongoRepository(mongo=mongo)
@@ -3103,16 +1733,12 @@ def create_room_deps(
         agent_registry=agent_registry,
         membership_source=membership_source,
         quote_repository=quote_repository,
-        attachment_metadata_reader=attachment_metadata_reader,
         id_factory=lambda: uuid4().hex,
         now=utcnow,
         epoch_store=epoch_store,
     )
     return RoomDeps(
         room_registry=facade,
-        room_management=facade,
-        room_message_store=facade,
-        room_history_reader=facade,
         room_ownership_reader=facade,
         room_repository=repository,
         message_repository=message_repository,

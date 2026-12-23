@@ -3,7 +3,6 @@ from common.errors.base import (
     ConflictError,
     ExternalServiceError,
     NotFoundError,
-    TransientError,
     UpstreamError,
     ValidationError,
 )
@@ -21,7 +20,6 @@ __all__ = [
     "NotFoundError",
     "PlatformRouteError",
     "RetryableFileStoragePlatformError",
-    "TransientError",
     "UpstreamError",
     "ValidationError",
 ]

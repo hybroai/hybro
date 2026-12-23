@@ -9,18 +9,28 @@ upserts, sorting, limits, and unique indexes (a duplicate raises
 level of a nested document (``files.<key>``), as may ``$unset``, a filter and a
 sort, and a projection one level of a nested document or of each document of an
 array (``calls.tool_name``).
+
+``FakeMongo`` also runs transactions: ``start_session()`` gives a session whose
+``with_transaction`` serializes commits behind one lock, passes writes made
+through ``raw_collection`` with ``session=`` into an undo log, and restores them
+when the callback raises or a commit is made to fail. A write to a ``core_*``
+collection made without the open commit's session raises ``AssertionError``.
+Its session has only ``with_transaction``, not ``start_transaction``: a store
+that runs its own transactions (``delivery/room_events.py``) needs its own fake.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime
 from itertools import count
 from typing import Any
 
 from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure, PyMongoError
 
 _MISSING = object()
 
@@ -48,6 +58,9 @@ _OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
     # As in MongoDB, ``None`` in the list also matches a missing field.
     "$in": lambda value, operand: (
         None in operand if value is _MISSING else value in operand
+    ),
+    "$nin": lambda value, operand: (
+        None not in operand if value is _MISSING else value not in operand
     ),
     "$exists": lambda value, operand: (value is not _MISSING) == bool(operand),
     "$gt": lambda value, operand: _present(value) and value > operand,
@@ -94,8 +107,40 @@ def matches(doc: dict[str, Any], query: dict[str, Any]) -> bool:
     return True
 
 
+_CORE_PREFIX = "core_"
+
+
+class _InsertResult:
+    def __init__(self, inserted_id: Any) -> None:
+        self.inserted_id = inserted_id
+
+
+class _DeleteResult:
+    def __init__(self, deleted_count: int) -> None:
+        self.deleted_count = deleted_count
+
+
+class _FakeCursor:
+    """What Motor's ``find`` returns: the read runs at ``to_list``."""
+
+    def __init__(self, read: Callable[[], Awaitable[list[dict]]]) -> None:
+        self._read = read
+
+    async def to_list(self, length: int | None) -> list[dict]:
+        rows = await self._read()
+        return rows if length is None else rows[:length]
+
+
 class FakeCollection:
-    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]] | None = None,
+        *,
+        name: str = "",
+        mongo: FakeMongo | None = None,
+    ) -> None:
+        self.name = name
+        self._mongo = mongo
         self._ids = count(1)
         self.rows: list[dict[str, Any]] = []
         for row in rows or []:
@@ -184,7 +229,18 @@ class FakeCollection:
 
     # -- writes ----------------------------------------------------------------
 
+    def _refuse_core_write(self) -> None:
+        if self.name.startswith(_CORE_PREFIX):
+            raise AssertionError(
+                f"{self.name} is written only inside a commit, with its session"
+            )
+
+    @property
+    def raw_collection(self) -> _RawFakeCollection:
+        return _RawFakeCollection(self)
+
     async def delete_one(self, query: dict) -> bool:
+        self._refuse_core_write()
         for index, row in enumerate(self.rows):
             if matches(row, query):
                 del self.rows[index]
@@ -192,11 +248,19 @@ class FakeCollection:
         return False
 
     async def delete_many(self, query: dict) -> int:
+        self._refuse_core_write()
+        return self._delete_many(query)
+
+    def _delete_many(self, query: dict) -> int:
         before = len(self.rows)
         self.rows = [row for row in self.rows if not matches(row, query)]
         return before - len(self.rows)
 
     async def insert_one(self, document: dict) -> str:
+        self._refuse_core_write()
+        return self._insert(document)
+
+    def _insert(self, document: dict) -> str:
         row = {"_id": next(self._ids), **deepcopy(document)}
         self._check_unique(row, None)
         self.rows.append(row)
@@ -256,6 +320,7 @@ class FakeCollection:
         return row, True
 
     async def update_one(self, query: dict, update: dict, **kwargs: Any) -> bool:
+        self._refuse_core_write()
         if self.fail_update_one is not None:
             raise self.fail_update_one
         before = [deepcopy(row) for row in self.rows]
@@ -267,6 +332,12 @@ class FakeCollection:
         return inserted or row not in before
 
     async def find_one_and_update(
+        self, query: dict, update: dict, **kwargs: Any
+    ) -> dict | None:
+        self._refuse_core_write()
+        return await self._find_one_and_update(query, update, **kwargs)
+
+    async def _find_one_and_update(
         self, query: dict, update: dict, **kwargs: Any
     ) -> dict | None:
         before = None
@@ -284,16 +355,171 @@ class FakeCollection:
         return before
 
 
-class FakeMongo:
-    """``MongoDAL.collection`` over named fake collections."""
+class _RawFakeCollection:
+    """Motor's shape of a fake collection: writes take ``session=``."""
 
-    def __init__(self, rows: dict[str, list[dict[str, Any]]] | None = None) -> None:
+    def __init__(self, collection: FakeCollection) -> None:
+        self._collection = collection
+
+    @property
+    def name(self) -> str:
+        return self._collection.name
+
+    def _writing(self, session: FakeClientSession | None) -> None:
+        collection = self._collection
+        mongo = collection._mongo
+        active = mongo._active if mongo is not None else None
+        if session is not None and session is active:
+            session._remember(collection)
+            return
+        if collection.name.startswith(_CORE_PREFIX):
+            raise AssertionError(
+                f"{collection.name} is written only inside a commit, with its session"
+            )
+
+    async def find_one(
+        self, query: dict, session: FakeClientSession | None = None, **kwargs: Any
+    ) -> dict | None:
+        return await self._collection.find_one(query, **kwargs)
+
+    def find(
+        self, query: dict, session: FakeClientSession | None = None, **kwargs: Any
+    ) -> _FakeCursor:
+        return _FakeCursor(lambda: self._collection.find(query, **kwargs))
+
+    async def delete_many(
+        self, query: dict, session: FakeClientSession | None = None
+    ) -> _DeleteResult:
+        self._writing(session)
+        return _DeleteResult(self._collection._delete_many(query))
+
+    async def insert_one(
+        self, document: dict, session: FakeClientSession | None = None
+    ) -> _InsertResult:
+        self._writing(session)
+        return _InsertResult(self._collection._insert(document))
+
+    async def insert_many(
+        self, documents: list[dict], session: FakeClientSession | None = None
+    ) -> list[_InsertResult]:
+        self._writing(session)
+        return [_InsertResult(self._collection._insert(doc)) for doc in documents]
+
+    async def find_one_and_update(
+        self,
+        query: dict,
+        update: dict,
+        session: FakeClientSession | None = None,
+        **kwargs: Any,
+    ) -> dict | None:
+        self._writing(session)
+        return await self._collection._find_one_and_update(query, update, **kwargs)
+
+
+def _transient(exc: BaseException) -> bool:
+    return isinstance(exc, PyMongoError) and exc.has_error_label(
+        "TransientTransactionError"
+    )
+
+
+class FakeClientSession:
+    """One client session; ``with_transaction`` as Motor runs it."""
+
+    def __init__(self, mongo: FakeMongo) -> None:
+        self._mongo = mongo
+        self._undo: dict[int, tuple[FakeCollection, list[dict[str, Any]]]] = {}
+
+    def _remember(self, collection: FakeCollection) -> None:
+        self._undo.setdefault(id(collection), (collection, deepcopy(collection.rows)))
+
+    def _abort(self) -> None:
+        for collection, rows in self._undo.values():
+            collection.rows = rows
+        self._undo = {}
+        self._mongo._active = None
+
+    async def with_transaction(
+        self, callback: Callable[[FakeClientSession], Awaitable[Any]]
+    ) -> Any:
+        mongo = self._mongo
+        while True:
+            # Another commit may come between two attempts, as on the server.
+            async with mongo._commit_lock:
+                self._undo = {}
+                mongo._active = self
+                try:
+                    result = await callback(self)
+                except BaseException as exc:
+                    self._abort()
+                    if _transient(exc):
+                        continue
+                    raise
+                if mongo.fail_next_commits > 0:
+                    mongo.fail_next_commits -= 1
+                    self._abort()
+                    continue
+                if mongo.fail_commit is not None:
+                    error, mongo.fail_commit = mongo.fail_commit, None
+                    self._abort()
+                    raise error
+                self._undo = {}
+                mongo._active = None
+                return result
+
+
+def transient_error() -> OperationFailure:
+    """A write conflict as the server labels it inside a transaction."""
+    return OperationFailure(
+        "WriteConflict",
+        code=112,
+        details={"errorLabels": ["TransientTransactionError"]},
+    )
+
+
+class FakeMongo:
+    """``MongoDAL.collection`` over named fake collections, with transactions.
+
+    ``fail_next_commits`` makes that many commits fail with a transient
+    error, so ``with_transaction`` reruns the callback; ``fail_commit`` makes
+    the next commit raise that error.
+    """
+
+    def __init__(
+        self,
+        rows: dict[str, list[dict[str, Any]]] | None = None,
+        *,
+        transactions: bool = True,
+    ) -> None:
         self.collections: dict[str, FakeCollection] = {
-            name: FakeCollection(docs) for name, docs in (rows or {}).items()
+            name: FakeCollection(docs, name=name, mongo=self)
+            for name, docs in (rows or {}).items()
         }
+        self._transactions = transactions
+        self._commit_lock = asyncio.Lock()
+        self._active: FakeClientSession | None = None
+        self.fail_next_commits = 0
+        self.fail_commit: BaseException | None = None
 
     def collection(self, name: str) -> FakeCollection:
-        return self.collections.setdefault(name, FakeCollection())
+        if name not in self.collections:
+            self.collections[name] = FakeCollection(name=name, mongo=self)
+        return self.collections[name]
+
+    async def supports_transactions(self) -> bool:
+        return self._transactions
+
+    def start_session(self) -> Any:
+        @asynccontextmanager
+        async def session_context() -> AsyncIterator[FakeClientSession]:
+            yield FakeClientSession(self)
+
+        return session_context()
 
 
-__all__ = ["FakeCollection", "FakeMongo", "matches"]
+__all__ = [
+    "FakeClientSession",
+    "FakeCollection",
+    "FakeMongo",
+    "matches",
+    "transient_error",
+]

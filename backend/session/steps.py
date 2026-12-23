@@ -1,138 +1,83 @@
-"""The owner's Step view: one Step per client request, with its Questions.
-
-A Step is one prompt from a client for one agent, with its result. Every
-fact comes from the record that owns it: the prompt and the agent from the
-client's message, the state from ``resolve_state``, the timing from the
-run's lifecycle events, and the Questions from the ``hitl_request`` and
-``hitl_response`` records in the room event log. Nothing is read from
-execution's own records.
-"""
+"""What the service and the copy of released Sessions both make of a Step: the
+fingerprint of its request, and the frame of its end."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime
+from typing import Any
 
-from common.observability import events as E
-from common.observability import log_id
-from common.utils.logger import get_logger
-from common.utils.time import ensure_utc
-from models.session import (
-    QuestionOutcome,
-    SessionState,
-    SessionStepItem,
-    SessionStepQuestion,
-)
-from session.waiter import AskedQuestion, CorrelatedOutcome
-
-# A response status as the event log writes it, and the outcome it shows.
-_RECORDED: dict[str, QuestionOutcome] = {
-    "responded": "answered",
-    "canceled": "canceled",
-    "expired": "expired",
-    "error": "error",
-}
-_ACTIVE_STATES = frozenset({"working", "waiting_on_owner", "waiting_on_client"})
-
-logger = get_logger(__name__)
+from models.session import SessionMessageRequest, SessionStepEnded, SessionStepError
+from session.models import StepRecord, StepSummary
+from session.state import Released, released_state
 
 
-def step_ended(state: SessionState) -> bool:
-    return state not in _ACTIVE_STATES
+def whole_ms(at: datetime) -> datetime:
+    """``at`` as MongoDB stores it, so an Event's frame equals a later read."""
+    return at.replace(microsecond=at.microsecond // 1000 * 1000)
 
 
-def question_outcome(question: AskedQuestion, *, ended: bool) -> QuestionOutcome:
-    """The recorded outcome; ``unanswered`` when the Step ended without one."""
-    if question.status is not None:
-        recorded = _RECORDED.get(question.status)
-        if recorded is None:
-            # A status the log may gain later is shown as an error, and noted.
-            logger.emit(
-                E.SESSION_QUESTION_STATUS_UNKNOWN,
-                question_id=log_id(question.question_id),
-                status=log_id(question.status),
-            )
-            return "error"
-        return recorded
-    return "unanswered" if ended else "pending"
+def request_fingerprint(request: SessionMessageRequest) -> str:
+    """The hash of what a send asks for. Its Session is not part of it: a retry of
+    the send that opened one may name it."""
+    fields: dict[str, Any] = {
+        "text": request.text,
+        "agent_id": request.agent_id,
+        "subnet_id": request.subnet_id,
+        "skill_id": request.skill_id,
+        "time_limit_seconds": request.time_limit_seconds,
+        "files": list(request.files or []),
+    }
+    canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def step_questions(
-    outcome: CorrelatedOutcome | None, *, ended: bool
-) -> list[SessionStepQuestion]:
-    if outcome is None:
-        return []
-    return [_question(question, ended=ended) for question in outcome.questions.values()]
+def released(step: StepRecord | StepSummary) -> Released:
+    return released_state(step.state, step.error_code, step.rule_id)
 
 
-def _question(question: AskedQuestion, *, ended: bool) -> SessionStepQuestion:
-    ordered = sorted(question.items.items(), key=lambda item: item[1][0])
-    labels = {request_id: header for request_id, (_i, header, _p) in ordered}
-    return SessionStepQuestion(
-        question_id=question.question_id,
-        asked_by=question.source,
-        prompt_type=question.prompt_type,
-        asked_at=question.asked_at,
-        items=[
-            SessionStepItem(label=header, text=prompt)
-            for _request_id, (_index, header, prompt) in ordered
-        ],
-        outcome=question_outcome(question, ended=ended),
-        resolved_at=question.resolved_at,
-        answered_by=(
-            "client"
-            if question.answered_by == "client"
-            else "owner"
-            if question.answered_by == "owner"
-            else None
-        ),
-        answered_by_client_id=question.answered_by_client_id,
-        answered_by_person=question.answered_by_person,
-        answers=[
-            SessionStepItem(label=labels.get(request_id), text=answer)
-            for request_id, answer in sorted(
-                question.answers.items(),
-                key=lambda item: question.items.get(item[0], (0, None, ""))[0],
-            )
-        ],
+def step_error(step: StepRecord) -> SessionStepError | None:
+    if step.error is None or step.state in ("canceled", "denied"):
+        # The Step's state and reason say who canceled or denied it.
+        return None
+    return SessionStepError(
+        code=step.error["code"],
+        message=step.error.get("message"),
+        agent_code=step.error.get("agent_code"),
+        agent_message=step.error.get("agent_message"),
     )
 
 
-def finished_at(outcome: CorrelatedOutcome | None) -> datetime | None:
-    settlement = outcome.settlement if outcome is not None else None
-    value = settlement.get("settled_at") if settlement else None
-    if isinstance(value, str):
-        try:
-            return ensure_utc(datetime.fromisoformat(value))
-        except ValueError:
-            return None
-    return ensure_utc(value) if isinstance(value, datetime) else None
+def replied_at(step: StepRecord) -> datetime | None:
+    return step.finished_at if step.state == "done" else None
 
 
-def duration_ms(outcome: CorrelatedOutcome | None) -> int | None:
-    settlement = outcome.settlement if outcome is not None else None
-    value = settlement.get("duration_ms") if settlement else None
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
-
-
-def label_skill(label: str | None, agent_name: str | None) -> str | None:
-    """The skill from the agent's tool label, ``Agent - skill``.
-
-    The agent's name may itself contain `` - ``, so the known name is
-    stripped as a prefix; a label that does not start with it has no skill.
-    """
-    prefix = f"{agent_name} - " if agent_name else None
-    if not label or prefix is None or not label.startswith(prefix):
-        return None
-    return label[len(prefix) :] or None
+def ended_frame(step: StepRecord) -> dict[str, Any]:
+    state, reason = released(step)
+    return SessionStepEnded(
+        session_id=step.session_id,
+        step_id=step.step_id,
+        client_request_id=step.step_id,
+        state=state,
+        reason=reason,
+        at=step.finished_at,
+        text=step.prompt,
+        agent_id=step.agent_id,
+        agent_name=step.agent_name,
+        reply=step.result,
+        reply_files=list(step.reply_files),
+        sent_at=step.sent_at,
+        replied_at=replied_at(step),
+        error=step_error(step),
+    ).model_dump(mode="json")
 
 
 __all__ = [
-    "duration_ms",
-    "finished_at",
-    "question_outcome",
-    "label_skill",
-    "step_ended",
-    "step_questions",
+    "ended_frame",
+    "released",
+    "replied_at",
+    "request_fingerprint",
+    "step_error",
+    "whole_ms",
 ]

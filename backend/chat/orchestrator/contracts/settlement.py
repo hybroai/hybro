@@ -108,14 +108,6 @@ def _find_final_message(
     return None
 
 
-def _accepted_public_tool_terminals_complete(run: OrchestratorRunState) -> bool:
-    return all(
-        entry.acceptance is None or entry.public_terminal_emitted
-        for batch in run.tool_batches
-        for entry in batch.entries
-    )
-
-
 def evaluate_terminal_decision(
     run: OrchestratorRunState,
     facts: TerminalDecisionFacts,
@@ -152,12 +144,6 @@ def evaluate_terminal_decision(
     ):
         return TerminalDecisionEvaluation(
             decision="waiting_external", reason="ToolBatch entry remains active"
-        )
-
-    if not _accepted_public_tool_terminals_complete(run):
-        return TerminalDecisionEvaluation(
-            decision="waiting_external",
-            reason="an accepted Tool public terminal is not durable",
         )
 
     if not facts.terminal_observations_persisted:
@@ -402,8 +388,6 @@ def commit_terminal_status(
         request.status != "canceled"
         or request.cancellation_cause != run.cancellation_cause
     ):
-        return TerminalStatusCommitResult(outcome="conflict", run=run)
-    if not _accepted_public_tool_terminals_complete(run):
         return TerminalStatusCommitResult(outcome="conflict", run=run)
     expected_sequence = (
         max((item.event_sequence for item in run.projection_outbox), default=0) + 1

@@ -87,30 +87,8 @@ HEALTHY: dict = {
     ],
     "leader": {"enabled": False, "instance_id": "ab12cd34"},
     "sse": {"rooms": 1, "connections": 2},
-    "recovery": {
-        "last_cycle_completed_at": "2026-11-05T11:59:48Z",
-        "last_cycle_failed_phases": [],
-        "non_terminal_runs": 0,
-        "agent_calls_outstanding": 0,
-        "projection_outbox_pending": 0,
-        "projection_outbox_blocked": 0,
-        "observation_conflicts_open": 0,
-    },
-    "canary": {
-        "job_enabled": False,
-        "metrics": {
-            "runs_by_status": {},
-            "runs_by_status_window": {},
-            "projection_outbox_pending": 0,
-            "projection_outbox_blocked": 0,
-            "projection_outbox_blocked_oldest_at": None,
-            "agent_calls_outstanding": 0,
-            "observation_conflicts_open": 0,
-            "recovery_cycle_last_run_at": None,
-            "collected_at": "2026-11-05T11:59:50Z",
-        },
-        "breaches": [],
-    },
+    "recovery": None,
+    "canary": None,
     "store": {
         "ready": True,
         "queued": 0,
@@ -129,15 +107,12 @@ HEALTHY_TEXT = """\
 Hybro 0.4.4, instance ab12cd34, up 3h 12m
 Provider     configured
 MongoDB      connected
-Redis        not configured
 Agents       5 active, 1 inactive
 Jobs         2 running, 0 failing
   orchestrator_recovery    ok       12s ago   every 30s
   agent_health_check       ok       1m 5s ago every 1m
 Leader       not used (single process)
 SSE          2 connections in 1 room
-Recovery     last cycle 12s ago, 0 open runs, 0 outstanding agent calls, 0 blocked projections
-Canary       job off, 0 breaches
 Diagnostics  store ready, 0 dropped, 0 write failures
 Problems: none"""
 
@@ -184,28 +159,15 @@ def test_problems_lists_each_kind():
         agents=None,
         errors=[{"section": "agents", "error_type": "TimeoutError"}],
     )
-    data["health"].update(
-        mongo_connected=False, redis_expected=True, delivery_kv_connected=False
-    )
-    data["health"]["redis_runtime_connected"] = True
+    data["health"].update(mongo_connected=False)
     data["jobs"][1].update(last_outcome="failed", last_error_type="TimeoutError")
-    data["recovery"].update(
-        last_cycle_failed_phases=["projections"], projection_outbox_blocked=3
-    )
-    data["canary"]["breaches"] = [
-        {"metric": "projection_outbox_blocked", "threshold": 0.0, "observed": 3.0}
-    ]
     data["store"].update(ready=False, write_failures=4, last_error_type="OSError")
 
     assert problems(data) == [
         "provider: not configured",
         "mongodb: not connected",
-        "redis: not connected (delivery_kv)",
         "agents: unavailable (TimeoutError)",
         "job agent_health_check: last run failed (TimeoutError)",
-        "recovery: failed phases: projections",
-        "recovery: 3 blocked projections",
-        "canary: projection_outbox_blocked at 3 (threshold 0)",
         "diagnostics store: not ready",
         "diagnostics store: 4 write failures (OSError)",
     ]
@@ -216,7 +178,6 @@ def test_problems_lists_each_kind():
     lines = lines_of(data)
     assert lines["Provider"] == "not configured"
     assert lines["MongoDB"] == "not connected"
-    assert lines["Redis"] == "not connected (delivery_kv)"
     assert lines["Jobs"] == "2 running, 1 failing"
     assert "agent_health_check       failed" in text
 
@@ -245,56 +206,23 @@ def test_a_failed_job_shows_the_age_of_the_failure():
 def test_null_sections_with_errors_render_unavailable():
     data = snapshot(
         agents=None,
-        canary=None,
         errors=[
             {"section": "agents", "error_type": "TimeoutError"},
-            {"section": "canary", "error_type": "TimeoutError"},
         ],
     )
     data["health"]["mongo_connected"] = False
-    data["recovery"].update(
-        non_terminal_runs=None,
-        agent_calls_outstanding=None,
-        projection_outbox_pending=None,
-        projection_outbox_blocked=None,
-        observation_conflicts_open=None,
-    )
 
     lines = lines_of(data)
     assert lines["Agents"] == "unavailable (TimeoutError)"
-    assert lines["Canary"] == "unavailable (TimeoutError)"
     assert lines["MongoDB"] == "not connected"
-    assert lines["Recovery"] == (
-        "last cycle 12s ago, unknown open runs, unknown outstanding agent calls, "
-        "unknown blocked projections"
-    )
     found = problems(data)
     assert "agents: unavailable (TimeoutError)" in found
-    assert "canary: unavailable (TimeoutError)" in found
-
-
-def test_recovery_before_the_first_cycle():
-    data = snapshot()
-    data["recovery"]["last_cycle_completed_at"] = None
-    assert lines_of(data)["Recovery"].startswith("no cycle yet, 0 open runs")
-    assert problems(data) == []
 
 
 def test_null_section_without_error_is_not_a_problem():
-    data = snapshot(canary=None)
-    assert lines_of(data)["Canary"] == "not available"
+    data = snapshot(sse=None)
+    assert lines_of(data)["SSE"] == "not available"
     assert problems(data) == []
-
-
-def test_failed_recovery_phases_show_on_the_line_and_fail_the_check(tmp_path):
-    data = snapshot()
-    data["recovery"]["last_cycle_failed_phases"] = ["agent_calls", "projections"]
-    assert lines_of(data)["Recovery"].endswith(
-        ", failed phases: agent_calls, projections"
-    )
-    assert problems(data) == ["recovery: failed phases: agent_calls, projections"]
-    run = Run(tmp_path, {"/snapshot": body(data)})
-    assert run("doctor") == 1
 
 
 # ---- doctor: exit codes and transport ----
@@ -350,7 +278,7 @@ def test_doctor_exit_codes(tmp_path):
 
 
 def test_doctor_json_prints_the_snapshot_unchanged(tmp_path):
-    raw = body(snapshot(canary=None))
+    raw = body(snapshot())
     run = Run(tmp_path, {"/snapshot": raw})
     assert run("doctor", "--json") == 0
     assert run.stdout.getvalue() == raw + b"\n"

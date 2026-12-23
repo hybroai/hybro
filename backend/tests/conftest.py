@@ -33,10 +33,8 @@ from tests.fakes import config_bootstrap as _config_bootstrap  # noqa: F401
 
 # isort: split
 from common.auth import ClerkUser
-from common.dto.hitl import HITLApplicationRoute, HITLEvidenceOrigin, HITLPublicSource
 from common.observability import events as _observability_events
 from models.agent import Agent, AgentStatus
-from models.hitl import HITLPromptType, HITLRequest, HITLStatus
 from models.room import MessageContent, Room, RoomAgentMessage, RoomUserMessage
 
 # A catalog violation (unknown event, missing field, reserved key) raises in
@@ -390,27 +388,6 @@ def sample_agent_message_with_task(
     )
 
 
-@pytest.fixture
-def sample_hitl_request(sample_room, sample_user_message) -> HITLRequest:
-    """Create a sample HITL request."""
-    return HITLRequest(
-        schema_version=3,
-        request_id="test-hitl-req-001",
-        interaction_id="test-hitl-req-001",
-        question_index=0,
-        question_count=1,
-        conversation_id=sample_room.conversation_id,
-        user_message_id=sample_user_message.message_id,
-        application_route=HITLApplicationRoute.SUPERVISOR_RUN,
-        public_source=HITLPublicSource.SUPERVISOR,
-        evidence_origin=HITLEvidenceOrigin.SUPERVISOR,
-        prompt="Could you please clarify what you mean?",
-        prompt_type=HITLPromptType.TEXT,
-        status=HITLStatus.PENDING,
-        created_at=FROZEN_TIME,
-    )
-
-
 # =============================================================================
 # FastAPI Test Client Fixtures
 # =============================================================================
@@ -455,18 +432,6 @@ def mock_sse_transport():
     transport.clear_cancellation = MagicMock()
     transport.get_room_status = MagicMock(return_value={"connections": 0})
     return transport
-
-
-@pytest.fixture
-def mock_hitl_service():
-    """Create a mock HITL service."""
-    mock = MagicMock()
-    mock.get_pending_requests = AsyncMock(return_value=[])
-    mock.cancel_request = AsyncMock()
-    mock.cancel_requests_for_message = AsyncMock()
-    mock.get_pending_hitl = AsyncMock(return_value=[])
-    mock.cancel_hitl_interaction = AsyncMock(return_value=1)
-    return mock
 
 
 @pytest.fixture
@@ -617,23 +582,12 @@ def make_api_gateway_deps(
     mock_agent_catalog,
     mock_chat_rooms,
     mock_sse_transport,
-    mock_hitl_service,
     mock_s3_service,
 ):
     """Factory for complete APIGatewayDeps instances."""
     from api_gateway.dependencies import APIGatewayDeps
-    from common.dto import ExecutionAck
 
     def _make(**overrides):
-        execution_engine = MagicMock()
-        execution_engine.execute = AsyncMock(
-            return_value=ExecutionAck(success=True, message_id="new-message-id")
-        )
-        execution_engine.start_orchestration = AsyncMock()
-        execution_engine.schedule_orchestration = MagicMock()
-        execution_engine.get_runs_for_room = AsyncMock(return_value=[])
-        execution_engine.cancel = AsyncMock(return_value=True)
-
         agent_service = MagicMock()
         agent_service.get_agent = AsyncMock(return_value=None)
         agent_service.get_agent_by_agent_id = AsyncMock(return_value=None)
@@ -662,15 +616,13 @@ def make_api_gateway_deps(
             ),
             "file_storage": mock_s3_service,
             "room_ownership_reader": room_ownership_reader,
-            "hitl_manager": mock_hitl_service,
             "inspection_center": MagicMock(),
             "chat_rooms": mock_chat_rooms,
             "room_store": mock_db_service,
             "agent_selection_service": agent_selection_service,
-            "execution_engine": execution_engine,
             "sse_store": mock_db_service,
             "sse_transport": mock_sse_transport,
-            "session_facade": MagicMock(),
+            "sessions": MagicMock(),
         }
         defaults.update(overrides)
         return APIGatewayDeps(**defaults)
@@ -679,28 +631,38 @@ def make_api_gateway_deps(
 
 
 @pytest.fixture
+async def make_rig(monkeypatch):
+    """Build and start ``tests._step_rig.StepRig`` apps; stop them after."""
+    from tests._step_rig import StepRig
+
+    rigs: list[StepRig] = []
+
+    async def make(**kwargs):
+        rig = await StepRig(monkeypatch, **kwargs).start()
+        rigs.append(rig)
+        return rig
+
+    yield make
+    for rig in rigs:
+        await rig.stop()
+
+
+@pytest.fixture
 def patch_sse_deps(
     mock_db_service,
     mock_sse_transport,
     mock_mongodb,
-    mock_hitl_service,
     make_api_gateway_deps,
 ):
     """Return explicit SSE endpoint dependencies."""
-    execution_engine = MagicMock()
-    execution_engine.cancel = AsyncMock(return_value=True)
     return {
         "db_service": mock_db_service,
         "sse_transport": mock_sse_transport,
         "mongodb": mock_mongodb,
-        "hitl_service": mock_hitl_service,
-        "execution_engine": execution_engine,
         "chat_orchestrator": FakeChatOrchestrator(),
         "deps": make_api_gateway_deps(
             sse_store=mock_db_service,
             sse_transport=mock_sse_transport,
-            hitl_manager=mock_hitl_service,
-            execution_engine=execution_engine,
         ),
     }
 
@@ -708,24 +670,13 @@ def patch_sse_deps(
 @pytest.fixture
 def patch_chat_rooms_deps(mock_db_service, mock_chat_rooms, make_api_gateway_deps):
     """Return explicit room endpoint dependencies."""
-    from common.dto import ExecutionAck
-
-    execution_engine = MagicMock()
-    execution_engine.execute = AsyncMock(
-        return_value=ExecutionAck(success=True, message_id="new-message-id")
-    )
-    execution_engine.start_orchestration = AsyncMock()
-    execution_engine.get_runs_for_room = AsyncMock(return_value=[])
-    execution_engine.cancel = AsyncMock(return_value=True)
     return {
         "db_service": mock_db_service,
         "chat_rooms": mock_chat_rooms,
-        "execution_engine": execution_engine,
         "chat_orchestrator": FakeChatOrchestrator(),
         "deps": make_api_gateway_deps(
             room_store=mock_db_service,
             chat_rooms=mock_chat_rooms,
-            execution_engine=execution_engine,
         ),
     }
 

@@ -5,87 +5,29 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from agent.health import AgentHealthService
-from common.config.loader import Settings
 from common.observability.job_runs import job_runs
 from jobs.cleanup_orphaned_uploads import (
     OrphanedUploadCleaner,
     OrphanedUploadCleanerDeps,
 )
-from jobs.constants import (
-    ORCHESTRATOR_CANARY,
-    ORCHESTRATOR_PROJECTION,
-    ORCHESTRATOR_RECOVERY,
-    ORPHANED_UPLOAD_CLEANER,
-    SESSION_CLOSE_SWEEP,
-    STALE_TASK_CHECKER,
-)
-from jobs.orchestrator_workers import (
-    OrchestratorCanaryDeps,
-    OrchestratorCanaryJob,
-    OrchestratorProjectionDeps,
-    OrchestratorProjectionJob,
-    OrchestratorRecoveryDeps,
-    OrchestratorRecoveryJob,
-)
-from jobs.session_close_sweep import SessionCloseSweep
-from jobs.stale_task_checker import StaleHITLDeps, StaleTaskChecker
+from jobs.constants import ORPHANED_UPLOAD_CLEANER
 
 
 class _DepsFailed(RuntimeError):
     pass
 
 
-async def _raise(*_args: Any, **_kwargs: Any) -> Any:
-    raise _DepsFailed
-
-
 class _FailingRoomFiles:
     async def recover(self, *, max_age_hours: int) -> int:
         del max_age_hours
         raise _DepsFailed
-
-
-def _recovery(*, fast: bool) -> OrchestratorRecoveryJob:
-    job = OrchestratorRecoveryJob(interval_seconds=0 if fast else 30)
-    job.set_recovery_deps(OrchestratorRecoveryDeps(recover_once=_raise))
-    return job
-
-
-def _projection(*, fast: bool) -> OrchestratorProjectionJob:
-    job = OrchestratorProjectionJob(interval_seconds=0 if fast else 30)
-    job.set_projection_deps(OrchestratorProjectionDeps(project_once=_raise))
-    return job
-
-
-def _canary(*, fast: bool) -> OrchestratorCanaryJob:
-    job = OrchestratorCanaryJob(interval_seconds=0 if fast else 30)
-    job.set_canary_deps(OrchestratorCanaryDeps(collect=_raise))
-    return job
-
-
-def _stale(*, fast: bool) -> StaleTaskChecker:
-    del fast  # The checker runs its first iteration before sleeping.
-    job = StaleTaskChecker(check_interval_minutes=5)
-    job.set_hitl_deps(
-        StaleHITLDeps(reconcile_lifecycle=_raise, fail_unstarted_sends=_noop)
-    )
-    return job
-
-
-def _close_sweep(*, fast: bool) -> SessionCloseSweep:
-    return SessionCloseSweep(
-        _raise,
-        finish_deletes=_raise,
-        finish_owner_waits=_raise,
-        interval_seconds=0 if fast else 60,
-    )
 
 
 def _cleaner(*, fast: bool) -> OrphanedUploadCleaner:
@@ -97,12 +39,7 @@ def _cleaner(*, fast: bool) -> OrphanedUploadCleaner:
 
 # (factory, job name, interval in seconds for the non-fast configuration)
 JOBS: list[tuple[Callable[..., Any], str, int]] = [
-    (_recovery, ORCHESTRATOR_RECOVERY, 30),
-    (_projection, ORCHESTRATOR_PROJECTION, 30),
-    (_canary, ORCHESTRATOR_CANARY, 30),
-    (_stale, STALE_TASK_CHECKER, 300),
     (_cleaner, ORPHANED_UPLOAD_CLEANER, 86400),
-    (_close_sweep, SESSION_CLOSE_SWEEP, 60),
 ]
 JOB_IDS = [name for _, name, _ in JOBS]
 
@@ -117,14 +54,6 @@ def _reset_job_runs():
 def _job_state(job_name: str):
     [state] = [state for state in job_runs.snapshot() if state.job == job_name]
     return state
-
-
-@pytest.fixture(autouse=True)
-def _enable_flagged_jobs(monkeypatch):
-    monkeypatch.setattr(
-        "jobs.orchestrator_workers.settings",
-        SimpleNamespace(orchestrator_canary_enabled=True),
-    )
 
 
 def _events(caplog, event: str, prefix: str = "jobs.") -> list[logging.LogRecord]:
@@ -194,75 +123,16 @@ async def test_job_iteration_failure_emits_job_iteration_failed(
     assert state.failures >= 1
 
 
-class _Follower:
-    """A leader gate held by another instance."""
-
-    def __init__(self) -> None:
-        self.released: list[str] = []
-
-    async def try_acquire(self, name: str, ttl_seconds: int) -> bool:
-        del name, ttl_seconds
-        return False
-
-    async def release(self, name: str) -> None:
-        self.released.append(name)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("factory", "job_name", "interval"), JOBS, ids=JOB_IDS)
-async def test_job_skipped_when_not_leader(caplog, factory, job_name, interval):
-    del interval
-    caplog.set_level(logging.DEBUG)
-    job = factory(fast=False)
-    leader = _Follower()
-    job.set_leader_election(leader)
-
-    await job._run_one_iteration()
-    await job._run_one_iteration()
-
-    first, second = _events(caplog, "job_skipped_not_leader")
-    assert first.levelno == logging.INFO
-    assert second.levelno == logging.DEBUG
-    assert first.job == job_name
-    assert _events(caplog, "job_iteration_failed") == []
-    assert leader.released == []
-    assert _job_state(job_name).last_outcome == "skipped_not_leader"
-
-
-class _FailingHealthLeader:
-    async def try_acquire(self, name: str, ttl_seconds: int) -> bool:
-        del name, ttl_seconds
-        raise _DepsFailed
-
-    async def release(self, name: str) -> None:
-        del name
-
-
-@pytest.mark.asyncio
-async def test_health_loop_skipped_when_not_leader(caplog):
-    caplog.set_level(logging.DEBUG)
-    service = AgentHealthService(check_interval_seconds=30)
-    service.set_leader_election(_Follower(), lock_name="agent_health_checker")
-
-    await service._run_one_iteration()
-    await service._run_one_iteration()
-
-    first, second = _events(caplog, "job_skipped_not_leader", prefix="agent.")
-    assert first.levelno == logging.INFO
-    assert second.levelno == logging.DEBUG
-    assert first.job == "agent_health_checker"
-
-
 @pytest.mark.asyncio
 async def test_health_loop_failure_emits_job_iteration_failed(caplog, monkeypatch):
     caplog.set_level(logging.DEBUG)
     monkeypatch.setattr(
         "agent.health.settings", SimpleNamespace(agent_health_check_enabled=True)
     )
-    service = AgentHealthService(check_interval_seconds=30)
-    service.set_leader_election(
-        _FailingHealthLeader(), lock_name="agent_health_checker"
+    service = AgentHealthService(
+        check_interval_seconds=30, job_name="agent_health_checker"
     )
+    service._run_one_iteration = AsyncMock(side_effect=_DepsFailed)
 
     await service.start()
     try:
@@ -282,8 +152,9 @@ async def test_health_loop_start_and_stop_emit_lifecycle_events(caplog, monkeypa
     monkeypatch.setattr(
         "agent.health.settings", SimpleNamespace(agent_health_check_enabled=True)
     )
-    service = AgentHealthService(check_interval_seconds=30)
-    service.set_leader_election(_Follower(), lock_name="agent_health_checker")
+    service = AgentHealthService(
+        check_interval_seconds=30, job_name="agent_health_checker"
+    )
 
     await service.start()
     await service.start()
@@ -308,8 +179,9 @@ async def test_disabled_health_loop_emits_job_start_skipped(caplog, monkeypatch)
     monkeypatch.setattr(
         "agent.health.settings", SimpleNamespace(agent_health_check_enabled=False)
     )
-    service = AgentHealthService(check_interval_seconds=30)
-    service.set_leader_election(None, lock_name="agent_health_checker")
+    service = AgentHealthService(
+        check_interval_seconds=30, job_name="agent_health_checker"
+    )
 
     await service.start()
 
@@ -318,57 +190,15 @@ async def test_disabled_health_loop_emits_job_start_skipped(caplog, monkeypatch)
     assert skipped.reason == "disabled"
 
 
-async def _noop(*_args: Any, **_kwargs: Any) -> None:
-    return None
-
-
 class _RecoveredRoomFiles:
     async def recover(self, *, max_age_hours: int) -> int:
         del max_age_hours
         return 0
 
 
-async def _healthy_metrics() -> dict[str, Any]:
-    now = datetime.now(UTC)
-    return {
-        "runs_by_status_window": {"completed": 10, "failed": 0},
-        "projection_outbox_blocked": 0,
-        "projection_outbox_blocked_oldest_at": None,
-        "recovery_cycle_last_run_at": now,
-        "observation_conflicts_open": 0,
-        "collected_at": now,
-    }
-
-
 class _NoAgents:
     async def list_visible(self, **_kwargs: Any) -> list[dict[str, Any]]:
         return []
-
-
-def _ok_recovery() -> OrchestratorRecoveryJob:
-    job = OrchestratorRecoveryJob(interval_seconds=30)
-    job.set_recovery_deps(OrchestratorRecoveryDeps(recover_once=_noop))
-    return job
-
-
-def _ok_projection() -> OrchestratorProjectionJob:
-    job = OrchestratorProjectionJob(interval_seconds=30)
-    job.set_projection_deps(OrchestratorProjectionDeps(project_once=_noop))
-    return job
-
-
-def _ok_canary() -> OrchestratorCanaryJob:
-    job = OrchestratorCanaryJob(interval_seconds=30)
-    job.set_canary_deps(OrchestratorCanaryDeps(collect=_healthy_metrics))
-    return job
-
-
-def _ok_stale() -> StaleTaskChecker:
-    job = StaleTaskChecker(check_interval_minutes=5)
-    job.set_hitl_deps(
-        StaleHITLDeps(reconcile_lifecycle=_noop, fail_unstarted_sends=_noop)
-    )
-    return job
 
 
 def _ok_cleaner() -> OrphanedUploadCleaner:
@@ -378,16 +208,15 @@ def _ok_cleaner() -> OrphanedUploadCleaner:
 
 
 def _ok_health() -> AgentHealthService:
-    service = AgentHealthService(check_interval_seconds=30, repository=_NoAgents())
-    service.set_leader_election(None, lock_name="agent_health_checker")
+    service = AgentHealthService(
+        check_interval_seconds=30,
+        repository=_NoAgents(),
+        job_name="agent_health_checker",
+    )
     return service
 
 
 OK_JOBS: list[tuple[Callable[[], Any], str, str]] = [
-    (_ok_recovery, ORCHESTRATOR_RECOVERY, "jobs."),
-    (_ok_projection, ORCHESTRATOR_PROJECTION, "jobs."),
-    (_ok_canary, ORCHESTRATOR_CANARY, "jobs."),
-    (_ok_stale, STALE_TASK_CHECKER, "jobs."),
     (_ok_cleaner, ORPHANED_UPLOAD_CLEANER, "jobs."),
     (_ok_health, "agent_health_checker", "agent."),
 ]
@@ -398,9 +227,8 @@ OK_JOBS: list[tuple[Callable[[], Any], str, str]] = [
     ("factory", "job_name", "prefix"), OK_JOBS, ids=[name for _, name, _ in OK_JOBS]
 )
 async def test_successful_iteration_emits_job_run_completed(
-    caplog, monkeypatch, factory, job_name, prefix
+    caplog, factory, job_name, prefix
 ):
-    monkeypatch.setattr("jobs.orchestrator_workers.settings", Settings())
     caplog.set_level(logging.DEBUG)
     job = factory()
 
@@ -434,33 +262,23 @@ class _RaisingAgents:
         raise _DepsFailed
 
 
-def _stale_failing() -> StaleTaskChecker:
-    job = StaleTaskChecker(check_interval_minutes=5)
-    job.set_hitl_deps(
-        StaleHITLDeps(reconcile_lifecycle=_raise, fail_unstarted_sends=_noop)
-    )
-    return job
-
-
-def _stale_unbound() -> StaleTaskChecker:
-    return StaleTaskChecker(check_interval_minutes=5)
-
-
 def _health_failing() -> AgentHealthService:
-    service = AgentHealthService(check_interval_seconds=30, repository=_RaisingAgents())
-    service.set_leader_election(None, lock_name="agent_health_checker")
+    service = AgentHealthService(
+        check_interval_seconds=30,
+        repository=_RaisingAgents(),
+        job_name="agent_health_checker",
+    )
     return service
 
 
 def _health_unbound() -> AgentHealthService:
-    service = AgentHealthService(check_interval_seconds=30)
-    service.set_leader_election(None, lock_name="agent_health_checker")
+    service = AgentHealthService(
+        check_interval_seconds=30, job_name="agent_health_checker"
+    )
     return service
 
 
 FAILING_PASSES = [
-    (_stale_failing, STALE_TASK_CHECKER, "_DepsFailed"),
-    (_stale_unbound, STALE_TASK_CHECKER, "deps_unbound"),
     (_health_failing, "agent_health_checker", "_DepsFailed"),
     (_health_unbound, "agent_health_checker", "RuntimeError"),
 ]
@@ -470,7 +288,7 @@ FAILING_PASSES = [
 @pytest.mark.parametrize(
     ("factory", "job_name", "error_type"),
     FAILING_PASSES,
-    ids=["stale-raises", "stale-unbound", "health-raises", "health-unbound"],
+    ids=["health-raises", "health-unbound"],
 )
 async def test_failed_pass_records_one_failure_and_no_completion(
     caplog, factory, job_name, error_type

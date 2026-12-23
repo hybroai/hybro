@@ -16,7 +16,10 @@ from tests.chat_scenarios.checks import finished, marker
 from tests.chat_scenarios.proxy import Fault, coded
 from tests.chat_scenarios.test_turn_recovery import INTERRUPT_SECONDS
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+]
 
 
 def _was_canceled(ack: dict[str, Any], message_id: str) -> None:
@@ -164,14 +167,17 @@ async def test_a_cancel_after_a_restart_with_no_live_task(rig):
     tag = marker("one_call")
     request_id, message_id = await _send(rig, room_id, tag)
 
-    async def called() -> bool:
-        return bool(agent.started)
-
     try:
-        await _until(called)
+        await rig.task_stored(room_id, request_id)
         await rig.restart(kill=True)
         ack = await rig.cancel(room_id, message_id)
         await rig.ended_turn(room_id, request_id, seconds=INTERRUPT_SECONDS)
+
+        # The cancel met the call that the core went on with.
+        async def told() -> bool:
+            return bool(agent.cancels)
+
+        await _until(told)
     finally:
         gate.set()
 
@@ -180,6 +186,7 @@ async def test_a_cancel_after_a_restart_with_no_live_task(rig):
         ("cancellation_pending", "pending_reconciliation"),
     }, ack
     await _canceled(rig, room_id, request_id)
+    assert len(agent.cancels) == 1
 
 
 async def test_a_cancel_of_a_settling_turn_changes_nothing(rig):

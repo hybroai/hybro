@@ -109,10 +109,9 @@ class Settings(BaseModel):
     )
     orchestrator_ultimate_tool_execution: str = "parallel"
 
-    # Passthrough: zero model turns and one call to the single mentioned Agent.
-    # The deadline counts active time only; a suspended Run's clock is stopped.
+    # The owner's limit for the Agent call of one Step, streaming or blocking.
     orchestrator_passthrough_deadline_seconds: float = Field(
-        default=300.0, gt=0, le=_MAX_DEADLINE_SECONDS
+        default=600.0, gt=0, le=_MAX_DEADLINE_SECONDS
     )
     orchestrator_passthrough_max_transport_retries_per_call: int = Field(
         default=2, gt=0, le=100
@@ -121,14 +120,12 @@ class Settings(BaseModel):
     # Mandatory canonical lifecycle worker cadence.
     orchestrator_worker_interval_seconds: int = Field(default=30, gt=0)
 
-    # Waits. A suspended Run's deadline clock is stopped; an acknowledged remote
-    # Agent call is polled until this ceiling, measured from its acceptance.
+    # Waits. A suspended Run's deadline clock is stopped; a task that a remote Agent
+    # goes on with is read until this ceiling, counted from the last message to it.
     # Bounded (ten years) so deadline date math cannot overflow.
     orchestrator_call_wait_ceiling_hours: float = Field(default=168.0, gt=0, le=87600)
-    # Public base URL at which remote Agents reach this backend, for example
-    # "https://hybro.example.com". When set, canonical dispatch registers an A2A
-    # push-notification config with Agents whose card advertises
-    # pushNotifications; polling remains the fallback. Empty disables push.
+    # Has no effect: Hybro reads each task to its end and registers no push
+    # notification. It stays valid for one release, and its host stays trusted.
     a2a_push_callback_base_url: str = ""
     # Reverse proxies in front of the image, for example 1 for one nginx that
     # terminates TLS. With 0, Caddy believes no forwarded header; with a count,
@@ -138,16 +135,14 @@ class Settings(BaseModel):
     # writes it into the Caddyfile; a checkout has no Caddy and ignores it. At
     # most 10: no supported chain is longer.
     proxy_hops: int = Field(default=0, ge=0, le=10)
-    # Supervisor ask_user approval deadline; None means no deadline.
-    approval_deadline_hours: float | None = Field(default=None, gt=0, le=87600)
+    # How long a check rule's question and a chat ask_user card wait for the
+    # owner; None means no limit.
+    approval_deadline_hours: float | None = Field(default=168.0, gt=0, le=87600)
 
-    # Sessions. A step with no lifecycle event within this grace after its
-    # send reads as not started.
+    # Accepted and without effect: a send and its call are stored in one commit.
     session_run_start_grace_seconds: float = Field(default=10.0, gt=0)
 
-    # Orchestrator canary observability (step 8). The canary job is disabled by
-    # default and reads only the existing orchestrator durable stores. Thresholds
-    # follow the suggested §8.2 initial values and are tuned before launch.
+    # Accepted and without effect: there is no canary job.
     orchestrator_canary_enabled: bool = False
     orchestrator_canary_run_failure_rate_max: float = Field(default=0.01, ge=0)
     orchestrator_canary_run_failure_window_seconds: int = Field(default=300, gt=0)
@@ -247,15 +242,11 @@ class Settings(BaseModel):
         }
     )
 
-    # Redis transport for Delivery SSE
-    redis_url: str = (
-        ""  # e.g. "redis://localhost:6379/0" - empty string disables broker
-    )
-    redis_sse_channel_prefix: str = (
-        "sse:room:"  # per-room channel: sse:room:{conversation_id}
-    )
-    redis_reconnect_delay: float = 1.0  # initial reconnect delay (seconds)
-    redis_reconnect_max_delay: float = 30.0  # max reconnect delay ceiling (seconds)
+    # Hybro uses no Redis: every redis_* setting is accepted and has no effect
+    redis_url: str = ""
+    redis_sse_channel_prefix: str = "sse:room:"
+    redis_reconnect_delay: float = 1.0
+    redis_reconnect_max_delay: float = 30.0
     redis_terminal_key_prefix: str = "terminal:"
 
     # Local room file storage

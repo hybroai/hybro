@@ -11,15 +11,13 @@ export interface ClientView {
   name: string
   /** False once revoked. */
   has_token: boolean
-  /** May answer permission questions through the Client API; false once revoked. */
-  answer_grant: boolean
   token_last4: string | null
   created_at: string
   last_used_at: string | null
   /** How the last request connected: through the MCP server, or the API directly. */
   last_used_via: 'api' | 'mcp' | null
   revoked_at: string | null
-  /** Created and managed by Hybro: it cannot be renamed, rotated, revoked or have its grant changed. */
+  /** Created and managed by Hybro: it cannot be renamed, rotated or revoked. */
   managed: boolean
 }
 
@@ -61,14 +59,6 @@ export function rotateClient(clientId: string): Promise<ClientWithToken> {
 
 export function revokeClient(clientId: string): Promise<ClientView> {
   return apiClient<ClientView>(clientUrl(clientId, '/revoke'), { method: 'POST' })
-}
-
-/** Built-in clients, such as "No token": they never answer questions. */
-export const BUILT_IN_CLIENT_IDS: ReadonlySet<string> = new Set(['no_token'])
-
-/** Let the client answer permission questions in its own sessions, or stop it. */
-export function setAnswerGrant(clientId: string, granted: boolean): Promise<ClientView> {
-  return apiClient<ClientView>(clientUrl(clientId, '/answer-grant'), { method: 'PUT', body: { granted } })
 }
 
 export function getTokenRequirement(signal?: AbortSignal): Promise<TokenRequirement> {

@@ -38,7 +38,6 @@ export type RoomSSEType =
   | 'error'
   | 'hitl_request'
   | 'hitl_response'
-  | 'client_question'
   | 'cancellation'
 
 export const ROOM_SSE_TYPES = [
@@ -55,7 +54,6 @@ export const ROOM_SSE_TYPES = [
   'error',
   'hitl_request',
   'hitl_response',
-  'client_question',
   'cancellation',
 ] as const satisfies readonly RoomSSEType[]
 
@@ -321,19 +319,6 @@ export type HITLStatusUpdateData = RoomEventMeta & {
 
 export type GenericRoomEventData = RoomEventMeta & Record<string, unknown>
 
-export interface ClientQuestionData {
-  run_id: string
-  interaction_id: string
-  interaction_revision: number
-  request_ids: string[]
-  action: 'held' | 'passed_on' | 'replied'
-  client_request_id: string
-  // Which time the agent asked the question: 0, or absent, for the first.
-  round?: number
-  // A replied record's summary of the reply.
-  reply_summary?: string | null
-}
-
 export type RoomSSEFrameMap = {
   connected: SSEFrame<'connected', ConnectedData>
   heartbeat: SSEFrame<'heartbeat', HeartbeatData>
@@ -348,7 +333,6 @@ export type RoomSSEFrameMap = {
   error: SSEFrame<'error', ErrorData>
   hitl_request: SSEFrame<'hitl_request', HITLInputRequestedData>
   hitl_response: SSEFrame<'hitl_response', HITLStatusUpdateData>
-  client_question: SSEFrame<'client_question', ClientQuestionData>
   cancellation: SSEFrame<'cancellation', GenericRoomEventData>
 }
 

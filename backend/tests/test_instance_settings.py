@@ -241,7 +241,8 @@ async def test_view_values_sources_and_notices(tmp_path):
         True,
         "default",
     )
-    assert fields["backend.approval_deadline_hours"].value is None
+    deadline = fields["backend.approval_deadline_hours"]
+    assert (deadline.value, deadline.default) == (168, 168)
     assert view.revision == RuntimeConfigStore(home).read_config().settings_revision
     assert view.config_error is None
     notices = {notice.code: notice for notice in view.notices}

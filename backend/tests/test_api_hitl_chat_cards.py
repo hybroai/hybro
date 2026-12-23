@@ -1,8 +1,7 @@
 """The rooms' HITL routes for a card that a chat turn of the room holds.
 
 Such a card is answered and canceled by the bundled orchestrator's port; any
-other id, a Session room's or a pre-switch card's, goes to the HITL manager
-as before. The pending list is the manager's rows, then the port's cards.
+other id answers 404. The pending list is the port's cards.
 """
 
 from __future__ import annotations
@@ -21,7 +20,8 @@ from api_gateway.routes.hitl_routes import (
     respond_to_hitl_interaction,
 )
 from chat.protocols import ChatQuestionRefused
-from common.dto import HITLCancelCommand, HITLResponse
+from common.dto import HITLCancelCommand
+from common.observability import log_id
 from models.hitl import HITLBatchResponseRequest
 from tests.conftest import FakeChatOrchestrator
 
@@ -38,18 +38,6 @@ def _owner(user_id: str):
     reader = MagicMock()
     reader.get_room_owner = AsyncMock(return_value=user_id)
     return reader
-
-
-def _manager():
-    manager = MagicMock()
-    manager.resolve_hitl_batch = AsyncMock(
-        return_value=HITLResponse(
-            status="applied", request_id="core-request", client_request_id="c-1"
-        )
-    )
-    manager.cancel_hitl_interaction = AsyncMock(return_value=3)
-    manager.get_pending_hitl = AsyncMock(return_value=[])
-    return manager
 
 
 class _Port(FakeChatOrchestrator):
@@ -141,24 +129,22 @@ def _cancel_body(interaction_id: str = CARD) -> HITLCancelCommand:
     )
 
 
-async def _answer(user, port, manager, room=ROOM, interaction_id=CARD):
+async def _answer(user, port, room=ROOM, interaction_id=CARD):
     return await respond_to_hitl_interaction(
         room,
         _answer_body(interaction_id),
         user,
-        manager=manager,
         orchestrator=port,
         room_ownership=_owner(user.user_id),
     )
 
 
-async def _cancel(user, port, manager, room=ROOM, interaction_id=CARD):
+async def _cancel(user, port, room=ROOM, interaction_id=CARD):
     return await cancel_hitl_interaction(
         room,
         interaction_id,
         _cancel_body(interaction_id),
         user,
-        manager=manager,
         orchestrator=port,
         room_ownership=_owner(user.user_id),
     )
@@ -168,9 +154,9 @@ async def _cancel(user, port, manager, room=ROOM, interaction_id=CARD):
 
 
 async def test_an_answer_to_the_rooms_chat_card_goes_to_the_port(mock_user):
-    port, manager = _Port(), _manager()
+    port = _Port()
 
-    result = await _answer(mock_user, port, manager)
+    result = await _answer(mock_user, port)
 
     assert result == {
         "status": "accepted",
@@ -181,13 +167,12 @@ async def test_an_answer_to_the_rooms_chat_card_goes_to_the_port(mock_user):
     assert port.answers == [
         (ROOM, CARD, [{"request_id": "r-1", "user_input": "Approve"}], "turn-request")
     ]
-    manager.resolve_hitl_batch.assert_not_awaited()
 
 
 async def test_a_cancel_of_the_rooms_chat_card_goes_to_the_port(mock_user):
-    port, manager = _Port(), _manager()
+    port = _Port()
 
-    result = await _cancel(mock_user, port, manager)
+    result = await _cancel(mock_user, port)
 
     assert result == {
         "status": "canceled",
@@ -195,29 +180,29 @@ async def test_a_cancel_of_the_rooms_chat_card_goes_to_the_port(mock_user):
         "interaction_version": 2,
     }
     assert port.cancels == [(ROOM, CARD, 1, mock_user.user_id)]
-    manager.cancel_hitl_interaction.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
     ("room", "interaction_id"),
     [
-        # The Sessions page answers a Step's question in its Session room.
+        # A card of another room.
         ("room-session", CARD),
         # An unknown id, or a card from before the switch.
         (ROOM, "core-card"),
     ],
 )
-async def test_any_other_card_goes_to_the_manager(mock_user, room, interaction_id):
-    port, manager = _Port(), _manager()
+@pytest.mark.parametrize("route", [_answer, _cancel])
+async def test_an_id_the_chat_does_not_hold_is_404(
+    mock_user, route, room, interaction_id
+):
+    port = _Port()
 
-    answered = await _answer(mock_user, port, manager, room, interaction_id)
-    canceled = await _cancel(mock_user, port, manager, room, interaction_id)
+    with pytest.raises(HTTPException) as caught:
+        await route(mock_user, port, room, interaction_id)
 
-    assert answered["status"] == "applied"
-    assert canceled["interaction_version"] == 3
+    assert caught.value.status_code == 404
+    assert caught.value.detail == "HITL interaction not found"
     assert port.answers == [] and port.cancels == []
-    manager.resolve_hitl_batch.assert_awaited_once()
-    manager.cancel_hitl_interaction.assert_awaited_once()
 
 
 # -- refusals and errors ------------------------------------------------------------
@@ -240,7 +225,7 @@ async def test_a_port_refusal_keeps_its_status_and_fixed_detail(
     port = _Port(refusal=ChatQuestionRefused(status, detail))
 
     with pytest.raises(HTTPException) as caught:
-        await route(mock_user, port, _manager())
+        await route(mock_user, port)
 
     assert caught.value.status_code == status
     assert caught.value.detail == detail
@@ -256,18 +241,30 @@ async def test_any_other_port_error_is_the_fixed_500(
 ):
     secret = RuntimeError("mongodb://internal-host:27017 refused")
     port = _Port(holds_error=secret) if failing == "holds" else _Port(error=secret)
-    manager = _manager()
 
     with pytest.raises(HTTPException) as caught:
-        await route(mock_user, port, manager)
+        await route(mock_user, port)
 
     assert caught.value.status_code == 500
     assert caught.value.detail == "HITL request failed."
     (record,) = [r for r in caplog.records if r.getMessage() == "hitl_route_failed"]
     assert record.operation == operation
-    assert "internal-host" not in str(caught.value.detail)
-    manager.resolve_hitl_batch.assert_not_awaited()
-    manager.cancel_hitl_interaction.assert_not_awaited()
+    assert record.conversation_id == log_id(ROOM)
+    assert "internal-host" not in str(caught.value.detail) + caplog.text
+
+
+async def test_an_errors_name_does_not_choose_the_answer(mock_user):
+    """Only ``ChatQuestionRefused`` has a public detail."""
+
+    class HITLConflictError(Exception):
+        message = "mongodb://internal-host:27017"
+
+    with pytest.raises(HTTPException) as caught:
+        await _answer(mock_user, _Port(error=HITLConflictError()))
+    assert (caught.value.status_code, caught.value.detail) == (
+        500,
+        "HITL request failed.",
+    )
 
 
 # -- the pending list ---------------------------------------------------------------
@@ -295,38 +292,22 @@ def _card_entry(**extra: Any) -> dict[str, Any]:
     }
 
 
-async def test_pending_lists_the_managers_rows_then_the_ports_cards(
-    mock_user, sample_hitl_request
-):
-    from common.dto import HITLRequest
-
-    manager = _manager()
-    manager.get_pending_hitl.return_value = [
-        HITLRequest(
-            request_id="core-request",
-            conversation_id=ROOM,
-            user_message_id="old-message",
-            source="supervisor",
-            prompt="Old question?",
-        )
-    ]
+async def test_pending_lists_the_ports_cards(mock_user):
     port = _Port(pending=[_card_entry(unexpected="dropped")])
 
     result = await get_pending_hitl_requests(
         ROOM,
         mock_user,
-        manager=manager,
         orchestrator=port,
         room_ownership=_owner(mock_user.user_id),
     )
 
-    core, chat = result["requests"]
-    assert core["request_id"] == "core-request"
+    (chat,) = result["requests"]
     assert chat["request_id"] == "chat-request"
     allowed = _PUBLIC_PENDING_HITL_FIELDS | {"related_message_id"}
     assert set(chat) <= allowed
     assert "unexpected" not in chat
-    # An absent time is left out, as the manager's rows leave it out.
+    # An absent time is left out.
     assert "expires_at" not in chat
     assert chat["created_at"] == "2030-01-01T00:00:00+00:00"
     assert chat["choices"] == []
@@ -340,7 +321,6 @@ async def test_a_failed_port_read_fails_the_list_with_fixed_text(mock_user, capl
         await get_pending_hitl_requests(
             ROOM,
             mock_user,
-            manager=_manager(),
             orchestrator=port,
             room_ownership=_owner(mock_user.user_id),
         )
@@ -424,7 +404,6 @@ async def test_a_pending_row_carries_its_frames_fields(mock_user):
     result = await get_pending_hitl_requests(
         room,
         mock_user,
-        manager=_manager(),
         orchestrator=port,
         room_ownership=_owner(mock_user.user_id),
     )
@@ -471,7 +450,6 @@ async def test_an_answer_naming_another_request_is_409_and_its_own_is_accepted(
             room,
             body("another-turns-request"),
             mock_user,
-            manager=_manager(),
             orchestrator=port,
             room_ownership=_owner(mock_user.user_id),
         )
@@ -479,7 +457,6 @@ async def test_an_answer_naming_another_request_is_409_and_its_own_is_accepted(
         room,
         body(wired.turn.client_request_id),
         mock_user,
-        manager=_manager(),
         orchestrator=port,
         room_ownership=_owner(mock_user.user_id),
     )
@@ -503,7 +480,6 @@ async def test_a_card_cancel_with_a_random_request_id_is_accepted(mock_user):
             client_request_id="crypto-random-uuid",
         ),
         mock_user,
-        manager=_manager(),
         orchestrator=port,
         room_ownership=_owner(mock_user.user_id),
     )

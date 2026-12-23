@@ -45,7 +45,6 @@ def test_every_documented_root_counts(tmp_path: Path):
             "main.py": "",
             "__main__.py": "import from_dunder_main\n",
             "container.py": "import from_container\n",
-            "orchestrator_composition.py": "import from_composition\n",
             "runtime_entrypoint.py": "import from_entrypoint\n",
             "volume_migration.py": "import from_migration\n",
             "diagnostics_cli.py": "import from_diagnostics_cli\n",
@@ -55,7 +54,6 @@ def test_every_documented_root_counts(tmp_path: Path):
             "scripts/tool.py": "import from_script\n",
             "from_dunder_main.py": "",
             "from_container.py": "",
-            "from_composition.py": "",
             "from_entrypoint.py": "",
             "from_migration.py": "",
             "from_diagnostics_cli.py": "",
@@ -400,8 +398,8 @@ def test_real_backend_roots_and_live_modules_are_reachable():
     for live in (
         "main",
         "container",
-        "execution.repository.active_runs",
-        "execution.orchestrator.kernel",
+        "conversation.repository.room_epochs",
+        "chat.orchestrator.driver",
         "common.config.loader",
     ):
         assert live not in orphans

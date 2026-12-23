@@ -1,11 +1,10 @@
 """A non-success settlement after a completed internal Turn folds.
 
-A Step's call turn closes its internal Turn ``completed``. When the Run then
-fails with no further internal Turn (here the Agent's answer is over the
-public text limit), ``_terminate`` has no open internal Turn to close, so the
-last internal Turn stays ``completed`` and ``run_settled`` says ``failed``. The
-publisher stores that frame without a fold check, so the Room's snapshot
-must accept it or every later snapshot load of the Room fails.
+When a Run fails or is canceled with no further internal Turn, its last
+internal Turn stays ``completed`` and ``run_settled`` says ``failed`` or
+``canceled``. The publisher stores that frame without a fold check, so the
+Room's snapshot must accept it or every later snapshot load of the Room fails.
+An open internal Turn still refuses the settlement.
 """
 
 from __future__ import annotations
@@ -15,42 +14,9 @@ from typing import Any
 
 import pytest
 
-from delivery.snapshot import RoomEventFold, SnapshotService
-from tests._orchestrator_helpers import NeverCancelled
-from tests._room_log import RoomLog
+from delivery.snapshot import RoomEventFold
 from tests.test_canonical_delivery_snapshot import NOW as SNAPSHOT_NOW
 from tests.test_canonical_delivery_snapshot import _run_event, _tool_turn_events
-from tests.test_orchestrator_passthrough import AGENT, answer, make_passthrough_kernel
-
-
-async def test_a_step_that_fails_after_its_call_turn_completed_folds():
-    """An answer over the public text limit fails the Step with no Turn open."""
-    kernel, store, runtime, _, run_id = await make_passthrough_kernel()
-    runtime.answers[AGENT] = [answer("x" * 32_001)]
-    room = RoomLog()
-    kernel.canonical_event_reader = room.read
-    await room.lifecycle("run_started", store.runs[run_id], {"mode": "passthrough"})
-
-    result = await kernel.run(run_id, signal=NeverCancelled(), lifecycle=room.lifecycle)
-
-    assert result.run.status == "failed"
-    assert result.run.terminal_reason == "public_text_oversized"
-    assert result.run.proposed_final_message_id is None
-    turn_ends = [payload for kind, payload in room.emitted if kind == "turn_completed"]
-    assert [payload["status"] for payload in turn_ends] == ["completed"]
-    assert room.emitted[-1][0] == "turn_completed"
-    turn = await room.snapshot_turn(result.run)
-    assert [item["status"] for item in turn["internal_turns"]] == ["completed"]
-
-    await room.settle(result.run)
-
-    service = SnapshotService(store=room.store)
-    for force in (False, True):
-        state = await service.snapshot(result.run.conversation_id, force=force)
-        (turn,) = state["turns"]
-        assert turn["state"] == "failed"
-        assert turn["terminal_code"] == "internal_error"
-        assert [item["status"] for item in turn["internal_turns"]] == ["completed"]
 
 
 @pytest.mark.parametrize(

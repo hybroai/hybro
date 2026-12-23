@@ -15,7 +15,6 @@ from common.observability.metrics import MetricsCollector, NoopMetricsCollector
 from common.observability.tracing import (
     NoopTracingProvider,
     get_current_trace_id,
-    trace_id_context,
     traced_create_task,
 )
 
@@ -35,6 +34,5 @@ __all__ = [
     "ring_buffer",
     "safe_exception_metadata",
     "sanitize_text",
-    "trace_id_context",
     "traced_create_task",
 ]
