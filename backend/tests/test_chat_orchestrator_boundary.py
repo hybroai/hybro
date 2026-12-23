@@ -31,6 +31,8 @@ ALLOWED = frozenset(
 ROOM_CHAT = ("chat", "conversation", "delivery", "room_files")
 ROOM_CHAT_ALLOWED = frozenset({*ROOM_CHAT, "common", "dal", "llm_gateway", "models"})
 AGENT_COLLECTIONS = frozenset({"agents", "agent_groups"})
+# Its "agents" is a field of an event.
+AGENTS_EVENT_FIELD = "delivery/translator.py"
 # The one file outside the package that may import it: it wires the modules.
 COMPOSITION_FILES = frozenset({"container.py"})
 SKIPPED_PARTS = frozenset({".venv", "build", "__pycache__"})
@@ -116,34 +118,15 @@ def room_chat_import_violations(root: Path = ROOT) -> set[tuple[str, str]]:
     }
 
 
-def _collection_names(tree: ast.AST) -> set[str]:
-    """The texts given to a ``collection(...)`` call or a ``*COLLECTION*``
-    constant."""
-    named: list[ast.AST] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            called = getattr(node.func, "attr", getattr(node.func, "id", ""))
-            if called == "collection":
-                named += [*node.args, *(keyword.value for keyword in node.keywords)]
-        elif isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any("COLLECTION" in getattr(target, "id", "") for target in targets):
-                named.append(node.value)
-    return {
-        part.value
-        for value in named
-        for part in ast.walk(value)
-        if isinstance(part, ast.Constant) and isinstance(part.value, str)
-    }
-
-
 def agent_collection_violations(root: Path = ROOT) -> set[tuple[str, str]]:
+    """Any string in Room chat that is the name of an ``agent`` collection."""
     return {
-        (path.relative_to(root).as_posix(), name)
+        (relative, node.value)
         for top in ROOM_CHAT
         for path in _source_files(root, top)
-        for name in _collection_names(ast.parse(path.read_text()))
-        if name in AGENT_COLLECTIONS
+        if (relative := path.relative_to(root).as_posix()) != AGENTS_EVENT_FIELD
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Constant) and node.value in AGENT_COLLECTIONS
     }
 
 
@@ -282,9 +265,8 @@ def test_room_chat_rules_refuse_the_agent_module_and_its_collections(tmp_path):
             ),
             "delivery/__init__.py": "",
             "room_files/__init__.py": (
-                "def read(mongo):\n"
-                "    mongo.collection('room_files')\n"
-                "    return mongo.collection('agents'), {'agents': 1}\n"
+                "def read(mongo, name='agents'):\n"
+                "    return mongo.collection('room_files'), mongo.collection(name)\n"
             ),
         },
     )

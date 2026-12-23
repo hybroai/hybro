@@ -681,8 +681,9 @@ GROUP_SCOPE = {"source": "saved_group", "group_id": "group-1"}
     ],
 )
 async def test_a_refused_or_failed_lookup_stores_nothing(
-    scope, discovery, status_code, error, code
+    scope, discovery, status_code, error, code, caplog
 ):
+    caplog.set_level(logging.INFO)
     wired = await _wired()
     if discovery is not None:
         wired.core.fail["discover"] = discovery
@@ -700,6 +701,11 @@ async def test_a_refused_or_failed_lookup_stores_nothing(
         ),
     )
     await _nothing_happened(wired)
+    # A failed lookup leaves only its log event, which names the send.
+    assert [
+        (record.room_id, record.client_request_id)
+        for record in events(caplog, "chat_agent_lookup_failed")
+    ] == ([(ROOM, "request-1")] if status_code == 503 else [])
     # The same request id is a new send.
     wired.core.fail.clear()
     again = await accept(_request(), wired.deps)
