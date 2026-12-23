@@ -805,10 +805,9 @@ class SessionService:
     async def list_for_owner(
         self, *, client_ids: list[str] | None = None
     ) -> SessionListResponse:
-        """The Sessions that wait for the owner and are not among the newest,
-        from the 100 oldest pending Questions, or at most 100 of ``client_ids``;
-        then the 100 Sessions of latest activity. ``has_more`` when more match than
-        those."""
+        """The at most 100 Sessions that wait longest for the owner and are not
+        among the newest, then the 100 of latest activity, all of ``client_ids`` when
+        given. ``has_more`` when more match than those newest."""
         async with _reading("all", "owner_list"):
             return await self._list_for_owner(client_ids)
 
@@ -866,17 +865,17 @@ class SessionService:
     async def _waiting_for_owner(
         self, listed: set[str], client_ids: list[str] | None
     ) -> list[SessionRecord]:
-        """The Sessions that wait for the owner without the ``listed``. The Questions
-        do not name the client, so a filter reads on past those of other clients."""
+        """The at most 100 Sessions that wait longest for the owner, without the
+        ``listed``. It reads on past the Questions of one Session, and past those of
+        other clients, which a Question does not name."""
         found: list[SessionRecord] = []
-        seen: list[str] = []
+        seen = list(listed)
         while page := await self._approval.waiting_sessions(
             limit=LIST_LIMIT, seen=seen
         ):
             seen += page
-            unlisted = [session_id for session_id in page if session_id not in listed]
-            found += await self._sessions.by_ids(unlisted, client_ids=client_ids)
-            if client_ids is None or len(found) >= LIST_LIMIT:
+            found += await self._sessions.by_ids(page, client_ids=client_ids)
+            if len(found) >= LIST_LIMIT:
                 break
         return found[:LIST_LIMIT]
 
