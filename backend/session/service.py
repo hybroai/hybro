@@ -753,6 +753,7 @@ class SessionService:
                     session_id, "cancel", "failed", exc, step_id=step_id
                 ) from None
             else:
+                self._approval.unwatch(session_id, step_id)
                 self._stop([ended])
         return await self.step(session_id, step_id, client=client)
 
@@ -792,6 +793,7 @@ class SessionService:
             raise _error("session_not_found", "Session not found") from None
         except Exception as exc:
             raise self._dropped(session_id, "delete", "failed", exc) from None
+        self._approval.unwatch(session_id)
         self._stop((step, None) for step in unended)
         for call in waiting:
             self._execution.cancel_remote(call)
@@ -804,8 +806,9 @@ class SessionService:
         self, *, client_ids: list[str] | None = None
     ) -> SessionListResponse:
         """The Sessions that wait for the owner and are not among the newest,
-        from the 100 oldest pending Questions, then the 100 Sessions of latest
-        activity; ``has_more`` when more match than those."""
+        from the 100 oldest pending Questions, or at most 100 of ``client_ids``;
+        then the 100 Sessions of latest activity. ``has_more`` when more match than
+        those."""
         async with _reading("all", "owner_list"):
             return await self._list_for_owner(client_ids)
 
@@ -837,15 +840,7 @@ class SessionService:
         page = await self._sessions.newest(limit=LIST_LIMIT + 1, client_ids=client_ids)
         newest = page[:LIST_LIMIT]
         listed = {record.session_id for record in newest}
-        waiting = [
-            session_id
-            for session_id in await self._approval.waiting_sessions(limit=LIST_LIMIT)
-            if session_id not in listed
-        ]
-        records = [
-            *await self._sessions.by_ids(waiting, client_ids=client_ids),
-            *newest,
-        ]
+        records = [*await self._waiting_for_owner(listed, client_ids), *newest]
         clients = await self._client_names(records)
         sessions = []
         for record in records:
@@ -867,6 +862,23 @@ class SessionService:
                 )
             )
         return SessionListResponse(sessions=sessions, has_more=len(page) > LIST_LIMIT)
+
+    async def _waiting_for_owner(
+        self, listed: set[str], client_ids: list[str] | None
+    ) -> list[SessionRecord]:
+        """The Sessions that wait for the owner without the ``listed``. The Questions
+        do not name the client, so a filter reads on past those of other clients."""
+        found: list[SessionRecord] = []
+        seen: list[str] = []
+        while page := await self._approval.waiting_sessions(
+            limit=LIST_LIMIT, seen=seen
+        ):
+            seen += page
+            unlisted = [session_id for session_id in page if session_id not in listed]
+            found += await self._sessions.by_ids(unlisted, client_ids=client_ids)
+            if client_ids is None or len(found) >= LIST_LIMIT:
+                break
+        return found[:LIST_LIMIT]
 
     async def _record_for_owner(self, session_id: str) -> SessionOwnerRecord:
         record = await self._any(session_id)
@@ -1021,7 +1033,7 @@ class SessionService:
         """Commit an answer; 409 when another write ended the Question first."""
         ids = {"step_id": question.step_id}
         try:
-            return await self._events.commit(question.session_id, write)
+            answered = await self._events.commit(question.session_id, write)
         except Lost:
             self._dropped(question.session_id, "answer", "lost", **ids)
             raise self._not_pending() from None
@@ -1029,6 +1041,9 @@ class SessionService:
             raise self._dropped(
                 question.session_id, "answer", "failed", exc, **ids
             ) from None
+        # Before the call goes on, which may ask again.
+        self._approval.unwatch(question.session_id, question.step_id)
+        return answered
 
     async def _settle(
         self, question: Question, answer: Decision, state: StepState, error: CallError
@@ -1220,7 +1235,7 @@ class SessionService:
         try:
             ended = await self._events.commit(session_id, write)
         except Lost:
-            # Its timer outlives a Question that was answered, canceled or deleted.
+            # The Question was answered, canceled or deleted at its limit.
             return
         except Exception as exc:
             self._dropped(session_id, "expire", "failed", exc, step_id=step_id)
@@ -1373,6 +1388,7 @@ class SessionService:
             return SessionClosed(session_id=session_id, status=stored.status)
         except Exception as exc:
             raise self._dropped(session_id, "close", "failed", exc) from None
+        self._approval.unwatch(session_id)
         self._stop(ended)
         return SessionClosed(session_id=session_id, status="closed")
 

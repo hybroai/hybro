@@ -373,6 +373,9 @@ async def test_the_sessions_that_wait_longest(log, approval):
     # Read from the oldest three pending Questions: s2, s3 and s2 again.
     assert await approval.waiting_sessions(limit=3) == ["s2", "s3"]
     assert await approval.waiting_sessions(limit=100) == ["s2", "s3", "s4"]
+    # The next page: the ones after those already read.
+    assert await approval.waiting_sessions(limit=3, seen=["s2", "s3"]) == ["s4"]
+    assert await approval.waiting_sessions(limit=3, seen=["s2", "s3", "s4"]) == []
 
 
 async def test_the_pending_questions_with_a_limit_in_pages(mongo, log, approval):

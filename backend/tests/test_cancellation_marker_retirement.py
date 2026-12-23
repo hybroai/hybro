@@ -57,7 +57,10 @@ async def test_a_server_without_hello_is_asked_is_master():
 
     client = MagicMock()
     client.admin.command = AsyncMock(
-        side_effect=[OperationFailure("no such command: 'hello'"), {"setName": "rs0"}]
+        side_effect=[
+            OperationFailure("no such command: 'hello'", code=59),
+            {"setName": "rs0"},
+        ]
     )
 
     assert await MongoDALImpl(client=client).supports_transactions() is True
@@ -68,13 +71,24 @@ async def test_a_server_without_hello_is_asked_is_master():
 
 
 @pytest.mark.asyncio
-async def test_mongo_dal_transaction_probe_fails_closed():
+@pytest.mark.parametrize("code", [13, 18, None])
+async def test_a_probe_that_fails_says_why(code):
+    """Not False: the start would then blame the replica set."""
+    from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
+
     from dal.mongo import MongoDALImpl
 
+    error = (
+        ServerSelectionTimeoutError("down")
+        if code is None
+        else OperationFailure("not authorized", code=code)
+    )
     client = MagicMock()
-    client.admin.command = AsyncMock(side_effect=RuntimeError("down"))
+    client.admin.command = AsyncMock(side_effect=error)
 
-    assert await MongoDALImpl(client=client).supports_transactions() is False
+    with pytest.raises(type(error)):
+        await MongoDALImpl(client=client).supports_transactions()
+    client.admin.command.assert_awaited_once_with("hello")
     assert await MongoDALImpl().supports_transactions() is False
 
 

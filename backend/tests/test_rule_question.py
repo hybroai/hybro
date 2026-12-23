@@ -599,6 +599,25 @@ async def test_the_list_shows_waiting_sessions_past_the_newest(make_rig, monkeyp
         ]
 
 
+async def test_a_filtered_list_finds_a_wait_behind_those_of_others(
+    make_rig, monkeypatch
+):
+    from session import service as session_service
+
+    monkeypatch.setattr(session_service, "LIST_LIMIT", 2)
+    rig = await _asking(make_rig)
+    robot = await rig.clients.create("Robot")
+    async with rig.client() as client, rig.client(token=robot.token) as other:
+        for step_id in ("a", "b", "c", "d", "e"):
+            await _wait(rig, client, step_id)
+        waiting = [await _wait(rig, other, f"theirs-{n}") for n in range(3)]
+        idle = [await rig.open(other, f"idle-{n}") for n in range(2)]
+        listed = await client.get("/sessions", params={"client_id": robot.client_id})
+        rows = [row["session_id"] for row in listed.json()["sessions"]]
+        # The two that wait longest, then the newest.
+        assert rows == [*waiting[:2], idle[1], idle[0]]
+
+
 # -- cancel, close and delete of a waiting Step ---------------------------------------
 
 

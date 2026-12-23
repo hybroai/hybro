@@ -59,6 +59,9 @@ _OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
     "$in": lambda value, operand: (
         None in operand if value is _MISSING else value in operand
     ),
+    "$nin": lambda value, operand: (
+        None not in operand if value is _MISSING else value not in operand
+    ),
     "$exists": lambda value, operand: (value is not _MISSING) == bool(operand),
     "$gt": lambda value, operand: _present(value) and value > operand,
     "$lt": lambda value, operand: _present(value) and value < operand,

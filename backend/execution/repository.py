@@ -14,6 +14,8 @@ from execution.models import AgentCall, CallOutcome
 
 AGENT_CALLS_COLLECTION = "core_agent_calls"
 UNENDED = ["running", "waiting"]
+# How many waiting calls a Session's delete reads at a time.
+DELETE_PAGE = 1000
 
 
 def _call(document: dict[str, Any]) -> AgentCall:
@@ -148,9 +150,19 @@ class MongoAgentCallRepository:
     async def delete(self, change: Change, session_id: str) -> list[AgentCall]:
         """Delete the Session's calls; the ones that were waiting."""
         collection = change.collection(AGENT_CALLS_COLLECTION)
-        waiting = await collection.find({"session_id": session_id, "state": "waiting"})
+        waiting: list[AgentCall] = []
+        while page := await collection.find(
+            {"session_id": session_id, "state": "waiting"},
+            projection={"_id": 0},
+            limit=DELETE_PAGE,
+        ):
+            calls = [_call(document) for document in page]
+            await collection.delete_many(
+                {"call_id": {"$in": [call.call_id for call in calls]}}
+            )
+            waiting += calls
         await collection.delete_many({"session_id": session_id})
-        return [_call(document) for document in waiting]
+        return waiting
 
     async def times(
         self, call_ids: list[str]

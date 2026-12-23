@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from approval.models import AnsweredBy, EndStatus, Question
@@ -54,7 +55,9 @@ class QuestionRepository(Protocol):
 
     async def oldest_pending(self, session_id: str) -> Question | None: ...
 
-    async def waiting_sessions(self, *, limit: int) -> list[str]: ...
+    async def waiting_sessions(
+        self, *, limit: int, seen: Sequence[str]
+    ) -> list[str]: ...
 
     async def expiring(self, *, after: str, limit: int) -> list[Question]: ...
 

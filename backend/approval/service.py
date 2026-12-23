@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -27,9 +28,9 @@ class Approval:
     It never decides what follows an answer.
 
     A Question with a limit has one timer task from its commit (``watch``) or
-    from the start (``start``), which tells ``QuestionExpired`` at the limit. The
-    timer holds only the Question's ids, and stays when the Question ends before:
-    it then finds nothing to expire.
+    from the start (``start``), which tells ``QuestionExpired`` at the limit.
+    ``unwatch`` follows a commit that ended the Question before; a timer that stays
+    all the same finds nothing to expire.
     """
 
     def __init__(
@@ -41,7 +42,8 @@ class Approval:
             None if deadline_hours is None else timedelta(hours=deadline_hours)
         )
         self._expired: QuestionExpired | None = None
-        self._timers: set[asyncio.Task[None]] = set()
+        # Each timer's Session and Step until its limit, then None.
+        self._timers: dict[asyncio.Task[None], tuple[str, str] | None] = {}
         self._stopped = False
 
     def bind(self, expired: QuestionExpired) -> None:
@@ -178,10 +180,12 @@ class Approval:
         """The check rule's question that waits longest for the owner."""
         return await self._questions.oldest_pending(session_id)
 
-    async def waiting_sessions(self, *, limit: int) -> list[str]:
+    async def waiting_sessions(
+        self, *, limit: int, seen: Sequence[str] = ()
+    ) -> list[str]:
         """The Sessions of the ``limit`` check rules' questions that wait longest
-        for the owner, each once, the longest wait first."""
-        return await self._questions.waiting_sessions(limit=limit)
+        for the owner, each once, the longest wait first, without those in ``seen``."""
+        return await self._questions.waiting_sessions(limit=limit, seen=seen)
 
     # -- the time limit --------------------------------------------------------
 
@@ -212,11 +216,18 @@ class Approval:
                 question_id=question.question_id,
             )
         )
-        self._timers.add(timer)
-        timer.add_done_callback(self._timers.discard)
+        self._timers[timer] = question.session_id, question.step_id
+        timer.add_done_callback(self._timers.pop)
 
-    @staticmethod
+    def unwatch(self, session_id: str, step_id: str | None = None) -> None:
+        """Drop the timers of a Step, or of the whole Session, whose Questions a
+        commit ended. One at its limit goes on: it may have committed first."""
+        for timer, of in self._timers.items():
+            if of is not None and of[0] == session_id and step_id in (None, of[1]):
+                timer.cancel()
+
     async def _expire(
+        self,
         expired: QuestionExpired,
         expires_at: datetime,
         *,
@@ -226,6 +237,7 @@ class Approval:
     ) -> None:
         while (left := (expires_at - utcnow()).total_seconds()) > 0:
             await asyncio.sleep(min(left, TIMER_SECONDS))
+        self._timers[asyncio.current_task()] = None  # type: ignore[index]
         await expired.question_expired(
             session_id=session_id, step_id=step_id, question_id=question_id
         )

@@ -8,6 +8,8 @@ from pymongo.errors import OperationFailure
 from common.config import settings
 from common.protocols import MongoChangeStream
 
+_COMMAND_NOT_FOUND = 59
+
 
 class MongoCollectionAdapter:
     """Thin adapter from Motor collection operations to MongoCollection."""
@@ -196,7 +198,8 @@ class MongoDALImpl:
             return False
 
     async def supports_transactions(self) -> bool:
-        """Whether the deployment can run transactions; False when unknown.
+        """Whether the deployment can run transactions. A server that cannot be
+        asked raises: its error says more than False.
 
         Replica-set members report ``setName``; a ``mongos`` router reports
         ``msg == "isdbgrid"``. A standalone server reports neither. A server
@@ -205,10 +208,9 @@ class MongoDALImpl:
         if self._client is None:
             return False
         try:
-            try:
-                hello = await self._client.admin.command("hello")
-            except OperationFailure:
-                hello = await self._client.admin.command("isMaster")
-        except Exception:
-            return False
+            hello = await self._client.admin.command("hello")
+        except OperationFailure as exc:
+            if exc.code != _COMMAND_NOT_FOUND:
+                raise
+            hello = await self._client.admin.command("isMaster")
         return bool(hello.get("setName")) or hello.get("msg") == "isdbgrid"

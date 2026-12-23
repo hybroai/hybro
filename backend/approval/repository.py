@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from approval.models import AnsweredBy, EndStatus, Question
@@ -136,11 +137,14 @@ class MongoQuestionRepository:
         )
         return Question.from_doc(documents[0]) if documents else None
 
-    async def waiting_sessions(self, *, limit: int) -> list[str]:
+    async def waiting_sessions(self, *, limit: int, seen: Sequence[str]) -> list[str]:
         """The Sessions of the ``limit`` check rules' questions that wait longest
-        for the owner, each once, the longest wait first."""
+        for the owner, each once, the longest wait first, without those in ``seen``."""
+        query: dict[str, Any] = {"asked_by": "rule", "status": "pending"}
+        if seen:
+            query["session_id"] = {"$nin": list(seen)}
         documents = await self._mongo.collection(QUESTIONS_COLLECTION).find(
-            {"asked_by": "rule", "status": "pending"},
+            query,
             projection={"_id": 0, "session_id": 1},
             sort=[("asked_at", 1)],
             limit=limit,

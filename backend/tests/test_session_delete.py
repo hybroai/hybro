@@ -155,6 +155,23 @@ async def test_the_owner_deletes_any_clients_session_and_others_stay(make_rig):
             assert after[name], name
 
 
+async def test_a_delete_tells_the_agent_of_every_waiting_call(make_rig, monkeypatch):
+    """The waiting calls are read in pages, and none is left out."""
+    monkeypatch.setattr("execution.repository.DELETE_PAGE", 2)
+    agent = HeldAgent(asks=3)
+    rig = await make_rig(stub=agent.stub, transport=agent.transport)
+    async with rig.client() as client:
+        session_id = (await rig.send(client, "a")).json()["session_id"]
+        for step_id in ("b", "c"):
+            await rig.send(client, step_id, session_id=session_id)
+        await rig.settle()
+        response = await client.delete(f"/sessions/{session_id}")
+        assert response.status_code == 200, response.text
+        await rig.settle()
+    assert await _rows(rig) == _empty()
+    assert sorted(agent.stub.canceled_task_ids) == ["task-1", "task-2", "task-3"]
+
+
 @BY
 async def test_a_closed_session_is_deleted(make_rig, by):
     rig = await make_rig()
