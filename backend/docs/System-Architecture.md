@@ -68,7 +68,7 @@ flowchart TD
 |---|---|---|
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
 | Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, the start pass that takes up the calls a stopped process left running, and the copy at start of the Sessions that 0.2.19 to 0.4.10 stored. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
-| Product | `conversation` | Room chat's room store: rooms, messages, membership, timeline, attachments, user-message commit, quotes, deletion, target scope. |
+| Product | `conversation` | Room chat's room store: rooms, messages, membership, timeline, attachments, user-message commit, quotes, deletion. |
 | Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; following a task the agent goes on with, also after a restart; stopping a call and telling its agent once. |
 | Core | `approval` | Questions (`core_questions`): what a check rule asks the owner and what an agent asks the Step's client, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
 | Core | `files` | Files (`core_files`): what a client adds to its Session and what a Step's agent returns, each record written inside a commit `session` opens, and their bytes. |
@@ -178,8 +178,7 @@ reactivating write is conditional (`agent_status=inactive`, no
   organization.
 - Writes: `agents` (`agent.repository.mongo.AgentMongoRepository`),
   `agent_groups` (`agent.repository.runtime_store.AgentRuntimeStore`, which also
-  serves the runtime agent reads used by membership, mention resolution, and
-  call counting), and `agent_capability_issues`
+  counts agent calls and reads an agent's name), and `agent_capability_issues`
   (`agent.repository.capability_issue_mongo.AgentCapabilityIssueMongoRepository`).
 - Exposes: `agent.protocols` (`AgentCatalog`, `AgentNetworkAccess`,
   `AgentGroupStore`, `AgentInspection`, `AgentSuggestionService`,
@@ -451,6 +450,18 @@ default-mode flag.
 - Exposes: `ChatRooms` to `api_gateway`.
 - Consumes: `RoomRepository` (`common.protocols.repository_protocols`).
 
+A new room takes its members from `ChatOrchestrator.resolve_members`, which
+`container.py` binds with `chat_service.bind_member_resolver`; a start without
+it fails. A refused member or group answers 400, 403 or 404 in the body, and a
+failed lookup 503; no room is created then. A room without agents needs no
+lookup.
+
+Room chat (`chat`, `conversation`, `delivery` and `room_files`) reads agents and
+saved groups only through the Client API. Three tests hold this: what the four
+modules import and that they name no agent collection
+(`tests/test_chat_orchestrator_boundary.py`), and the exact list of what
+`container.py` hands them (`tests/test_container_store_ports.py`).
+
 Chat history (`get_history_by_owner`) excludes containers with
 `owner_product="session"`, and chat writes refuse them (see [`session`](#session)).
 
@@ -573,16 +584,29 @@ parts so far:
   room's claim: the partial unique index allows one open turn per room and
   one turn per `client_request_id`, and a lost insert replays, waiting up
   to 2 s when it met its own request's claim with no message yet. It then
-  stores the message (a refused store, or no preflight, deletes the turn),
-  writes the message id and memory text, runs preflight with its
-  statuses (a terminal preflight ends the turn with that status), and
-  starts the turn's task only while the stored turn is still `accepted`.
+  looks up the agents of the send's scope (`agents.AgentLookup`) and reads the
+  room again; a refused scope, a failed lookup (503) or a room that is gone
+  deletes the turn, with no message and no status. It then
+  stores the message (a refused store deletes the turn),
+  writes the message id and memory text, sends the `processing` status, and
+  starts the turn's task, with the scope and the listing in memory, only while
+  the stored turn is still `accepted`. A cancel stored by then sends the
+  `canceled` status and ends the turn `canceled` instead.
   An exception after the store writes the start-failure status, ends
   the turn `failed` `start_failed`, and is raised again. The one exception
-  is the turn write after a terminal preflight's status: a failure there is
+  is the turn write after the `canceled` status: a failure there is
   logged and the write tried once more from a fresh read, the send keeps
   its ack, and a turn both writes miss stays `accepted` (its room busy)
   until recovery. A cancel there propagates with no second status.
+- `agents.AgentLookup`: the one agent lookup of a send (`for_send`) and of a new
+  room (`resolve_members`), over `client.ClientApi`. One lookup, all its calls
+  included, ends after 5 s. A send makes one `GET /agents/discovery`, with
+  `group_id` for a saved group; a replay makes none, and neither does a
+  `room_default` send to a room without agents, which is refused. It refuses a
+  mentioned agent that discovery does not list, an unknown or foreign group, and
+  a group without available agents. A new room from a group also reads
+  `GET /agents/groups` for the group's name. Any other error is a failed lookup:
+  logged as `chat_agent_lookup_failed`, and answered 503.
 
 - `client.ClientApi`: the HTTP client of `POST /sessions` and
   `POST /sessions/messages`, with the client token in the `Authorization`
@@ -593,7 +617,7 @@ parts so far:
   after `Retry-After`; every other status maps to one error class carrying
   the status and the core's error code, never body text. Every wait runs
   through the caller's `TurnWaits`. It also reads `GET /agents/discovery`
-  (with `group_id` for a saved group), reads and cancels one Step
+  (with `group_id` for a saved group) and `GET /agents/groups`, reads and cancels one Step
   (`GET /sessions/{id}/steps/{step_id}`, `POST .../cancel`) with the same
   rules, and returns a send's receipt with its `step_id` and `state`.
   `add_file` copies a chat file into a Session (`POST /sessions/{id}/files`,
@@ -650,7 +674,7 @@ parts so far:
   (the room's last turns of one epoch with a user text, before a time,
   oldest first) and `transcripts` (the typed transcripts of at most 10
   turns).
-- `catalog`: the turn's tool catalog from one discovery read. The scope
+- `catalog`: the turn's tool catalog from the send's agent listing. The scope
   keeps the mentioned agents (`mention`), the room's (`room_default`), or
   every listed one (`all_agents`, and `saved_group`, whose read names the
   group). Each agent gives one tool per skill, or one whole-agent tool, named
@@ -676,19 +700,18 @@ parts so far:
   it is written; a failure here fails the send with the start-failure
   status and the turn `failed` `start_failed`), writes `run_started`, opens
   the room's Session once (`chat-room:{room_id}:1`, linked in
-  `chat_room_sessions`), reads discovery and freezes the catalog, then runs
-  the model loop (`chat.orchestrator.loop`) over `host.ChatTurnHost`. The send's
-  scope is read from preflight's envelope on the stored message
-  (`candidate_scope_source`, `mentioned_agent_ids` for `mention`,
-  `candidate_scope_group_id` for `saved_group`), since preflight replaces the
-  `agent_scope` the send stored. The first user message carries the
+  `chat_room_sessions`), freezes the catalog, then runs
+  the model loop (`chat.orchestrator.loop`) over `host.ChatTurnHost`. The send
+  hands over its scope and its agent listing in memory, and the turn makes no
+  lookup of its own: only the process that accepted a turn makes its catalog. A
+  crash before the start ends the turn `start_failed`, and a waiting turn has
+  its catalog stored. The first user message carries the
   attachment blocks (each attachment's text, read once through the
   composition root's `attachment_text`; a failed read fails the start), and
   the run's resource manifest names the message's attachments and the
   earlier files; the turn writes `files` and `person_text` with its loop
   state. A message of attachments only gives the model the fixed line
-  `[The user sent files without text.]` as its text. An empty scope, or a saved group without its
-  id, ends `failed` `no_agents_in_scope`. A Client API error, the event
+  `[The user sent files without text.]` as its text. An empty scope ends `failed` `no_agents_in_scope`. A Client API error, the event
   stream's end and the loop's own ends settle the turn through the host, after
   it tries to write the batch's calls that ended (a failed write is logged);
   any other exception, a refused write among those included, leaves it open,
@@ -1104,9 +1127,11 @@ registered on `events.CATALOG`. Code logs through
   `log_id`), never the client token or a body. Startup logs
   `chat_orchestrator_ready` (`managed_client`). `accept` logs
   `chat_turn_accepted` (`turn_id`, `room_id`),
-  `preflight_status_emission_failed` and `preflight_cleanup_failed`, and
-  `chat_room_epoch_lookup_failed`, each with the error class and ids
-  through `log_id`. A turn logs `chat_turn_start_failed` and `chat_turn_failed` (the error class, a
+  `preflight_status_emission_failed` (a status of the send that could not be
+  published) and `chat_room_epoch_lookup_failed`, each with the error class and
+  ids through `log_id`. The agent lookup of a send or a new room logs
+  `chat_agent_lookup_failed` (`error_class`, the refusal's `status` or null,
+  and for a send `room_id` and `client_request_id` through `log_id`). A turn logs `chat_turn_start_failed` and `chat_turn_failed` (the error class, a
   `stage`, and the core's `code` through `log_id`), `chat_turn_ended`
   (`status`, `reason`, and a completion gate's `decision`),
   `chat_final_store_failed` (`outcome`), `chat_step_cancel_failed`,
@@ -1123,20 +1148,13 @@ registered on `events.CATALOG`. Code logs through
   `orchestrator_ended_run_event_dropped` for a frame after a turn's
   `run_settled`.
 - `conversation` binds `conversation_id` and `client_request_id` to the log
-  context while it persists a user message and while it runs preflight (which
-  also binds `message_id`), so send-path events carry the request correlation
-  (`user_message_persist_started`, `user_message_persisted`,
-  `message_preflight_scope_resolved`, `orchestration_envelope_prepared`,
-  `message_preflight_completed` or `message_preflight_failed`). It logs counts
-  (`message_char_count`, `candidate_count`), never message text, mention text,
-  room or group names. Client-supplied values logged as fields
-  (`client_request_id`, `target_group`, a requested `group_id`, rejected agent
-  ids, and a quote source's `run_id`) pass through
+  context while it persists a user message, so send-path events carry the
+  request correlation (`user_message_persist_started`,
+  `user_message_persisted`). It logs a count (`message_char_count`), never
+  message text or room names. Client-supplied values logged as fields
+  (`client_request_id` and a quote source's `run_id`) pass through
   `common.observability.log_id`, which keeps only strings shaped like a context
-  id and renders anything else as `invalid`. `target_scope_rejected` caps
-  `rejected_agent_ids` at ten next to `rejected_agent_count`. Inline mentions of
-  agents outside the room log one `mentions_dropped` per message with only
-  `dropped_mention_count`, since their ids come from the message text. Store
+  id and renders anything else as `invalid`. Store
   reads and writes that swallow an error emit
   `conversation_store_operation_failed` with `operation`; an unreadable stored
   document emits `conversation_document_parse_failed` with `document_kind` and
@@ -1194,25 +1212,21 @@ when `app_env` is `development`, JSON otherwise). A `log_format` in
 ### `conversation`
 
 Room chat's room store: room and message persistence, membership,
-timeline and its public projection, attachments, user-message commit and
-preflight, quotes, deletion, and target scope. The core does not use it.
+timeline and its public projection, attachments, user-message commit, quotes,
+and deletion. The core does not use it, and it reads no agent: `create_room`
+stores the members it is given.
 
 - `ConversationFacade`: canonical room and message reads and writes, history,
   ownership and lineage checks.
 - `ConversationRuntime` (one instance per application lifespan, kept on
-  `app.state.conversation_runtime`): what a chat send needs (persist, preflight,
-  discard, idempotent replay) and the chat message read. It
+  `app.state.conversation_runtime`): what a chat send needs (persist,
+  idempotent replay) and the chat message read. It
   holds the startup bindings and delegates each call to a collaborator built
   from them: `message_reads.RoomMessageReader` (one cursor page of the public
-  timeline), `message_sending.RoomMessageSender` (validation, quote, attachments,
-  target scope, commit, replay, and fingerprint conflicts),
-  `preflight.MessagePreflight` (the orchestration envelope),
-  and `target_scope.TargetScopeResolver` (routing-target sanitizing, candidate
-  scope, canonical mentions, explicit target groups).
+  timeline) and `message_sending.RoomMessageSender` (validation, quote,
+  attachments, commit, replay, and fingerprint conflicts).
 - `user_message_persistence.UserMessageCommitService`: the write lease,
   attachment claims, atomic insert, and winner/loser file-reference effects.
-- `mentions`: parses `<@agent_id|name>` mentions of room members, rejecting
-  invalid or unauthorized targets with an `unauthorized_mention` scope error.
 - `timeline_projection.RoomTimelineProjector`: projects queried timeline pages
   into safe public messages through room-scoped file-metadata and HITL readers,
   without mutating repository models.
@@ -1247,7 +1261,7 @@ preflight, quotes, deletion, and target scope. The core does not use it.
   `RoomStateOwner` and `RoomLifecycleStore` (`RoomMongoRepository`);
   `conversation.protocols` publishes `ConversationMessageWriter` (the
   orchestrator's final message) and `ClientRequestIdResolver`.
-- Consumes: `AgentRegistry`, `MongoDAL`, and `MongoCollection`; declares the
+- Consumes: `MongoDAL` and `MongoCollection`; declares the
   deletion ports (`RoomDeletionLifecycle`, `RoomFileDeletionLifecycle`,
   `RoomEpochDeactivationPort`, `RoomEventLogCleanupPort`).
 
@@ -1768,7 +1782,7 @@ record, and the only log line of a rule change is the generic request log
 
 Pydantic request, response, and persistence models shared by routes and
 runtime modules (`room`, `request`, `response`, `hitl`, `agent`, `agent_group`,
-`agent_network`, `session`, `file_upload`, `quote`, `room_services_models`).
+`agent_network`, `session`, `file_upload`, `quote`).
 `models` imports no domain module.
 
 ### `scripts`
@@ -3134,16 +3148,14 @@ from the root.
    validates the contract, persists a changed mode as the room default, builds
    an `ExecutionRequest`, and answers the bundled orchestrator's
    `ChatOrchestratorPort.accept` (see [`chat`](#chat)). `accept` replays a stored
-   send, refuses one while the room has an open turn or a card is pending, stores
-   the user message, runs preflight, and starts the turn.
+   send, refuses one while the room has an open turn or a card is pending, looks
+   up the agents of the send's scope, stores the user message, and starts the
+   turn.
 4. `ConversationRuntime.persist_message_to_room` validates the request and
-   size, resolves attachments, loads the room and target scope (crossing the
-   persist/preflight boundary as a named `ResolvedRoutingScope`), materializes a
+   size, resolves attachments, loads the room, materializes a
    quote, and commits through `UserMessageCommitService`. Only `created=True`
-   continues to preflight; a concurrent losing insert deletes only its new quote,
+   starts a turn; a concurrent losing insert deletes only its new quote,
    and the commit service releases only the loser's claims.
-   `run_message_preflight_to_room` stores the orchestration envelope (mode,
-   candidate agents, mentions) on the user message.
 5. The turn plans with the [model loop](#model-loop) and sends each agent call as a
    Step through the Client API, as any client of `/sessions` does (see
    [Sessions](#sessions)). It writes the room's frames, and stores the final
@@ -3169,14 +3181,14 @@ effect ordering and compensation.
 extra keys. The route reads only `message`, `client_request_id`, `mode`,
 `agent_scope`, and `attachments` from the body, so no other targeting field
 reaches the orchestrator. Room, all-Agent, and saved-group membership are expanded
-and authorized by the backend; clients never send expanded members. Mention IDs
+and authorized through agent discovery; clients never send expanded members. Mention IDs
 define the candidate scope, and naming an Agent also reaches the orchestrator as
 a platform-authored note on the user turn (`[Explicitly addressed by the user:
 <names>]`); the stored `<@agent-id|AgentName>` token is never given to the model.
 
 The chat route accepts the modes `direct` and `supervisor`, which the bundled
-orchestrator maps to its `fast` and `ultimate` profiles. The resolved mode is
-persisted on the user message. Before handing a valid, authorized send to the
+orchestrator maps to its `fast` and `ultimate` profiles. The mode is stored on
+the turn. Before handing a valid, authorized send to the
 orchestrator, the gateway compares its mode with
 `room.extend_info.use_supervisor` and, when they differ, atomically sets only
 that flag; a missing flag means `supervisor`. The most recent send attempt that
@@ -3184,9 +3196,14 @@ changes the selector therefore becomes the room default, including a replay or a
 attempt later rejected. The request fingerprint hashes
 `mode + agent_scope`, so retries must reuse the same contract.
 
-A turn's scope is what discovery lists when the turn starts: `all_agents` every
-visible active Agent, `room_default` the active room members, and explicit or
-saved-group selections their authorized members. No lexical matching runs before the
+A turn's scope is what discovery lists when the message is accepted, before it is
+stored: `all_agents` every visible active Agent, `room_default` the active room
+members, `saved_group` the group's active members, and `mention` the named
+Agents. A send is refused, and nothing is stored, when a mentioned Agent is not
+listed (`unauthorized_candidate_scope`), when the room has no members or the group
+no available Agent (`empty_scope`), when the group does not exist
+(`group_not_usable`) or belongs to another owner, and when the lookup fails
+(503). No lexical matching runs before the
 model, which gets every skill in scope as a tool. Each Step's agent is looked up
 again when it is sent.
 
@@ -3232,8 +3249,8 @@ bounded key-only samples. Startup never deletes or merges messages, and index
 creation failure is fatal.
 
 A replay with the same fingerprint returns the original `message_id` with no
-`dispatch_root_message_id`, so it does not publish, preflight, emit SSE, or
-schedule orchestration. A different fingerprint returns body-level `409`; a
+`dispatch_root_message_id`, so it does not look up agents, publish, emit SSE,
+or schedule orchestration. A different fingerprint returns body-level `409`; a
 stored row with the key but no fingerprint takes the same path. This is
 persistent uniqueness plus retry-side-effect control, not crash-point
 exactly-once: a process failure after insertion but before the turn starts leaves

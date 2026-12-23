@@ -764,11 +764,11 @@ Each module in today's code has one of three statuses:
 | `MCP/server.py` | Stable | A client that uses the Client API |
 | `default_agents` | Stable | The bundled agents |
 | `api_gateway` | Changing | Hosts the routes of the Client API and the Panel, and the checks on who may call them |
-| `chat` | Changing | Room chat with the bundled orchestrator (`chat.orchestrator`, which holds the model loop), a bundled client |
+| `chat` | Changing | Room chat with the bundled orchestrator (`chat.orchestrator`, which holds the model loop), a bundled client. It reads agents and groups only through the Client API; tests hold this |
 | `llm_gateway` | Changing | `llm`, the helper |
 | `jobs` | Changing | `scheduler` |
 | `room_files` | Changing | Room chat's file store: a person's uploads. It belongs to the bundled orchestrator. A file in the core's `files` belongs to a Session, not to a room |
-| `conversation` | Frozen | The room store of Room chat. It leaves the core and belongs to the bundled orchestrator |
+| `conversation` | Frozen | The room store of Room chat. It leaves the core and belongs to the bundled orchestrator. It reads no agents or groups; tests hold this |
 | `delivery` | Frozen | The room store's event log and live stream. It leaves the core with `conversation`; a Session's log is in `events` |
 
 Where each of today's modules goes:
