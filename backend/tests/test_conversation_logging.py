@@ -15,10 +15,8 @@ from conversation import ConversationFacade
 from conversation.deletion import RoomDeletionService
 from conversation.idempotency import UserMessagePersistenceError
 from conversation.membership_source import RepositoryRoomMembershipSeedSource
-from conversation.mentions import canonical_mentions_or_error, parse_agent_mentions
 from conversation.message_reads import RoomMessageReader
 from conversation.message_sending import RoomMessageSender
-from conversation.preflight import MessagePreflight, RoomMessagePreflightContext
 from conversation.repository.indexes import (
     ensure_room_timeline_indexes,
     ensure_user_message_indexes,
@@ -30,12 +28,11 @@ from conversation.repository.message_documents import (
 )
 from conversation.repository.messages import ConversationMessageStore
 from conversation.repository.rooms import ConversationRoomStore
-from conversation.target_scope import TargetScopeResolver
 from conversation.user_message_persistence import UserMessageCommitService
 from models.quote import QuoteSourceKind
 from models.request import RoomCenterRoomMessageRequest, RoomCenterUserMessageRequest
+from models.response import RoomCenterUserMessageResponse
 from models.room import MessageContent, Room, RoomAgentMessage, RoomUserMessage
-from models.room_services_models import ResolvedRoutingScope
 from tests.test_room_timeline_projection import _hitl_message, _projector
 from tests.test_room_user_message_persistence import (
     _command,
@@ -455,7 +452,6 @@ async def test_uncommitted_quote_deletion_failure_emits_quote_deletion_failed(ca
     facade = SimpleNamespace(delete_room_quote=AsyncMock(side_effect=_Failed(SECRET)))
     sender = RoomMessageSender(
         store=MagicMock(),
-        target_scope=MagicMock(),
         facade=facade,
         user_message_commit=None,
         attachment_metadata_reader=None,
@@ -614,80 +610,6 @@ async def test_owned_data_cleanup_failure_emits_deletion_step_failed(
     _assert_no_secret(caplog)
 
 
-# ── preflight ──
-
-
-def _preflight_context(user_message: RoomUserMessage) -> RoomMessagePreflightContext:
-    return RoomMessagePreflightContext(
-        request=RoomCenterUserMessageRequest(
-            conversation_id="room-1", user_id="user-1", client_request_id="request-1"
-        ),
-        target_group="room_team",
-        mentioned_agent_ids=None,
-        user_message=user_message,
-        client_request_id="request-1",
-        room=_QUOTE_ROOM,
-        message_text=SECRET,
-        pre_resolved_mentions=None,
-        pre_resolved_scope=None,
-        pre_resolved_selected_scope=ResolvedRoutingScope(
-            selected_agent_set={"agent-1": "Agent One"},
-            auto_assign_agents=False,
-            agents=[],
-        ),
-    )
-
-
-_PREFLIGHT_IDS = {
-    "conversation_id": "room-1",
-    "message_id": "msg-1",
-    "client_request_id": "request-1",
-}
-
-
-async def test_envelope_persist_failure_emits_preflight_failed(caplog):
-    caplog.set_level(logging.DEBUG)
-    store = SimpleNamespace(
-        update_room_user_message_by_message_id=AsyncMock(return_value=False)
-    )
-    preflight = MessagePreflight(store=store, target_scope=MagicMock())
-
-    response = await preflight.run(_preflight_context(_user_message()))
-
-    assert response.preflight_outcome == "failed"
-    resolved = _one(caplog, "message_preflight_scope_resolved")
-    assert resolved.levelno == logging.INFO
-    _assert_ids(resolved, {**_PREFLIGHT_IDS, "candidate_count": 1})
-    envelope = _one(caplog, "orchestration_envelope_persist_failed")
-    assert envelope.levelno == logging.WARNING
-    _assert_ids(envelope, _PREFLIGHT_IDS)
-    failed = _one(caplog, "message_preflight_failed")
-    assert failed.levelno == logging.WARNING
-    _assert_ids(failed, {**_PREFLIGHT_IDS, "canceled": False})
-    assert _events(caplog, "message_preflight_completed") == []
-    _assert_no_secret(caplog)
-
-
-async def test_envelope_persist_success_emits_preflight_completed(caplog):
-    caplog.set_level(logging.DEBUG)
-    store = SimpleNamespace(
-        update_room_user_message_by_message_id=AsyncMock(return_value=True)
-    )
-    preflight = MessagePreflight(store=store, target_scope=MagicMock())
-
-    response = await preflight.run(_preflight_context(_user_message()))
-
-    assert response.preflight_outcome == "ready"
-    prepared = _one(caplog, "orchestration_envelope_prepared")
-    assert prepared.levelno == logging.INFO
-    _assert_ids(prepared, {**_PREFLIGHT_IDS, "candidate_count": 1})
-    completed = _one(caplog, "message_preflight_completed")
-    assert completed.levelno == logging.INFO
-    _assert_ids(completed, {**_PREFLIGHT_IDS, "preflight_outcome": "ready"})
-    assert _events(caplog, "message_preflight_failed") == []
-    _assert_no_secret(caplog)
-
-
 # ── user message persistence ──
 
 
@@ -785,297 +707,7 @@ async def test_hitl_reader_failure_emits_projection_verification_failed(caplog):
     _assert_no_secret(caplog)
 
 
-# ── target scope and mentions ──
-
-
-def _agent(agent_id: str):
-    return SimpleNamespace(
-        agent_id=agent_id, agent_card=SimpleNamespace(name=f"Name {agent_id}")
-    )
-
-
-def _resolver(store) -> TargetScopeResolver:
-    return TargetScopeResolver(store=store)
-
-
-async def test_all_agents_selection_failure_emits_resolution_failed(caplog):
-    caplog.set_level(logging.DEBUG)
-    store = SimpleNamespace(
-        get_all_active_agents=AsyncMock(side_effect=_Failed(SECRET))
-    )
-
-    result = await _resolver(store).resolve_explicit_target_scope(
-        _QUOTE_ROOM, SECRET, "all_agents", sender_user_id="user-1"
-    )
-
-    assert result.status_code == 500
-    record = _one(caplog, "target_scope_resolution_failed")
-    _assert_failure(record, logging.ERROR)
-    _assert_ids(
-        record,
-        {
-            "conversation_id": "room-1",
-            "scope_source": "all_agents",
-            "user_id": "user-1",
-        },
-    )
-    _assert_no_secret(caplog)
-
-
-async def test_all_agents_selection_emits_scope_resolved(caplog):
-    caplog.set_level(logging.DEBUG)
-    store = SimpleNamespace(
-        get_all_active_agents=AsyncMock(return_value=[_agent("a1")]),
-        get_agent_by_agent_id=AsyncMock(return_value=None),
-    )
-    resolver = _resolver(store)
-    resolver.sanitize = AsyncMock(return_value=([_agent("a1")], []))
-
-    await resolver.resolve_explicit_target_scope(
-        _QUOTE_ROOM, SECRET, "all_agents", sender_user_id="user-1"
-    )
-
-    record = _one(caplog, "target_scope_resolved")
-    assert record.levelno == logging.INFO
-    _assert_ids(
-        record,
-        {
-            "conversation_id": "room-1",
-            "scope_source": "all_agents",
-            "candidate_count": 1,
-        },
-    )
-
-
-def _room(agent_set: dict) -> Room:
-    return Room(
-        conversation_id="room-1",
-        room_name=SECRET,
-        room_owner_id="owner-1",
-        room_owner_name="Owner",
-        room_agent_set=agent_set,
-    )
-
-
-async def test_room_team_scope_resolved_counts_sanitized_agents(caplog):
-    caplog.set_level(logging.DEBUG)
-    resolver = _resolver(SimpleNamespace())
-    resolver.sanitize = AsyncMock(return_value=([_agent("a1")], ["a2"]))
-
-    await resolver.resolve_explicit_target_scope(
-        _room({"a1": "One", "a2": "Two"}), SECRET, "room_team"
-    )
-
-    record = _one(caplog, "target_scope_resolved")
-    assert record.levelno == logging.INFO
-    _assert_ids(
-        record,
-        {
-            "conversation_id": "room-1",
-            "scope_source": "room_team",
-            "candidate_count": 1,
-        },
-    )
-
-
-async def test_room_team_sanitize_failure_emits_no_scope_resolved(caplog):
-    caplog.set_level(logging.DEBUG)
-    resolver = _resolver(SimpleNamespace())
-    resolver.sanitize = AsyncMock(side_effect=_Failed(SECRET))
-
-    with pytest.raises(_Failed):
-        await resolver.resolve_explicit_target_scope(
-            _room({"a1": "One"}), SECRET, "room_team"
-        )
-
-    assert _events(caplog, "target_scope_resolved") == []
-
-
-@pytest.mark.parametrize(
-    ("target_group", "room_agents", "group", "ids"),
-    [
-        (
-            "room_team",
-            {},
-            None,
-            {"scope_source": "room_team", "reason": "empty_scope"},
-        ),
-        (
-            "group-1",
-            {},
-            None,
-            {
-                "scope_source": "saved_group",
-                "reason": "group_not_found",
-                "group_id": "group-1",
-            },
-        ),
-        (
-            "group-1",
-            {},
-            SimpleNamespace(
-                type="custom", owner_id="other", agents=["a1"], name=SECRET
-            ),
-            {
-                "scope_source": "saved_group",
-                "reason": "group_not_authorized",
-                "group_id": "group-1",
-                "user_id": "user-1",
-            },
-        ),
-        (
-            "group-1",
-            {},
-            SimpleNamespace(type="custom", owner_id="user-1", agents=[], name=SECRET),
-            {
-                "scope_source": "saved_group",
-                "reason": "empty_scope",
-                "group_id": "group-1",
-            },
-        ),
-    ],
-)
-async def test_explicit_scope_rejection_emits_scope_rejected(
-    caplog, target_group, room_agents, group, ids
-):
-    caplog.set_level(logging.DEBUG)
-    store = SimpleNamespace(get_agent_group_by_id=AsyncMock(return_value=group))
-
-    result = await _resolver(store).resolve_explicit_target_scope(
-        _room(room_agents), SECRET, target_group, sender_user_id="user-1"
-    )
-
-    assert result.success is False
-    record = _one(caplog, "target_scope_rejected")
-    assert record.levelno == logging.WARNING
-    _assert_ids(record, {"conversation_id": "room-1", **ids})
-    _assert_no_secret(caplog)
-
-
-async def test_saved_group_scope_emits_scope_resolved(caplog):
-    caplog.set_level(logging.DEBUG)
-    group = SimpleNamespace(
-        type="custom", owner_id="user-1", agents=["a1"], name=SECRET
-    )
-    resolver = _resolver(
-        SimpleNamespace(get_agent_group_by_id=AsyncMock(return_value=group))
-    )
-    resolver.sanitize = AsyncMock(return_value=([_agent("a1")], []))
-
-    await resolver.resolve_explicit_target_scope(
-        _room({}), SECRET, "group-1", sender_user_id="user-1"
-    )
-
-    record = _one(caplog, "target_scope_resolved")
-    _assert_ids(
-        record,
-        {
-            "conversation_id": "room-1",
-            "scope_source": "saved_group",
-            "group_id": "group-1",
-            "candidate_count": 1,
-        },
-    )
-    _assert_no_secret(caplog)
-
-
-_FREE_TEXT_ID = f"{SECRET} text"
-_REJECTED_IDS = ["x" * 3000, _FREE_TEXT_ID, "a9"]
-_GATED_IDS = ["invalid", "invalid", "a9"]
-
-
-async def test_selected_candidate_rejection_logs_gated_ids(caplog):
-    caplog.set_level(logging.DEBUG)
-    resolver = _resolver(SimpleNamespace())
-    resolver.sanitize = AsyncMock(return_value=([], list(_REJECTED_IDS)))
-
-    result = await resolver.resolve_selected_candidate_scope(
-        list(_REJECTED_IDS), "user-1"
-    )
-
-    assert result.status_code == 400
-    record = _one(caplog, "target_scope_rejected")
-    assert record.levelno == logging.WARNING
-    _assert_ids(
-        record,
-        {
-            "scope_source": "selected_candidates",
-            "reason": "unauthorized_targets",
-            "rejected_agent_count": 3,
-            "rejected_agent_ids": _GATED_IDS,
-            "user_id": "user-1",
-        },
-    )
-    _assert_no_secret(caplog)
-    assert "x" * 200 not in repr(record.__dict__)
-
-
-def test_canonical_mention_rejection_logs_gated_ids(caplog):
-    caplog.set_level(logging.DEBUG)
-
-    result = canonical_mentions_or_error([], list(_REJECTED_IDS))
-
-    assert result.status_code == 400
-    record = _one(caplog, "target_scope_rejected")
-    assert record.levelno == logging.WARNING
-    _assert_ids(
-        record,
-        {
-            "scope_source": "mention",
-            "reason": "unauthorized_targets",
-            "rejected_agent_count": 3,
-            "rejected_agent_ids": _GATED_IDS,
-        },
-    )
-    _assert_no_secret(caplog)
-    assert "x" * 200 not in repr(record.__dict__)
-
-
-def test_rejected_agent_ids_are_capped(caplog):
-    caplog.set_level(logging.DEBUG)
-
-    canonical_mentions_or_error([], [f"a{index}" for index in range(15)])
-
-    record = _one(caplog, "target_scope_rejected")
-    assert record.rejected_agent_count == 15
-    assert record.rejected_agent_ids == [f"a{index}" for index in range(10)]
-
-
-async def test_missing_saved_group_logs_gated_group_id(caplog):
-    caplog.set_level(logging.DEBUG)
-    store = SimpleNamespace(get_agent_group_by_id=AsyncMock(return_value=None))
-
-    await _resolver(store).resolve_explicit_target_scope(
-        _room({}), "hello", _FREE_TEXT_ID, sender_user_id="user-1"
-    )
-
-    record = _one(caplog, "target_scope_rejected")
-    _assert_ids(record, {"reason": "group_not_found", "group_id": "invalid"})
-    _assert_no_secret(caplog)
-
-
-def test_inline_mentions_outside_room_log_only_a_count(caplog):
-    caplog.set_level(logging.DEBUG)
-    text = f"<@{_FREE_TEXT_ID}|x> <@ghost|Ghost> " + " ".join(
-        f"<@a{index}|A>" for index in range(12)
-    )
-
-    assert parse_agent_mentions(text, {}) == []
-
-    record = _one(caplog, "mentions_dropped")
-    assert record.levelno == logging.WARNING
-    _assert_ids(record, {"reason": "not_room_member", "dropped_mention_count": 14})
-    assert not hasattr(record, "dropped_agent_ids")
-    assert "ghost" not in repr(record.__dict__)
-    _assert_no_secret(caplog)
-
-
-def test_room_member_mentions_emit_no_mentions_dropped(caplog):
-    caplog.set_level(logging.DEBUG)
-
-    assert len(parse_agent_mentions("<@a1|A>", {"a1": "Alpha"})) == 1
-
-    assert _events(caplog, "mentions_dropped") == []
+# ── bound correlation ──
 
 
 class _ContextCapture(logging.Handler):
@@ -1099,59 +731,34 @@ def bound_context(caplog):
     conversation_logger.removeHandler(handler)
 
 
-@pytest.mark.parametrize(
-    ("extend_info", "mentioned_agent_ids"),
-    [
-        (None, ["a9"]),
-        ({"agent_scope": {"source": "mention", "agent_ids": ["a9"]}}, None),
-    ],
-)
-async def test_send_path_rejection_carries_bound_correlation(
-    bound_context, extend_info, mentioned_agent_ids
-):
-    resolver = _resolver(SimpleNamespace())
-    resolver.sanitize = AsyncMock(return_value=([], ["a9"]))
+def _send_without_a_quote() -> tuple[RoomMessageSender, RoomCenterUserMessageRequest]:
+    """A send that ends at its quote, after its first event."""
+
+    refused = RoomCenterUserMessageResponse(success=False, status_code=404)
     sender = RoomMessageSender(
-        store=SimpleNamespace(get_room_by_room_id=AsyncMock(return_value=_room({}))),
-        target_scope=resolver,
-        facade=MagicMock(),
+        store=SimpleNamespace(get_room_by_room_id=AsyncMock(return_value=_QUOTE_ROOM)),
+        facade=SimpleNamespace(materialize_quote=AsyncMock(return_value=refused)),
         user_message_commit=None,
         attachment_metadata_reader=None,
     )
     sender._resolve_and_apply_attachments = AsyncMock(return_value=None)
-    request = RoomCenterUserMessageRequest(
+    return sender, RoomCenterUserMessageRequest(
         conversation_id="room-1",
         user_id="user-1",
         client_request_id="request-1",
-        extend_info=extend_info,
         message=_user_message(message_content=MessageContent(message_text="hi")),
     )
 
-    response, context = await sender.persist_message_to_room(
-        request, mentioned_agent_ids=mentioned_agent_ids
-    )
 
-    assert response.status_code == 400 and context is None
-    assert bound_context["target_scope_rejected"] == {
+async def test_the_send_path_carries_bound_correlation(bound_context):
+    sender, request = _send_without_a_quote()
+
+    response = await sender.persist_message_to_room(request)
+
+    assert response.status_code == 404
+    assert bound_context["user_message_persist_started"] == {
         "conversation_id": "room-1",
         "client_request_id": "request-1",
-    }
-    assert get_log_context() == {}
-
-
-async def test_preflight_mentions_dropped_carries_bound_correlation(bound_context):
-    store = SimpleNamespace(
-        update_room_user_message_by_message_id=AsyncMock(return_value=True)
-    )
-    context = _preflight_context(_user_message())
-    context.message_text = "<@ghost|Ghost>"
-
-    await MessagePreflight(store=store, target_scope=MagicMock()).run(context)
-
-    assert bound_context["mentions_dropped"] == {
-        "conversation_id": "room-1",
-        "client_request_id": "request-1",
-        "message_id": "msg-1",
     }
     assert get_log_context() == {}
 
@@ -1249,54 +856,18 @@ async def test_timeline_index_readiness_failure_emits_check_failed(
 
 # ── client-supplied values on the send path ──
 
+_FREE_TEXT_ID = f"{SECRET} text"
 
-async def test_persist_started_gates_target_group_and_client_request_id(caplog):
+
+async def test_persist_started_gates_client_request_id(caplog):
     caplog.set_level(logging.DEBUG)
-    store = SimpleNamespace(
-        get_room_by_room_id=AsyncMock(return_value=_room({})),
-        get_agent_group_by_id=AsyncMock(return_value=None),
-    )
-    sender = RoomMessageSender(
-        store=store,
-        target_scope=_resolver(store),
-        facade=MagicMock(),
-        user_message_commit=None,
-        attachment_metadata_reader=None,
-    )
-    sender._resolve_and_apply_attachments = AsyncMock(return_value=None)
-    request = RoomCenterUserMessageRequest(
-        conversation_id="room-1",
-        user_id="user-1",
-        client_request_id=_FREE_TEXT_ID,
-        message=_user_message(message_content=MessageContent(message_text="hi")),
-    )
+    sender, request = _send_without_a_quote()
+    request.client_request_id = _FREE_TEXT_ID
 
-    response, _context = await sender.persist_message_to_room(
-        request, target_group=_FREE_TEXT_ID
-    )
+    await sender.persist_message_to_room(request)
 
-    assert response.status_code == 404
     record = _one(caplog, "user_message_persist_started")
-    _assert_ids(record, {"target_group": "invalid", "client_request_id": "invalid"})
-    _assert_no_secret(caplog)
-
-
-async def test_preflight_gates_target_group_and_client_request_id(caplog):
-    caplog.set_level(logging.DEBUG)
-    store = SimpleNamespace(
-        update_room_user_message_by_message_id=AsyncMock(return_value=False)
-    )
-    context = _preflight_context(_user_message(client_request_id=_FREE_TEXT_ID))
-    context.target_group = _FREE_TEXT_ID
-    context.client_request_id = _FREE_TEXT_ID
-    context.message_text = "hi"
-
-    await MessagePreflight(store=store, target_scope=MagicMock()).run(context)
-
-    resolved = _one(caplog, "message_preflight_scope_resolved")
-    _assert_ids(resolved, {"target_group": "invalid", "client_request_id": "invalid"})
-    for event in ("orchestration_envelope_persist_failed", "message_preflight_failed"):
-        assert _one(caplog, event).client_request_id == "invalid"
+    assert record.client_request_id == "invalid"
     _assert_no_secret(caplog)
 
 

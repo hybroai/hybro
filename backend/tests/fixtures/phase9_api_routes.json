@@ -1405,8 +1405,7 @@
     "name": "send_message",
     "openapi_response_codes": [
       "200",
-      "422",
-      "503"
+      "422"
     ],
     "owning_protocol": "chat.protocols.ChatOrchestratorPort",
     "path": "/api/v1/rooms/{conversation_id}/messages",

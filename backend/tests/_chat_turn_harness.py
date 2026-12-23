@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from pydantic import TypeAdapter
+
 from chat.orchestrator.client import (
     CallOutcome,
     ClientApiRefused,
@@ -43,6 +45,7 @@ from chat.orchestrator.stream import ENDED_STATES, TurnNotes
 from chat.orchestrator.task import TurnTask
 from chat.orchestrator.turns import ChatTurn
 from common.dto import MessageRecord, RoomInfo
+from common.dto.execution import AgentScopeInput
 from delivery.producer_policy import canonical_processing_status_adapter
 from delivery.snapshot import SnapshotService
 from models.agent_network import AgentDiscoveryResponse, DiscoveredAgent
@@ -474,33 +477,9 @@ class TurnClock:
         return NOW + timedelta(seconds=self.manual.now) + self.extra
 
 
-def preflight_envelope(scope: dict[str, Any], mode: str) -> dict[str, Any]:
-    """The stored message's ``extend_info`` once preflight has run: its
-    envelope replaces the ``agent_scope`` the send stored
-    (``conversation/preflight.py``, ``prepare_orchestration_envelope``)."""
-
-    source = scope["source"]
-    envelope: dict[str, Any] = {
-        "orchestration": True,
-        "execution_mode": mode,
-        "orchestration_run_id": USER_MESSAGE,
-        "orchestration_status": "created",
-        "candidate_scope_source": source,
-        "candidate_scope_mode": source,
-        "candidate_agent_ids": list(scope.get("agent_ids") or []),
-        "mentioned_agent_ids": list(scope.get("agent_ids") or []),
-        "client_request_id": REQUEST,
-    }
-    if source == "saved_group":
-        envelope["candidate_scope_group_id"] = scope.get("group_id")
-    return envelope
-
-
 def user_message(
     text: str = "hello",
     *,
-    scope: dict[str, Any] | None = None,
-    mode: str = "direct",
     content: dict[str, Any] | None = None,
 ) -> MessageRecord:
     return MessageRecord(
@@ -510,12 +489,7 @@ def user_message(
         content=content if content is not None else {"message_text": text},
         created_at=NOW,
         sender_id=OWNER,
-        metadata={
-            "client_request_id": REQUEST,
-            "extend_info": preflight_envelope(
-                scope or {"source": "room_default"}, mode
-            ),
-        },
+        metadata={"client_request_id": REQUEST},
     )
 
 
@@ -534,17 +508,27 @@ class Wired:
     message_writer: MessageWriter
     manual: ManualClock
     clock: TurnClock
+    scope: AgentScopeInput
     secrets: list[str] = field(default_factory=list)
 
     @property
     def turn(self) -> ChatTurn:
         return self.task.turn
 
+    @property
+    def listing(self) -> AgentDiscoveryResponse:
+        return AgentDiscoveryResponse(agents=self.core.agents)
+
     def host(self) -> ChatTurnHost:
         return ChatTurnHost(self.task, self.notes, self.deps)
 
     async def run(self) -> None:
-        await self.task.run(lambda: run_turn(self.task, self.notes, self.deps))
+        """The turn as ``accept`` starts it: with the send's scope and the
+        agents its lookup listed."""
+
+        await self.task.run(
+            lambda: run_turn(self.task, self.notes, self.deps, self.scope, self.listing)
+        )
 
     async def stored(self) -> ChatTurn:
         stored = await self.store.get(self.turn.turn_id)
@@ -642,7 +626,7 @@ async def wire(
     )
     core = core or FakeCore()
     runtime = ScriptedModelRuntime(scripts)
-    messages = Messages(user_message(text, scope=scope, mode=mode, content=content))
+    messages = Messages(user_message(text, content=content))
     message_writer = MessageWriter()
     manual = ManualClock()
     clock = TurnClock(manual)
@@ -684,6 +668,9 @@ async def wire(
         message_writer=message_writer,
         manual=manual,
         clock=clock,
+        scope=TypeAdapter(AgentScopeInput).validate_python(
+            scope or {"source": "room_default"}
+        ),
         secrets=secret_list,
     )
 

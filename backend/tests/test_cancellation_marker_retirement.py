@@ -100,14 +100,12 @@ def test_cancellation_settings_are_retired():
 
 
 def test_conversation_runtime_needs_no_cancellation_control():
-    from conversation.preflight import RoomMessagePreflightContext
     from conversation.runtime import ConversationRuntime
 
     runtime = ConversationRuntime()
 
     assert not hasattr(runtime, "bind_cancellation_control")
     assert "cancellation_control" not in runtime.missing_required_bindings()
-    assert "token" not in RoomMessagePreflightContext.__dataclass_fields__
 
 
 def test_room_state_deletion_no_longer_lists_cancelled_messages():

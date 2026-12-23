@@ -117,10 +117,6 @@ def test_container_binds_room_runtime_to_focused_room_store_adapter():
     assert bound_store_name == "room_runtime_store"
     assert _simple_namespace_keywords(tree, "room_runtime_store") == {
         "add_room_agent_message",
-        "get_agent_by_agent_id",
-        "get_agent_group_by_id",
-        "get_all_active_agents",
         "get_room_by_room_id",
         "get_room_user_message_by_message_id",
-        "update_room_user_message_by_message_id",
     }

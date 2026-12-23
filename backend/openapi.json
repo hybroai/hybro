@@ -1190,9 +1190,6 @@
               }
             }
           },
-          "503": {
-            "description": "Saved groups are unavailable"
-          },
           "422": {
             "description": "Validation Error",
             "content": {

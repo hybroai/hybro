@@ -470,7 +470,7 @@ async def inquiry_room_messages(
     return await rooms.read_messages(conversation_id, limit=limit, cursor=cursor)
 
 
-@router.post("/rooms/{conversation_id}/messages", responses=_GROUPS_UNAVAILABLE)
+@router.post("/rooms/{conversation_id}/messages")
 async def send_message(
     conversation_id: str,
     request: Request,

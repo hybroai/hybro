@@ -4,7 +4,6 @@ Each test goes over HTTP to the real ``AgentRuntimeStore``; only its MongoDB
 collection is a stand-in.
 """
 
-from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,19 +12,15 @@ import pytest
 from pymongo.errors import ServerSelectionTimeoutError
 
 from agent.repository import AgentRuntimeStore
-from api_gateway.dependencies import get_api_gateway_deps, get_chat_orchestrator
+from api_gateway.dependencies import get_api_gateway_deps
 from chat import ChatFacade
-from chat.orchestrator.accept import accept
 from chat.service import ChatService
 from client import ClientService
 from conversation import ConversationFacade
 from conversation.membership_source import RepositoryRoomMembershipSeedSource
-from conversation.runtime import ConversationRuntime
 from tests.fakes.account import build_service, store_with_owner
 from tests.fakes.client import store_with_requirement
-from tests.test_chat_orchestrator_accept import _wired
 
-OWNER = "user_local_developer"
 SECRET = "mongodb://root:hunter2@db.internal:27017"
 UNAVAILABLE = {
     "detail": {
@@ -164,57 +159,6 @@ async def test_a_failed_group_read_is_a_logged_503(
     broken.insert_one.assert_not_awaited()
     broken.update_one.assert_not_awaited()
     broken.delete_one.assert_not_awaited()
-
-
-async def test_a_room_message_to_a_group_that_cannot_be_read_is_a_503(
-    client, app, broken
-):
-    """The real ``accept`` and conversation runtime: the send stores no message
-    and gives the room back."""
-    deps = app.dependency_overrides[get_api_gateway_deps]()
-    get_room = AsyncMock(
-        return_value=SimpleNamespace(
-            conversation_id="room-1",
-            room_owner_id=OWNER,
-            owner_product="chat",
-            extend_info={"use_supervisor": True},
-        )
-    )
-    deps.room_store.get_room_by_room_id = get_room
-    runtime = ConversationRuntime(
-        room_store=SimpleNamespace(
-            get_room_by_room_id=get_room,
-            get_agent_group_by_id=deps.agent_group_store.get_agent_group_by_id,
-        )
-    )
-    runtime.bind_facade(
-        MagicMock(get_user_message_by_idempotency_key=AsyncMock(return_value=None))
-    )
-    messages = MagicMock(commit=AsyncMock())
-    runtime.bind_user_message_commit(messages)
-    wired = await _wired(conversation=runtime)
-    app.dependency_overrides[get_chat_orchestrator] = lambda: SimpleNamespace(
-        accept=partial(accept, deps=wired.deps)
-    )
-
-    response = await client.post(
-        "/rooms/room-1/messages",
-        json={
-            "message": {
-                "conversation_id": "room-1",
-                "message_id": "",
-                "message_content": {"message_text": "Hi"},
-            },
-            "client_request_id": "request-1",
-            "mode": "supervisor",
-            "agent_scope": {"source": "saved_group", "group_id": "team"},
-        },
-    )
-
-    assert response.status_code == 503, response.text
-    assert response.json() == UNAVAILABLE
-    messages.commit.assert_not_awaited()
-    assert await wired.store.get_by_request("room-1", "request-1") is None
 
 
 async def test_an_unknown_group_stays_404(client):

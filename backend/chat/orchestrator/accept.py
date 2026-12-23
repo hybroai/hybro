@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from chat.orchestrator.agents import AgentLookup, ScopeRefusal
 from chat.orchestrator.contracts.fingerprint import (
     IDEMPOTENCY_FINGERPRINT_VERSION,
     build_execution_request_fingerprint,
@@ -33,6 +34,8 @@ from chat.orchestrator.turns import (
 )
 from common.a2a_constants import SSEProcessingStatus
 from common.dto import ExecutionAck, ExecutionRequest, MessageRecord, RoomInfo
+from common.dto.execution import AgentScopeInput
+from common.errors import ExternalServiceError
 from common.idempotency import (
     MAX_CLIENT_REQUEST_ID_LENGTH,
     normalize_client_request_id,
@@ -43,6 +46,7 @@ from common.protocols import EventPublisher
 from common.utils.logger import get_logger
 from common.utils.time import utcnow
 from conversation import ConversationRuntime
+from models.agent_network import AgentDiscoveryResponse
 from models.request import RoomCenterUserMessageRequest
 
 logger = get_logger(__name__)
@@ -70,12 +74,6 @@ MODE_PROFILES = {"direct": "fast", "supervisor": "ultimate"}
 REPLAY_RETRY_SECONDS = 0.1
 REPLAY_RETRY_PASSES = 20
 
-_TERMINAL_PREFLIGHT = {
-    "completed": SSEProcessingStatus.COMPLETED,
-    "canceled": SSEProcessingStatus.CANCELED,
-    "failed": SSEProcessingStatus.FAILED,
-}
-
 
 @dataclass(frozen=True)
 class AcceptDeps:
@@ -83,6 +81,7 @@ class AcceptDeps:
 
     store: MongoChatTurnStore
     conversation: ConversationRuntime
+    agents: AgentLookup
     get_room: Callable[[str], Awaitable[RoomInfo | None]]
     get_messages: Callable[[list[str]], Awaitable[list[MessageRecord]]]
     epochs: RoomEpochReader
@@ -93,15 +92,21 @@ class AcceptDeps:
     # mark.
     deleting: Container[str]
     driver_id: str
-    # Starts the turn's task; called only for a stored turn still accepted.
-    start: Callable[[ChatTurn], None]
+    # Starts the turn's task with the send's scope and the agents its lookup
+    # listed; called only for a stored turn still accepted.
+    start: Callable[[ChatTurn, AgentScopeInput, AgentDiscoveryResponse], None]
     now: Callable[[], datetime] = utcnow
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 
-def _refusal(request: ExecutionRequest, status_code: int, error: str) -> ExecutionAck:
+def _refusal(
+    request: ExecutionRequest, status_code: int, error: str, code: str | None = None
+) -> ExecutionAck:
     return ExecutionAck(
         conversation_id=request.conversation_id,
+        scope_resolution_error=(
+            None if code is None else {"code": code, "message": error}
+        ),
         success=False,
         error=error,
         status_code=status_code,
@@ -250,105 +255,86 @@ def _room_request(send: _Send) -> RoomCenterUserMessageRequest:
             "attachments": request.attachments,
             "inline_file_ids": request.inline_file_ids,
             "client_request_id": send.client_request_id,
-            "extend_info": room_request_extend_info(request),
         }
     )
 
 
-def room_request_extend_info(request: ExecutionRequest) -> dict[str, Any]:
-    """``ExecutionFacade._room_request_extend_info``, re-implemented."""
+async def _look_up(
+    send: _Send, deps: AcceptDeps
+) -> AgentDiscoveryResponse | ExecutionAck:
+    """Step 4: the agents of the send's scope, or why the send is refused."""
 
-    return {
-        "execution_mode": request.mode,
-        "agent_scope": request.agent_scope.model_dump(mode="json"),
-    }
-
-
-def scope_routing(request: ExecutionRequest) -> tuple[str, list[str] | None]:
-    """The target group and the mentioned agents of the stored message."""
-
-    scope = request.agent_scope
-    if scope.source == "mention":
-        return "room_team", list(scope.agent_ids)
-    if scope.source == "all_agents":
-        return "all_agents", None
-    if scope.source == "saved_group":
-        return scope.group_id, None
-    return "room_team", None
+    request = send.request
+    try:
+        found = await deps.agents.for_send(
+            request.agent_scope, send.room, client_request_id=send.client_request_id
+        )
+    except ExternalServiceError as failed:
+        return _refusal(request, 503, failed.message)
+    if isinstance(found, ScopeRefusal):
+        return _refusal(request, found.status_code, found.error, found.code)
+    # The lookup takes time: the room may be gone, or being deleted, by now.
+    room_id = request.conversation_id
+    if await deps.get_room(room_id) is None or room_id in deps.deleting:
+        return _refusal(request, 404, ROOM_NOT_FOUND)
+    return found
 
 
 async def _store_and_start(
     send: _Send, turn: ChatTurn, deps: AcceptDeps
 ) -> ExecutionAck:
-    """Steps 4 and 5: store the message, run preflight, start the turn."""
+    """Steps 4 to 6: look the agents up, store the message, start the turn."""
 
-    target_group, mentioned_agent_ids = scope_routing(send.request)
     try:
-        persisted, context = await deps.conversation.persist_message_to_room(
-            _room_request(send),
-            target_group,
-            mentioned_agent_ids,
-            idempotency_fingerprint=send.fingerprint,
-            idempotency_fingerprint_version=IDEMPOTENCY_FINGERPRINT_VERSION,
-        )
+        found = await _look_up(send, deps)
+        if isinstance(found, ExecutionAck):
+            ack = found
+        else:
+            ack = room_response_to_execution_ack(
+                await deps.conversation.persist_message_to_room(
+                    _room_request(send),
+                    idempotency_fingerprint=send.fingerprint,
+                    idempotency_fingerprint_version=IDEMPOTENCY_FINGERPRINT_VERSION,
+                )
+            )
     except BaseException:
         await _drop_claim(turn, deps)
         raise
-    persisted_ack = room_response_to_execution_ack(persisted)
-    if context is None:
+    if isinstance(found, ExecutionAck) or not ack.should_start_orchestration:
         await _drop_claim(turn, deps)
-        return persisted_ack
-    reason: str | None = None
+        return ack
     try:
-        turn = await _write_message(send, turn, persisted_ack, deps)
-        await _status(send, persisted_ack, SSEProcessingStatus.PROCESSING, deps)
-        response = await deps.conversation.run_message_preflight_to_room(context)
-        ack = room_response_to_execution_ack(response)
-        terminal = _terminal_status(ack)
-        stored = None if terminal is not None else await deps.store.get(turn.turn_id)
+        turn = await _write_message(send, turn, ack, deps)
+        await _status(send, ack, SSEProcessingStatus.PROCESSING, deps)
+        stored = await deps.store.get(turn.turn_id)
         # Read after the last await: from here to the start nothing yields,
         # so a cancel stored after this read finds the started task, whose
         # runner also reads it.
-        cause = stored.cancel_requested if stored is not None else None
-        if terminal is None and cause is not None:
-            # Canceled before its task: a terminal status, as preflight's.
-            terminal = SSEProcessingStatus.CANCELED
-            reason = CANCEL_REASON
-            await _status(send, ack, terminal, deps)
-        elif terminal is not None:
-            await _status(
-                send,
-                ack,
-                terminal,
-                deps,
-                details=ack.preflight_details or ack.error,
-            )
-        else:
+        if stored is None or stored.cancel_requested is None:
             if (
                 stored is not None
                 and stored.status == "accepted"
                 and turn.room_id not in deps.deleting
             ):
-                deps.start(stored)
+                deps.start(stored, send.request.agent_scope, found)
                 logger.emit(
                     E.CHAT_TURN_ACCEPTED,
                     turn_id=log_id(turn.turn_id),
                     room_id=log_id(turn.room_id),
                 )
             return ack
+        await _status(send, ack, SSEProcessingStatus.CANCELED, deps)
     except BaseException as exc:
-        await _start_failed(send, turn, persisted_ack, context, exc, deps)
+        await _start_failed(send, turn, ack, exc, deps)
         raise
-    # The terminal status is out: nothing after it, a cancel included, may
-    # reach the start-failure path and send a second one.
-    await _end_terminal(turn, terminal.value, deps, reason=reason)
+    # The canceled status is out: nothing after it, a cut request included,
+    # may reach the start-failure path and send a second one.
+    await _end_canceled(turn, deps)
     return ack
 
 
-async def _end_terminal(
-    turn: ChatTurn, status: str, deps: AcceptDeps, *, reason: str | None = None
-) -> None:
-    """End the turn of a send preflight ended; its terminal status is out.
+async def _end_canceled(turn: ChatTurn, deps: AcceptDeps) -> None:
+    """End a turn canceled before its start; its canceled status is out.
 
     A failed write is logged and tried once more from a fresh read, never
     raised: the send was handled, and a second terminal status must not
@@ -357,25 +343,25 @@ async def _end_terminal(
     """
 
     try:
-        ended = await _end(turn, status, deps, reason=reason)
+        ended = await _end(turn, "canceled", deps, reason=CANCEL_REASON)
     except Exception as exc:
         logger.emit(
             E.CHAT_TURN_FAILED,
             turn_id=log_id(turn.turn_id),
             error_class=type(exc).__name__,
-            stage="preflight_terminal",
+            stage="cancel_before_start",
         )
         try:
             stored = await deps.store.get(turn.turn_id)
             if stored is None or stored.status != "accepted":
                 return
-            ended = await _end(stored, status, deps, reason=reason)
+            ended = await _end(stored, "canceled", deps, reason=CANCEL_REASON)
         except Exception as again:
             logger.emit(
                 E.CHAT_TURN_FAILED,
                 turn_id=log_id(turn.turn_id),
                 error_class=type(again).__name__,
-                stage="preflight_terminal",
+                stage="cancel_before_start",
             )
             return
     if not ended:
@@ -417,30 +403,16 @@ async def _write_message(
     return updated
 
 
-def _terminal_status(ack: ExecutionAck) -> SSEProcessingStatus | None:
-    """``ExecutionFacade._terminal_preflight_status``, re-implemented."""
-
-    if ack.should_start_orchestration:
-        return None
-    if ack.preflight_outcome in _TERMINAL_PREFLIGHT:
-        return _TERMINAL_PREFLIGHT[ack.preflight_outcome]
-    if ack.message_id and not ack.success:
-        return SSEProcessingStatus.FAILED
-    return None
-
-
 async def _status(
     send: _Send,
     ack: ExecutionAck,
     status: SSEProcessingStatus,
     deps: AcceptDeps,
-    *,
-    details: dict[str, Any] | str | None = None,
 ) -> None:
-    """A preflight status, as the facade writes it; a failed write is logged
-    and does not fail the send."""
+    """A status before the turn's start; a failed write is logged and does
+    not fail the send."""
 
-    if not ack.message_id or send.request.conversation_id in deps.deleting:
+    if send.request.conversation_id in deps.deleting:
         return
     try:
         await emit_room_processing_status(
@@ -451,7 +423,6 @@ async def _status(
             event_publisher=deps.event_publisher,
             client_request_id_resolver=deps.request_ids,
             client_request_id=send.client_request_id,
-            details=details,
         )
     except Exception as exc:
         logger.emit(
@@ -471,7 +442,7 @@ async def _end(
     status: str,
     deps: AcceptDeps,
     *,
-    reason: str | None = None,
+    reason: str,
     user_message_id: str | None = None,
 ) -> bool:
     """End a turn that has no loop state, if it is unchanged."""
@@ -492,7 +463,6 @@ async def _start_failed(
     send: _Send,
     claim: ChatTurn,
     persisted: ExecutionAck,
-    context: Any,
     exc: BaseException,
     deps: AcceptDeps,
 ) -> None:
@@ -504,15 +474,6 @@ async def _start_failed(
         turn_id=log_id(claim.turn_id),
         error_class=type(exc).__name__,
     )
-    try:
-        deps.conversation.discard_message_preflight(context)
-    except Exception as cleanup:
-        logger.emit(
-            E.PREFLIGHT_CLEANUP_FAILED,
-            conversation_id=log_id(send.request.conversation_id),
-            client_request_id=log_id(send.client_request_id),
-            error_class=type(cleanup).__name__,
-        )
     if send.request.conversation_id in deps.deleting:
         return
     try:
@@ -567,6 +528,4 @@ __all__ = [
     "MODE_PROFILES",
     "AcceptDeps",
     "accept",
-    "room_request_extend_info",
-    "scope_routing",
 ]

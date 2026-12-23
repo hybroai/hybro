@@ -74,9 +74,7 @@ async def _canceled(rig, room_id: str, request_id: str, tag: str | None = None):
 async def test_a_cancel_before_the_first_model_turn(rig):
     room_id, _ = await _room(rig, "BeforeModelAgent")
     tag = marker("text")
-    fault = rig.proxy.add(
-        Fault("GET", "/api/v1/agents/discovery", **coded(503, "busy"))
-    )
+    fault = rig.proxy.add(Fault("POST", "/api/v1/sessions", **coded(503, "busy")))
     try:
         request_id, message_id = await _send(rig, room_id, tag)
 

@@ -13,17 +13,6 @@ def test_first_generation_run_models_are_gone():
         importlib.import_module("models.orchestration")
 
 
-def test_candidate_scope_snapshot_types_live_in_conversation():
-    from conversation.candidate_scope import (
-        AuthorizationBasis,
-        CandidateAgentSnapshot,
-        CandidateScopeSnapshot,
-    )
-
-    for model in (AuthorizationBasis, CandidateAgentSnapshot, CandidateScopeSnapshot):
-        assert model.__module__ == "conversation.candidate_scope"
-
-
 def test_container_no_longer_references_the_first_generation_run_store():
     import container
 

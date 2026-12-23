@@ -2905,7 +2905,7 @@ tabs; creation without a preset key keeps random IDs.
 When MongoDB fails while a saved group is read, the store logs it and raises
 `AgentGroupsUnavailable`, which the app answers with 503
 `agent_groups_unavailable` on every route that reads one: `/agentGroups`, the
-agent-network routes, and a room's creation or message with a saved group. A
+agent-network routes, and a room's creation from a saved group. A
 step's send or approval answers `step_store_unavailable` instead, as for its
 other store reads.
 

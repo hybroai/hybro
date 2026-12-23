@@ -663,9 +663,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             agent_selection_llm_service = AgentSelectionLLMService(
                 llm_provider=llm_provider
             )
-            conversation_runtime.bind_capability_issue_reader(
-                agent_capability_issue_service
-            )
             agent_card_resolver = AgentCardResolverImpl()
             _agent_deps = create_agent_deps(
                 mongo=mongo_dal,
@@ -786,15 +783,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             )
             room_runtime_store = SimpleNamespace(
                 add_room_agent_message=message_store.add_room_agent_message,
-                get_agent_by_agent_id=agent_runtime_store.get_agent_by_agent_id,
-                get_agent_group_by_id=agent_runtime_store.get_agent_group_by_id,
-                get_all_active_agents=agent_runtime_store.get_all_active_agents,
                 get_room_by_room_id=room_store.get_room_by_room_id,
                 get_room_user_message_by_message_id=(
                     message_store.get_room_user_message_by_message_id
-                ),
-                update_room_user_message_by_message_id=(
-                    message_store.update_room_user_message_by_message_id
                 ),
             )
 
