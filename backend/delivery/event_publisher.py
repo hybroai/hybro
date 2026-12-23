@@ -17,7 +17,10 @@ from common.observability import (
     MetricsCollector,
     NoopMetricsCollector,
     get_current_trace_id,
+    get_logger,
+    log_id,
 )
+from common.observability import events as E
 from delivery.config import DeliveryConfig
 from delivery.room_events import RoomEventStore
 from delivery.sse.deduplication import (
@@ -27,6 +30,8 @@ from delivery.sse.deduplication import (
 )
 from delivery.sse.manager import SSETransportImpl
 from delivery.translator import to_sse_frame
+
+logger = get_logger(__name__)
 
 
 def _frame_data_digest(frame_data: dict[str, Any]) -> str:
@@ -98,9 +103,10 @@ class EventPublisherImpl:
                 parent_event_id=parent_event_id,
                 timestamp=timestamp,
             )
-        except Exception:
+        except Exception as exc:
             if reservation is not None:
                 self.deduplicator.release(reservation)
+            self._log_failed(event, "persist", exc)
             return DeliveryEmitStatus.FAILED, None
 
         self._increment(
@@ -113,15 +119,27 @@ class EventPublisherImpl:
             await self.sse_transport.broadcast_frame_to_room(
                 event.conversation_id, frame
             )
-        except Exception:
+        except Exception as exc:
             if reservation is not None:
                 self.deduplicator.release(reservation)
+            self._log_failed(event, "broadcast", exc)
             return DeliveryEmitStatus.FAILED, room_event_id
 
         # The broadcast's acceptance is the delivery boundary.
         if reservation is not None:
             self.deduplicator.mark_delivered_after_acceptance(reservation)
         return DeliveryEmitStatus.DELIVERED, room_event_id
+
+    @staticmethod
+    def _log_failed(event: DeliveryEvent, stage: str, exc: Exception) -> None:
+        # A caller may ignore the status, and none gets the exception.
+        logger.emit(
+            E.DELIVERY_FAILED,
+            exc=exc,
+            conversation_id=log_id(event.conversation_id),
+            event_type=event.event_type,
+            stage=stage,
+        )
 
     async def _persist_frame(
         self,

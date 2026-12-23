@@ -214,10 +214,11 @@ class LocalFileContentStore:
             fd = self._open_regular(path)
         except FileNotFoundError:
             return None
-        stream = _LocalPreparedStream(os.fdopen(fd, "rb", closefd=True), chunk_size)
+        handle = os.fdopen(fd, "rb", closefd=True)
         if expected_size is not None and os.fstat(fd).st_size != expected_size:
+            handle.close()
             return None
-        return stream
+        return _LocalPreparedStream(handle, chunk_size)
 
     async def delete(self, file_id: str) -> bool:
         path = self._path(file_id)

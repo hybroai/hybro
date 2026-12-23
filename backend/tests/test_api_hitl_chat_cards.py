@@ -21,6 +21,7 @@ from api_gateway.routes.hitl_routes import (
 )
 from chat.protocols import ChatQuestionRefused
 from common.dto import HITLCancelCommand
+from common.observability import log_id
 from models.hitl import HITLBatchResponseRequest
 from tests.conftest import FakeChatOrchestrator
 
@@ -248,7 +249,22 @@ async def test_any_other_port_error_is_the_fixed_500(
     assert caught.value.detail == "HITL request failed."
     (record,) = [r for r in caplog.records if r.getMessage() == "hitl_route_failed"]
     assert record.operation == operation
-    assert "internal-host" not in str(caught.value.detail)
+    assert record.conversation_id == log_id(ROOM)
+    assert "internal-host" not in str(caught.value.detail) + caplog.text
+
+
+async def test_an_errors_name_does_not_choose_the_answer(mock_user):
+    """Only ``ChatQuestionRefused`` has a public detail."""
+
+    class HITLConflictError(Exception):
+        message = "mongodb://internal-host:27017"
+
+    with pytest.raises(HTTPException) as caught:
+        await _answer(mock_user, _Port(error=HITLConflictError()))
+    assert (caught.value.status_code, caught.value.detail) == (
+        500,
+        "HITL request failed.",
+    )
 
 
 # -- the pending list ---------------------------------------------------------------

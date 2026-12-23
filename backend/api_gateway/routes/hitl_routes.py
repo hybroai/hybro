@@ -36,12 +36,6 @@ logger = get_logger(__name__)
 
 HITL_ROUTE_FAILED_DETAIL = "HITL request failed."
 HITL_NOT_FOUND_DETAIL = "HITL interaction not found"
-# Routing and delivery errors can wrap storage or transport text, so the client
-# gets fixed text for them; the original message goes to the server log.
-_FIXED_HITL_ERROR_DETAIL = {
-    "HITLRoutingFailedError": "HITL answers could not be routed to the run.",
-    "HITLDeliveryUncertainError": "HITL answer delivery could not be confirmed.",
-}
 
 
 async def verify_room_ownership(
@@ -60,16 +54,6 @@ async def verify_room_ownership(
             status_code=403, detail="You do not have permission to access this room"
         )
 
-
-_HITL_ERROR_STATUS = {
-    "HITLNotFoundError": 404,
-    "HITLConflictError": 409,
-    "HITLExpiredError": 410,
-    "HITLRoomMismatchError": 403,
-    "HITLContinuationLostError": 410,
-    "HITLRoutingFailedError": 502,
-    "HITLDeliveryUncertainError": 503,
-}
 
 _PUBLIC_PENDING_HITL_FIELDS = {
     "request_id",
@@ -98,31 +82,16 @@ _PUBLIC_PENDING_HITL_FIELDS = {
 }
 
 
-def _raise_http_for_hitl_error(
-    exc: Exception, *, conversation_id: str, operation: str
-) -> None:
-    name = exc.__class__.__name__
-    status_code = _HITL_ERROR_STATUS.get(name)
-    if status_code is None or name in _FIXED_HITL_ERROR_DETAIL:
-        # These errors can carry internal detail; log it, return fixed text.
-        logger.emit(
-            E.HITL_ROUTE_FAILED,
-            exc=exc,
-            conversation_id=conversation_id,
-            operation=operation,
-            status=status_code or 500,
-        )
-    if status_code is None:
-        raise HTTPException(status_code=500, detail=HITL_ROUTE_FAILED_DETAIL) from exc
-    message = _FIXED_HITL_ERROR_DETAIL.get(name) or getattr(exc, "message", str(exc))
-    code = getattr(exc, "code", None)
-    details = getattr(exc, "details", None)
-    if name == "HITLDeliveryUncertainError":
-        raise HTTPException(
-            status_code=status_code,
-            detail={"message": message, "code": code, **(details or {})},
-        ) from exc
-    raise HTTPException(status_code=status_code, detail=message) from exc
+def _raise_failed(exc: Exception, *, conversation_id: str, operation: str) -> NoReturn:
+    # The error can wrap storage or transport text, so the client gets fixed text.
+    logger.emit(
+        E.HITL_ROUTE_FAILED,
+        exc=exc,
+        conversation_id=log_id(conversation_id),
+        operation=operation,
+        status=500,
+    )
+    raise HTTPException(status_code=500, detail=HITL_ROUTE_FAILED_DETAIL) from exc
 
 
 def _pending_chat_card_payload(entry: JsonMap) -> JsonMap:
@@ -166,9 +135,7 @@ async def respond_to_hitl_interaction(
     except ChatQuestionRefused as refused:
         _raise_http_for_refusal(refused)
     except Exception as exc:
-        _raise_http_for_hitl_error(
-            exc, conversation_id=conversation_id, operation="respond_batch"
-        )
+        _raise_failed(exc, conversation_id=conversation_id, operation="respond_batch")
     _raise_not_found()
 
 
@@ -221,7 +188,7 @@ async def cancel_hitl_interaction(
     except ChatQuestionRefused as refused:
         _raise_http_for_refusal(refused)
     except Exception as exc:
-        _raise_http_for_hitl_error(
+        _raise_failed(
             exc, conversation_id=conversation_id, operation="cancel_interaction"
         )
     _raise_not_found()

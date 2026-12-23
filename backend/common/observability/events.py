@@ -593,6 +593,11 @@ DIAGNOSTICS_STORE_UNAVAILABLE = define(
 
 # delivery
 
+# A room frame was not stored (``stage`` is ``persist``; the translation counts as
+# it), or was stored and not sent to the open streams (``broadcast``).
+DELIVERY_FAILED = define(
+    "delivery_failed", WARNING, required={"conversation_id", "event_type", "stage"}
+)
 CANONICAL_FINAL_CONFLICT_IGNORED = define(
     "canonical_final_conflict_ignored", WARNING, required={"message_id", "run_id"}
 )

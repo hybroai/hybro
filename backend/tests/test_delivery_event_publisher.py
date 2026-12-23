@@ -11,7 +11,7 @@ from common.dto import (
     ProcessingStatusEvent,
     RunEventNotification,
 )
-from common.observability import bind_log_context
+from common.observability import bind_log_context, log_id
 from delivery.config import DeliveryConfig
 from delivery.event_publisher import EventPublisherImpl
 from delivery.sse.deduplication import TerminalStatusDeduplicator
@@ -242,17 +242,26 @@ async def test_a_frame_counts_as_delivered_without_an_open_stream():
     assert len(transport.frames) == 1
 
 
+def _failed(caplog) -> tuple[str, str, str, str]:
+    (record,) = [r for r in caplog.records if r.getMessage() == "delivery_failed"]
+    return record.stage, record.event_type, record.conversation_id, record.error_type
+
+
 @pytest.mark.asyncio
-async def test_a_failed_broadcast_is_reported():
+async def test_a_failed_broadcast_is_reported(caplog):
     transport = FakeTransport()
-    transport.error = RuntimeError("transport down")
+    transport.error = RuntimeError("PRIVATE_TRANSPORT_SENTINEL")
     publisher = make_publisher(transport=transport)
 
     assert await publisher.emit_checked(_hitl_request()) == DeliveryEmitStatus.FAILED
+    room_id = _hitl_request().conversation_id
+    expected = ("broadcast", "hitl_request", log_id(room_id), "RuntimeError")
+    assert _failed(caplog) == expected
+    assert "PRIVATE_TRANSPORT_SENTINEL" not in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_emit_returns_false_when_translation_fails(monkeypatch):
+async def test_emit_returns_false_when_translation_fails(monkeypatch, caplog):
     publisher = make_publisher()
 
     def fail_translation(*_args, **_kwargs):
@@ -270,6 +279,9 @@ async def test_emit_returns_false_when_translation_fails(monkeypatch):
     )
 
     assert delivered is False
+    expected = ("persist", "processing_status", log_id("room-1"), "ValueError")
+    assert _failed(caplog) == expected
+    assert "PRIVATE_TRANSLATION_SENTINEL" not in caplog.text
 
 
 @pytest.mark.asyncio
