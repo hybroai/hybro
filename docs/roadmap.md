@@ -20,7 +20,7 @@ flowchart LR
 | 2 | Client identity and remote access | Each client has a token and the owner has an account, so Hybro knows which client sent a step, and a client on another machine can reach the Client API. | Done |
 | 3 | Owner check rules and the step view | The owner gates agent calls with rules, and sees each step of a session. | Done |
 | 4 | Move out | The model loop leaves the core and becomes the bundled orchestrator, a client. | Done |
-| 5 | Replace the step path | The code that runs a step is replaced by a small one on the design's records, and stored Sessions move to them with a data migration. | In progress |
+| 5 | Replace the step path | The code that runs a step is replaced by a small one on the design's records, and stored Sessions move to them with a data migration. | Done |
 | 6 | Build what does not exist yet | Routing without a named agent, and evaluation by hand. | Later |
 | 7 | The enterprise edition | The `enterprise/` folders, the license key, and the features a team or a company adds. | Later |
 
@@ -749,8 +749,8 @@ instance before it are what keep it safe.
 
 ## Phase 5: Replace the step path
 
-**Status.** In progress; pieces 0 to 8 are done. Piece 9 is built; its check on
-the dev instance comes next. The decisions below were settled on 2026-12-18.
+**Status.** Done: all ten pieces, with the checks listed under "Done when". Pieces
+1 to 9 reach `main` together. The decisions below were settled on 2026-12-18.
 
 **Goal.** The core runs a step on the design's records, in code small enough
 to read and to change.
@@ -988,16 +988,27 @@ only acknowledged, questions and sign-in requests. Piece 1 reads it in full
 and writes down what a call must handle before it deletes anything, and the
 old code stays readable at the commit before piece 1.
 
-**Done when.**
+**Done when.** All four hold.
 
 - Every piece's own line in the table holds.
 - The step path has no room, chat message, Run, turn or tool call, except what the
   copy of released Sessions reads. A boundary
   test keeps `session`, `execution`, `approval`, `events` and `files` from
-  importing `conversation`, `delivery` or `chat`.
+  importing `conversation`, `delivery` or `chat`
+  (`test_core_step_modules_import_no_room_chat_or_route_module`).
 - A running v0.4.10 install upgraded with `hybro upgrade` shows its Sessions,
-  with no other command.
-- A smoke run on the dev instance covers chat, MCP and HTTP.
+  with no other command. Checked on 2026-12-22 with `hybro upgrade --continue`, the
+  step after the download, and a local image in place of the released one: 14 Sessions
+  were copied and read as before, apart from the differences listed above and two
+  small ones: a time may move by less than a second, and a request that v0.4.10
+  showed as working after it had ended it at a stop reads `failed` with
+  `internal_error`. v0.4.10 has no owner account, so the owner first creates one
+  with the setup link. The
+  download of the script and the pull of the image can be checked only on a release.
+- A smoke run on the dev instance covers chat, MCP and HTTP. Checked on 2026-12-22,
+  with a check rule's ask, a file both ways, an agent's question, a stop and a
+  restart in the middle of a call. After the restart in chat, the turn went on with
+  the agent's result; it was then stopped, before its final answer.
 
 **What stays the same.** The `/sessions` routes and MCP tools that v0.4.10
 contains, with their shapes, the chat pages, the rooms API, and everything a
