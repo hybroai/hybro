@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -13,9 +14,7 @@ from tests._step_rig import CommitHold, HeldAgent, until
 EXPIRED = ("failed", "question_expired")
 WAITING = ("waiting_on_owner", None)
 MESSAGE = "The owner did not answer in time."
-NOW = 20 / 3_600_000  # 20 milliseconds
-SOON = 200 / 3_600_000
-LATER = 1.0
+LATER = 1.0  # The clock of pass_the_limit passes it, not real time.
 
 
 def _reads(step: dict) -> tuple[str, str | None]:
@@ -70,11 +69,12 @@ async def _question(rig):
     return await rig.step_path.approval.get(row["session_id"], row["question_id"])
 
 
-async def test_an_unanswered_ask_fails_the_step(make_rig):
-    rig = await _asking(make_rig, NOW)
+async def test_an_unanswered_ask_fails_the_step(make_rig, pass_the_limit):
+    rig = await _asking(make_rig, LATER)
     async with rig.client() as client:
         session_id = await _wait(rig, client)
         question_id = (await _question(rig)).question_id
+        pass_the_limit()
         step = await _until_expired(rig, client, session_id)
         assert _reads(step) == EXPIRED
         assert step["error"]["code"] == "question_expired"
@@ -142,9 +142,11 @@ async def test_an_expiry_and_a_cancel_end_the_step_once(make_rig, first):
 
 
 @pytest.mark.parametrize("ended", ["approve", "refuse", "cancel", "close", "delete"])
-async def test_an_ended_question_drops_its_timer_and_no_other(make_rig, caplog, ended):
+async def test_an_ended_question_drops_its_timer_and_no_other(
+    make_rig, pass_the_limit, caplog, ended
+):
     agent = HeldAgent()
-    rig = await _asking(make_rig, SOON, stub=agent.stub, transport=agent.transport)
+    rig = await _asking(make_rig, LATER, stub=agent.stub, transport=agent.transport)
     async with rig.client() as client:
         other = await _wait(rig, client, "other")
         session_id = await _wait(rig, client)
@@ -161,33 +163,37 @@ async def test_an_ended_question_drops_its_timer_and_no_other(make_rig, caplog, 
         if ended == "approve":
             await until(lambda: agent.held == 1)
         await until(lambda: _timers(rig) == 1)
-        # Long before the limit, and the other one still has its timer.
         assert _reads(await rig.step(client, other, "other")) == WAITING
+        pass_the_limit()
         assert _reads(await _until_expired(rig, client, other, "other")) == EXPIRED
         assert _dropped(caplog) == []
 
 
-async def test_a_failed_answer_keeps_the_timer(make_rig):
-    rig = await _asking(make_rig, SOON)
+async def test_a_failed_answer_keeps_the_timer(make_rig, pass_the_limit):
+    rig = await _asking(make_rig, LATER)
     async with rig.client() as client:
         session_id = await _wait(rig, client)
         rig.mongo.fail_commit = RuntimeError("down")
         response = await rig.answer(client, session_id, "approve")
         assert response.status_code == 503, response.text
         assert _timers(rig) == 1
+        pass_the_limit()
         assert _reads(await _until_expired(rig, client, session_id)) == EXPIRED
 
 
-async def test_an_expiry_that_committed_goes_on_when_the_session_goes(make_rig):
+async def test_an_expiry_that_committed_goes_on_when_the_session_goes(
+    make_rig, pass_the_limit
+):
     """A close after the commit must not cut what follows it: telling the agent."""
     agent = HeldAgent(asks=1)
     rig = await make_rig(
-        ask_deadline_hours=SOON, stub=agent.stub, transport=agent.transport
+        ask_deadline_hours=LATER, stub=agent.stub, transport=agent.transport
     )
     async with rig.client() as client:
         session_id = (await rig.send(client, "a")).json()["session_id"]
         await until(lambda: _timers(rig) == 1)
         hold = CommitHold(rig.mongo, at="committed")
+        pass_the_limit()
         await hold.wait()
         response = await client.post(f"/sessions/{session_id}/close")
         assert response.status_code == 200, response.text
@@ -205,23 +211,25 @@ async def test_a_send_that_fails_to_ask_starts_no_timer(make_rig):
     assert _timers(rig) == 0
 
 
-async def test_a_restart_makes_the_timer_again(make_rig):
-    rig = await _asking(make_rig, SOON)
+async def test_a_restart_makes_the_timer_again(make_rig, pass_the_limit):
+    rig = await _asking(make_rig, LATER)
     async with rig.client() as client:
         session_id = await _wait(rig, client)
         await rig.stop()
         assert _timers(rig) == 0
         assert await _statuses(rig) == ["pending"]
         await rig.restart()
+        assert _timers(rig) == 1
+        pass_the_limit()
         assert _reads(await _until_expired(rig, client, session_id)) == EXPIRED
 
 
-async def test_an_overdue_question_expires_at_the_start(make_rig):
-    rig = await _asking(make_rig, SOON)
+async def test_an_overdue_question_expires_at_the_start(make_rig, pass_the_limit):
+    rig = await _asking(make_rig, LATER)
     async with rig.client() as client:
         session_id = await _wait(rig, client)
         await rig.stop()
-        await asyncio.sleep(0.21)
+        pass_the_limit()
         assert await _statuses(rig) == ["pending"]
         # The limit of the ask stays, also without one for new asks.
         rig._options["ask_deadline_hours"] = None
@@ -241,11 +249,14 @@ async def test_every_pending_question_gets_its_timer_at_the_start(
         assert _timers(rig) == 5
 
 
-async def test_an_expiry_that_fails_can_still_be_answered(make_rig, caplog):
-    rig = await _asking(make_rig, SOON)
+async def test_an_expiry_that_fails_can_still_be_answered(
+    make_rig, pass_the_limit, caplog
+):
+    rig = await _asking(make_rig, LATER)
     async with rig.client() as client:
         session_id = await _wait(rig, client)
         rig.mongo.fail_commit = RuntimeError("down")
+        pass_the_limit()
         await until(lambda: _timers(rig) == 0)
         assert _dropped(caplog) == [("expire", "failed")]
         assert await _statuses(rig) == ["pending"]
@@ -254,23 +265,27 @@ async def test_an_expiry_that_fails_can_still_be_answered(make_rig, caplog):
         assert (await rig.ended(client, session_id, "req-1"))["state"] == "completed"
 
 
-async def test_an_expiry_that_failed_is_made_at_the_next_start(make_rig):
-    rig = await _asking(make_rig, SOON)
+async def test_an_expiry_that_failed_is_made_at_the_next_start(
+    make_rig, pass_the_limit
+):
+    rig = await _asking(make_rig, LATER)
     async with rig.client() as client:
         session_id = await _wait(rig, client)
         rig.mongo.fail_commit = RuntimeError("down")
+        pass_the_limit()
         await until(lambda: _timers(rig) == 0)
         await rig.restart()
         assert _reads(await _until_expired(rig, client, session_id)) == EXPIRED
 
 
 async def test_a_stop_during_the_expiry_leaves_the_question_for_the_next_start(
-    make_rig,
+    make_rig, pass_the_limit
 ):
-    rig = await _asking(make_rig, SOON)
+    rig = await _asking(make_rig, LATER)
     async with rig.client() as client:
         session_id = await _wait(rig, client)
         late = CommitHold(rig.mongo, at="start")
+        pass_the_limit()
         await late.wait()
         await rig.stop()
         assert await _statuses(rig) == ["pending"]
@@ -293,16 +308,27 @@ async def test_a_stop_between_the_asks_commit_and_its_timer_starts_none(make_rig
     assert await _statuses(rig) == ["pending"]
 
 
-async def test_a_timer_looks_at_the_clock_again(make_rig, monkeypatch):
+async def test_a_timer_wakes_at_the_limit(make_rig):
+    """Not only when it looks at the clock again, a minute later."""
+    rig = await _asking(make_rig, LATER)
+    approval = rig.step_path.approval
+    async with rig.client() as client:
+        session_id = await _wait(rig, client)
+        question = await _question(rig)
+        approval.unwatch(session_id)
+        soon = utcnow() + timedelta(milliseconds=20)
+        approval.watch(replace(question, expires_at=soon))
+        assert _reads(await _until_expired(rig, client, session_id)) == EXPIRED
+
+
+async def test_a_timer_looks_at_the_clock_again(make_rig, pass_the_limit):
     """A machine that slept passes the limit while its timer waits."""
-    monkeypatch.setattr("approval.service.TIMER_SECONDS", 0.01)
     rig = await _asking(make_rig, LATER)
     async with rig.client() as client:
         session_id = await _wait(rig, client)
         await asyncio.sleep(0.02)  # The timer took its first look, and sleeps.
         assert _timers(rig) == 1
-        awake = utcnow() + timedelta(hours=2)
-        monkeypatch.setattr("approval.service.utcnow", lambda: awake)
+        pass_the_limit()
         step = await _until_expired(rig, client, session_id)
 
     assert _reads(step) == EXPIRED
