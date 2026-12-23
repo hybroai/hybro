@@ -22,7 +22,9 @@ from models.agent_group import (
     AgentGroup,
 )
 
-router = APIRouter()
+router = APIRouter(
+    responses={503: {"description": "Saved groups are unavailable"}},
+)
 
 
 def _current_user_id(user: ClerkUser | None) -> str | None:

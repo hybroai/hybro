@@ -163,8 +163,9 @@ curl --fail-with-body --silent --show-error \
   details because Hybro makes the call. Missing or invisible agents return `404`.
 
 Errors use HTTP `401` for missing/invalid authentication, `403` for another
-owner's group, `404` for a missing group or missing/invisible agent, and `422`
-for invalid input or `room_team`. Domain errors have `detail.code` and
+owner's group, `404` for a missing group or missing/invisible agent, `422`
+for invalid input or `room_team`, and `503` when the saved groups cannot be
+read. Domain errors have `detail.code` and
 `detail.message`. Authentication errors use a string `detail`; schema
 validation errors use FastAPI's validation-detail array.
 

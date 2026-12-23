@@ -454,7 +454,7 @@
             "description": "Unknown, revoked or missing client token"
           },
           "503": {
-            "description": "Clients or the owner are unavailable"
+            "description": "Clients, the owner or saved groups (agent_groups_unavailable) are unavailable"
           },
           "403": {
             "content": {
@@ -515,7 +515,7 @@
             "description": "Sent without a token from another website"
           },
           "503": {
-            "description": "Clients or the owner are unavailable"
+            "description": "Clients, the owner or saved groups (agent_groups_unavailable) are unavailable"
           }
         }
       }
@@ -586,7 +586,7 @@
             "description": "Unknown, revoked or missing client token"
           },
           "503": {
-            "description": "Clients or the owner are unavailable"
+            "description": "Clients, the owner or saved groups (agent_groups_unavailable) are unavailable"
           },
           "403": {
             "content": {
@@ -657,7 +657,7 @@
             "description": "Unknown, revoked or missing client token"
           },
           "503": {
-            "description": "Clients or the owner are unavailable"
+            "description": "Clients, the owner or saved groups (agent_groups_unavailable) are unavailable"
           },
           "404": {
             "content": {
@@ -804,6 +804,9 @@
                 "schema": {}
               }
             }
+          },
+          "503": {
+            "description": "Saved groups are unavailable"
           },
           "422": {
             "description": "Validation Error",
@@ -1186,6 +1189,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Saved groups are unavailable"
           },
           "422": {
             "description": "Validation Error",
@@ -3364,6 +3370,9 @@
                 "schema": {}
               }
             }
+          },
+          "503": {
+            "description": "Saved groups are unavailable"
           }
         }
       },
@@ -3400,6 +3409,9 @@
                 "schema": {}
               }
             }
+          },
+          "503": {
+            "description": "Saved groups are unavailable"
           },
           "422": {
             "description": "Validation Error",
@@ -3442,6 +3454,9 @@
               }
             }
           },
+          "503": {
+            "description": "Saved groups are unavailable"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3481,6 +3496,9 @@
               }
             }
           },
+          "503": {
+            "description": "Saved groups are unavailable"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3519,6 +3537,9 @@
                 "schema": {}
               }
             }
+          },
+          "503": {
+            "description": "Saved groups are unavailable"
           },
           "422": {
             "description": "Validation Error",

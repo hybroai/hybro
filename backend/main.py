@@ -11,10 +11,12 @@ from common.observability.bootstrap import settings as _logging_settings  # noqa
 from common.config.loader import settings
 
 import api_gateway
+from agent.protocols import AgentGroupsUnavailable
 from api_gateway.client_token import client_token_refusal
 from api_gateway.cross_site import CrossSiteCheckMiddleware
 from api_gateway.trusted_host import TrustedHostMiddleware, trusted_origins
 from api_gateway.errors import (
+    agent_groups_unavailable_handler,
     provider_not_configured_handler,
     settings_request_error_handler,
     setup_request_error_handler,
@@ -128,6 +130,7 @@ def create_app(
     # runtime only, and the Client API's address. Production passes neither.
     app.state.llm_turn_gateway = llm_turn_gateway
     app.state.orchestrator_origin = orchestrator_origin
+    app.add_exception_handler(AgentGroupsUnavailable, agent_groups_unavailable_handler)
     app.add_exception_handler(ProviderNotConfigured, provider_not_configured_handler)
     app.add_exception_handler(SetupRequestError, setup_request_error_handler)
     app.add_exception_handler(SettingsRequestError, settings_request_error_handler)

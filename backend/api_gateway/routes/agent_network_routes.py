@@ -29,6 +29,10 @@ _ERROR_STATUS = {
     "CONFLICT": 409,
     "VALIDATION": 422,
 }
+_UNAVAILABLE = {
+    "description": "Clients, the owner or saved groups "
+    "(agent_groups_unavailable) are unavailable"
+}
 
 
 def _http_error(error: AppError) -> HTTPException:
@@ -43,7 +47,7 @@ def _http_error(error: AppError) -> HTTPException:
     "/agents/discovery",
     responses={
         401: {"description": "Unknown, revoked or missing client token"},
-        503: {"description": "Clients or the owner are unavailable"},
+        503: _UNAVAILABLE,
         **{status: {"model": AgentNetworkErrorResponse} for status in (403, 404, 422)},
     },
 )
@@ -74,7 +78,7 @@ async def discover_agents(
     responses={
         401: {"description": "Unknown, revoked or missing client token"},
         403: {"description": "Sent without a token from another website"},
-        503: {"description": "Clients or the owner are unavailable"},
+        503: _UNAVAILABLE,
     },
 )
 async def list_network_groups(
@@ -91,7 +95,7 @@ async def list_network_groups(
     "/agents/search",
     responses={
         401: {"description": "Unknown, revoked or missing client token"},
-        503: {"description": "Clients or the owner are unavailable"},
+        503: _UNAVAILABLE,
         **{status: {"model": AgentNetworkErrorResponse} for status in (403, 404, 422)},
     },
 )
@@ -117,7 +121,7 @@ async def search_agents(
     "/agents/{agent_id}/profile",
     responses={
         401: {"description": "Unknown, revoked or missing client token"},
-        503: {"description": "Clients or the owner are unavailable"},
+        503: _UNAVAILABLE,
         404: {"model": AgentNetworkErrorResponse},
     },
 )

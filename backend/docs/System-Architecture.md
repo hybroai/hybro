@@ -2902,6 +2902,13 @@ requests, and recovers the winning row when concurrent inserts race. A critical
 unique index on `agent_groups.group_id` makes this atomic across processes and
 tabs; creation without a preset key keeps random IDs.
 
+When MongoDB fails while a saved group is read, the store logs it and raises
+`AgentGroupsUnavailable`, which the app answers with 503
+`agent_groups_unavailable` on every route that reads one: `/agentGroups`, the
+agent-network routes, and a room's creation or message with a saved group. A
+step's send or approval answers `step_store_unavailable` instead, as for its
+other store reads.
+
 ### Agent-network API
 
 `GET /api/v1/agents/discovery`, `GET /api/v1/agents/groups`,
@@ -2980,7 +2987,7 @@ agents or refreshes Cards.
 | `401` | `unknown_client_token`, or `client_token_required` when a token is required. |
 | `403` | `cross_site_request` (no token, foreign `Origin`), or the selected saved group belongs to another user. |
 | `421` | `unknown_host`: the request names an address this Hybro does not answer to (see [Requests from other websites](#requests-from-other-websites)). |
-| `503` | `no_account` (no owner account yet) or `clients_unavailable`. |
+| `503` | `no_account` (no owner account yet), `clients_unavailable`, or `agent_groups_unavailable` (the saved groups cannot be read). |
 | `404` | Selected group does not exist, or the agent is missing/not visible. |
 | `422` | Invalid query, or unsupported `room_team` scope. |
 

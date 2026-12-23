@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from pymongo.errors import PyMongoError
+
+from agent.protocols import AgentGroupsUnavailable
 from agent.repository.documents import (
     _safe_parse_agent,
     _safe_parse_agent_group,
@@ -46,28 +49,28 @@ class AgentRuntimeStore:
             docs = await self._agent_groups.find({"owner_id": owner_id})
             groups = [_safe_parse_agent_group(doc) for doc in docs if doc is not None]
             return [group for group in groups if group is not None]
-        except Exception as exc:
+        except PyMongoError as exc:
             logger.emit(
                 E.AGENT_RUNTIME_STORE_OPERATION_FAILED,
                 exc=exc,
                 operation="get_agent_groups_by_owner",
                 owner_id=owner_id,
             )
-            return []
+            raise AgentGroupsUnavailable from exc
 
     async def get_agent_group_by_id(self, group_id: str) -> AgentGroup | None:
         try:
             return _safe_parse_agent_group(
                 await self._agent_groups.find_one({"group_id": group_id})
             )
-        except Exception as exc:
+        except PyMongoError as exc:
             logger.emit(
                 E.AGENT_RUNTIME_STORE_OPERATION_FAILED,
                 exc=exc,
                 operation="get_agent_group_by_id",
                 group_id=group_id,
             )
-            return None
+            raise AgentGroupsUnavailable from exc
 
     async def update_agent_group(self, group_id: str, updates: dict) -> bool:
         try:

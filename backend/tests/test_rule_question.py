@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from pymongo.errors import ServerSelectionTimeoutError
 
+from agent.protocols import AgentGroupsUnavailable
 from tests._step_rig import (
     AGENT_ID,
     AGENT_URL,
@@ -17,6 +20,7 @@ from tests._step_rig import (
     streaming_stub,
     until,
 )
+from tests.conftest import LOCAL_TEST_USER
 
 WAITING = ("waiting_on_owner", None)
 REJECTED = ("rejected", None)
@@ -361,10 +365,6 @@ async def test_a_rejection_ends_the_step_and_the_session_goes_on(make_rig):
     ],
 )
 async def test_an_agent_that_a_send_would_refuse_fails_the_step(make_rig, change, code):
-    from types import SimpleNamespace
-
-    from tests.conftest import LOCAL_TEST_USER
-
     rig = await _asking(make_rig)
     group = SimpleNamespace(owner_id=LOCAL_TEST_USER.user_id, agents=[AGENT_ID])
     rig.groups.groups["net"] = group
@@ -423,6 +423,25 @@ async def test_a_failed_lookup_read_is_503_and_the_step_waits(make_rig):
         assert "mongo.internal" not in response.text
         assert _reads(await rig.step(client, session_id, "req-1")) == WAITING
         rig.registry.list_visible_agents = listed
+        assert (await rig.answer(client, session_id)).status_code == 200
+        assert (await rig.ended(client, session_id, "req-1"))["state"] == "completed"
+
+
+async def test_a_failed_subnet_read_is_503_and_the_step_waits(make_rig):
+    """The Step must not fail for good as if its subnet were gone."""
+    rig = await _asking(make_rig)
+    rig.groups.groups["net"] = SimpleNamespace(
+        owner_id=LOCAL_TEST_USER.user_id, agents=[AGENT_ID]
+    )
+    async with rig.client() as client:
+        session_id = await _wait(rig, client, subnet_id="net")
+        read = rig.groups.get_agent_group_by_id
+        rig.groups.get_agent_group_by_id = AsyncMock(side_effect=AgentGroupsUnavailable)
+        response = await rig.answer(client, session_id)
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["code"] == "step_store_unavailable"
+        assert _reads(await rig.step(client, session_id, "req-1")) == WAITING
+        rig.groups.get_agent_group_by_id = read
         assert (await rig.answer(client, session_id)).status_code == 200
         assert (await rig.ended(client, session_id, "req-1"))["state"] == "completed"
 

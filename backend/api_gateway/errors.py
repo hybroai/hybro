@@ -55,6 +55,21 @@ async def provider_not_configured_handler(
     return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=409)
 
 
+async def agent_groups_unavailable_handler(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    """The read of a saved agent group failed; the store logged it."""
+    return JSONResponse(
+        {
+            "detail": {
+                "code": "agent_groups_unavailable",
+                "message": "Saved agent groups are unavailable. Try again shortly.",
+            }
+        },
+        status_code=503,
+    )
+
+
 class QuietValidationRoute(APIRoute):
     """Validation failures without FastAPI's echoed ``input``.
 

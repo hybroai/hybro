@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pymongo.errors import AutoReconnect
 
+from agent.repository import AgentRuntimeStore
 from tests._step_rig import AGENT_ID, StepRig, streaming_stub
 
 
@@ -309,6 +312,18 @@ async def test_an_unknown_subnet_is_refused(make_rig):
         response = await rig.send(client, subnet_id="group-x")
         assert response.status_code == 404
         assert response.json()["detail"]["code"] == "subnet_not_found"
+    await _nothing_stored(rig)
+
+
+async def test_a_subnet_that_cannot_be_read_is_a_503(make_rig):
+    rig = await make_rig()
+    broken = MagicMock(find_one=AsyncMock(side_effect=AutoReconnect("down")))
+    store = AgentRuntimeStore(agent_groups=broken, agent_repository=MagicMock())
+    rig.groups.get_agent_group_by_id = store.get_agent_group_by_id
+    async with rig.client() as client:
+        response = await rig.send(client, subnet_id="group-1")
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "step_store_unavailable"
     await _nothing_stored(rig)
 
 
