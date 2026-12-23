@@ -515,9 +515,11 @@ describe('SessionRecordView', () => {
       files.fetchRoomFileBlob.mockReturnValue(new Promise<Blob>(resolve => { arrive = resolve }))
       render(<SessionRecordView sessionId="sess-1" />)
       const button = await screen.findByRole('button', { name: 'Download out.csv' })
+      // A double click: React has drawn the first click before the second comes.
       fireEvent.click(button)
-      await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
       fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(files.fetchRoomFileBlob).toHaveBeenCalledTimes(1)
       // The native attribute would drop the focus; jsdom does not show that.
       expect(button).toBeEnabled()
       arrive(new Blob(['hello']))
@@ -595,7 +597,8 @@ describe('SessionRecordView', () => {
     const record = await screen.findByRole('list', { name: 'Session record' })
     expect(within(record).getByText('Allow Travel Planner Agent to book?')).toBeInTheDocument()
     expect(within(record).getByText('Reject')).toBeInTheDocument()
-    expect(within(record).getByText('rejected the request')).toBeInTheDocument()
+    const rejected = within(record).getByText('rejected the request').closest('li') as HTMLElement
+    expect(within(rejected).getAllByText('You')).not.toHaveLength(0)
     expect(within(record).getAllByText('Your check rules')).toHaveLength(1)
   })
 
@@ -638,30 +641,6 @@ describe('SessionRecordView', () => {
     const answered = within(record).getByText('answered').closest('li') as HTMLElement
     expect(within(answered).getByText('Someone')).toBeInTheDocument()
     expect(within(answered).getByText('Who answered was not recorded.')).toBeInTheDocument()
-  })
-
-  it('credits a client\'s refusal of a check rule question to the client', async () => {
-    api.record = { ...api.record, waiting_question: null }
-    api.steps = [settledAt({
-      state: 'rejected',
-      questions: [question({
-        asked_by: 'system',
-        prompt_type: 'approval',
-        items: [{ label: null, text: 'Allow Travel Planner Agent to book?' }],
-        outcome: 'answered',
-        resolved_at: '2026-10-14T09:01:00Z',
-        answers: [{ label: null, text: 'Reject' }],
-        answered_by: 'client',
-        answered_by_client_id: 'no_token',
-      })],
-    })]
-    render(<SessionRecordView sessionId="sess-1" />)
-
-    const record = await screen.findByRole('list', { name: 'Session record' })
-    const rejected = within(record).getByText('rejected the request').closest('li') as HTMLElement
-    expect(within(rejected).getByText('No token')).toBeInTheDocument()
-    expect(within(rejected).queryByText('You')).toBeNull()
-    expect(within(record).getAllByText('rejected the request')).toHaveLength(1)
   })
 
   it('shows a Step the closed session stopped', async () => {
@@ -768,18 +747,6 @@ describe('SessionRecordView', () => {
     const record = await screen.findByRole('list', { name: 'Session record' })
     const asked = within(record).getByText('needs your answer below').closest('li') as HTMLElement
     expect(within(asked).getByText('Your check rules')).toBeInTheDocument()
-  })
-
-  it('shows the owner\'s reject of a question once', async () => {
-    api.record = { ...api.record, waiting_question: null }
-    api.steps = [settledAt({
-      state: 'rejected',
-      questions: [question({ outcome: 'canceled', resolved_at: '2026-10-14T09:01:00Z' })],
-    })]
-    render(<SessionRecordView sessionId="sess-1" />)
-
-    const record = await screen.findByRole('list', { name: 'Session record' })
-    expect(within(record).getAllByText('rejected the request')).toHaveLength(1)
   })
 
   it.each([

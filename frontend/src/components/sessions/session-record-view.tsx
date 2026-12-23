@@ -340,8 +340,6 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
         {question.prompt_type === 'sign_in' ? <p className="text-muted-foreground">Not stored</p> : null}
       </Entry>,
     )
-  } else if (question.outcome === 'canceled' && step.state === 'rejected') {
-    entries.push(<Entry key="rejected" actor="owner" name="You" action="rejected the request" at={question.resolved_at} />)
   } else if (QUESTION_END[question.outcome]) {
     entries.push(
       <Entry key="ended" actor={asker} agentId={agentId} name={askedBy} action="got no answer" at={question.resolved_at}>
@@ -360,10 +358,6 @@ function StepEntries({ step, client, answeredBelow }: {
 }) {
   const agent = step.agent_name ?? 'The agent'
   const agentId = step.agent_id ?? undefined
-  const rejectedByQuestion = step.questions.some(question => question.outcome === 'canceled')
-  // A refusal at a Question is the last answer's; credit whoever gave it.
-  const lastAnswer = step.questions.filter(question => question.outcome === 'answered').at(-1)
-  const rejecter = lastAnswer ? answerer(lastAnswer, step, client) : { actor: 'owner' as const, name: 'You', recorded: true }
   const after = step.duration_ms != null ? ` after ${formatSessionDuration(step.duration_ms)}` : ''
   const clientCanceled = step.state === 'failed' && step.reason === 'canceled:client_canceled'
   const canceled = step.state === 'failed' && (step.reason === 'canceled' || step.reason?.startsWith('canceled:'))
@@ -394,8 +388,9 @@ function StepEntries({ step, client, answeredBelow }: {
         <Entry actor="owner" name="Your check rules" action="denied this agent call" at={step.finished_at}>
           {step.reason ? <p className="text-muted-foreground">{step.reason}</p> : null}
         </Entry>
-      ) : step.state === 'rejected' && !rejectedByQuestion ? (
-        <Entry actor={rejecter.actor} name={rejecter.name} action="rejected the request" at={step.finished_at} />
+      ) : step.state === 'rejected' ? (
+        // Only the owner refuses a call, at a check rule's question.
+        <Entry actor="owner" name="You" action="rejected the request" at={step.finished_at} />
       ) : clientCanceled ? (
         <Entry actor="client" name={client} action="canceled the request" at={step.finished_at} />
       ) : canceled ? (
