@@ -650,9 +650,10 @@ async def test_a_follow_up_after_a_card_is_presented_to_the_model(by):
     await runner
 
 
-async def test_a_permission_after_an_answered_card_ends_its_surface_too():
-    """The new card's checkpoint gives the surface the follow-up text, as a
-    parked question does."""
+@pytest.mark.parametrize("kind", ["permission", "sign_in"])
+async def test_a_card_after_an_answered_one_keeps_the_turn_waiting_for_the_step(kind):
+    """The surface entry ends with its Step: the model is not asked, and the
+    Step not dropped, while the agent works on the second answer."""
     wired, core, runner = await _started(
         more=[tool_events(surface_call()), final_events("done")]
     )
@@ -661,16 +662,30 @@ async def test_a_permission_after_an_answered_card_ends_its_surface_too():
     answer = _text_answer(wired, "Paris")
     assert (await choices_answer(wired, "q-1", answer))["status"] == "accepted"
 
-    core.statuses[step_id] = [held(step_id, "q-2", kind="permission")]
+    core.statuses[step_id] = [held(step_id, "q-2", kind=kind)]
     core.waiting(step_id)
-    await until(lambda: len(wired.turn.questions) == 2)
+    await _until_frame(wired, "run_waiting_input", "q-2")
+    assert wired.turn.questions[1].kind == kind
+    text = "Approve" if kind == "permission" else "Authentication complete"
+    answer = _text_answer(wired, text, "q-2")
+    assert (await choices_answer(wired, "q-2", answer))["status"] == "accepted"
+    core.statuses[step_id] = [read(step_id, "working")]
+    core.waiting(step_id, "working")
+    await until(lambda: wired.turn.questions[1].status == "answered")
+    for _ in range(50):
+        await asyncio.sleep(0)
 
-    surface = entry_of(wired, "s1")
-    assert surface.state == "terminal"
-    assert surface.buffered_terminal_result.content[0].text == choices.FOLLOW_UP_TEXT
-    assert wired.turn.questions[1].kind == "permission"
-    runner.cancel()
-    await asyncio.gather(runner, return_exceptions=True)
+    assert not runner.done()
+    assert len(wired.runtime.requests) == 2
+    assert entry_of(wired, "s1").state == "input_required"
+    core.end(step_id, reply="deleted")
+    await asyncio.wait_for(runner, 5)
+
+    assert core.cancels == []
+    assert (await wired.stored()).status == "completed"
+    surface = entry_of(wired, "s1").buffered_terminal_result
+    assert surface.content[0].text == "deleted"
+    assert len(wired.runtime.requests) == 3
 
 
 async def test_a_long_question_after_an_answered_card_ends_its_surface_too():
@@ -694,13 +709,15 @@ async def test_a_long_question_after_an_answered_card_ends_its_surface_too():
     assert surface.buffered_terminal_result.error_code == "agent_question_too_long"
 
 
-async def test_a_join_beside_a_surface_of_its_question_is_refused():
-    """The person was shown the card: the model's reply is not sent."""
+@pytest.mark.parametrize("first", ["surface", "join"])
+async def test_a_join_beside_a_surface_of_its_question_is_refused(first):
+    """The person was shown the card: the model's reply is not sent, whichever
+    the model named first."""
+    calls = [surface_call(), task_call("j1", task="Paris")]
+    if first == "join":
+        calls.reverse()
     wired, core, runner = await _started(
-        more=[
-            tool_events(surface_call(), task_call("j1", task="Paris")),
-            final_events("done"),
-        ]
+        more=[tool_events(*calls), final_events("done")]
     )
     step_id = core.sends[0]["client_request_id"]
     await _surfaced(core, wired, step_id)

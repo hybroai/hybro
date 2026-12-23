@@ -1662,13 +1662,14 @@ class ChatTurnHost:
     # -- recovery ------------------------------------------------------------------
 
     async def repair(self) -> OrchestratorRunState:
-        """Write the starts the room log is missing; close nothing.
+        """Write the starts and owner waits the room log is missing; close nothing.
 
         From the turn's rows and the loop state: a missing ``turn_start``
         and ``message_start`` of the active attempt, the active message's
         text rebuilt from its ``message_update`` rows (``kernel.py``'s
         ``_recover_active_canonical_attempt``), and a missing
-        ``tool_execution_started`` for a call entry with a public id. Public
+        ``tool_execution_started`` for a call entry with a public id, and the
+        ``tool_execution_updated`` of a call's stored owner wait. Public
         ids are deterministic, so a start already written is a delivered
         duplicate, not a second row.
         """
@@ -1717,10 +1718,17 @@ class ChatTurnHost:
                         f"public-repair-offset:{internal_turn_id}:{len(scan.text)}"
                     ),
                 )
+        await self._repair_tools(run, scan)
+        return run
+
+    async def _repair_tools(self, run: OrchestratorRunState, scan: _RowScan) -> None:
         calls = {call.call_id: call for call in self.turn.calls}
         for batch in run.tool_batches:
             for entry in batch.entries:
                 public_id = entry.opaque_public_call_id
+                if scan.lacks_update(entry):
+                    # Only an owner's wait is stored before its frame.
+                    await steps.write_owner_wait(self, run, entry)
                 if public_id is None or public_id in scan.tool_starts:
                     continue
                 call = calls.get(public_id)
@@ -1737,7 +1745,6 @@ class ChatTurnHost:
                         "arguments": call.arguments if call is not None else {},
                     },
                 )
-        return run
 
     def finalizing_recoverable(self) -> bool:
         """Whether a ``finalizing`` turn takes the completion rows: its
@@ -2043,7 +2050,7 @@ def _stop_if_cancelled() -> None:
 
 @dataclass
 class _RowScan:
-    """What the room log holds of the active attempt and the tool starts."""
+    """What the room log holds of the active attempt and the tool calls."""
 
     turn_started: bool = False
     message_id: str | None = None
@@ -2052,6 +2059,20 @@ class _RowScan:
     terminal: dict[str, object] | None = None
     turn_ended: bool = False
     tool_starts: set[str] = field(default_factory=set)
+    # Each update frame's call and index, and the calls with an end frame.
+    tool_updates: set[tuple[object, object]] = field(default_factory=set)
+    tool_ends: set[object] = field(default_factory=set)
+
+    def lacks_update(self, entry: ToolBatchEntry) -> bool:
+        """Whether the entry's newest update frame was never written, and still
+        can be: none follows a call's end frame."""
+
+        update = (entry.opaque_public_call_id, entry.public_update_index)
+        return (
+            entry.public_update_index > 0
+            and update not in self.tool_updates
+            and entry.opaque_public_call_id not in self.tool_ends
+        )
 
 
 def _scan_rows(  # noqa: C901
@@ -2074,6 +2095,14 @@ def _scan_rows(  # noqa: C901
             call_id = payload.get("tool_call_id")
             if isinstance(call_id, str) and call_id:
                 scan.tool_starts.add(call_id)
+            continue
+        if kind == "tool_execution_update":
+            scan.tool_updates.add(
+                (payload.get("tool_call_id"), payload.get("update_index"))
+            )
+            continue
+        if kind == "tool_execution_end":
+            scan.tool_ends.add(payload.get("tool_call_id"))
             continue
         if internal_turn_id is None or payload.get("internal_turn_id") != (
             internal_turn_id

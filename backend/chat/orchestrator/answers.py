@@ -576,20 +576,27 @@ async def _read_after_cut(
 async def _read_decides(
     deps: AnswerDeps, task: TurnTask, card: TurnQuestion, state: CardState
 ) -> tuple[bool, dict[str, str] | None]:
-    """One read of the Step decides an answer whose fate is unclear. The card
+    """A read of the Step decides an answer whose fate is unclear. The card
     keeps its pin until then: the first attempt may still commit."""
 
     session_id = task.turn.session_id
     assert session_id is not None and card.step_id is not None
-    try:
-        step = await deps.client.read_step(
-            session_id,
-            card.step_id,
-            waits=DirectWaits(),
-            deadline=deps.client_clock() + READ_BOUND_SECONDS,
-        )
-    except ClientApiError:
-        raise QuestionRefused(503, DELIVERY_UNCERTAIN) from None
+    while True:
+        try:
+            step = await deps.client.read_step(
+                session_id,
+                card.step_id,
+                waits=DirectWaits(),
+                deadline=deps.client_clock() + READ_BOUND_SECONDS,
+            )
+        except ClientApiError:
+            raise QuestionRefused(503, DELIVERY_UNCERTAIN) from None
+        if step.state != "waiting_on_client" or step.question is not None:
+            break
+        # A read is a moment old: its Step and its question are two reads, and
+        # the question ended between them, by an answer or by its expiry. The
+        # caller's bound ends these reads.
+        await deps.sleep(_RETRY_SECONDS)
     if step.question is not None and step.question.question_id == card.interaction_id:
         raise QuestionRefused(503, TRY_AGAIN)
     if step.state in ENDED_STATES and questions.end_change(step) != "answered":

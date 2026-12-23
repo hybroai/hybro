@@ -71,6 +71,20 @@ DELETE = {
 }
 
 
+SIGN_IN = {
+    "question": "Sign in to continue.",
+    "sign_in": True,
+    "metadata": _spec(
+        {
+            "question_id": "auth",
+            "interaction_kind": "auth_challenge",
+            "prompt": "Sign in to continue.",
+            "answer_kind": "authorization_result",
+        }
+    ),
+}
+
+
 async def _told_to_cancel(agent):
     async def told():
         return agent.cancels
@@ -143,6 +157,62 @@ async def test_a_follow_up_after_a_card_answer_is_presented_to_the_model(rig):
     assert len(await _decisions(done, "interaction_received")) == 2
     assert done.turn["status"] == "completed"
     assert done.turn["calls"][0]["result"]["error_code"] == "interaction_abandoned"
+
+
+@pytest.mark.parametrize("restarts", [False, True], ids=["runs", "restarts"])
+@pytest.mark.parametrize(
+    ("second", "choice", "sent"),
+    [
+        (DELETE, "Approve", "delete: approve"),
+        (SIGN_IN, "Authentication complete", "Authentication complete"),
+    ],
+    ids=["permission", "sign_in"],
+)
+async def test_a_card_after_a_surfaced_ones_answer_waits_for_the_step(
+    rig, second, choice, sent, restarts
+):
+    """The person answers both cards; the model is asked again only with what
+    the Step ended with, however long the agent works on the second answer."""
+    gate = asyncio.Event()
+    gate.set()
+    agent_id, agent = await rig.add_agent(
+        reply="all done",
+        asks=[{"question": "Which city?"}, second],
+        follow_up_gate=gate,
+    )
+    room_id = await rig.create_room([agent_id])
+    tag = marker("surface")
+    request_id, _ack = await _send(rig, room_id, f"ask {tag}")
+    first_card = await _card(rig, room_id)
+    response = await _answer(rig, room_id, first_card, "Paris")
+    assert response.status_code == 200, response.text
+    card = await _card(rig, room_id, other_than=first_card["interaction_id"])
+    assert card["prompt"] == second["question"]
+    if restarts:
+        await rig.restart(kill=True)
+    gate.clear()
+    await _answered_after_restart(rig, room_id, card, choice)
+
+    async def told():
+        return len(agent.follow_ups) == 2
+
+    await _until(told)
+    # Time for a turn that no longer waits to ask the model.
+    await asyncio.sleep(1)
+    assert len(rig.model_requests(tag)) == 2
+    gate.set()
+    done = await finished(rig, room_id, request_id, tag)
+
+    assert agent.follow_ups == ["Paris", sent]
+    assert agent.cancels == []
+    assert done.turn["status"] == "completed"
+    assert [q["status"] for q in done.turn["questions"]] == ["answered", "answered"]
+    (call,) = done.turn["calls"]
+    assert call["step_state"] == "completed"
+    assert len(done.requests) == 3
+    assert "all done" in repr(done.requests[-1])
+    # The call and its surface entry both ended with the Step.
+    assert len(done.of_type("tool_execution_end")) == 2
 
 
 # -- 5: reply -----------------------------------------------------------------------

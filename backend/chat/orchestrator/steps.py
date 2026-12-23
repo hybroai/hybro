@@ -33,6 +33,7 @@ from chat.orchestrator.contracts.models import (
     OrchestratorProfile,
     OrchestratorRunState,
     TextPart,
+    ToolBatchEntry,
     ToolCall,
     ToolCallBatch,
     ToolResult,
@@ -1149,13 +1150,11 @@ async def _take(host: ChatTurnHost, call: TurnCall, question: SessionQuestion) -
 
 async def _card(host: ChatTurnHost, call: TurnCall, question: SessionQuestion) -> None:
     """Queue a card for a permission or a sign-in at once: the model is not
-    asked. The entry waits on the Step meanwhile, and the surface entry of an
-    earlier question of the Step ends, in the same checkpoint."""
+    asked. The entry waits on the Step meanwhile. So does the surface entry of
+    an earlier question of the Step: its batch must not end before the Step."""
 
     run, batch_index, entry_index, entry = _entry_of(host, call)
-    batches = choices.surface_ends(
-        run.tool_batches, call.step_id, choices.follow_up_result
-    )
+    batches = list(run.tool_batches)
     if entry.state in questions.PARKED_STATES:
         entries = list(batches[batch_index].entries)
         entries[entry_index] = entry.model_copy(update={"state": "waiting_external"})
@@ -1211,6 +1210,17 @@ async def _show_owner_wait(host: ChatTurnHost, call: TurnCall, waits: bool) -> N
         {"owner_wait": waits, "public_update_index": update_index},
         command=f"chat-owner-wait:{call.call_id}:{update_index}",
     )
+    await write_owner_wait(
+        host, run, run.tool_batches[batch_index].entries[entry_index]
+    )
+
+
+async def write_owner_wait(
+    host: ChatTurnHost, run: OrchestratorRunState, entry: ToolBatchEntry
+) -> None:
+    """The frame of the entry's stored ``owner_wait``; ``ChatTurnHost.repair``
+    writes one that a stopped process did not."""
+
     await host._emit(
         host.lifecycle,
         "tool_execution_updated",
@@ -1219,9 +1229,9 @@ async def _show_owner_wait(host: ChatTurnHost, call: TurnCall, waits: bool) -> N
             host,
             run,
             entry,
-            update_index,
-            status="suspended" if waits else "running",
-            text=OWNER_WAIT_TEXT if waits else "",
+            entry.public_update_index,
+            status="suspended" if entry.owner_wait else "running",
+            text=OWNER_WAIT_TEXT if entry.owner_wait else "",
         ),
     )
 

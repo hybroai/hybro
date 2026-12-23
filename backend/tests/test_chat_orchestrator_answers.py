@@ -492,6 +492,54 @@ async def test_an_answer_whose_fate_is_unclear_is_decided_by_one_read(
     runner.cancel()
 
 
+@pytest.mark.parametrize(
+    ("then", "expected"),
+    [
+        (lambda step_id: _ended(step_id, "failed", "question_expired"), 409),
+        (lambda step_id: _ended(step_id, "failed", "canceled:client_canceled"), 409),
+        (lambda step_id: read(step_id, "working"), 200),
+        (lambda step_id: asking(step_id, "q-2"), 200),
+    ],
+    ids=["expired", "canceled", "works", "asks-again"],
+)
+async def test_a_read_between_a_question_and_its_steps_end_decides_nothing(
+    short_bound, then, expected
+):
+    """The Step was read as waiting, its question as gone: the next read says
+    whether the answer or the question's end was first."""
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    core.answer_outcomes = [CallOutcome(status=503)]
+    core.statuses[step_id] = [read(step_id), read(step_id), then(step_id)]
+
+    await _fate(wired, expected)
+
+    runner.cancel()
+
+
+async def test_a_step_that_never_shows_its_question_leaves_the_answer_uncertain(
+    short_bound, monkeypatch
+):
+    monkeypatch.setattr(answers, "READ_BOUND_SECONDS", 0.05)
+    wired, core, runner = await _started()
+    step_id = core.sends[0]["client_request_id"]
+    await _shown(core, wired, step_id)
+    core.answer_outcomes = [CallOutcome(status=503)]
+    core.statuses[step_id] = [read(step_id)]
+
+    result = await refused(
+        answers.answer_question(deps(wired), ROOM, ASK, approve(), None)
+    )
+
+    assert (result.status, result.detail) == (503, answers.DELIVERY_UNCERTAIN)
+    # Only the same answer is taken now.
+    assert wired.task.card(ASK).pin == "approve"
+    assert card(wired).status == "shown"
+    assert await _frames(wired, "hitl_response") == []
+    runner.cancel()
+
+
 @pytest.mark.parametrize(("after", "expected"), _FATES, ids=_FATE_IDS)
 async def test_an_attempt_cut_off_at_the_bound_is_decided_by_a_read(
     short_bound, after, expected

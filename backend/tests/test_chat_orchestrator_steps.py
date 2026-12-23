@@ -877,37 +877,70 @@ async def test_a_restart_repeats_no_owner_wait_frame(approved):
     assert (await wired.stored()).status == "completed"
 
 
-async def test_a_crash_before_the_owner_wait_frame_still_shows_the_decision(
-    monkeypatch,
+@pytest.mark.parametrize("lost", ["the-write", "the-frame", "the-frames-return"])
+@pytest.mark.parametrize(
+    ("at", "decided"),
+    [(1, False), (1, True), (2, True)],
+    ids=["suspended-still-waits", "suspended-decided", "running"],
+)
+async def test_a_crash_at_an_owner_wait_loses_and_repeats_no_frame(
+    monkeypatch, at, lost, decided
 ):
+    """The app stops before the turn's write, after it, or after the frame;
+    the owner may decide before the next start."""
     from tests.test_chat_orchestrator_choices import _recovering
     from tests.test_chat_orchestrator_recovery import restart
-
-    def crash(*_args, **_kwargs):
-        raise asyncio.CancelledError
 
     core = FakeCore()
     core.auto_end = None
     core.receipt_state = "waiting_on_owner"
     wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    name = "_write_entry" if lost == "the-write" else "write_owner_wait"
+    original = getattr(steps, name)
+    calls = 0
+
+    async def crash(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == at and lost != "the-frames-return":
+            raise asyncio.CancelledError
+        result = await original(*args, **kwargs)
+        if calls == at:
+            raise asyncio.CancelledError
+        return result
+
     with monkeypatch.context() as patched:
-        patched.setattr("chat.orchestrator.steps.choices.update_payload", crash)
+        patched.setattr(steps, name, crash)
         runner = asyncio.create_task(wired.run())
         await until(lambda: len(core.sends) == 1)
         step_id = core.sends[0]["client_request_id"]
         core.statuses[step_id] = [_reads(step_id, "waiting_on_owner")]
         core.waiting(step_id, "waiting_on_owner")
-        await asyncio.wait({runner})
-    assert await _updates(wired) == []
+        if at == 2:
+            await _until_updates(wired, 1)
+            core.statuses[step_id] = [_reads(step_id, "working")]
+            core.waiting(step_id, "working")
+        await asyncio.wait({runner}, timeout=5)
+    assert runner.cancelled()
     restart(wired)
 
-    core.statuses[step_id] = [_reads(step_id, "working")]
+    if decided:
+        core.statuses[step_id] = [_reads(step_id, "working")]
     recovering = await _recovering(wired)
-    await _until_updates(wired, 1)
+    if at == 1 and lost == "the-write" and decided:
+        # Nothing was shown, and there is no wait to show.
+        expected = []
+    else:
+        expected = [OWNER_WAIT, DECIDED]
+        await _until_updates(wired, 2 if at == 2 or decided else 1)
+        core.statuses[step_id] = [_reads(step_id, "working")]
+        core.waiting(step_id, "working")
+        await _until_updates(wired, 2)
     core.end(step_id, reply="sent")
     await recovering
 
-    assert await _updates(wired) == [DECIDED]
+    assert await _updates(wired) == expected
+    assert (await wired.stored()).status == "completed"
 
 
 @pytest.mark.parametrize("reported", ["working", "completed"])
