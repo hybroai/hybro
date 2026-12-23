@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from a2a_adapter import task_text
@@ -317,10 +319,24 @@ def test_a_streams_files_over_a_limit_raise_at_that_frame(monkeypatch):
     # What was replaced does not count.
     _stream(*[_update(_raw("a")) for _ in range(30)])
 
-    monkeypatch.setattr(task_text, "MAX_TOTAL_ENCODED_BYTES", 8)
+    # Raw bytes count, as in ``execution.files``: each of these is one byte.
+    monkeypatch.setattr(task_text, "MAX_TOTAL_RAW_BYTES", 2)
     _stream(_update(_raw("a"), _raw("b")))
     with pytest.raises(ReplyFilesOverLimit):
         _stream(_update(_raw("a"), _raw("b")), _update(_raw("c"), append=True))
+
+
+@pytest.mark.parametrize("sizes", [[0], [1], [2], [3], [4, 0, 5], [1] * 20])
+def test_a_streams_files_count_their_raw_bytes(monkeypatch, sizes):
+    parts = [
+        _raw(str(n)) | {"raw": base64.b64encode(b"x" * size).decode()}
+        for n, size in enumerate(sizes)
+    ]
+    monkeypatch.setattr(task_text, "MAX_TOTAL_RAW_BYTES", sum(sizes))
+    _stream(_update(*parts))
+    monkeypatch.setattr(task_text, "MAX_TOTAL_RAW_BYTES", sum(sizes) - 1)
+    with pytest.raises(ReplyFilesOverLimit):
+        _stream(_update(*parts))
 
 
 def _failed_task(metadata: dict | None) -> Task:

@@ -461,6 +461,25 @@ async def test_a_bug_in_the_call_is_a_call_error(make_rig, monkeypatch, caplog):
     assert "secret detail" not in caplog.text
 
 
+@pytest.mark.parametrize("missing", ["file", "artifact"])
+async def test_a_reply_that_cannot_be_read_is_a_call_error(make_rig, caplog, missing):
+    """The agent answered, so it is not an error answer of the agent's."""
+    task = completed_task_payload(text="secret detail")
+    if missing == "file":
+        task["artifacts"][0]["parts"].append({"url": ""})
+        rig = await make_rig(stub=blocking_stub(send_result={"task": task}))
+    else:
+        frames = [{"artifactUpdate": {"taskId": "", "contextId": ""}}]
+        rig = await make_rig(stub=streaming_stub(frames=frames))
+    with caplog.at_level(logging.INFO):
+        step = await _run(rig)
+    assert step["error"]["code"] == "agent_call_error"
+    assert _ended_error_classes(caplog) == [
+        "ValidationError" if missing == "file" else "ValueError"
+    ]
+    assert "secret detail" not in caplog.text + json.dumps(step["error"])
+
+
 async def test_a_send_with_no_response_is_a_call_error(make_rig, monkeypatch):
     from a2a_adapter import client_facade
 

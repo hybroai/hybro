@@ -25,6 +25,7 @@ from a2a_adapter import (
     client_facade,
     inspection,
     remote_task,
+    step_call,
 )
 from a2a_adapter.agent_card_health import probe_agent_card_for_health
 from a2a_adapter.card_resolver import AgentCardResolverImpl
@@ -526,6 +527,16 @@ async def test_card_fetch_refuses_link_local_urls(monkeypatch, agent_url):
     health = await probe_agent_card_for_health(agent_url, timeout=1)
 
     assert health.is_healthy is False
+    assert network.requests == []
+
+
+async def test_a_call_to_a_refused_card_address_says_so(monkeypatch):
+    """Not ``CardUnavailable``, which is tried again, nor ``CardInvalid``."""
+    _install_dns(monkeypatch)
+    network = _install_network(monkeypatch, _card_server("http://agent.example"))
+
+    with pytest.raises(address_policy.AddressRefusedError):
+        await step_call.fetch_card("http://169.254.169.254")
     assert network.requests == []
 
 

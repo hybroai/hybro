@@ -41,6 +41,7 @@ from .task_text import (
     TERMINAL_STATES,
     ReplyFilesOverLimit,
     StreamText,
+    exception_chain,
     is_retryable_agent_card_fetch_error,
     reply_files,
     reply_text,
@@ -96,14 +97,14 @@ class CallProgress:
 class AgentReply:
     """What the agent answered.
 
-    ``kind`` is ``task`` for a task (a Message reply is a completed task),
-    ``error`` for a JSON-RPC error answer, ``none`` for neither. ``refused`` is
+    ``kind`` is ``task`` for a task (a Message reply is a completed task) and
+    ``error`` for a JSON-RPC error answer. ``refused`` is
     whether that error was all the agent said to the message. ``state`` is
     the task's last state: terminal, a question, or working when it never
     ended. ``files`` are the task's file parts, as ``task_text.reply_files``.
     """
 
-    kind: Literal["task", "error", "none"]
+    kind: Literal["task", "error"]
     state: str | None = None
     task: Task | None = None
     text: str = ""
@@ -120,9 +121,11 @@ async def fetch_card(agent_url: str) -> StepCard:
     policy = DestinationPolicy(agent_url)
     try:
         raw_card = await fetch_dispatch_card(agent_url, policy=policy)
-    except AddressRefusedError:
-        raise
     except Exception as exc:
+        # The facade wraps what the transport raises.
+        for cause in exception_chain(exc):
+            if isinstance(cause, AddressRefusedError):
+                raise cause from None
         if is_retryable_agent_card_fetch_error(exc):
             raise CardUnavailable from None
         raise CardInvalid from None
@@ -186,7 +189,7 @@ async def send(
     message: dict[str, Any],
     progress: CallProgress,
 ) -> AgentReply:
-    """One blocking send."""
+    """One blocking send. A ``ValueError`` when the answer cannot be read."""
     response = await send_message(
         card.card,
         message,
@@ -197,10 +200,7 @@ async def send(
     )
     if not response or response.get("kind") == "error":
         return AgentReply(kind="error", refused=True)
-    try:
-        model = facade_result_to_model(response)
-    except ValueError:
-        return AgentReply(kind="none")
+    model = facade_result_to_model(response)
     if isinstance(model, Message):
         task = message_to_completed_task(
             model,
@@ -210,11 +210,9 @@ async def send(
         )
         if model.context_id:
             progress.context_id = model.context_id
-    elif isinstance(model, Task):
+    else:
         task = model
         _seen(progress, task, message["message_id"])
-    else:
-        return AgentReply(kind="none")
     return _snapshot(task)
 
 
@@ -264,7 +262,8 @@ async def stream(
     task.
 
     ``ReplyFilesOverLimit`` at the frame whose files are over a limit, whatever
-    would follow."""
+    would follow, and a ``ValueError`` at one that cannot be read: it may be the
+    task's end, or a part of the reply."""
     text = StreamText()
     last: Task | None = None
     async with aclosing(
@@ -280,11 +279,7 @@ async def stream(
             if raw.get("kind") == "error":
                 # After a frame the agent has the message, and stopped later.
                 return AgentReply(kind="error", refused=last is None)
-            try:
-                frame, task = parse_stream_frame(raw, message["message_id"])
-            except ValueError:
-                # A malformed frame is skipped.
-                continue
+            frame, task = parse_stream_frame(raw, message["message_id"])
             # A message frame's task id is made up by the parser.
             _seen(progress, task, message["message_id"], task_id=frame != "message")
             last = task

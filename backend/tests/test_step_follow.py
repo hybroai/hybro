@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from a2a_adapter import artifact_storage, bounded_http, remote_task, step_call
+from a2a_adapter.address_policy import AddressRefusedError
 from common.a2a_constants import HYBRO_A2A_ERROR_METADATA_KEY
 from execution import call as execution_call
 from execution import service as execution_service
@@ -187,12 +188,16 @@ async def test_every_other_end_of_the_task(make_rig, state):
 # -- the schedule and giving up --------------------------------------------------
 
 UNPARSABLE = {"statusUpdate": text_status_update() | {"final": False}}
+# The SDK reads it; Hybro's own model of a frame does not.
+MALFORMED = {"artifactUpdate": text_artifact_update()}
+MALFORMED["artifactUpdate"]["artifact"]["parts"] = [{"url": "", "filename": "secret"}]
 # How the exchange ended, and the code when following gives up.
 ROWS = {
     "reply": "agent_task_unfinished",
     "stream": "agent_task_unfinished",
     "broke": "delivery_uncertain",
     "unparsable": "agent_call_error",
+    "malformed": "agent_call_error",
     "refused": "agent_error_response",
 }
 
@@ -212,7 +217,8 @@ async def _followed(make_rig, row: str, *reads: Any, **kwargs: Any):
         )
     else:
         frames = [{"statusUpdate": text_status_update()}]
-        agent = HeldAgent(opening=frames + [UNPARSABLE] * (row == "unparsable"))
+        frames += {"unparsable": [UNPARSABLE], "malformed": [MALFORMED]}.get(row, [])
+        agent = HeldAgent(opening=frames)
         agent.failure = httpx.ReadError("reset")
         agent.release.set()
         stub, transport = agent.stub, agent.transport
@@ -264,6 +270,27 @@ async def test_a_task_that_cannot_be_read(make_rig, caplog, row):
     assert rig.stub.canceled_task_ids == ["task-1"]
     if row != "refused":
         assert _ended_line(caplog).error_class == "MethodNotFoundError"
+
+
+async def test_what_ended_a_followed_exchange_is_logged(make_rig, caplog):
+    """The read's own end takes its place, so nothing else says it."""
+    caplog.set_level(logging.INFO)
+    await _followed(make_rig, "malformed", completed_task_payload(text="the report"))
+    (line,) = [r for r in caplog.records if r.getMessage() == "step_call_followed"]
+    assert (line.code, line.error_class) == ("agent_call_error", "ValidationError")
+    assert _ended_line(caplog).state == "done"
+    # Never what the agent sent.
+    assert "secret" not in caplog.text
+
+
+async def test_a_read_of_a_refused_address_is_the_last(make_rig, caplog):
+    """The address changed after the send: no later read may dial it."""
+    caplog.set_level(logging.INFO)
+    rig = await make_rig(stub=_leaves_open("send", AddressRefusedError("refused")))
+    assert _reads(await _ran(rig)) == ("failed", "agent_address_refused")
+    assert len(rig.stub.reads) == 1
+    assert rig.stub.canceled_task_ids == []
+    assert _ended_line(caplog).error_class == "AddressRefusedError"
 
 
 @pytest.mark.parametrize("case", ["reply", "stream", "broke", "unparsable", "error"])
@@ -499,6 +526,20 @@ async def test_a_tasks_end_against_a_cancel(make_rig, mongo, caplog, first):
     assert stub.canceled_task_ids == []
 
 
+async def test_a_shutdown_in_the_moment_of_a_stop_lets_the_call_go(make_rig, caplog):
+    """Both cancel the call's task; the shutdown must not wait for the agent."""
+    rig = await make_rig(stub=_leaves_open(), sleep=(sleep := HeldSleep()))
+    async with rig.client() as client:
+        await _send(rig, client)
+        await until(lambda: sleep.waits == [1])
+        execution = rig.step_path.execution
+        (task,) = execution._tasks
+        execution.stop_call((await _call(rig))["call_id"])
+        await execution.stop()
+    assert task.cancelled()
+    assert rig.stub.canceled_task_ids == []
+
+
 async def test_a_shutdown_while_following(make_rig, caplog):
     sleep = HeldSleep()
     rig = await make_rig(stub=_leaves_open(), sleep=sleep)
@@ -577,7 +618,7 @@ async def test_used_seconds_counts_the_exchanges_only(make_rig, monkeypatch):
 
 
 async def test_a_file_fetched_after_following_has_its_own_limit(make_rig, monkeypatch):
-    async def fetched(uri: str):
+    async def fetched(uri: str, limit: int):
         await asyncio.sleep(0.2)
         return b"x", "text/plain"
 

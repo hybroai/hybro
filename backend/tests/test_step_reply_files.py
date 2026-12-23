@@ -122,11 +122,14 @@ def _fetches(monkeypatch, fetched) -> list[str]:
     """Fake the fetch: a result, an exception or a coroutine function."""
     uris: list[str] = []
 
-    async def fetch(uri: str) -> tuple[bytes, str]:
+    async def fetch(uri: str, limit: int) -> tuple[bytes, str]:
         uris.append(uri)
         if isinstance(fetched, Exception):
             raise fetched
-        return await fetched() if callable(fetched) else fetched
+        answer = await fetched() if callable(fetched) else fetched
+        if len(answer[0]) > limit:
+            raise artifact_storage.ArtifactSizeLimitError("over the limit")
+        return answer
 
     monkeypatch.setattr(artifact_storage, "fetch_remote_file", fetch)
     return uris
@@ -445,10 +448,11 @@ async def test_a_21st_file_ends_the_stream_at_once(make_rig, caplog, last):
     assert rig.stub.canceled_task_ids == ["task-1"]
 
 
-async def test_a_stream_over_the_encoded_limit_ends_at_once(make_rig, monkeypatch):
+async def test_a_stream_over_the_limit_in_all_ends_at_once(make_rig, monkeypatch):
     from a2a_adapter import task_text
 
-    monkeypatch.setattr(task_text, "MAX_TOTAL_ENCODED_BYTES", 10)
+    # One file is four bytes.
+    monkeypatch.setattr(task_text, "MAX_TOTAL_RAW_BYTES", 7)
     rig = await make_rig(
         stub=_streams(_update(CSV), _update(CSV, append=True), COMPLETED)
     )

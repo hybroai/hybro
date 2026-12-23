@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
 
 from a2a_adapter import artifact_storage
+from execution import files as execution_files
 from execution.files import ReturnedFile, ReturnedFileUnusable, read_files
 
 
@@ -38,7 +40,7 @@ async def test_a_part_without_usable_content(file):
     "error", [ValueError("refused"), TimeoutError(), TimeoutError()]
 )
 async def test_every_fetch_failure_is_the_one_error(monkeypatch, error):
-    async def fetch(uri):
+    async def fetch(uri, limit):
         raise error
 
     monkeypatch.setattr(artifact_storage, "fetch_remote_file", fetch)
@@ -48,7 +50,7 @@ async def test_every_fetch_failure_is_the_one_error(monkeypatch, error):
 
 
 async def test_a_cancel_passes_through(monkeypatch):
-    async def fetch(uri):
+    async def fetch(uri, limit):
         raise asyncio.CancelledError
 
     monkeypatch.setattr(artifact_storage, "fetch_remote_file", fetch)
@@ -71,3 +73,50 @@ async def test_the_limits(monkeypatch):
         assert isinstance(
             raised.value.__cause__, artifact_storage.ArtifactSizeLimitError
         )
+
+
+async def test_all_the_files_share_one_deadline(monkeypatch):
+    monkeypatch.setattr(execution_files, "READ_SECONDS", 0.1)
+    fetched = []
+
+    async def fetch(uri, limit):
+        fetched.append(uri)
+        await asyncio.sleep(0.06)
+        return b"x", "text/plain"
+
+    monkeypatch.setattr(artifact_storage, "fetch_remote_file", fetch)
+    with pytest.raises(ReturnedFileUnusable) as raised:
+        await read_files([_file(uri=f"https://files.example/{n}") for n in range(20)])
+    assert isinstance(raised.value.__cause__, TimeoutError)
+    assert len(fetched) < 5
+
+
+async def test_a_file_gets_what_the_ones_before_left(monkeypatch):
+    monkeypatch.setattr(artifact_storage, "MAX_FILE_RAW_BYTES", 4)
+    monkeypatch.setattr(artifact_storage, "MAX_TOTAL_RAW_BYTES", 6)
+    limits = []
+
+    async def fetch(uri, limit):
+        limits.append(limit)
+        return b"abc", "text/plain"
+
+    monkeypatch.setattr(artifact_storage, "fetch_remote_file", fetch)
+    await read_files([_file(uri="https://files.example/a")] * 2)
+    assert limits == [4, 3]
+    # An empty file still fits when nothing is left.
+    full = [_file(bytes="YWFh"), _file(bytes="YWFh")]
+    assert len(await read_files([*full, _file(bytes="")])) == 3
+    with pytest.raises(ReturnedFileUnusable):
+        await read_files([*full, _file(bytes="YQ==")])
+
+
+async def test_a_file_is_decoded_off_the_loop(monkeypatch):
+    decode, threads = artifact_storage.decode_base64, []
+
+    def noted(value, limit):
+        threads.append(threading.get_ident())
+        return decode(value, limit)
+
+    monkeypatch.setattr(artifact_storage, "decode_base64", noted)
+    await read_files([_file(bytes="YQ==")])
+    assert threads != [threading.get_ident()]

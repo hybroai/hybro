@@ -26,7 +26,7 @@ from common.utils.a2a_helpers import (
     get_text_from_message,
 )
 
-from .artifact_storage import MAX_FILE_PARTS, MAX_TOTAL_ENCODED_BYTES
+from .artifact_storage import MAX_FILE_PARTS, MAX_TOTAL_RAW_BYTES
 
 TERMINAL_STATES = frozenset({"completed", "failed", "canceled", "rejected", "expired"})
 QUESTION_STATES = frozenset({"input-required", "auth-required"})
@@ -73,9 +73,14 @@ def _files(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return [part.get("file") or {} for part in _parts(entries, "file")]
 
 
+def _raw_bytes(encoded: str) -> int:
+    """How many bytes a padded base64 text holds."""
+    return len(encoded) // 4 * 3 - encoded[-2:].count("=")
+
+
 def _over_limit(files: list[dict[str, Any]]) -> bool:
-    encoded = sum(len(file.get("bytes") or "") for file in files)
-    return len(files) > MAX_FILE_PARTS or encoded > MAX_TOTAL_ENCODED_BYTES
+    raw = sum(_raw_bytes(file.get("bytes") or "") for file in files)
+    return len(files) > MAX_FILE_PARTS or raw > MAX_TOTAL_RAW_BYTES
 
 
 def _text(task: Any, entries: list[dict[str, Any]]) -> str:
@@ -206,7 +211,7 @@ _NETWORK_ERROR_MARKERS = (
 )
 
 
-def _exception_chain(exc: BaseException) -> list[BaseException]:
+def exception_chain(exc: BaseException) -> list[BaseException]:
     chain: list[BaseException] = []
     current: BaseException | None = exc
     seen: set[int] = set()
@@ -218,7 +223,7 @@ def _exception_chain(exc: BaseException) -> list[BaseException]:
 
 
 def _exception_status_code(exc: BaseException) -> int | None:
-    for current in _exception_chain(exc):
+    for current in exception_chain(exc):
         value = getattr(current, "status_code", None)
         if type(value) is int:
             return value
@@ -234,7 +239,7 @@ def is_retryable_agent_card_fetch_error(exc: BaseException) -> bool:
     status_code = _exception_status_code(exc)
     if status_code is not None:
         return status_code in _RETRYABLE_AGENT_CARD_STATUS_CODES or status_code >= 500
-    for current in _exception_chain(exc):
+    for current in exception_chain(exc):
         if isinstance(current, (ConnectionError, TimeoutError)):
             return True
         if current.__class__.__name__ in _NETWORK_EXCEPTION_NAMES:
@@ -252,6 +257,7 @@ __all__ = [
     "ReplyFilesOverLimit",
     "StreamText",
     "agent_error",
+    "exception_chain",
     "is_retryable_agent_card_fetch_error",
     "reply_files",
     "reply_text",

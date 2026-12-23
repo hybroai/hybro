@@ -393,7 +393,8 @@ async def follow(
     ``agent_task_unfinished`` once a read has shown the task at work: at once when
     the agent does not know the task, or still shows the answered question after it
     refused the answer; after ``FAILED_READS`` failed reads in a row; and at the
-    first read at or after ``ceiling`` that shows the task still at work.
+    first read at or after ``ceiling`` that shows the task still at work. A read whose
+    address is refused ends it at once, as ``agent_address_refused``.
     """
     code, exc = left.outcome.error.code, left.exc
     failed_reads, wait = 0, FIRST_WAIT_SECONDS
@@ -405,8 +406,11 @@ async def follow(
             reply = await step_call.read(progress, agent_url=call.agent_url)
             if reply.state in QUESTION_STATES and _is_answered(call, reply):
                 raise AnswerNotTaken
-        except step_call.TaskNotFoundError as unknown:
-            return CallEnd(failed(code, progress), unknown)
+        except (step_call.TaskNotFoundError, AddressRefusedError) as last:
+            # The agent is not told: it has no such task, or may not be dialed.
+            refused = isinstance(last, AddressRefusedError)
+            ended = "agent_address_refused" if refused else code
+            return CallEnd(failed(ended, progress), last)
         except step_call.REPLY_OVER_LIMIT as large:
             outcome = failed("agent_file_unusable", progress, task_open=True)
             return CallEnd(outcome, large)

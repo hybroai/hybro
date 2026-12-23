@@ -16,7 +16,6 @@ from .address_policy import address_allowed, resolve_allowed
 MAX_FILE_PARTS = 20
 MAX_FILE_RAW_BYTES = 50 * 1024 * 1024
 MAX_TOTAL_RAW_BYTES = 100 * 1024 * 1024
-MAX_TOTAL_ENCODED_BYTES = 139_810_136
 MAX_REDIRECTS = 3
 
 
@@ -28,15 +27,16 @@ class InvalidBase64ArtifactError(ValueError):
     """An A2A FileWithBytes payload was not strict Base64."""
 
 
-def decode_base64(value: str) -> bytes:
-    if len(value) > 4 * ((MAX_FILE_RAW_BYTES + 2) // 3):
-        raise ArtifactSizeLimitError("encoded file exceeds per-file limit")
+def decode_base64(value: str, limit: int) -> bytes:
+    """The bytes, of which there may be ``limit``."""
+    if len(value) > 4 * ((limit + 2) // 3):
+        raise ArtifactSizeLimitError("encoded file exceeds size limit")
     try:
         decoded = base64.b64decode(value, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise InvalidBase64ArtifactError("invalid base64 file content") from exc
-    if len(decoded) > MAX_FILE_RAW_BYTES:
-        raise ArtifactSizeLimitError("decoded file exceeds per-file limit")
+    if len(decoded) > limit:
+        raise ArtifactSizeLimitError("decoded file exceeds size limit")
     return decoded
 
 
@@ -79,7 +79,9 @@ async def _resolve_public(hostname: str, port: int) -> list[tuple[int, str]]:
     return await resolve_allowed(hostname, port, allow_private=False)
 
 
-async def fetch_remote_file(uri: str) -> tuple[bytes, str]:
+async def fetch_remote_file(uri: str, limit: int) -> tuple[bytes, str]:
+    """The file's bytes, of which there may be ``limit``, and its answered type.
+    Each redirect has a timeout of its own: the caller sets the overall one."""
     current = uri
     timeout = aiohttp.ClientTimeout(total=60, connect=5, sock_read=30)
     for redirect_count in range(MAX_REDIRECTS + 1):
@@ -124,13 +126,13 @@ async def fetch_remote_file(uri: str) -> tuple[bytes, str]:
                 if response.status != 200:
                     raise ValueError(f"remote URI returned {response.status}")
                 declared = response.content_length
-                if declared is not None and declared > MAX_FILE_RAW_BYTES:
+                if declared is not None and declared > limit:
                     raise ArtifactSizeLimitError("remote file exceeds size limit")
                 chunks: list[bytes] = []
                 total = 0
                 async for chunk in response.content.iter_chunked(64 * 1024):
                     total += len(chunk)
-                    if total > MAX_FILE_RAW_BYTES:
+                    if total > limit:
                         raise ArtifactSizeLimitError("remote file exceeds size limit")
                     chunks.append(chunk)
                 mime_type = (
@@ -145,7 +147,7 @@ async def fetch_remote_file(uri: str) -> tuple[bytes, str]:
 
 __all__ = [
     "MAX_FILE_PARTS",
-    "MAX_TOTAL_ENCODED_BYTES",
+    "MAX_FILE_RAW_BYTES",
     "MAX_TOTAL_RAW_BYTES",
     "ArtifactSizeLimitError",
     "InvalidBase64ArtifactError",

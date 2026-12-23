@@ -276,6 +276,7 @@ class Execution:
             end = await exchange(running.progress, task_named)
             used_seconds = call.used_seconds + time.monotonic() - started
             if end.left_open and running.progress.task_id is not None:
+                self._log_followed(call, end)
                 end = await follow(
                     call,
                     end,
@@ -286,8 +287,8 @@ class Execution:
                     sleep=self._sleep,
                 )
         except asyncio.CancelledError:
-            if not running.stopped:
-                # Shutdown: the record stays ``running``.
+            if not running.stopped or self._shutting_down:
+                # Shutdown: the record stays as it is, and no agent is told.
                 raise
             # The stop is handled here; the task goes on to tell the agent.
             asyncio.current_task().uncancel()
@@ -398,6 +399,18 @@ class Execution:
             code=code,
             duration_ms=int((time.monotonic() - started) * 1000),
             **fields,
+        )
+
+    @staticmethod
+    def _log_followed(call: AgentCall, left: CallEnd) -> None:
+        """The end that the following may replace: nothing else keeps it."""
+        logger.emit(
+            E.STEP_CALL_FOLLOWED,
+            session_id=log_id(call.session_id),
+            step_id=log_id(call.step_id),
+            call_id=log_id(call.call_id),
+            code=left.outcome.error.code if left.outcome.error else None,
+            error_class=type(left.exc).__name__ if left.exc is not None else None,
         )
 
     async def wait_idle(self) -> None:
