@@ -42,10 +42,8 @@ def decode_base64(value: str, limit: int) -> bytes:
     return decoded
 
 
-class _PinnedResolver(AbstractResolver):
-    def __init__(self, hostname: str, addresses: list[tuple[int, str]]) -> None:
-        self._hostname = hostname
-        self._addresses = addresses
+class _PublicResolver(AbstractResolver):
+    """Gives aiohttp the checked addresses of the name it dials."""
 
     async def resolve(
         self,
@@ -53,8 +51,6 @@ class _PinnedResolver(AbstractResolver):
         port: int = 0,
         family: socket.AddressFamily = socket.AF_INET,
     ) -> list[dict[str, Any]]:
-        if host != self._hostname:
-            raise OSError("unexpected hostname")
         return [
             {
                 "hostname": host,
@@ -64,7 +60,7 @@ class _PinnedResolver(AbstractResolver):
                 "proto": 0,
                 "flags": socket.AI_NUMERICHOST,
             }
-            for address_family, address in self._addresses
+            for address_family, address in await _resolve_public(host, port)
         ]
 
     async def close(self) -> None:
@@ -96,7 +92,7 @@ async def fetch_remote_file(uri: str, limit: int) -> tuple[bytes, str]:
     """The file's bytes, of which there may be ``limit``, and its answered type.
     Each redirect has a timeout of its own: the caller sets the overall one."""
     current = uri
-    timeout = aiohttp.ClientTimeout(total=60, connect=5, sock_read=30)
+    timeout = aiohttp.ClientTimeout(total=60, sock_connect=5, sock_read=30)
     for redirect_count in range(MAX_REDIRECTS + 1):
         parsed = urlparse(current)
         if (
@@ -106,10 +102,8 @@ async def fetch_remote_file(uri: str, limit: int) -> tuple[bytes, str]:
             or parsed.password
         ):
             raise ValueError("unsupported remote URI")
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        addresses = await _resolve_public(parsed.hostname, port)
         connector = aiohttp.TCPConnector(
-            resolver=_PinnedResolver(parsed.hostname, addresses),
+            resolver=_PublicResolver(),
             use_dns_cache=False,
             socket_factory=_public_socket,
         )
