@@ -1,4 +1,6 @@
+import gzip
 import socket
+import tracemalloc
 from unittest.mock import AsyncMock
 
 import pytest
@@ -107,6 +109,33 @@ async def test_remote_file_host_may_have_a_name_that_is_not_ascii(dns, path):
         uri = f"http://{host}:{server.port}/{path}"
         assert await fetch_remote_file(uri, 1) == (b"x", "text/csv")
         dns.assert_awaited_with("xn--bcher-kva.example", server.port)
+
+
+async def test_a_compressed_remote_file_is_limited_by_its_own_size(dns):
+    small, limit = b"a,b\n1,2\n" * 1000, 1024 * 1024
+    bodies = {
+        "/small": gzip.compress(small),
+        "/large": gzip.compress(bytes(64 * limit)),
+    }
+
+    async def file(request):
+        return web.Response(
+            body=bodies[request.path],
+            headers={"content-encoding": "gzip", "content-type": "text/csv"},
+        )
+
+    app = web.Application()
+    app.router.add_get("/{name}", file)
+    async with TestServer(app, host="127.0.0.1") as server:
+        uri = f"http://files.example:{server.port}"
+        assert await fetch_remote_file(f"{uri}/small", limit) == (small, "text/csv")
+        tracemalloc.start()
+        try:
+            with pytest.raises(ArtifactSizeLimitError):
+                await fetch_remote_file(f"{uri}/large", limit)
+            assert tracemalloc.get_traced_memory()[1] < 8 * limit
+        finally:
+            tracemalloc.stop()
 
 
 @pytest.mark.parametrize(
