@@ -4,9 +4,10 @@ The owner registers an agent at an address; the agent's card then names the
 addresses Hybro sends to. The owner is trusted, the card is not:
 
 - A card may point Hybro at a private, loopback, or Docker-host address only
-  when the agent was registered at one. The registered address is classified
-  by what its host resolves to, not by how it is written, so an internal
-  hostname that resolves to a private address counts as private.
+  when the agent was registered at an address that is not public. The
+  registered address is classified by what its host resolves to, not by how it
+  is written, so an internal hostname that resolves to a private address counts
+  as private.
 - Link-local addresses (``169.254.0.0/16``, ``fe80::/10``) are always refused.
 - Public targets are always allowed, so a third-party agent may move between
   public addresses.
@@ -45,15 +46,19 @@ _EMBEDDED_IPV4_LOW_BITS = (
     ipaddress.IPv6Network("64:ff9b::/96"),  # NAT64 well-known prefix
     ipaddress.IPv6Network("64:ff9b:1::/48"),  # NAT64 local-use prefix
     ipaddress.IPv6Network("::/96"),  # IPv4-compatible (deprecated)
+    ipaddress.IPv6Network("::ffff:0:0:0/96"),  # IPv4-translated
 )
+# The only IPv6 range that public addresses are assigned from.
+_PUBLIC_IPV6 = ipaddress.IPv6Network("2000::/3")
 _UNSPECIFIED_AND_LOOPBACK = (ipaddress.IPv6Address("::"), ipaddress.IPv6Address("::1"))
 
 
 def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     """Parse an address, unwrapping IPv4 carried inside IPv6.
 
-    IPv4-mapped, NAT64, IPv4-compatible, 6to4, and Teredo addresses can reach
-    the IPv4 address they carry, so they are classified as that address.
+    IPv4-mapped, NAT64, IPv4-compatible, IPv4-translated, 6to4, and Teredo
+    addresses can reach the IPv4 address they carry, so they are classified as
+    that address.
     """
     address = ipaddress.ip_address(value.split("%", 1)[0])
     if not isinstance(address, ipaddress.IPv6Address):
@@ -71,12 +76,20 @@ def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     return address
 
 
+def _is_public(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """``is_global`` alone also takes multicast and, in IPv6, site-local and
+    unassigned addresses for public."""
+    if isinstance(address, ipaddress.IPv6Address) and address not in _PUBLIC_IPV6:
+        return False
+    return address.is_global and not address.is_multicast
+
+
 def address_allowed(value: str, *, allow_private: bool) -> bool:
     """Whether a resolved IP address may be dialed."""
     address = _ip(value)
     if address.is_link_local:
         return False
-    return address.is_global or allow_private
+    return _is_public(address) or allow_private
 
 
 async def _getaddrinfo(host: str, port: int) -> list[Any]:
@@ -129,7 +142,7 @@ def _is_private_registration(
     dialed, so it must not unlock private targets either.
     """
     return bool(addresses) and not any(
-        address.is_global or address.is_link_local for address in addresses
+        _is_public(address) or address.is_link_local for address in addresses
     )
 
 

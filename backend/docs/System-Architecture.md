@@ -290,16 +290,16 @@ so a third-party agent may move between public addresses, but:
 
 - A card, a redirect hop, or a Docker-host retry may reach a private, loopback,
   shared (`100.64.0.0/10`), or Docker-host address only when the agent's
-  registered URL is private or loopback. The registered URL is classified by
-  what its host resolves to: an internal hostname that resolves to a private
-  address counts as private; one public answer, a resolution failure, or a
-  missing URL counts as public.
+  registered URL is private: its host is, or resolves to, addresses that are
+  not public. One public answer, a resolution failure, or a missing URL counts
+  as public.
 - Link-local addresses (`169.254.0.0/16`, `fe80::/10`) are always refused.
   A registration that is or resolves to a link-local address does not count
   as private.
-  IPv6 addresses that carry an IPv4 address (IPv4-mapped, NAT64 `64:ff9b::/96`
-  and `64:ff9b:1::/48`, IPv4-compatible, 6to4, and Teredo) are classified as
-  the IPv4 address they carry.
+- IPv6 addresses that carry an IPv4 address (IPv4-mapped, NAT64 `64:ff9b::/96`
+  and `64:ff9b:1::/48`, IPv4-compatible, IPv4-translated, 6to4, and Teredo) are
+  classified as the IPv4 address they carry. Any other IPv6 address is public
+  only inside `2000::/3`, and multicast is never public.
 
 The registered URL is the agent's stored `url` (the address its card was
 fetched from), which the call's record keeps as `agent_url`.
