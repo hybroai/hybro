@@ -299,8 +299,10 @@ not count: the step stays `working` while Hybro reads the task, for at most
 A send returns a receipt as soon as Hybro has the message: `session_id`,
 `client_request_id`, `step_id` (the message's step, its `client_request_id`),
 `agent_id`, `status` (`created` when it opened the session, `accepted` for a
-later message), `state`, `message` (a short confirmation with the tip to
-query the session), and the session's `created_at` and `updated_at` (UTC).
+later message), `state` (`denied` when a check rule stopped the message),
+`message` (a short confirmation with the tip to query the session, or that a
+check rule denied the agent call), and the session's `created_at` and
+`updated_at` (UTC).
 The steps of one session run at once. The agents' responses come from
 `GET /sessions/{session_id}`: `state`, `reason`, `agents`, `created_at`,
 `updated_at`, and `history`, which lists each client message oldest first with

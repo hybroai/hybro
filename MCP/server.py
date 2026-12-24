@@ -126,6 +126,8 @@ RECEIPT_NEXT_ACTION = (
     "Hybro has the message. Call check_session with this session_id for the "
     "agents' responses; do not resend."
 )
+# No response is on its way from the agent: the receipt says why instead.
+NO_RESPONSE_STATES = ("denied", "rejected", "waiting_on_owner", "closed")
 NEXT_ACTIONS = {
     "open": (
         "The session is open and has no message yet. Call send_message with "
@@ -1110,7 +1112,11 @@ def create_server(
             "message": str(body.get("message", "")),
             "created_at": str(body.get("created_at", "")),
             "updated_at": str(body.get("updated_at", "")),
-            "next_action": RECEIPT_NEXT_ACTION,
+            "next_action": (
+                next_action(state, None)
+                if state in NO_RESPONSE_STATES
+                else RECEIPT_NEXT_ACTION
+            ),
         }
         if include_raw:
             result["raw"] = body

@@ -1594,6 +1594,8 @@ class SessionService:
     ) -> SessionMessageResponse:
         status: SessionReceiptStatus = "created" if step.opened_session else "accepted"
         state, _reason = released(step)
+        denied = state == "denied"
+        tip = "A check rule denied the agent call." if denied else RECEIPT_TIP
         return SessionMessageResponse(
             session_id=record.session_id,
             client_request_id=step.step_id,
@@ -1601,7 +1603,7 @@ class SessionService:
             agent_id=step.agent_id,
             status=status,
             state=state,
-            message=f"{_RECEIPT_MESSAGES[status]} {RECEIPT_TIP}",
+            message=f"{_RECEIPT_MESSAGES[status]} {tip}",
             created_at=record.opened_at,
             updated_at=record.last_activity_at,
         )

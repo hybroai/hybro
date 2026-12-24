@@ -24,7 +24,7 @@ async def test_a_send_without_a_session_opens_one_and_answers_at_once(make_rig):
         assert receipt["state"] == "working"
         assert receipt["step_id"] == receipt["client_request_id"] == "req-1"
         assert receipt["agent_id"] == AGENT_ID
-        assert receipt["message"].startswith("Created. ")
+        assert receipt["message"].startswith("Created. Use session_id")
         assert len(receipt["session_id"]) >= 32
         assert receipt["created_at"].endswith("Z")
         # The agent has not answered: the receipt did not wait for it.

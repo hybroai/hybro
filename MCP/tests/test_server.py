@@ -196,6 +196,28 @@ async def test_receipts_point_the_client_to_check_session(
     assert "do not resend" in summary["next_action"]
 
 
+@pytest.mark.parametrize(
+    ("state", "hint"),
+    [
+        ("denied", "A check rule in Hybro stopped the request."),
+        ("rejected", "The owner rejected the request."),
+        ("waiting_on_owner", "it waits for the owner's decision"),
+        ("closed", "The session is closed."),
+    ],
+)
+async def test_a_receipt_says_what_stopped_the_message(state, hint):
+    result = await call_with_transport(
+        lambda _: httpx.Response(200, json=session_reply("accepted", state)),
+        "send_message",
+        {"agent_id": "story", "text": "Go"},
+    )
+
+    summary = result.structured_content
+    assert summary["state"] == state
+    assert hint in summary["next_action"]
+    assert "Hybro has the message" not in summary["next_action"]
+
+
 async def test_a_receipt_names_its_step():
     result = await call_with_transport(
         lambda _: httpx.Response(200, json=session_reply("accepted", "working")),
