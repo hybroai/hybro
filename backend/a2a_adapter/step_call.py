@@ -4,7 +4,8 @@ It fetches the live card, sends one message (a stream when the card says so,
 else one blocking send) and returns what the agent answered: the final task,
 its reply text, files and ids, or the agent's error answer. It decides nothing about
 the Step: ``execution`` maps each answer, and each exception this module lets
-through, to the call's outcome. Nothing here retries a send. ``read`` asks once
+through, to the call's outcome. A send names no accepted output modes, because Hybro
+keeps a reply file of any type. Nothing here retries a send. ``read`` asks once
 for the call's task, and ``cancel_task`` tells the agent once that a call was
 stopped.
 """
@@ -49,8 +50,6 @@ from .task_text import (
 )
 from .translators import facade_result_to_model, message_to_completed_task
 from .webhook_payloads import parse_stream_frame
-
-ACCEPTED_OUTPUT_MODES = ["text/plain"]
 
 # One read of a task, its card fetch included. ``read_remote_task`` also ends one
 # that is silent for 30 seconds.
@@ -195,7 +194,6 @@ async def send(
         message,
         registered_url=agent_url,
         policy=card.policy,
-        accepted_output_modes=ACCEPTED_OUTPUT_MODES,
         blocking=True,
     )
     if not response or response.get("kind") == "error":
@@ -272,7 +270,6 @@ async def stream(
             message,
             registered_url=agent_url,
             policy=card.policy,
-            accepted_output_modes=ACCEPTED_OUTPUT_MODES,
         )
     ) as frames:
         async for raw in frames:
@@ -318,7 +315,6 @@ async def cancel_task(progress: CallProgress, *, agent_url: str) -> None:
 
 
 __all__ = [
-    "ACCEPTED_OUTPUT_MODES",
     "AddressRefusedError",
     "AgentReply",
     "CallProgress",

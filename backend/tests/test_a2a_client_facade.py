@@ -644,6 +644,27 @@ async def test_send_message_to_v03_agent_returns_1_0_shaped_result(monkeypatch):
     assert task.status.state == TaskState.completed
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocking", [True, False])
+async def test_a_v03_agent_is_told_whether_to_block_without_output_modes(
+    monkeypatch, blocking
+):
+    """A2A 0.3 names no default for ``blocking``, so it is always sent."""
+    agent = _V03Agent()
+    _agent_client(monkeypatch, agent.app)
+
+    await client_facade.send_message(
+        make_v03_card_json(url="http://agent.test/a2a"),
+        _user_message(parts=[{"kind": "text", "text": "hello"}], context_id="ctx-1"),
+        blocking=blocking,
+        timeout=1,
+        registered_url="http://agent.test",
+    )
+
+    body, _ = agent.requests[-1]
+    assert body["params"]["configuration"] == {"blocking": blocking}
+
+
 # ---------------------------------------------------------------------------
 # HITL continuation
 # ---------------------------------------------------------------------------

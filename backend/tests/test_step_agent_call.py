@@ -72,6 +72,16 @@ async def test_a_card_without_streaming_gets_one_blocking_send(make_rig):
     assert (await _call_record(rig))["mode"] == "send"
 
 
+@pytest.mark.parametrize("make_stub", [streaming_stub, blocking_stub])
+async def test_a_send_does_not_limit_the_reply_media_types(make_rig, make_stub):
+    """Hybro keeps a reply file of any type, and an agent may drop the types a
+    list leaves out."""
+    rig = await make_rig(stub=make_stub(text="answer"))
+    assert (await _run(rig))["reply"] == "answer"
+    configuration = rig.stub.requests[0]["params"].get("configuration", {})
+    assert "acceptedOutputModes" not in configuration
+
+
 async def test_the_first_skill_is_chosen_and_a_named_one_is_sent(make_rig):
     skills = [
         {"id": "first", "name": "First", "description": "", "tags": []},

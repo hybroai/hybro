@@ -3710,6 +3710,8 @@ The Panel's question for a check rule's ask lists the names in one line
 (`Files: a.txt, b.csv`), and the approved call sends the same files. An answer to an
 agent's question sends no file again.
 
+A send names no accepted output modes, so an agent may return any media type.
+
 What the agent returns (`a2a_adapter/task_text.py`, `execution/files.py`): the file
 parts of a completed reply's artifacts become Files of the session, and the Step's
 `reply_files`. The artifacts' data parts follow the reply's text, each as compact
