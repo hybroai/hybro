@@ -249,20 +249,20 @@ function ClientRow({ client, onAction }: { client: ClientView; onAction: (pendin
       <td className="max-w-0 py-3 pr-3 pl-4">
         <span className="block truncate font-medium">{client.name}</span>
         {client.managed ? <span className="mt-0.5 block truncate text-xs text-muted-foreground">Managed by Hybro</span> : null}
-        <span className="mt-0.5 block text-xs text-muted-foreground sm:hidden">
+        <span className="mt-0.5 block text-xs text-muted-foreground @md:hidden">
           {revoked ? 'Revoked' : `…${client.token_last4 ?? ''}`}
         </span>
       </td>
-      <td className="hidden px-3 py-3 font-mono text-xs whitespace-nowrap sm:table-cell">
+      <td className="hidden px-3 py-3 font-mono text-xs whitespace-nowrap @md:table-cell">
         {revoked ? <span className="font-sans text-muted-foreground">Revoked</span> : <span aria-label={`Token ending in ${client.token_last4}`}>{`…${client.token_last4}`}</span>}
       </td>
-      <td className="hidden px-3 py-3 whitespace-nowrap tabular-nums text-muted-foreground md:table-cell">
+      <td className="hidden px-3 py-3 whitespace-nowrap tabular-nums text-muted-foreground @2xl:table-cell">
         {client.last_used_at ? <time dateTime={client.last_used_at}>{formatSessionTime(client.last_used_at)}</time> : 'Never'}
       </td>
-      <td data-testid="client-via" className="hidden px-3 py-3 whitespace-nowrap text-muted-foreground md:table-cell" aria-label={client.last_used_via ? undefined : 'Not known'}>
+      <td data-testid="client-via" className="hidden px-3 py-3 whitespace-nowrap text-muted-foreground @3xl:table-cell" aria-label={client.last_used_via ? undefined : 'Not known'}>
         {client.last_used_via ? VIA_LABEL[client.last_used_via] : <span aria-hidden="true">—</span>}
       </td>
-      <td className="hidden px-3 py-3 whitespace-nowrap tabular-nums text-muted-foreground lg:table-cell">
+      <td className="hidden px-3 py-3 whitespace-nowrap tabular-nums text-muted-foreground @4xl:table-cell">
         <time dateTime={client.created_at}>{formatSessionTime(client.created_at)}</time>
       </td>
       <td className="py-3 pr-4 pl-3 text-right whitespace-nowrap">
@@ -296,17 +296,19 @@ function ClientRow({ client, onAction }: { client: ClientView; onAction: (pendin
 function ClientsTable({ onAction }: { onAction: (pending: Pending) => void }) {
   const clients = useClients()
   const list = clients.data?.clients
+  // Columns appear by the panel's width, not the window's: the sidebar takes
+  // part of the window, and the fixed columns would leave the name no room.
   return (
-    <div className="overflow-hidden rounded-lg border">
+    <div className="@container overflow-hidden rounded-lg border">
       <table className="w-full table-fixed text-sm">
         <caption className="sr-only">Clients</caption>
         <thead className="bg-muted/30">
           <tr className="text-left text-muted-foreground">
             <th scope="col" className="py-2 pr-3 pl-4 font-medium">Name</th>
-            <th scope="col" className="hidden w-28 px-3 py-2 font-medium sm:table-cell">Token</th>
-            <th scope="col" className="hidden w-36 px-3 py-2 font-medium md:table-cell">Last used</th>
-            <th scope="col" className="hidden w-36 px-3 py-2 font-medium md:table-cell">Connects through</th>
-            <th scope="col" className="hidden w-36 px-3 py-2 font-medium lg:table-cell">Created</th>
+            <th scope="col" className="hidden w-28 px-3 py-2 font-medium @md:table-cell">Token</th>
+            <th scope="col" className="hidden w-36 px-3 py-2 font-medium @2xl:table-cell">Last used</th>
+            <th scope="col" className="hidden w-36 px-3 py-2 font-medium @3xl:table-cell">Connects through</th>
+            <th scope="col" className="hidden w-36 px-3 py-2 font-medium @4xl:table-cell">Created</th>
             <th scope="col" className="w-36 py-2 pr-4 pl-3"><span className="sr-only">Actions</span></th>
           </tr>
         </thead>
