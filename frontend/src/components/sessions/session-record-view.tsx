@@ -322,7 +322,8 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   client: string
   open: boolean
 }) {
-  // A check rule asks the owner, an agent its client.
+  // A check rule asks the owner, an agent its client. So only a rule's question
+  // is `open`: the bar below never answers an agent's.
   const byRule = question.asked_by === 'system'
   const asker = byRule ? 'owner' : 'agent'
   const askedBy = byRule ? 'Your check rules' : agent
@@ -332,7 +333,7 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
       actor={asker}
       agentId={agentId}
       name={askedBy}
-      action={open ? 'needs your answer below' : byRule ? 'asked you' : 'asked the client'}
+      action={open ? 'need your answer below' : byRule ? 'asked you' : 'asked the client'}
       at={question.asked_at}
     >
       {!open && question.items.length ? <Items items={question.items} /> : null}

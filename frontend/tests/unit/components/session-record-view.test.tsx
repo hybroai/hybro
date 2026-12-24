@@ -156,7 +156,7 @@ describe('SessionRecordView', () => {
     const record = await screen.findByRole('list', { name: 'Session record' })
     expect(within(record).getByText('No token')).toBeInTheDocument()
     expect(within(record).getByText('asked Travel Planner Agent')).toBeInTheDocument()
-    expect(within(record).getByText('needs your answer below')).toBeInTheDocument()
+    expect(within(record).getByText('need your answer below')).toBeInTheDocument()
     // The question itself is only in the card, not repeated in the record.
     expect(within(record).queryByText(/Allow this call/)).toBeNull()
     const card = await screen.findByRole('region', { name: 'Your check rule needs your approval' })
@@ -711,7 +711,7 @@ describe('SessionRecordView', () => {
 
     const record = await screen.findByRole('list', { name: 'Session record' })
     // The bar answers int-1; the second step's question shows its own text.
-    expect(within(record).getAllByText('needs your answer below')).toHaveLength(1)
+    expect(within(record).getAllByText('need your answer below')).toHaveLength(1)
     expect(within(record).getByText('Allow this call to Hotel Agent?')).toBeInTheDocument()
     expect(within(record).queryByText('Allow this call to Travel Planner Agent - Trip planning?')).toBeNull()
   })
@@ -745,7 +745,7 @@ describe('SessionRecordView', () => {
     render(<SessionRecordView sessionId="sess-1" />)
 
     const record = await screen.findByRole('list', { name: 'Session record' })
-    const asked = within(record).getByText('needs your answer below').closest('li') as HTMLElement
+    const asked = within(record).getByText('need your answer below').closest('li') as HTMLElement
     expect(within(asked).getByText('Your check rules')).toBeInTheDocument()
   })
 

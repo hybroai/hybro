@@ -157,6 +157,13 @@ async def test_the_owner_reads_the_pending_question(make_rig):
         # The card does not list it: the owner reads the id the client wrote.
         ([{"id": "fix", "name": "Fix"}], "deploy", "Coder - deploy"),
         ([], "deploy", "Coder - deploy"),
+        # A skill with the agent's own name adds nothing, hidden characters or not.
+        ([{"id": "main", "name": "Coder"}], None, "Coder"),
+        ([{"id": "main", "name": "Coder"}], "main", "Coder"),
+        ([{"id": "main", "name": "Coder\u200b"}], "main", "Coder"),
+        ([{"id": "main", "name": "coder"}], "main", "Coder - coder"),
+        # An id the card does not list is shown, whatever it reads as.
+        ([{"id": "fix", "name": "Fix"}], "Coder", "Coder - Coder"),
     ],
 )
 async def test_the_question_names_the_agent_and_the_skill(
