@@ -196,6 +196,16 @@ describe('RoomChatInput', () => {
       expectSquareActionButton(screen.getByTestId('cancelling-button'))
     })
 
+    it.each([
+      { state: { sending: true }, name: 'Sending...', testId: 'sending-button' },
+      { state: { processing: true, cancelling: true }, name: 'Stopping...', testId: 'cancelling-button' },
+      { state: { processing: true }, name: 'Stop', testId: 'stop-processing' },
+      { state: {}, name: 'Send message', testId: 'send-button' },
+    ])('names the primary action button $name', ({ state, name, testId }) => {
+      renderInput(state)
+      expect(screen.getByRole('button', { name })).toBe(screen.getByTestId(testId))
+    })
+
     it('should call onCancel when stop button is clicked', () => {
       const onCancel = vi.fn()
       renderInput({ processing: true, onCancel })
@@ -301,6 +311,17 @@ describe('RoomChatInput', () => {
 
       expect(editor.style.maxHeight).toBe('60vh')
       expect(editor.style.minHeight).toBe('200px')
+    })
+
+    it('names the expand button after what a click does', () => {
+      const { container } = renderInput()
+      const editor = container.querySelector('[data-testid="chat-input"]') as HTMLElement
+      Object.defineProperty(editor, 'scrollHeight', { configurable: true, value: 84 })
+      Object.defineProperty(editor, 'clientHeight', { configurable: true, value: 56 })
+      fireEvent.input(editor)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Expand editor' }))
+      expect(screen.getByRole('button', { name: 'Collapse editor' })).toBe(screen.getByTestId('expand-editor'))
     })
   })
 

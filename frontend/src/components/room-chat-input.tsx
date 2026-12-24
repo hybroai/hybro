@@ -1190,6 +1190,7 @@ export function RoomChatInput({
                           variant="ghost"
                           size="icon"
                           onClick={() => setIsEditorExpanded(prev => !prev)}
+                          aria-label={isEditorExpanded ? 'Collapse editor' : 'Expand editor'}
                           data-testid="expand-editor"
                           className={cn(
                             actionButtonClass,
@@ -1255,6 +1256,7 @@ export function RoomChatInput({
                             <Button
                               disabled
                               size="icon"
+                              aria-label="Sending..."
                               data-testid="sending-button"
                               className={actionButtonClass}
                             >
@@ -1277,6 +1279,7 @@ export function RoomChatInput({
                           <Button
                             disabled
                             size="icon"
+                            aria-label="Stopping..."
                             data-testid="cancelling-button"
                             className={cn(
                               actionButtonClass,
@@ -1304,6 +1307,7 @@ export function RoomChatInput({
                             "bg-muted text-muted-foreground",
                             "hover:bg-muted/80 transition-colors duration-200",
                           )}
+                          aria-label="Stop"
                           data-testid="stop-processing"
                         >
                           <Square className="h-3.5 w-3.5 fill-current" />
