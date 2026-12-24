@@ -525,6 +525,19 @@ async def test_the_sent_body_is_the_stored_body():
     }
 
 
+async def test_a_step_gets_the_mentioned_agents_name_not_the_editors_token():
+    wired = await wire(
+        [tool_events(task_call("c1", task="Plan a trip")), final_events("done")],
+        text="<@agent-a|Atlas> plan it",
+    )
+
+    await wired.run()
+
+    assert [send["text"] for send in wired.core.sends] == [
+        "Plan a trip\n\n[The user's original message]\n@Atlas plan it"
+    ]
+
+
 async def test_a_step_longer_than_the_turns_deadline_leaves_the_turn_its_time():
     core = FakeCore()
     core.auto_end = None

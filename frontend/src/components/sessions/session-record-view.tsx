@@ -392,7 +392,7 @@ function StepEntries({ step, lineId, client, answeredBelow }: {
     <>
       <Entry lineId={lineId} actor="client" name={client} action={step.agent_name ? `asked ${step.agent_name}` : 'sent a request'} at={step.sent_at}>
         <p className="whitespace-pre-wrap">{step.prompt || 'Request text unavailable'}</p>
-        {step.skill ? <p className="text-xs text-muted-foreground">Skill: {step.skill}</p> : null}
+        {step.skill && step.skill !== step.agent_name ? <p className="text-xs text-muted-foreground">Skill: {step.skill}</p> : null}
         <Files label="Files sent" files={step.files} />
       </Entry>
       {step.questions.map(question => (

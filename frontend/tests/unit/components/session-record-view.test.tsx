@@ -529,6 +529,16 @@ describe('SessionRecordView', () => {
     api.record = { ...api.record, state: 'waiting_on_owner' }
   })
 
+  it('leaves out a skill that only repeats the agent\'s name', async () => {
+    api.record = { ...api.record, waiting_question: null, state: 'completed' }
+    api.steps = [settledAt({ state: 'completed', result: 'Hello', agent_name: 'Pi (hybro)', skill: 'Pi (hybro)', questions: [] })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(await within(record).findByText('asked Pi (hybro)')).toBeInTheDocument()
+    expect(within(record).queryByText(/^Skill:/)).toBeNull()
+  })
+
   describe('files', () => {
     const NOTES = { file_id: 'a'.repeat(32), name: 'notes.txt', mime_type: 'text/plain', size_bytes: 5 }
     const OUT = { file_id: 'b'.repeat(32), name: 'out.csv', mime_type: 'text/csv', size_bytes: 2 * 1024 * 1024 }

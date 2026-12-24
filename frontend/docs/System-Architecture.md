@@ -1146,7 +1146,7 @@ segment.
   an avatar per actor (a registered agent's own `getAgentAvatarUri` avatar,
   by the Step's `agent_id`; a generic agent avatar for the
   external client or a Step without an agent; "You" for the owner): the client asked an agent (the prompt, and the
-  skill when the Step has one), the agent, or your check rules for a rule's
+  skill when the Step has one whose name is not the agent's), the agent, or your check rules for a rule's
   Question, asked you (each
   question under its header), and who answered, from the Question's
   `answered_by`: you answered (your answer text), the client answered

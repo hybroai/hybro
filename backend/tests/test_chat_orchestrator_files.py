@@ -10,6 +10,7 @@ import pytest
 
 from chat.orchestrator import steps
 from chat.orchestrator.client import FileNotFound, PayloadTooLarge, SessionGone
+from chat.orchestrator.contracts.transcript import strip_history_label
 from chat.orchestrator.files import LABEL, MAX_CALL_FILES_BYTES, step_text
 from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.turns import RoomSessionLink, ToolTarget, TurnCall
@@ -54,6 +55,75 @@ def test_step_text_adds_the_persons_message_under_the_label():
 )
 def test_step_text_is_the_task_alone(person_text, accepts):
     assert step_text("task", person_text, accepts) == "task"
+
+
+def test_step_text_shows_a_mention_as_the_agents_name():
+    """The stored message keeps the editor's token; the agent gets the name,
+    and the person's line breaks and spaces as they are."""
+    person = "<@74f1b36c|Pi (hybro)> hi\n\n  - one\n  - two"
+    assert step_text("Greet the person", person, True) == (
+        "Greet the person\n\n[The user's original message]\n"
+        "@Pi (hybro) hi\n\n  - one\n  - two"
+    )
+
+
+def test_step_text_keeps_code_that_only_looks_like_a_mention():
+    person = "<@74f1b36c|Pi> void add(List<@NonNull String> a) {\n  if (n || n > 9) {}"
+    assert step_text("Explain", person, True) == (
+        "Explain"
+        + SEPARATOR
+        + "@Pi void add(List<@NonNull String> a) {\n  if (n || n > 9) {}"
+    )
+
+
+def test_step_text_cuts_after_a_mention_became_a_name():
+    task = "t" * (10_000 - len(SEPARATOR) - len("@Pi hi"))
+    assert step_text(task, "<@74f1b36c|Pi> hi there", True) == (
+        task + SEPARATOR + "@Pi hi"
+    )
+
+
+@pytest.mark.parametrize(
+    ("task", "person_text"),
+    [
+        ("hi, who are you", "hi, who are you"),
+        (" plan  a\ntrip ", "plan a trip\n"),
+        ("hi", "<@74f1b36c|Pi (hybro)> hi"),
+        ("@Pi (hybro) hi", "<@74f1b36c|Pi (hybro)> hi"),
+        ("compare", "<@a1|Writer> <@b2|Research> compare"),
+        ("@Pi (hybro)", "<@74f1b36c|Pi (hybro)>"),
+        ("[historical plan, not evidence]\nhi", "hi"),
+    ],
+    ids=[
+        "same",
+        "white-space",
+        "no-mention",
+        "mention",
+        "two",
+        "only-mention",
+        "label",
+    ],
+)
+def test_step_text_does_not_repeat_a_message_the_task_already_says(task, person_text):
+    assert step_text(task, person_text, True) == strip_history_label(task)
+
+
+@pytest.mark.parametrize(
+    ("task", "person_text"),
+    [("Hi", "hi"), ("nowhere", "now here"), ("plan", "plan a trip")],
+)
+def test_step_text_keeps_a_message_that_differs_from_the_task(task, person_text):
+    assert step_text(task, person_text, True) == task + SEPARATOR + person_text
+
+
+def test_step_text_keeps_a_message_whose_sentence_names_an_agent():
+    """The model's text has no mentions, so a copied task lost the name."""
+    person = "<@a1|Writer> compare your draft with <@b2|Research>"
+    assert step_text("compare your draft with", person, True) == (
+        "compare your draft with"
+        + SEPARATOR
+        + "@Writer compare your draft with @Research"
+    )
 
 
 def test_step_text_drops_a_copied_history_label():

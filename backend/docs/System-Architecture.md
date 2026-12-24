@@ -739,7 +739,9 @@ parts so far:
   all is `invalid_tool_call` before any send. A Step's text is the task,
   then, when the agent takes text and room is left within 10,000
   characters, `[The user's original message]` and the turn's
-  `person_text` (D17). A call's body is stored without its files; before
+  `person_text` with each mention as `@AgentName` (D17); a task that already
+  says the same, white space and leading mentions aside, goes alone. A call's body
+  is stored without its files; before
   its first send in a Session, `files.resolve_files` turns its refs into
   that Session's file ids and stores them in one checkpoint named for the
   call and the Session (`chat-files:{call_id}:{session_id}`), so a resend
