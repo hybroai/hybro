@@ -63,6 +63,10 @@ class RoomCenterUserMessageRequest(BaseModel):
     )
 
 
+# The refusal of a room message that cannot be read; it repeats nothing sent.
+INVALID_MESSAGE = "The message or its attachments are not valid"
+
+
 class RoomCenterRoomMessageRequest(BaseModel):
     conversation_id: str | None = None
     limit: Any | None = None

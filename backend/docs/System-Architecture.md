@@ -3182,7 +3182,8 @@ effect ordering and compensation.
 `agent_ids` array and `saved_group` carries only `group_id`; each variant rejects
 extra keys. The route reads only `message`, `client_request_id`, `mode`,
 `agent_scope`, and `attachments` from the body, so no other targeting field
-reaches the orchestrator. Room, all-Agent, and saved-group membership are expanded
+reaches the orchestrator. A malformed `message` or `attachments` is refused with
+400, and no message or turn is stored. Room, all-Agent, and saved-group membership are expanded
 and authorized through agent discovery; clients never send expanded members. Mention IDs
 define the candidate scope, and naming an Agent also reaches the orchestrator as
 a platform-authored note on the user turn (`[Explicitly addressed by the user:
