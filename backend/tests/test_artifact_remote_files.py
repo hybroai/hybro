@@ -2,7 +2,7 @@ import socket
 from unittest.mock import AsyncMock
 
 import pytest
-from aiohttp import web
+from aiohttp import ClientConnectorError, web
 from aiohttp.test_utils import TestServer
 
 from a2a_adapter.artifact_storage import (
@@ -57,10 +57,12 @@ async def test_remote_file_rejects_non_public_dns_results(monkeypatch, address):
         await fetch_remote_file("https://example.com/file", 1)
 
 
+# A small file has arrived whole, and its connection is released, before it is read.
+@pytest.mark.parametrize("size", [1, 300_000])
 @pytest.mark.parametrize("declared", [True, False])
-async def test_remote_file_may_have_the_bytes_the_caller_allows(monkeypatch, declared):
-    size = 300_000
-
+async def test_remote_file_may_have_the_bytes_the_caller_allows(
+    monkeypatch, declared, size
+):
     async def file(request):
         if declared:
             return web.Response(body=b"x" * size, content_type="text/csv")
@@ -81,3 +83,59 @@ async def test_remote_file_may_have_the_bytes_the_caller_allows(monkeypatch, dec
         assert (len(content), mime_type) == (size, "text/csv")
         with pytest.raises(ArtifactSizeLimitError):
             await fetch_remote_file(uri, size - 1)
+
+
+@pytest.mark.parametrize(
+    ("host", "resolved"),
+    [
+        # aiohttp dials an address in the URL without asking the resolver.
+        ("127.0.0.1", ["203.0.113.1"]),
+        ("files.example", ["127.0.0.1"]),
+        ("files.example", ["127.0.0.1", "::1"]),
+    ],
+)
+async def test_remote_file_never_dials_a_non_public_address(
+    monkeypatch, host, resolved
+):
+    asked = []
+
+    async def file(request):
+        asked.append(request.path)
+        return web.Response(body=b"x")
+
+    app = web.Application()
+    app.router.add_get("/a", file)
+    addresses = [
+        (socket.AF_INET6 if ":" in address else socket.AF_INET, address)
+        for address in resolved
+    ]
+    monkeypatch.setattr(
+        "a2a_adapter.artifact_storage._resolve_public",
+        AsyncMock(return_value=addresses),
+    )
+    async with TestServer(app, host="127.0.0.1") as server:
+        with pytest.raises(ClientConnectorError, match="non-public"):
+            await fetch_remote_file(f"http://{host}:{server.port}/a", 1)
+    assert asked == []
+
+
+async def test_remote_file_redirect_never_dials_a_non_public_address(monkeypatch):
+    asked = []
+
+    async def file(request):
+        asked.append(request.path)
+        raise web.HTTPFound(f"http://127.0.0.2:{request.url.port}/private")
+
+    app = web.Application()
+    app.router.add_get("/a", file)
+    app.router.add_get("/private", file)
+    storage = "a2a_adapter.artifact_storage"
+    first_hop = AsyncMock(return_value=[(socket.AF_INET, "127.0.0.1")])
+    monkeypatch.setattr(f"{storage}._resolve_public", first_hop)
+    monkeypatch.setattr(
+        f"{storage}._public_address", lambda address: address == "127.0.0.1"
+    )
+    async with TestServer(app, host="127.0.0.1") as server:
+        with pytest.raises(ClientConnectorError, match="non-public"):
+            await fetch_remote_file(f"http://files.example:{server.port}/a", 1)
+    assert asked == ["/a"]
