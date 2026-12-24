@@ -223,9 +223,14 @@ export function RoomChatInput({
     return agents.filter(a => idSet.has(a.id))
   }, [agents, selectedGroup, selectedGroupDispatch, groups, roomAgentIds])
 
-  const filteredAgents = scopedAgents.filter(agent =>
-    agent.name.toLowerCase().includes(mentionQuery.toLowerCase())
-  )
+  // A fully typed name comes first, so Enter picks it over longer names that contain it.
+  const query = mentionQuery.toLowerCase()
+  const isFullName = (agent: RoomChatInputAgent) => agent.name.toLowerCase() === query.trimEnd()
+  const filteredAgents = scopedAgents
+    .filter(agent => agent.name.toLowerCase().includes(query) || isFullName(agent))
+    .sort((a, b) => Number(isFullName(b)) - Number(isFullName(a)))
+  // Text that matches no agent is ordinary text: the list closes and Enter sends.
+  const suggestionsOpen = showAgentSuggestions && (query === '' || filteredAgents.length > 0)
 
   const agentNameMap = useMemo(
     () => Object.fromEntries(agents.map(a => [a.id, a.name])),
@@ -388,7 +393,8 @@ export function RoomChatInput({
     onExternalValueConsumed?.()
   }, [externalValue, message, onExternalValueConsumed, continuousExternalUpdate])
 
-  // Get plain text from editor (display format)
+  // Get plain text from editor. Finished mentions become newlines of the same
+  // length: offsets match the display format, but no mention is found in them.
   const getEditorText = (): string => {
     if (!editorRef.current) return ''
 
@@ -399,7 +405,7 @@ export function RoomChatInput({
       } else if (node.nodeType === Node.ELEMENT_NODE) {
         const element = node as HTMLElement
         if (element.classList.contains('room-mention')) {
-          text += `@${element.dataset.name || ''}`
+          text += '\n'.repeat(`@${element.dataset.name || ''}`.length)
         } else if (element.tagName === 'BR') {
           text += '\n'
         } else {
@@ -478,37 +484,12 @@ export function RoomChatInput({
     if (!selection || selection.rangeCount === 0 || !editorRef.current) return 0
 
     const range = selection.getRangeAt(0)
+    if (!editorRef.current.contains(range.endContainer)) return getEditorText().length
+
     const preCaretRange = range.cloneRange()
     preCaretRange.selectNodeContents(editorRef.current)
     preCaretRange.setEnd(range.endContainer, range.endOffset)
-
-    let position = 0
-    const traverse = (node: Node): boolean => {
-      if (node === range.endContainer) {
-        position += range.endOffset
-        return true
-      }
-
-      if (node.nodeType === Node.TEXT_NODE) {
-        position += node.textContent?.length || 0
-      } else if (node.nodeType === Node.ELEMENT_NODE) {
-        const element = node as HTMLElement
-        if (element.classList.contains('room-mention')) {
-          position += `@${element.dataset.name || ''}`.length
-        } else {
-          for (const child of Array.from(node.childNodes)) {
-            if (traverse(child)) return true
-          }
-        }
-      }
-      return false
-    }
-
-    for (const child of Array.from(editorRef.current.childNodes)) {
-      if (traverse(child)) break
-    }
-
-    return position
+    return serializeNodes(preCaretRange.cloneContents().childNodes).plain.length
   }
 
   // Set cursor position
@@ -580,9 +561,10 @@ export function RoomChatInput({
     const text = getEditorText()
     setPlainTextLength(text.length)
 
-    // Check for @ mentions
+    // Check for @ mentions. Names may hold spaces, hyphens and any script; an @
+    // after a word character or slash (an address) or before a space is plain text.
     const beforeCursor = text.slice(0, cursorPos)
-    const mentionMatch = beforeCursor.match(/@(\w*)$/)
+    const mentionMatch = beforeCursor.match(/(?<![\w/\p{Script=Latin}])@((?!\s)[^@\n]*)$/u)
 
     if (mentionMatch) {
       setMentionQuery(mentionMatch[1])
@@ -850,7 +832,10 @@ export function RoomChatInput({
   }, [message])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (showAgentSuggestions) {
+    // While an input method composes text, Enter and the arrows belong to it.
+    // Safari ends the composition before the confirming key, which has code 229.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (suggestionsOpen) {
       switch (e.key) {
         case 'ArrowDown':
           e.preventDefault()
@@ -980,7 +965,7 @@ export function RoomChatInput({
   return (
     <div className="relative">
       {/* Agent suggestions dropdown */}
-      {showAgentSuggestions && (
+      {suggestionsOpen && (
         <div
           ref={suggestionsRef}
           className={cn(
@@ -1246,7 +1231,8 @@ export function RoomChatInput({
                         onClick={() => {
                           if (disableMentionButton || !editorRef.current) return
                           editorRef.current.focus()
-                          document.execCommand('insertText', false, '@')
+                          const afterWord = /\S$/.test(getEditorText().slice(0, getCursorPosition()))
+                          document.execCommand('insertText', false, afterWord ? ' @' : '@')
                           handleInput()
                         }}
                       >
