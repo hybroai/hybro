@@ -67,7 +67,7 @@ flowchart TD
 | Layer | Module | Owns |
 |---|---|---|
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
-| Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, the start pass that takes up the calls a stopped process left running, and the copy at start of the Sessions that 0.2.19 to 0.4.10 stored. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
+| Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, the start pass that takes up the calls a stopped process left running, the copy at start of the Sessions that 0.2.19 to 0.4.10 stored, and the deletion of their old records. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
 | Product | `conversation` | Room chat's room store: rooms, messages, membership, timeline, attachments, user-message commit, quotes, deletion. |
 | Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, followed until the agent's task ends, also after a restart, or ended at its time limit; mapped to its outcome and handed to `session`; stopping a call and telling its agent once. |
 | Core | `approval` | Questions (`core_questions`): what a check rule asks the owner and what an agent asks the Step's client, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
@@ -96,8 +96,8 @@ Dependency rules:
 - Cross-module contracts live in `common`; a DTO or Protocol used by one module
   lives in that module.
 - Each module's persistence lives in its own `repository/` package (except the copy of
-  released Sessions, `session/migration.py`, which reads the old collections and
-  `core_steps` and writes its marker directly), and
+  released Sessions and the deletion of their old records, `session/migration.py`,
+  which uses the old collections, `core_steps` and its marker directly), and
   `container.py` builds each store directly over `mongo.collection(...)`. `dal`
   keeps connection management and the generic Mongo client.
 - `a2a_adapter` owns every production import of the A2A SDK and imports nothing
@@ -1059,7 +1059,8 @@ registered on `events.CATALOG`. Code logs through
   `bundled_agent_registered`, `agent_deactivated`, `agent_reactivated`,
   `local_agents_deactivated`, `job_run_completed`, `job_iteration_failed`,
   `sse_subscription_refused`,
-  `client_token_not_required_on_public_listener` and `released_sessions_copied`.
+  `client_token_not_required_on_public_listener`, `released_sessions_copied` and
+  `released_sessions_deleted`.
   The per-call transport events (`http_request_completed`,
   `llm_call_completed`, `a2a_call_completed`) are not system events.
 - `common.middleware.request_logging` emits one `http_request_completed` per
@@ -1559,7 +1560,8 @@ stands behind it. `SessionService`, `BoundSessionAccess`,
   `files` write for the change. The copy of released Sessions also writes its position,
   `core_sessions_copy` in `migration_markers`, outside a commit.
 - Reads, for that copy only: the old `sessions`, `rooms`, `room_user_messages` and
-  `orchestrator_runs` (see
+  `orchestrator_runs`. Later in the start it deletes the old records, among them the
+  Sessions' rows in Room chat's collections (see
   [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)).
 - Exposes: `SessionAccess` (the client's open, send, list, reads, answer, cancel, close,
   delete, and add and read of a file), `OwnerSessionAccess` (the owner's list,
@@ -1799,7 +1801,8 @@ Operator tools, run from `backend/` as `uv run python -m scripts.<name>`:
 - `delete_legacy_orchestrator_runs`: deletes schema-5 or non-canonical
   `orchestrator_runs` documents with their run events, recovery leases, Agent
   calls, and Agent tool bindings. Dry run by default; `--apply` writes. No
-  archive.
+  archive. Each start drops these collections (see
+  [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)).
 - `migrate_room_timeline_sort_keys`: audits and backfills `timeline_sort_us`
   (see [Stable Room timeline pagination](#stable-room-timeline-pagination)).
 - `check_no_legacy_imports`: fails when Python files import any of the root
@@ -1837,7 +1840,8 @@ Startup phases:
 2. Background services: start the background jobs, then the step path
    (`start_step_path`: refuse a MongoDB without transactions, copy released
    Sessions, run the start pass, watch the pending Questions); bind
-   `APIGatewayDeps`; resolve the chat profiles; build the chat orchestrator with a
+   `APIGatewayDeps`; resolve the chat profiles; drop the old room memory and delete
+   the old records of the released Sessions; build the chat orchestrator with a
    new token for its managed client; and, last, start its recovery pass. A failure
    aborts startup.
 3. Serving: `validate_runtime_bindings` checks the bindings before traffic is
@@ -1878,7 +1882,7 @@ before its replacement is created; `/health` returns 503 if recreation fails.
 | `room_quotes` | `conversation.repository.quote_mongo.RoomQuoteMongoRepository` |
 | `migration_markers` | `conversation.repository.indexes` (timeline marker), `session.migration` (`core_sessions_copy`, the position of the copy of released Sessions) |
 | `room_files` | `room_files.service.RoomFiles` |
-| `hitl_requests`, `hitl_interactions`, `hitl_resume_commands` | none in this build; older builds wrote them |
+| `hitl_requests` | none in this build; older builds wrote them, and Room chat reads them for old cards |
 | `room_events`, `room_event_seq` | `delivery.room_events.MongoRoomEventStore` |
 | `core_events`, `core_event_seq` | `events.log.MongoEventLog` (inside the transaction of the change it records) |
 | `core_sessions` | `session.repository.MongoSessionRepository` (inside a commit) |
@@ -1886,10 +1890,8 @@ before its replacement is created; `/health` returns 503 if recreation fails.
 | `core_agent_calls` | `execution.repository.MongoAgentCallRepository` (inside a commit) |
 | `core_questions` | `approval.repository.MongoQuestionRepository` (inside a commit) |
 | `core_files` | `files.repository.MongoFileRepository` (inside a commit) |
-| `sessions` | none in this build; the Sessions of 0.2.19 to 0.4.10, which `session.migration` reads |
-| `session_steps` | none in this build; an unreleased build wrote it |
-| `orchestrator_runs` | none in this build; the Runs of 0.2.19 to 0.4.10, which `session.migration` reads |
-| `orchestrator_run_events`, `orchestrator_recovery_leases`, `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_hitl_interactions` | none in this build; older builds wrote them |
+| `sessions`, `orchestrator_runs` | none in this build; the Sessions and Runs of 0.2.19 to 0.4.10, which `session.migration` reads and then drops |
+| `session_steps`, `orchestrator_run_events`, `orchestrator_recovery_leases`, `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_hitl_interactions`, `hitl_interactions`, `hitl_resume_commands` | none in this build; older builds wrote them, and `session.migration` drops them |
 | `orchestrator_room_epochs` | `conversation.repository.room_epochs.MongoRoomEpochStore` |
 | `diagnostic_system_events` | `diagnostics.repository.mongo.DiagnosticsMongoRepository` (capped, 16 MiB) |
 | `diagnostic_log_records` | `diagnostics.repository.mongo.DiagnosticsMongoRepository` (capped, 32 MiB) |
@@ -1904,12 +1906,13 @@ Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every boun
 `RoomStateOwner` (`chat.orchestrator.deletion.ChatRoomStateOwner`,
 `MessageMongoRepository`, `RoomQuoteMongoRepository`) and succeeds only if all report that no rows remain.
 A room's `room_events` and its `room_event_seq` counter go after its owned data, and
-`orchestrator_room_epochs` keeps the deactivated epoch record. The other
-`orchestrator_*` collections, the `hitl_*` ones,
-`sessions`, `session_steps`, and the room, messages and Runs of a
-Session that 0.4.10 or an older release opened stay as that release left them, also
-when the Session or the room is deleted; and `clients`, `client_settings`,
-`migration_markers`, and
+`orchestrator_room_epochs` keeps the deactivated epoch record. Each start drops the
+collections that `session.migration` drops and deletes the rooms of the released
+Sessions with their rows (see
+[Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)). An install that has a
+Session of a Clerk user keeps all of these as the release left them, also when the
+Session or the room is deleted, and logs nothing about it. Room chat's `hitl_requests`,
+`clients`, `client_settings`, `migration_markers`, and
 `agent_capability_issues` are retained, with no deletion or TTL. A rule in
 `rules` is deleted only by the owner's `DELETE /rules/{rule_id}`, and the
 reorder counter there is kept. `diagnostic_system_events` and
@@ -4017,7 +4020,7 @@ grow.
 pass and before the routes serve. It reads the old `sessions` of the local owner,
 their `rooms`, `room_user_messages` and `orchestrator_runs`, and writes none of them.
 No other code of the step path (`session`, `execution`, `approval`, `events`, `files`)
-reads rooms or Runs.
+reads rooms or Runs, except the deletion below.
 
 - Order. Old Sessions are read by `_id`, 50 at a time, and the requests of one 10 at a
   time. Each page of requests is one `EventLog.commit`: the first writes the `open` Event,
@@ -4046,6 +4049,28 @@ reads rooms or Runs.
   class. A failed read or commit is no such case: it stops the start.
 - A Session without requests, or of another owner (a Clerk install), is not copied and
   not logged. `released_sessions_copied` counts what this start copied.
+
+`delete_released_sessions` (same file) runs at each start after the copy, once the chat
+profiles were accepted: a start that is refused before has deleted nothing. A failure
+stops the start, and the next one goes on.
+
+- Clerk. When `sessions` holds a Session whose `owner_user_id` is a text other than the
+  local owner's, it deletes nothing and logs nothing, at any start: also the old records
+  of the install's other Sessions stay.
+- The log. Before anything goes, `released_session_not_copied` names each old Session
+  without a `core_sessions` record by its id and `_id`: one that could not be read, one
+  without requests, or one deleted since the copy. Not named: a copied Session's
+  questions and returned files, its requests that could not be read, and what 0.4.10
+  added to it after the copy.
+- Rooms. For each room with `owner_product: "session"` its rows go from
+  `room_user_messages`, `room_agent_messages`, `room_events`, `room_event_seq`,
+  `hitl_requests`, `orchestrator_room_epochs`, `runs` and `run_events`, then the room.
+  Rows of other rooms stay. A returned file, which no message names, goes with the
+  cleaner of `room_files`.
+- Collections. It drops the ones that only older builds used (see
+  [Collection ownership](#collection-ownership)), `sessions` last, and then logs
+  `released_sessions_deleted` with the number of old Sessions. A start that finds none
+  logs nothing. The marker of the copy stays.
 
 #### Client event stream and reads
 
@@ -4319,8 +4344,10 @@ stream's wake-ups live in that process, so two backends must not share a databas
 ### Deployment readiness
 
 An upgrade needs no step before it. Each start copies the Sessions of 0.2.19 to 0.4.10
-(see [Sessions](#sessions)). Of the other old records this build reads only
-`hitl_requests`, for the cards of old messages.
+and then deletes their old records (see
+[Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)): the only full way back to
+0.4.x is a copy of the volume from before the upgrade. Of the other old records this
+build reads only `hitl_requests`, for the cards of old messages.
 
 `uv run python -m scripts.check_legacy_lifecycle_readiness` still counts, read-only, what
 releases before 0.4 left behind, and

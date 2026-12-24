@@ -1,4 +1,4 @@
-"""The copy of the Sessions that v0.2.19 to v0.4.10 stored, at the first start.
+"""The copy of the Sessions that v0.2.19 to v0.4.10 stored, and their deletion.
 
 Every test starts the app over a store that a released backend wrote
 (``tests/_released_store.py``) and reads it through the routes.
@@ -20,16 +20,19 @@ from pymongo.errors import AutoReconnect, OperationFailure
 
 from common.observability.logging import StructuredFormatter
 from container import ensure_step_path_indexes
-from session import migration
+from session import delete_released_sessions, migration
 from tests._core_mongo import MONGO_KINDS, core_mongo
 from tests._released_store import (
     CORE,
     MARKERS,
+    OLD,
     RELEASES,
+    SHARED,
     WRITES,
     Doc,
     ReleasedStore,
     Watched,
+    add_chat,
     clear,
     copied,
     dump,
@@ -1078,3 +1081,249 @@ async def test_a_session_copied_before_its_marker_is_skipped(start, mongo, store
     await rig.restart()
     assert await dump(mongo, *CORE) == first
     assert deepcopy(first)["core_sessions"]
+
+
+# -- the deletion ----------------------------------------------------------------
+
+NOT_COPIED = "released_session_not_copied"
+DELETED = "released_sessions_deleted"
+
+
+async def _upgrade(rig: StepRig, mongo) -> None:
+    """The next start: the copy, then the deletion."""
+    await rig.restart()
+    await delete_released_sessions(mongo)
+
+
+async def _only_chat_is_left(mongo, chat: dict[str, list[Doc]]) -> None:
+    left = await dump(mongo, *OLD, *chat)
+    assert {name: left[name] for name in OLD} == {name: [] for name in OLD}
+    assert {name: left[name] for name in chat} == chat
+
+
+async def test_the_copied_sessions_and_the_chat_stay(start, mongo, store, caplog):
+    caplog.set_level(logging.INFO)
+    chat = await add_chat(mongo)
+    rig = await start(store.fill())
+    new = await dump(mongo, *CORE, MARKERS)
+    before = await dump(mongo, *OLD, *SHARED)
+    assert all(before.values())
+    assert _lines(caplog, DELETED) == []
+    await delete_released_sessions(mongo)
+    await _only_chat_is_left(mongo, chat)
+    assert await dump(mongo, *CORE, MARKERS) == new
+    assert _lines(caplog, NOT_COPIED) == []
+    (line,) = _lines(caplog, DELETED)
+    assert (line.levelno, line.sessions) == (logging.INFO, 14)
+    # Also after the next start.
+    for _ in range(2):
+        async with rig.client() as client:
+            for name in store.ids:
+                await _reads_as_released(rig, client, store, name)
+        await _upgrade(rig, mongo)
+
+
+async def test_the_deletion_touches_no_other_collection(make_rig, mongo, store):
+    await store.fill().load(mongo)
+    watched = Watched(mongo)
+    await make_rig(mongo=watched)
+    watched.begin()
+    await delete_released_sessions(watched)
+    calls = [(name, method) for name, method, *_ in watched.calls]
+    assert not {method for _name, method in calls} & WRITES
+    assert {name for name, method in calls if method == "delete_many"} == set(SHARED)
+    dropped = [name for name, method in calls if method == "drop"]
+    assert sorted(dropped) == sorted(OLD)
+    # What is still there tells the next start what is left to do.
+    assert dropped[-1] == "sessions"
+    deleted = [name for name, method in calls if method == "delete_many"]
+    assert deleted[-1] == "rooms"
+
+
+def _uncopied(store: ReleasedStore) -> set[tuple[str, str]]:
+    """Make four Sessions that the copy leaves out; the ids the log has for them."""
+    store.session("done")["status"] = "paused"
+    store.session("failed")["requests"] = []
+    del store.session("spaces")["owner_user_id"]
+    row = store.session("killed")
+    row["session_id"] = {"$no": "text"}
+    named = {
+        (store.ids[name], str(store.session(name)["_id"]))
+        for name in ("done", "failed", "spaces")
+    }
+    return named | {("invalid", str(row["_id"]))}
+
+
+@pytest.mark.parametrize("by_0_5_0", [False, True], ids=["one start", "from 0.5.0"])
+async def test_a_session_that_was_not_copied_is_named(
+    start, mongo, store, caplog, by_0_5_0
+):
+    caplog.set_level(logging.INFO)
+    chat = await add_chat(mongo)
+    named = _uncopied(store)
+    rig = await start(store.fill())
+    if by_0_5_0:
+        # The marker is past them: the copy of this start does not see them.
+        caplog.clear()
+        await rig.restart()
+        assert _lines(caplog, "released_session_unreadable") == []
+    await delete_released_sessions(mongo)
+    lines = _lines(caplog, NOT_COPIED)
+    assert len(lines) == 4
+    assert {(line.session_id, line.stored_id) for line in lines} == named
+    assert {line.levelno for line in lines} == {logging.ERROR}
+    (line,) = _lines(caplog, DELETED)
+    assert line.sessions == 14
+    await _only_chat_is_left(mongo, chat)
+    # An id and nothing that was said.
+    formatter = StructuredFormatter(output_format="json", environment="test")
+    output = "".join(formatter.format(record) for record in [*lines, line])
+    assert store.client_label not in output
+    assert not [
+        row["title"] for row in store.rows["sessions"] if row["title"] in output
+    ]
+
+
+async def test_a_session_deleted_before_the_deletion(start, mongo, store, caplog):
+    chat = await add_chat(mongo)
+    rig = await start(store.fill())
+    session_id = store.ids["done"]
+    async with rig.client() as client:
+        deleted = await client.delete(f"/sessions/{session_id}/record")
+        assert deleted.status_code == 200, deleted.text
+        assert len(await mongo.collection("sessions").find({})) == 14
+        for _ in range(2):
+            await _upgrade(rig, mongo)
+            await _only_chat_is_left(mongo, chat)
+            gone = await client.get(f"/sessions/{session_id}")
+            assert gone.status_code == 404
+    (line,) = _lines(caplog, NOT_COPIED)
+    assert line.session_id == session_id
+
+
+async def test_a_start_after_a_deletion_that_failed_at_any_point(
+    make_rig, mongo, small_pages, caplog
+):
+    """Every read, delete and drop fails once: the start fails with nothing deleted
+    that the log does not name, and the next start goes on."""
+    caplog.set_level(logging.INFO)
+    store = ReleasedStore().keep("done", "failed", "spaces", "killed", "closed")
+    named = _uncopied(store)
+    chat = await add_chat(mongo)
+    await store.fill().load(mongo)
+    watched = Watched(mongo)
+    rig = await make_rig(mongo=watched)
+    new = await dump(mongo, *CORE, MARKERS)
+    old = await dump(mongo, *store.rows)
+
+    def names() -> set[tuple[str, str]]:
+        lines = _lines(caplog, NOT_COPIED)
+        return {(line.session_id, line.stored_id) for line in lines}
+
+    watched.begin()
+    await delete_released_sessions(watched)
+    total = len(watched.calls)
+    assert total > len(OLD) + len(SHARED)
+    for fail_at in range(1, total + 1):
+        await store.load(mongo)
+        assert await dump(mongo, *store.rows) == old
+        caplog.clear()
+        watched.begin(fail_at=fail_at, error=AutoReconnect("lost"))
+        with pytest.raises(AutoReconnect):
+            await delete_released_sessions(watched)
+        if await dump(mongo, *store.rows) != old:
+            assert names() == named
+        assert _lines(caplog, DELETED) == []
+        watched.begin()
+        await _upgrade(rig, watched)
+        assert names() == named
+        (line,) = _lines(caplog, DELETED)
+        assert line.sessions == 5
+        await _only_chat_is_left(mongo, chat)
+        assert await dump(mongo, *CORE, MARKERS) == new
+
+
+async def test_a_second_deletion_does_nothing(start, mongo, store, caplog):
+    caplog.set_level(logging.INFO)
+    chat = await add_chat(mongo)
+    rig = await start(store.fill())
+    new = await dump(mongo, *CORE, MARKERS)
+    await delete_released_sessions(mongo)
+    caplog.clear()
+    await _upgrade(rig, mongo)
+    await _only_chat_is_left(mongo, chat)
+    assert await dump(mongo, *CORE, MARKERS) == new
+    assert _lines(caplog, NOT_COPIED) == _lines(caplog, DELETED) == []
+
+
+async def test_the_deletion_on_a_new_install(make_rig, mongo, caplog):
+    caplog.set_level(logging.INFO)
+    await make_rig(mongo=mongo)
+    await delete_released_sessions(mongo)
+    rows = await dump(mongo, *OLD, *SHARED, *CORE, MARKERS)
+    assert not any(rows.values())
+    assert _lines(caplog, NOT_COPIED) == _lines(caplog, DELETED) == []
+
+
+async def test_a_session_opened_after_the_deletion(start, mongo, store, caplog):
+    """0.4.10 may run on this database: its new Session is copied, then deleted."""
+    caplog.set_level(logging.INFO)
+    chat = await add_chat(mongo)
+    rig = await start(store)
+    await delete_released_sessions(mongo)
+    known = {id(row) for rows in store.rows.values() for row in rows}
+    session_id = store.add_session("back")
+    for name, rows in store.rows.items():
+        rows[:] = [row for row in rows if id(row) not in known]
+        assert len(rows) == (name not in {"room_agent_messages", "room_events"})
+    await store.load(mongo)
+    caplog.clear()
+    await _upgrade(rig, mongo)
+    await _only_chat_is_left(mongo, chat)
+    async with rig.client() as client:
+        got = await _get(client, f"/sessions/{session_id}")
+        assert [e["client_request_id"] for e in got["history"]] == ["back-open"]
+        assert len((await _get(client, "/sessions"))["sessions"]) == len(store.ids)
+    assert _lines(caplog, NOT_COPIED) == []
+    (line,) = _lines(caplog, DELETED)
+    assert line.sessions == 1
+
+
+async def test_the_deletion_reads_in_pages(make_rig, mongo, store, small_pages, caplog):
+    chat = await add_chat(mongo)
+    named = _uncopied(store)
+    await store.fill().load(mongo)
+    watched = Watched(mongo)
+    await make_rig(mongo=watched)
+    watched.begin()
+    await delete_released_sessions(watched)
+    await _only_chat_is_left(mongo, chat)
+    lines = _lines(caplog, NOT_COPIED)
+    assert len(lines) == 4
+    assert {(line.session_id, line.stored_id) for line in lines} == named
+    finds = [
+        kwargs for _name, method, _args, kwargs in watched.calls if method == "find"
+    ]
+    # 14 Sessions, with one look at the records for each page, and 16 rooms.
+    assert len(finds) >= 7 + 7 + 8
+    assert all(0 < kwargs.get("limit", 0) <= 2 for kwargs in finds)
+
+
+async def test_a_clerk_session_keeps_everything(start, mongo, store, caplog):
+    """The old records of the other Sessions stay too, at every start."""
+    caplog.set_level(logging.INFO)
+    chat = await add_chat(mongo)
+    store.session("closed")["owner_user_id"] = "user_2clerk"
+    store.session("failed")["requests"] = []
+    rig = await start(store.fill())
+    everything = [*OLD, *chat, *CORE, MARKERS]
+    before = await dump(mongo, *everything)
+    assert len(before["sessions"]) == 14
+    await delete_released_sessions(mongo)
+    assert await dump(mongo, *everything) == before
+    await _upgrade(rig, mongo)
+    assert await dump(mongo, *everything) == before
+    assert _lines(caplog, NOT_COPIED) == _lines(caplog, DELETED) == []
+    async with rig.client() as client:
+        for name in store.ids.keys() - {"closed", "failed"}:
+            await _reads_as_released(rig, client, store, name)

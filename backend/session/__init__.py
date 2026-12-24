@@ -6,7 +6,7 @@ one ``events`` commit; the Agent call of a Step is ``execution``'s.
 """
 
 from session.access import BoundOwnerSessionAccess, BoundSessionAccess
-from session.migration import copy_released_sessions
+from session.migration import copy_released_sessions, delete_released_sessions
 from session.repository import (
     SESSIONS_COLLECTION,
     STEPS_COLLECTION,
@@ -27,6 +27,7 @@ __all__ = [
     "SessionService",
     "StreamSlots",
     "copy_released_sessions",
+    "delete_released_sessions",
     "released_state",
     "session_state",
 ]

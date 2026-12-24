@@ -616,4 +616,5 @@ uv run python -m scripts.check_legacy_lifecycle_readiness
 `check_legacy_lifecycle_readiness` counts the legacy lifecycle and data-shape
 records in the configured Mongo database (or `--mongo-url`/`--database`) that
 must reach zero before each legacy-removal step; each line names the step it
-gates.
+gates. A start deletes the old Session collections and the Runs, so their lines read
+zero; an install that has a Session of a Clerk user keeps them.

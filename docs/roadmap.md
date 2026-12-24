@@ -828,13 +828,15 @@ against a scripted A2A agent.
 - What cannot be read does not stop the start: such a request becomes a Step that
   `failed` with `record_unreadable`, such a Session is not copied, and the log
   names both. A failure of MongoDB stops the start, and the next one goes on.
-- The old collections stay for one release, so that a user can go back. The
-  README and the release notes say how.
-- The next release keeps the copy, since a user may skip this one. At start, right
-  after the copy, it drops `sessions`, `session_steps`, the `orchestrator_*` and `hitl_*`
-  collections that nothing else reads, and the Sessions' rooms with their rows,
-  among them those of deleted rooms. What the copy could not read goes too. The copy
-  itself goes with the support for upgrades from 0.4.x.
+- 0.5.0 kept the old collections, so that a user could go back.
+- 0.5.1 keeps the copy, since a user may skip 0.5.0. At start, after the copy and once
+  the chat profiles were accepted, it drops `sessions`, `session_steps`, and the
+  `orchestrator_*` and `hitl_*` collections that nothing else reads, and it deletes the
+  Sessions' rooms with their rows. `hitl_requests` and `orchestrator_room_epochs` stay
+  for Room chat. What was not copied goes too, and the log names each such Session. An
+  install that has a Session of a Clerk user keeps all old records. The README and the
+  release notes say so. The copy and the deletion go with the support for upgrades from
+  0.4.x.
 - It is tested on a v0.4.10 volume on the dev instance before it is released.
 - Room chat's rooms and messages are not touched.
 
@@ -993,7 +995,7 @@ old code stays readable at the commit before piece 1.
 
 - Every piece's own line in the table holds.
 - The step path has no room, chat message, Run, turn or tool call, except what the
-  copy of released Sessions reads. A boundary
+  copy of released Sessions reads and the deletion after it removes. A boundary
   test keeps `session`, `execution`, `approval`, `events` and `files` from
   importing `conversation`, `delivery` or `chat`
   (`test_core_step_modules_import_no_room_chat_or_route_module`).
@@ -1093,6 +1095,12 @@ agent needs. Runs with real clients on 0.5.0 showed that a client that lost its
 **What a client or the owner can notice.** A title given to `POST /sessions` is no longer
 only for the owner: the session's client reads it too. A session opened without a token is
 in no client's list.
+
+## Between phases 5 and 6: The old Session records go
+
+At start, 0.5.1 deletes what 0.2.19 to 0.4.10 stored of their Sessions (see "Stored
+data" in phase 5). A user who wants to go back to 0.4.x with them needs a copy of the
+volume from before the upgrade.
 
 ## Phase 6: Build what does not exist yet
 

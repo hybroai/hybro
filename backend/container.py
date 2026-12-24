@@ -108,6 +108,7 @@ from session import (
     MongoStepRepository,
     SessionService,
     copy_released_sessions,
+    delete_released_sessions,
 )
 from session.protocols import AgentCallCounter, CallRules
 
@@ -970,6 +971,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
         # Nothing reads or writes the room memory any more.
         await drop_room_memory_collections(mongo_dal)
+        # Not right after the copy: a start refused above must not have deleted.
+        await delete_released_sessions(mongo_dal)
 
         # ── The bundled orchestrator (room chat's planner) ──
         # Its managed client and a new token; the token goes only into the

@@ -393,6 +393,10 @@ class _RawFakeCollection:
         self._writing(session)
         return _DeleteResult(self._collection._delete_many(query))
 
+    async def drop(self) -> None:
+        self._writing(None)
+        self._collection.rows = []
+
     async def insert_one(
         self, document: dict, session: FakeClientSession | None = None
     ) -> _InsertResult:
