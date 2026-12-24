@@ -332,7 +332,8 @@ them too.
 null unless the call to the agent did not succeed. Then `code` and
 `message` are Hybro's, and `agent_code` and `agent_message` the agent's own
 (the message sanitized and cut to 500 characters; a message over 32,000
-characters is dropped), or null. `code` is
+characters is dropped), or null. `agent_message` is the message the agent put
+under `hybro.ai/a2a/error`, else the text of its task's `status.message`. `code` is
 `agent_failed`, `agent_rejected`, `agent_expired` or `agent_canceled` when
 the agent ended the call, `file_not_accepted` when the
 agent does not take one of the step's files, `file_not_found` or

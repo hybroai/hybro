@@ -395,6 +395,37 @@ async def test_end_frame_follows_the_result_status(state, outcome, failure_reaso
     assert (stored.status, stored.reason) == expected
 
 
+@pytest.mark.parametrize(
+    ("agent_message", "shown"),
+    [
+        ("In use by another.", "The agent said: In use by another."),
+        ("m" * 500, "The agent said: " + "m" * 484),
+        (None, "The agent failed the task."),
+    ],
+    ids=["agent", "cut", "hybro"],
+)
+async def test_the_failed_calls_frame_marks_the_agents_own_words(agent_message, shown):
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+    core.end(
+        core.sends[0]["client_request_id"],
+        "failed",
+        reason="agent_failed",
+        error=SessionStepError(
+            code="agent_failed",
+            message="The agent failed the task.",
+            agent_message=agent_message,
+        ),
+    )
+    await runner
+
+    (end,) = await _ends(wired)
+    assert (end["error_code"], end["error_message"]) == ("agent_failed", shown)
+
+
 async def test_a_denied_call_is_not_a_declaration_failure():
     core = FakeCore()
     core.auto_end = "denied"

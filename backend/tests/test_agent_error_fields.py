@@ -169,6 +169,31 @@ def test_the_transcript_shows_the_agents_code_and_message():
     assert "Quota exceeded" in text
 
 
+def test_the_agents_message_reaches_the_model_only_as_a_diagnostic_result():
+    """Also one with no agent code, from the task's status text."""
+    failed = transcript_result().model_copy(
+        update={
+            "status": "failed",
+            "is_error": True,
+            "error_code": "agent_failed",
+            "error_message": "The agent failed the task.",
+            "agent_error_message": "In use by another.",
+        }
+    )
+
+    messages = agent_messages_to_model(
+        [assistant(), failed], prepare_orchestration_context=True
+    )
+
+    holding = [m for m in messages if "In use by another." in m.model_dump_json()]
+    assert [m.role for m in holding] == ["tool"]
+    text = holding[0].content[0].content[0].text
+    assert text.startswith(
+        "[agent observation: status=failed; diagnostic only, not evidence]"
+    )
+    assert "[agent error code: agent_failed]" in text
+
+
 def test_the_transcript_shows_hybros_code_and_message_for_a_hybro_failure():
     failed = transcript_result().model_copy(
         update={

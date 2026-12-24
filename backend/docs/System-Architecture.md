@@ -4158,7 +4158,8 @@ External agent contract: publish a standard Agent Card and be registered; return
 `input-required` with typed `hybro.ai/a2a/interaction` metadata, or
 `auth-required` for a sign-in, to ask the Step's client (see
 [Waiting for the client](#waiting-for-the-client); an untyped
-`input-required` with status text is asked as one free-text question); on `failed` or `rejected`, optionally put
+`input-required` with status text is asked as one free-text question); on `failed` or `rejected`, say why
+in the text of `status.message`, and optionally put
 `{"code": "<identifier>", "message": "<short reason>"}` under
 `hybro.ai/a2a/error` in `status.message.metadata` (code
 `[A-Za-z][A-Za-z0-9_.:-]{0,63}`, message capped at 500 characters); support
@@ -4167,13 +4168,18 @@ not proceed", sent when Hybro ends a call whose task may still run.
 
 A failed call's `hybro.ai/a2a/error` code and message are stored apart from
 Hybro's own, as `agent_code` and `agent_message` of the Step's `error`; `code` and
-`message` hold only Hybro's. `execution` makes the message public before it is stored
+`message` hold only Hybro's. When the key gives no usable message, `agent_message` is
+the text of the task's `status.message`; `agent_code` comes only from the key. This
+holds for every task that ended `failed`, `rejected`, `canceled` or `expired`. `execution` makes the message public before it is stored
 (`public_text.public_agent_error_text`): one over 32,000 characters once stripped is
 dropped (the agent's code is still stored); any other is sanitized whole, with the
 secret values that `container.py` hands it (startup settings, handoff tokens, and the
 current and recently replaced credentials of `ProviderRuntime`), then cut to 500
-characters. A chat turn gives its model the agent's code, else Hybro's, and shows both
-on the call's card.
+characters. A chat turn gives its model, in the failed call's tool result, the agent's
+code and message, each else Hybro's, marked "diagnostic only, not evidence". The call's
+end frame carries the same two, with "The agent said: " before an agent's message (the
+two together cut to 500 characters); the card shows the message, else the code. The owner's read of a Step has `agent_message` too, for
+the session page.
 
 ## Room Files
 

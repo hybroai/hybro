@@ -184,6 +184,15 @@ async def test_every_other_end_of_the_task(make_rig, state):
     assert rig.stub.canceled_task_ids == []
 
 
+async def test_a_task_that_a_read_finds_failed_gives_its_status_text(make_rig):
+    done = completed_task_payload(text="In use by another.", artifacts=[])
+    done["status"]["state"] = "TASK_STATE_FAILED"
+    step = await _ran(await make_rig(stub=_leaves_open("send", AT_WORK, done)))
+    assert _reads(step) == ("failed", "agent_failed")
+    assert step["error"]["agent_code"] is None
+    assert step["error"]["agent_message"] == "In use by another."
+
+
 # -- the schedule and giving up --------------------------------------------------
 
 UNPARSABLE = {"statusUpdate": text_status_update() | {"final": False}}

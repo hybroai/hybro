@@ -461,6 +461,14 @@ class StepRig:
         assert response.status_code == 200, response.text
         return response.json()
 
+    async def owner_steps(
+        self, client: httpx.AsyncClient, session_id: str
+    ) -> dict[str, Any]:
+        """The owner's view of the Session's Steps."""
+        response = await client.get(f"/sessions/{session_id}/steps")
+        assert response.status_code == 200, response.text
+        return response.json()
+
     async def answer(
         self,
         client: httpx.AsyncClient,

@@ -429,6 +429,7 @@ function StepEntries({ step, lineId, client, answeredBelow }: {
       ) : step.state === 'failed' ? (
         <Entry actor="agent" agentId={agentId} name={agent} action={`couldn't finish${after}`} at={step.finished_at}>
           <p className="text-destructive">{failureText(step) ?? 'The request failed.'}</p>
+          {step.agent_message ? <p className="whitespace-pre-wrap text-muted-foreground">{`${agent} said: ${step.agent_message}`}</p> : null}
         </Entry>
       ) : step.state === 'closed' ? (
         <Entry actor="agent" agentId={agentId} name={agent} action="stopped; the session was closed" at={step.finished_at} />

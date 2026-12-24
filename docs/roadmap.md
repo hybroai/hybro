@@ -1079,6 +1079,8 @@ its client sets a limit. It can be canceled at any time.
   and each copy of it behind a load balancer must know the tasks of the others.
 - At the upgrade, a running step whose limit has passed ends. Every Room chat step of
   0.5.0 has a limit: what was left of its turn's time.
+- `agent_message` on a failed step is also the text of the agent's last status message.
+  In 0.5.0 it needed the metadata key `hybro.ai/a2a/error`.
 
 ## Between phases 5 and 6: A client finds its sessions again
 

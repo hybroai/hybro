@@ -191,8 +191,10 @@ class SessionStepError(BaseModel):
     """Why a Step's call to its agent did not succeed.
 
     ``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``
-    are the agent's own, as it sent them (the message sanitized and cut to
-    500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example
+    are the agent's own (the message sanitized and cut to 500 characters; one
+    over 32,000 characters is dropped), or null. The message is the one under
+    ``hybro.ai/a2a/error``, else the text of the task's ``status.message``.
+    ``code`` is ``agent_<status>`` (for example
     ``agent_failed``, ``agent_rejected``, ``agent_expired``,
     ``agent_canceled``) when the agent ended the call, ``file_not_accepted``
     when the agent does not take one of the Step's files, ``file_not_found`` and
@@ -702,6 +704,10 @@ class SessionStep(BaseModel):
     chosen_by: Literal["named"] = "named"
     state: SessionState
     reason: str | None = None
+    agent_message: str | None = Field(
+        default=None,
+        description="The agent's own words on why it did not succeed, or null.",
+    )
     result: str | None = None
     reply_files: list[SessionFile] = Field(
         default_factory=list,

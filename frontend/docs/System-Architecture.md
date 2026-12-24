@@ -542,7 +542,8 @@ Its **Work Logs** trigger includes the left-aligned status `Running`,
 Failed and canceled terminal Runs also display `Finished`; child action rows
 retain their truthful failure/cancellation state.
 A failed `tool_execution_end` (and its snapshot Tool row) may carry the Agent's
-own `error_code` and `error_message` (null is treated as absent); the fold keeps
+own `error_code` and `error_message`, else Hybro's (null is treated as absent); the
+backend starts an Agent's own message with "The agent said: "; the fold keeps
 them as `errorCode`/`errorMessage`, and the Agent Card shows the message, or the
 code, under the failed status. When the user mentioned an Agent (`<@id|Name>`
 chips) and every call to that Agent in the Turn failed, the Final Answer is
@@ -1157,7 +1158,8 @@ segment.
   `expired`), and the answer to an agent's sign-in reads "Not stored",
   the agent replied after its duration (long replies fold behind Show full
   reply), or couldn't finish (a known failure code as a sentence, the run's
-  own summary as it is, and "The request failed." for an unknown code), or
+  own summary as it is, and "The request failed." for an unknown code; then the
+  agent's own `agent_message`, when there is one, as "<agent> said: …"), or
   never started. A session opened without a Step reads Open (`open`) and
   shows "No requests yet."; a `denied` Step reads as the
   owner's check rules denying the agent call, with the backend's sentence

@@ -720,8 +720,12 @@ class ChatTurnHost:
         result_text: str | None = None,
     ) -> dict[str, object]:
         """The ``tool_execution_completed`` payload of ``kernel.py``'s
-        ``_publish_checkpointed_tool_terminals``."""
+        ``_publish_checkpointed_tool_terminals``. The agent's own message is
+        marked, since the card shows Hybro's in the same place."""
 
+        error_message = result.error_message
+        if result.agent_error_message:
+            error_message = f"The agent said: {result.agent_error_message}"
         return {
             "public_event_id": f"public:{run.run_id}:{entry.opaque_public_call_id}:end",
             "call_id": entry.call_id,
@@ -730,7 +734,7 @@ class ChatTurnHost:
             "status": result.status,
             "result_status": result.status,
             "result_error_code": result.agent_error_code or result.error_code,
-            "result_error_message": result.agent_error_message or result.error_message,
+            "result_error_message": error_message,
             "tool_name": entry.tool_name,
             "agent_label": self._tool_label(run, entry.tool_name),
             "duration_ms": 0,

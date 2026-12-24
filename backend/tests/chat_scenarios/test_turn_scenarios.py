@@ -377,11 +377,11 @@ async def test_a_failed_agent_call_reaches_the_model_and_the_frame(rig):
     assert end["outcome"] == "failed"
     (result,) = tool_results(done.requests[1])
     assert result["is_error"] is True
-    assert end["error_code"]
-    assert (
-        end["error_code"] in result["content"]
-        or "the agent broke" in (result["content"])
-    )
+    assert end["error_code"] == "agent_failed"
+    assert end["error_message"] == "The agent said: the agent broke"
+    assert "[agent error code: agent_failed]" in result["content"]
+    assert "the agent broke" in result["content"]
+    assert "diagnostic only, not evidence" in result["content"]
     assert done.turn["status"] == "completed"
 
 

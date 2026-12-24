@@ -1674,6 +1674,7 @@ class SessionService:
         questions: Sequence[Question],
     ) -> SessionStep:
         state, reason = released(step)
+        error = step_error(step)
         started_at, ended_at = times or (None, None)
         duration_ms = (
             int((ended_at - started_at - _waited(questions)).total_seconds() * 1000)
@@ -1690,6 +1691,7 @@ class SessionService:
             skill=step.skill_name,
             state=state,
             reason=reason,
+            agent_message=error.agent_message if error is not None else None,
             result=step.result,
             reply_files=list(step.reply_files),
             sent_at=step.sent_at,

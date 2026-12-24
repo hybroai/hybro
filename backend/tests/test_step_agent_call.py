@@ -147,14 +147,16 @@ async def test_a_message_reply_completes(make_rig):
     assert step["reply"] == "hi there"
 
 
-def _failed(state: str = "TASK_STATE_FAILED", error: object = None) -> dict:
+def _failed(
+    state: str = "TASK_STATE_FAILED", error: object = None, text: str = "broke"
+) -> dict:
     task = completed_task_payload(artifacts=[])
     task["status"] = {
         "state": state,
         "message": {
             "messageId": "s",
             "role": "ROLE_AGENT",
-            "parts": [{"text": "broke", "mediaType": "text/plain"}],
+            "parts": [{"text": text, "mediaType": "text/plain"}],
             **(
                 {"metadata": {HYBRO_A2A_ERROR_METADATA_KEY: error}}
                 if error is not None
@@ -184,8 +186,8 @@ async def test_a_failed_task_keeps_the_agents_code_and_message(make_rig):
     ("error", "agent_code", "agent_message"),
     [
         ({"code": "ok", "message": "m" * 900}, "ok", "m" * 500),
-        ({"code": "ok", "message": "m" * 32_001}, "ok", None),
-        ({"code": "bad code!", "message": "x"}, None, None),
+        ({"code": "ok", "message": "m" * 32_001}, "ok", "broke"),
+        ({"code": "bad code!", "message": "x"}, None, "x"),
     ],
 )
 async def test_the_agents_error_is_bounded(make_rig, error, agent_code, agent_message):
@@ -204,7 +206,59 @@ async def test_the_agents_error_is_bounded(make_rig, error, agent_code, agent_me
 )
 async def test_other_terminal_states_fail_with_their_code(make_rig, state, code):
     rig = await make_rig(stub=streaming_stub(frames=[_failed(state=state)]))
-    assert (await _run(rig))["error"]["code"] == code
+    error = (await _run(rig))["error"]
+    assert (error["code"], error["agent_code"]) == (code, None)
+    assert error["agent_message"] == "broke"
+
+
+BUSY = "This agent is in use by another conversation. Key sk-live-123."
+
+
+@pytest.mark.parametrize("how", ["task frame", "status frame", "send"])
+async def test_a_failed_tasks_status_text_is_the_agents_message(make_rig, how):
+    """An agent that follows plain A2A gives its reason in ``status.message``."""
+    failed = _failed(text=BUSY)
+    if how == "send":
+        stub = blocking_stub(send_result=failed)
+    elif how == "task frame":
+        stub = streaming_stub(frames=[failed])
+    else:
+        update = {
+            "taskId": failed["task"]["id"],
+            "contextId": failed["task"]["contextId"],
+            "status": failed["task"]["status"],
+        }
+        stub = streaming_stub(frames=[{"statusUpdate": update}])
+    rig = await make_rig(stub=stub, secret_values=("sk-live-123",))
+
+    step = await _run(rig)
+
+    error = step["error"]
+    assert (step["reason"], error["message"]) == (
+        "agent_failed",
+        "The agent failed the task.",
+    )
+    assert error["agent_code"] is None
+    said = "This agent is in use by another conversation. Key "
+    assert error["agent_message"].startswith(said)
+    assert "sk-live-123" not in error["agent_message"]
+    async with rig.client() as client:
+        session_id = (await _call_record(rig))["session_id"]
+        [owner_step] = (await rig.owner_steps(client, session_id))["steps"]
+    assert owner_step["reason"] == "agent_failed"
+    assert owner_step["agent_message"] == error["agent_message"]
+
+
+async def test_the_status_text_is_cut_as_every_agent_message(make_rig):
+    rig = await make_rig(stub=streaming_stub(frames=[_failed(text="m" * 900)]))
+    assert (await _run(rig))["error"]["agent_message"] == "m" * 500
+
+
+async def test_an_agent_code_goes_with_the_status_text(make_rig):
+    frame = _failed(error={"code": "busy"}, text="In use.")
+    rig = await make_rig(stub=streaming_stub(frames=[frame]))
+    error = (await _run(rig))["error"]
+    assert (error["agent_code"], error["agent_message"]) == ("busy", "In use.")
 
 
 async def test_a_secret_in_the_reply_is_redacted(make_rig):

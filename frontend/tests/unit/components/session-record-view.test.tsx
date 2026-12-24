@@ -91,6 +91,7 @@ function step(overrides: Record<string, unknown> = {}) {
     chosen_by: 'named',
     state: 'waiting_on_owner',
     reason: null,
+    agent_message: null,
     result: null,
     reply_files: [],
     sent_at: '2026-10-14T09:00:00Z',
@@ -752,6 +753,17 @@ describe('SessionRecordView', () => {
     const record = await screen.findByRole('list', { name: 'Session record' })
     expect(within(record).getByText(text)).toBeInTheDocument()
     if (reason !== text) expect(within(record).queryByText(reason)).toBeNull()
+  })
+
+  it('shows the agent\'s own words after the failure, marked as the agent\'s', async () => {
+    api.record = { ...api.record, waiting_question: null }
+    api.steps = [settledAt({ state: 'failed', reason: 'agent_failed', agent_name: 'Pi (hybro)', agent_message: 'In use by another.', questions: [] })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    const failure = within(record).getByText('The agent failed the task.')
+    const said = within(record).getByText('Pi (hybro) said: In use by another.')
+    expect(failure.compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it.each(['canceled', 'canceled:room_closed'])('shows a Step that failed as %s as canceled', async (reason) => {

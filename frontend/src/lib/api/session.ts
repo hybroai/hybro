@@ -122,6 +122,8 @@ export interface SessionStep {
   chosen_by: 'named'
   state: SessionState
   reason: string | null
+  /** The agent's own words on why it did not succeed. */
+  agent_message: string | null
   result: string | null
   /** The files the agent returned. */
   reply_files: SessionFile[]
