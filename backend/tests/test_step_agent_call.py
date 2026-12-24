@@ -63,12 +63,14 @@ async def test_a_streaming_card_streams_and_sends_the_prompt_once(make_rig):
     assert message["messageId"] == call["message_id"]
 
 
-async def test_a_card_without_streaming_gets_one_blocking_send(make_rig):
-    rig = await make_rig(stub=blocking_stub(text="blocked"))
+async def test_a_card_without_streaming_gets_one_send(make_rig):
+    """It asks for the task at once, so that Hybro knows it while the agent works."""
+    rig = await make_rig(stub=blocking_stub(text="sent"))
     step = await _run(rig)
-    assert step["reply"] == "blocked"
-    assert [r["method"] for r in rig.stub.requests] == ["SendMessage"]
-    assert "pushNotificationConfig" not in json.dumps(rig.stub.requests[0]["params"])
+    assert step["reply"] == "sent"
+    (sent,) = rig.stub.requests
+    assert sent["method"] == "SendMessage"
+    assert sent["params"]["configuration"] == {"returnImmediately": True}
     assert (await _call_record(rig))["mode"] == "send"
 
 

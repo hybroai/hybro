@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -484,7 +485,7 @@ async def test_the_deadline_before_a_send_ends_budget_exhausted():
     original = wired.runtime.stream_turn
 
     async def slow(request, *, signal):
-        wired.clock.extra += __import__("datetime").timedelta(seconds=500)
+        wired.clock.extra += timedelta(seconds=500)
         async for event in original(request, signal=signal):
             yield event
 
@@ -520,9 +521,26 @@ async def test_the_sent_body_is_the_stored_body():
         # D17: the person's message after the task (B6 3.6).
         "text": "Plan a trip\n\n[The user's original message]\nhello",
         "client_request_id": call.step_id,
-        "time_limit_seconds": 120,
         "skill_id": "plan",
     }
+
+
+async def test_a_step_longer_than_the_turns_deadline_leaves_the_turn_its_time():
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(
+        [tool_events(task_call("c1")), final_events("done")],
+        core=core,
+    )
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+
+    # The profile's deadline is 120 s; it does not count the wait.
+    wired.clock.extra += timedelta(hours=2)
+    core.end(core.sends[0]["client_request_id"])
+    await runner
+
+    assert (await wired.stored()).status == "completed"
 
 
 @pytest.mark.parametrize(("profile_id", "limit"), [("fast", 3), ("ultimate", 4)])

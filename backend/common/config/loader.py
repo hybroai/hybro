@@ -109,7 +109,7 @@ class Settings(BaseModel):
     )
     orchestrator_ultimate_tool_execution: str = "parallel"
 
-    # The owner's limit for the Agent call of one Step, streaming or blocking.
+    # How long the agent of a Step may take to name its task.
     orchestrator_passthrough_deadline_seconds: float = Field(
         default=600.0, gt=0, le=_MAX_DEADLINE_SECONDS
     )
@@ -120,8 +120,8 @@ class Settings(BaseModel):
     # Mandatory canonical lifecycle worker cadence.
     orchestrator_worker_interval_seconds: int = Field(default=30, gt=0)
 
-    # Waits. A suspended Run's deadline clock is stopped; a task that a remote Agent
-    # goes on with is read until this ceiling, counted from the last message to it.
+    # Waits. A suspended Run's deadline clock is stopped; an Agent may work on a Step
+    # until this ceiling, counted from the last message to it.
     # Bounded (ten years) so deadline date math cannot overflow.
     orchestrator_call_wait_ceiling_hours: float = Field(default=168.0, gt=0, le=87600)
     # Has no effect: Hybro reads each task to its end and registers no push

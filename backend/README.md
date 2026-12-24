@@ -287,14 +287,13 @@ the step without calling the agent; a retry with another `skill_id` is
 `409 request_conflict`.
 
 A send's optional `time_limit_seconds` (a JSON integer from 1 to 315360000)
-is the time limit of the step's call to its agent; a value above
-`orchestrator_passthrough_deadline_seconds` is cut to it, and left out the
-setting applies. It covers the request the agent holds open, whether the agent
-streams or not; at the limit the step fails with `error.code`
-`time_limit_exceeded`. A task the agent goes on with after that request does
-not count: the step stays `working` while Hybro reads the task, for at most
-`orchestrator_call_wait_ceiling_hours`. A retry with another value is
-`409 request_conflict`.
+limits how long the agent may work on the step, whether it streams or not; at
+the limit the step fails with `error.code` `time_limit_exceeded` and the agent
+is told to stop. Waits for the answers to questions do not count. Left out, the
+step runs until its agent is done. Either way it runs for at most
+`orchestrator_call_wait_ceiling_hours`, and an agent that has not named its
+task after `orchestrator_passthrough_deadline_seconds` fails it with
+`time_limit_exceeded`. A retry with another value is `409 request_conflict`.
 
 A send returns a receipt as soon as Hybro has the message: `session_id`,
 `client_request_id`, `step_id` (the message's step, its `client_request_id`),

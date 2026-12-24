@@ -365,15 +365,15 @@ that agent (its `id` in the agent's card, or its `name` when its `id` is
 missing, blank or not a string); left out, the step calls the agent's first
 skill, or the whole agent when its card lists none. A skill the card does not list
 fails the step with `error.code` `skill_not_found`.
-A send's optional `time_limit_seconds` (a whole number of seconds) gives the
-step a shorter time limit than the owner's
-`orchestrator_passthrough_deadline_seconds`; a larger value is cut to it. At
-the limit the step fails with `error.code` `time_limit_exceeded`. The limit
-covers the request the agent holds open. When the agent goes on with its task
-after that, the step stays `working` while Hybro reads the task, for at most
-`orchestrator_call_wait_ceiling_hours` (7 days), also over a restart of Hybro.
-An agent that lost its task in the restart, as the bundled agents do, fails
-the step with `interrupted`.
+A step runs until its agent is done, for at most
+`orchestrator_call_wait_ceiling_hours` (7 days), also over a restart of Hybro;
+you can cancel it at any time. A send's optional `time_limit_seconds` (a whole
+number of seconds) gives the step a shorter limit, at which it fails with
+`error.code` `time_limit_exceeded` and the agent is told to stop. An agent
+that lost its task in a restart, as the bundled agents do, fails the step with
+`interrupted`. An agent that has not named its task after
+`orchestrator_passthrough_deadline_seconds` (10 minutes) fails it with
+`time_limit_exceeded`: Hybro could neither cancel nor read such a task.
 A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's

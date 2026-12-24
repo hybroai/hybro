@@ -176,14 +176,6 @@ def _opening_label(label: str | None, client: ClientIdentity) -> str | None:
     return label
 
 
-def time_limit(step_seconds: int | None, owner_seconds: float) -> float:
-    """The seconds a Step's exchanges with its agent may take: the smaller of the Step's own limit
-    and the owner's, and the owner's when the Step has none."""
-    if step_seconds is None:
-        return owner_seconds
-    return min(step_seconds, owner_seconds)
-
-
 async def _resolve_agent(
     resolver: AgentNetworkTargetResolver, agent_id: str, subnet_id: str | None
 ) -> AgentInfo:
@@ -392,7 +384,6 @@ class SessionService:
         rules: CallRules,
         clients: ClientRegistry,
         counter: AgentCallCounter,
-        time_limit_seconds: float,
         slots: StreamSlots | None = None,
     ) -> None:
         self._sessions = sessions
@@ -404,7 +395,6 @@ class SessionService:
         self._rules = rules
         self._clients = clients
         self._counter = counter
-        self._time_limit_seconds = time_limit_seconds
         self._slots = slots or StreamSlots()
 
     # -- the client ----------------------------------------------------------
@@ -547,7 +537,7 @@ class SessionService:
             self._approval.watch(question)
         if call is not None:
             self._execution.start(
-                call, step.prompt, files=step.files, time_limit=self._limit(step)
+                call, step.prompt, files=step.files, time_limit=step.time_limit_seconds
             )
         return self._receipt(record, step)
 
@@ -1013,7 +1003,7 @@ class SessionService:
             self._forget(call)
             raise
         self._execution.start(
-            created, step.prompt, files=step.files, time_limit=self._limit(step)
+            created, step.prompt, files=step.files, time_limit=step.time_limit_seconds
         )
 
     async def _run(self, change: Change, step: StepRecord, call_id: str) -> StepRecord:
@@ -1207,7 +1197,7 @@ class SessionService:
                 interaction_id=question.interaction_id,
                 decision_ids=question.decision_ids,
             ),
-            time_limit=self._limit(step) - resumed.used_seconds,
+            time_limit=step.time_limit_seconds,
         )
         return SessionQuestionAnswered(
             session_id=session_id, question_id=question_id, answer=body.answer
@@ -1244,11 +1234,13 @@ class SessionService:
     async def start_pass(self) -> None:
         """Go on with every call the last process left running: follow the agent's
         task in the background, or fail the call ``interrupted``, with its Step, when
-        its record names no task. A failed commit stops the start."""
+        its record names no task. A failed read or commit stops the start."""
         count = followed = 0
         async for call in self._execution.unended():
             if call.task_id is not None:
-                self._execution.recover(call)
+                step = await self._steps.get(call.session_id, call.step_id)
+                limit = step.time_limit_seconds if step is not None else None
+                self._execution.recover(call, time_limit=limit)
                 followed += 1
                 continue
             running = OpenStep(call.step_id, call.call_id, "running")
@@ -1396,9 +1388,6 @@ class SessionService:
     @staticmethod
     def _closed() -> AppError:
         return _error("session_closed", "The session is closed")
-
-    def _limit(self, step: StepRecord) -> float:
-        return time_limit(step.time_limit_seconds, self._time_limit_seconds)
 
     def _stop(self, ended: Iterable[_Ended]) -> None:
         """Stop the running calls of Steps that a commit ended, and tell the agents

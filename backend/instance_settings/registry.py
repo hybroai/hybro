@@ -157,7 +157,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "number",
         "Remote agent wait limit (hours)",
-        "How long an accepted remote agent call is awaited.",
+        "How long an agent may work on a step, counted from the last message to it. "
+        "A step may set a shorter limit.",
     ),
     _spec(
         "backend",
@@ -253,10 +254,10 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "number",
         "Direct call deadline (seconds)",
-        "How long an agent may hold a step's request open, whether it streams or "
-        "not; a task it goes on with after that does not count. A step may set a "
-        "shorter limit. The open request also ends after 600 seconds without "
-        "data from the agent, however high this is.",
+        "How long an agent may take to name its task; most agents do at once, and "
+        "the remote agent wait limit covers the work on it. An agent that answers "
+        "only when it is done has this long, and at most 600 seconds without "
+        "sending data.",
     ),
     _spec(
         "backend",

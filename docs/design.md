@@ -232,7 +232,7 @@ What a step carries:
 | A request id | Yes | Makes a retry safe: the same id never runs twice while its session exists. |
 | The agent | No | When given, it is always used. When left out, routing finds one. |
 | Skill | No | Which skill of the agent to call. Left out, the agent's first skill, or the whole agent when it has none. |
-| Time limit | No | Seconds the agent may hold the step's request open, at most the owner's limit; waits for a person do not count, and neither does a task the agent goes on with after the request. Left out, the owner's limit. |
+| Time limit | No | Seconds the agent may work on the step; waits for a person do not count. Left out, the step runs until its agent is done, for at most the owner's limit (7 days). |
 | Labels | No | Keys and values that route rules and standards can match on. |
 | Pointers | No | Earlier results or files in the same Session that the agent should receive, unchanged. |
 

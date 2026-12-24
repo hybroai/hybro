@@ -1048,6 +1048,36 @@ new room with "Agent selection failed. Please try again.".
 **What stays the same.** The rooms routes and their shapes, and everything a user
 has stored.
 
+## Between phases 5 and 6: A step runs until its agent is done
+
+**Goal.** One rule for every step, found by running real jobs on 0.5.0: it runs until
+its agent is done, for at most `orchestrator_call_wait_ceiling_hours` (7 days), unless
+its client sets a limit. It can be canceled at any time.
+
+- A message that opens a step asks an agent that does not stream for its task at once.
+  Before this, Hybro learned the task only with the finished answer: a cancel did not
+  reach the agent, a restart lost the step, and 10 minutes ended it.
+- `orchestrator_passthrough_deadline_seconds` (10 minutes) ends only a request whose
+  agent has named no task. In 0.5.0 it ended every open request.
+- Room chat sets no limit of its own.
+
+**What a client or the owner can notice.**
+
+- `time_limit_seconds` covers the whole step. In 0.5.0 it did not count a task the
+  agent went on with after the request, and a value above the owner's setting was cut
+  to it.
+- A step whose agent works for longer than 10 minutes goes on. A Room chat turn stays
+  open as long as its step.
+- An agent that stops without saying so, as after a crash that its A2A library does not
+  record (the Python SDK 0.3, the JavaScript SDK), leaves its step `working` until a
+  cancel or a limit. In 0.5.0 the open request of an agent that does not stream failed
+  at once. The Python SDK 1.x records the crash with its default request handler, and
+  the step fails `agent_failed`.
+- An agent that does not stream needs `tasks/get`, which the A2A specification asks for,
+  and each copy of it behind a load balancer must know the tasks of the others.
+- At the upgrade, a running step whose limit has passed ends. Every Room chat step of
+  0.5.0 has a limit: what was left of its turn's time.
+
 ## Phase 6: Build what does not exist yet
 
 **Goal.** The remaining features, built once on the final structure.

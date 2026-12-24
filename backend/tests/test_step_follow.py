@@ -7,7 +7,6 @@ import asyncio
 import base64
 import logging
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -19,7 +18,6 @@ from a2a_adapter import artifact_storage, bounded_http, remote_task, step_call
 from a2a_adapter.address_policy import AddressRefusedError
 from common.a2a_constants import HYBRO_A2A_ERROR_METADATA_KEY
 from execution import call as execution_call
-from execution import service as execution_service
 from tests._core_mongo import MONGO_KINDS, core_mongo
 from tests._step_rig import (
     AGENT_URL,
@@ -129,7 +127,7 @@ async def test_a_task_left_at_work_is_read_to_its_end(make_rig, mode):
     rig = await make_rig(stub=stub, sleep=sleep)
     async with rig.client() as client:
         session_id = await _send(rig, client)
-        await until(lambda: sleep.waits == [1])
+        await until(lambda: sleep.waits == [0.5])
         assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
         call = await _call(rig)
         assert (call["state"], call["task_id"], call["context_id"], call["mode"]) == (
@@ -139,7 +137,7 @@ async def test_a_task_left_at_work_is_read_to_its_end(make_rig, mode):
             mode,
         )
         sleep.release()
-        await until(lambda: sleep.waits == [1, 2])
+        await until(lambda: len(sleep.waits) == 2)
         assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
         sleep.release()
         await rig.settle()
@@ -381,11 +379,40 @@ async def test_an_exchange_that_names_no_task_ends_at_once(make_rig, case):
     assert rig.sleeps == []
 
 
-async def test_the_waits_double_to_thirty_seconds(make_rig):
+async def test_the_waits_grow_by_a_tenth_to_thirty_seconds(make_rig):
+    """So an end is seen late by about a tenth of the time the agent worked."""
     done = completed_task_payload()
-    rig = await make_rig(stub=_leaves_open("send", *[AT_WORK] * 6, done))
+    rig = await make_rig(stub=_leaves_open("send", *[AT_WORK] * 50, done))
     assert _reads(await _ran(rig)) == COMPLETED
-    assert rig.sleeps == [1, 2, 4, 8, 16, 30, 30]
+    grown = [min(0.5 * 1.1**n, 30) for n in range(51)]
+    assert rig.sleeps == pytest.approx(grown)
+    assert rig.sleeps[-1] == 30
+
+
+async def test_the_waits_double_after_failed_reads(make_rig):
+    down = [httpx.ReadError("down")] * 7
+    done = completed_task_payload()
+    rig = await make_rig(stub=_leaves_open("send", *down, AT_WORK, done))
+    assert _reads(await _ran(rig)) == COMPLETED
+    assert rig.sleeps == [0.5, 1, 2, 4, 8, 16, 30, 30, 30]
+
+
+async def test_no_wait_goes_past_the_end_time(make_rig):
+    sleep = HeldSleep()
+    done = completed_task_payload()
+    stub = _leaves_open("send", AT_WORK, done)
+    rig = await make_rig(stub=stub, sleep=sleep, wait_ceiling_hours=0.2 / 3600)
+    async with rig.client() as client:
+        session_id = await _send(rig, client)
+        await until(lambda: len(sleep.waits) == 1)
+        assert 0 < sleep.waits[0] <= 0.2
+        await asyncio.sleep(0.2)
+        # The read at the end time is the last.
+        sleep.release()
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert _reads(step) == ("failed", "agent_task_unfinished")
+    assert len(stub.reads) == 1 and stub.canceled_task_ids == ["task-1"]
 
 
 async def test_twenty_failed_reads_in_a_row_are_the_end(make_rig, caplog):
@@ -443,9 +470,8 @@ async def test_a_good_read_starts_the_count_again(make_rig):
 
 
 async def test_the_owners_ceiling_ends_a_task_that_never_does(make_rig):
-    rig = await make_rig(stub=_leaves_open(), wait_ceiling_hours=1e-9)
+    rig = await make_rig(stub=_leaves_open(), wait_ceiling_hours=0.2 / 3600)
     assert _reads(await _ran(rig)) == ("failed", "agent_task_unfinished")
-    assert len(rig.stub.reads) == 1
     assert rig.stub.canceled_task_ids == ["task-1"]
 
 
@@ -465,8 +491,11 @@ async def test_the_ceiling_counts_from_the_last_message(make_rig):
 
 
 async def test_the_ceiling_does_not_drop_a_task_that_ended(make_rig):
+    async def slow(_seconds: float) -> None:
+        await asyncio.sleep(0.25)
+
     stub = _leaves_open("send", completed_task_payload())
-    rig = await make_rig(stub=stub, wait_ceiling_hours=1e-9)
+    rig = await make_rig(stub=stub, sleep=slow, wait_ceiling_hours=0.2 / 3600)
     assert _reads(await _ran(rig)) == COMPLETED
 
 
@@ -500,10 +529,10 @@ async def test_a_task_id_that_was_not_stored_is_tried_at_the_next_read(
         await hold.wait()
         rig.mongo.fail_commit = RuntimeError("store down")
         hold.release.set()
-        await until(lambda: sleep.waits == [1])
+        await until(lambda: sleep.waits == [0.5])
         assert (await _call(rig))["task_id"] is None
         sleep.release()
-        await until(lambda: sleep.waits == [1, 2])
+        await until(lambda: len(sleep.waits) == 2)
         assert (await _call(rig))["task_id"] == "task-1"
     assert _dropped(caplog) == [("task_id", "failed")]
 
@@ -538,7 +567,7 @@ async def test_a_stop_while_following(make_rig, mongo, caplog, stop, during):
     rig = await make_rig(stub=stub, sleep=sleep, mongo=mongo)
     async with rig.client() as client:
         session_id = await _send(rig, client)
-        await until(lambda: sleep.waits == [1])
+        await until(lambda: sleep.waits == [0.5])
         if during == "read":
             stub.read_gate = asyncio.Event()
             sleep.release()
@@ -564,7 +593,7 @@ async def test_a_tasks_end_against_a_cancel(make_rig, mongo, caplog, first):
     rig = await make_rig(stub=stub, sleep=sleep, mongo=mongo)
     async with rig.client() as client:
         session_id = await _send(rig, client)
-        await until(lambda: sleep.waits == [1])
+        await until(lambda: sleep.waits == [0.5])
         held = CommitHold(rig.mongo, at="start")
         if first == "end":
             canceling = asyncio.create_task(_stop(client, session_id, "cancel"))
@@ -594,7 +623,7 @@ async def test_a_shutdown_in_the_moment_of_a_stop_lets_the_call_go(make_rig, cap
     rig = await make_rig(stub=_leaves_open(), sleep=(sleep := HeldSleep()))
     async with rig.client() as client:
         await _send(rig, client)
-        await until(lambda: sleep.waits == [1])
+        await until(lambda: sleep.waits == [0.5])
         execution = rig.step_path.execution
         (task,) = execution._tasks
         execution.stop_call((await _call(rig))["call_id"])
@@ -608,7 +637,7 @@ async def test_a_shutdown_while_following(make_rig, caplog):
     rig = await make_rig(stub=_leaves_open(), sleep=sleep)
     async with rig.client() as client:
         session_id = await _send(rig, client)
-        await until(lambda: sleep.waits == [1])
+        await until(lambda: sleep.waits == [0.5])
         await rig.step_path.execution.stop()
         assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
     call = await _call(rig)
@@ -619,8 +648,59 @@ async def test_a_shutdown_while_following(make_rig, caplog):
 
 # -- the time limit ----------------------------------------------------------------
 
+EXCEEDED = ("failed", "time_limit_exceeded")
+# The smallest limit a client can set.
+LIMIT = {"time_limit_seconds": 1}
 
-async def test_the_time_limit_does_not_cover_what_follows(make_rig):
+
+@pytest.mark.parametrize(
+    "reads", [[AT_WORK], [AT_WORK, httpx.ReadError("down")]], ids=["at work", "down"]
+)
+@pytest.mark.parametrize("mode", MODES)
+async def test_the_clients_limit_covers_what_follows(make_rig, mode, reads):
+    """Also when the agent cannot be read at that time."""
+    rig = await make_rig(stub=_leaves_open(mode, *reads), sleep=asyncio.sleep)
+    async with rig.client() as client:
+        session_id = await _send(rig, client, **LIMIT)
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == EXCEEDED
+        (step,) = (await client.get(f"/sessions/{session_id}/steps")).json()["steps"]
+        assert 1000 <= step["duration_ms"] < 2000
+    assert rig.stub.canceled_task_ids == ["task-1"]
+
+
+async def test_an_end_read_after_the_limit_is_the_result(make_rig):
+    async def slow(_seconds: float) -> None:
+        await asyncio.sleep(1.05)
+
+    rig = await make_rig(
+        stub=_leaves_open("send", completed_task_payload()), sleep=slow
+    )
+    async with rig.client() as client:
+        session_id = await _send(rig, client, **LIMIT)
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
+
+
+async def test_a_question_read_after_the_limit_is_not_asked(make_rig):
+    """No answer to it could be sent."""
+
+    async def slow(_seconds: float) -> None:
+        await asyncio.sleep(1.05)
+
+    stub = _leaves_open("send", input_required_task_payload())
+    rig = await make_rig(stub=stub, sleep=slow)
+    async with rig.client() as client:
+        session_id = await _send(rig, client, **LIMIT)
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == EXCEEDED
+        frames = await rig.frames(session_id)
+        assert [_reads(f) for f in frames] == [WORKING, EXCEEDED]
+    assert list(await rig.mongo.collection("core_questions").find({})) == []
+    assert stub.canceled_task_ids == ["task-1"]
+
+
+async def test_the_owners_request_limit_does_not_cover_what_follows(make_rig):
     """An agent that acknowledged at once, and ended after the limit."""
     done = completed_task_payload()
 
@@ -628,7 +708,7 @@ async def test_the_time_limit_does_not_cover_what_follows(make_rig):
         await asyncio.sleep(0.25)
 
     rig = await make_rig(
-        stub=_leaves_open("send", AT_WORK, done), sleep=slow, time_limit=0.2
+        stub=_leaves_open("send", AT_WORK, done), sleep=slow, request_limit=0.2
     )
     async with rig.client() as client:
         session_id = await _send(rig, client)
@@ -639,50 +719,9 @@ async def test_the_time_limit_does_not_cover_what_follows(make_rig):
         assert step["duration_ms"] >= 500
 
 
-async def test_used_seconds_counts_the_exchanges_only(make_rig, monkeypatch):
-    """Two exchanges of 10 s each, with a wait and following of 1000 s."""
-    clock = SimpleNamespace(now=0.0)
-    monkeypatch.setattr(
-        execution_service, "time", SimpleNamespace(monotonic=lambda: clock.now)
-    )
-
-    async def follows(_seconds: float) -> None:
-        clock.now += 1000
-
-    agent = HeldAgent(opening=[{"statusUpdate": text_status_update()}])
-    agent.failure = httpx.ReadError("reset")
-    stub = agent.stub
-    rig = await make_rig(
-        stub=stub, transport=agent.transport, sleep=follows, time_limit=20.0
-    )
-    async with rig.client() as client:
-        session_id = await _send(rig, client)
-        for n in (1, 2):
-            stub.task_answers["task-1"] = [
-                input_required_task_payload(message_id=f"q-{n}")
-            ]
-            await until(lambda n=n: agent.held == n)
-            clock.now += 10
-            agent.release.set()
-            await rig.settle()
-            agent.release.clear()
-            assert (await _call(rig))["used_seconds"] == 10 * n
-            clock.now += 1000
-            step = await rig.step(client, session_id, "req-1")
-            await rig.reply(
-                client, session_id, step["question"]["question_id"], text="Oslo"
-            )
-        # The two exchanges used the whole limit, so the last answer is not sent.
-        await rig.settle()
-        step = await rig.step(client, session_id, "req-1")
-        assert _reads(step) == ("failed", "time_limit_exceeded")
-    assert len(agent.messages) == 2
-    assert stub.canceled_task_ids == ["task-1"]
-
-
 async def test_a_file_fetched_after_following_has_its_own_limit(make_rig, monkeypatch):
     async def fetched(uri: str, limit: int):
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(1.05)
         return b"x", "text/plain"
 
     monkeypatch.setattr(artifact_storage, "fetch_remote_file", fetched)
@@ -692,11 +731,10 @@ async def test_a_file_fetched_after_following_has_its_own_limit(make_rig, monkey
     agent.stub.task_answers["task-1"] = [
         completed_task_payload(artifacts=[{"artifactId": "a", "parts": [linked]}])
     ]
-    rig = await make_rig(stub=agent.stub, transport=agent.transport, time_limit=0.3)
+    rig = await make_rig(stub=agent.stub, transport=agent.transport)
     async with rig.client() as client:
-        session_id = await _send(rig, client)
+        session_id = await _send(rig, client, **LIMIT)
         await until(lambda: agent.held == 1)
-        await asyncio.sleep(0.2)
         agent.release.set()
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")
@@ -707,9 +745,10 @@ async def test_a_file_fetched_after_following_has_its_own_limit(make_rig, monkey
 
 
 def _over_the_limit(monkeypatch, case: str) -> tuple[HeldAgent, dict[str, Any]]:
-    """An agent whose exchange Hybro ends: at the time limit, or at a file."""
+    """An agent whose exchange Hybro ends, and the send's body: at the time limit,
+    or at a file."""
     if case == "time limit":
-        return HeldAgent(), {"time_limit": 0.1}
+        return HeldAgent(), LIMIT
     file = text_artifact_update()
     file["artifact"]["parts"] = [CSV] * 21
     return HeldAgent(opening=[{"artifactUpdate": file}]), {}
@@ -720,8 +759,8 @@ def _over_the_limit(monkeypatch, case: str) -> tuple[HeldAgent, dict[str, Any]]:
 async def test_an_end_of_hybros_own_tells_the_agent_once(
     make_rig, monkeypatch, case, end
 ):
-    agent, options = _over_the_limit(monkeypatch, case)
-    rig = await make_rig(stub=agent.stub, transport=agent.transport, **options)
+    agent, body = _over_the_limit(monkeypatch, case)
+    rig = await make_rig(stub=agent.stub, transport=agent.transport)
     # After the send's commit, and the task id's of the working frame.
     hold = CommitHold(rig.mongo, at="start", skip=2 if case == "time limit" else 1)
     code = "time_limit_exceeded" if case == "time limit" else "agent_file_unusable"
@@ -731,7 +770,7 @@ async def test_an_end_of_hybros_own_tells_the_agent_once(
         return [line for line in agent.log if line.startswith("CancelTask")]
 
     async with rig.client() as client:
-        session_id = await _send(rig, client)
+        session_id = await _send(rig, client, **body)
         await hold.wait()
         if end == "failed":
             rig.mongo.fail_commit = RuntimeError("store down")

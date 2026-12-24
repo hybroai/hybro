@@ -69,7 +69,7 @@ flowchart TD
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
 | Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, the start pass that takes up the calls a stopped process left running, and the copy at start of the Sessions that 0.2.19 to 0.4.10 stored. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
 | Product | `conversation` | Room chat's room store: rooms, messages, membership, timeline, attachments, user-message commit, quotes, deletion. |
-| Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; following a task the agent goes on with, also after a restart; stopping a call and telling its agent once. |
+| Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, followed until the agent's task ends, also after a restart, or ended at its time limit; mapped to its outcome and handed to `session`; stopping a call and telling its agent once. |
 | Core | `approval` | Questions (`core_questions`): what a check rule asks the owner and what an agent asks the Step's client, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
 | Core | `files` | Files (`core_files`): what a client adds to its Session and what a Step's agent returns, each record written inside a commit `session` opens, and their bytes. |
 | Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, Room chat's event log and SSE, its files, and model access. |
@@ -1423,9 +1423,9 @@ follows a result, and it writes no Step.
 
 - `service.Execution`: `create`, `keep_task`, `pause`, `resume`, `end` and
   `delete` are writes inside a commit `session` opens. `start` runs a created or
-  resumed call as a task of this process: one exchange with the agent, within the
-  Step's time limit, and when that left the agent's task open, reads of the task
-  until it ends or asks. `recover` goes on with those reads for a call the last
+  resumed call as a task of this process: one exchange with the agent, and when
+  that left the agent's task open, reads of the task until it ends or asks, all
+  within the call's end time. `recover` goes on with those reads for a call the last
   process left running. `stop_call` stops a call whose record a commit ended or
   deleted, and `cancel_remote` tells the agent once. `stop` cancels the calls'
   tasks at shutdown; their records stay running for the next start pass.
@@ -3642,7 +3642,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | Method | Path | Returns |
 |---|---|---|
 | POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`; returns `session_id`, `client_request_id`, `status` (`created`), `state`, `created_at`, `updated_at` |
-| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets how long the agent may hold the Step's request open (a JSON integer from 1 to 315360000; a value above `orchestrator_passthrough_deadline_seconds` is cut to it; left out, the setting) |
+| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets how long the agent may work on the Step (a JSON integer from 1 to 315360000; left out, until it is done, for at most `orchestrator_call_wait_ceiling_hours`) |
 | POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
 | GET | `/sessions/{session_id}/files/{file_id}/content` | the bytes of a file of the session, one its client added or one an agent returned, as an attachment; also once the session is closed (below) |
 | GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files`, `error` and, while it waits for the client, the agent's `question`, below); never `conversation_id`, internal message ids, or owner decisions |
@@ -3737,11 +3737,10 @@ parts of a completed reply's artifacts become Files of the session, and the Step
 JSON on its own line. Inline bytes are decoded; an `http(s)` URI is fetched with
 `artifact_storage.fetch_remote_file`, from public addresses only, whatever the
 agent's own address is. Each fetch request ends after 60 seconds, and the files of one
-reply have 5 minutes together. When the open
-request gave the reply, the Step's time limit covers the fetches too; when Hybro read
-it from a followed task, it does not. A reply holds at most 20 files,
-50 MiB each and 100 MiB together. A file Hybro cannot keep (a limit, a refused or
-failed fetch) fails the Step `agent_file_unusable`. A stream that sends a 21st file, or
+reply have 5 minutes together. The call's end time does not cover them: the agent is
+done. A reply holds at most 20 files, 50 MiB each and 100 MiB together. A file Hybro
+cannot keep (a limit, a refused or failed fetch) fails the Step `agent_file_unusable`.
+A stream that sends a 21st file, or
 more than 100 MiB of inline files, ends at that frame, and the agent is told to cancel;
 the 50 MiB limit and the size of a file by URI are checked once the reply is complete.
 The A2A transport cuts a reply at
@@ -3921,6 +3920,22 @@ the id at the first frame that names the task, or before Hybro follows a reply
 (`SessionService.task_named`, a commit with no Event), so that a restart finds
 it.
 
+An agent that does not stream is asked to answer the opening message at once
+(`return_immediately`, in A2A 0.3 `blocking: false`), so Hybro knows its task while it
+works, and following is how such a Step normally ends. An agent that ignores this
+answers when it is done, and names its task only then. An answer to a question is sent
+with a blocking request: its task is known.
+
+The end time. A call ends at the Step's `time_limit_seconds`
+(`time_limit_exceeded`), or `orchestrator_call_wait_ceiling_hours` after the last
+message was sent (`sent_at`, `agent_task_unfinished`), whichever is earlier. The limit
+covers the exchanges and the following, and time that Hybro was down; the waits for
+answers do not count: a pause writes the time used so far (`used_seconds`), and the
+next answer gets what is left. While the agent has named no task,
+`orchestrator_passthrough_deadline_seconds` ends the request before that
+(`time_limit_exceeded`): Hybro could neither read nor cancel such a task. The last read
+may finish after the end time, at most 30 seconds when the agent is silent.
+
 | How the exchange ended | The code when following gives up |
 |---|---|
 | A reply, or a stream's end, with the task still at work | `agent_task_unfinished` |
@@ -3932,20 +3947,30 @@ it.
 With no task id the Step fails at once with that code. Once a read has shown the
 task at work, the code is `agent_task_unfinished` in every row.
 
-- Schedule. The first read is after 1 second; the wait doubles up to 30 seconds.
+- Schedule. The first read is after half a second, and each wait is a tenth longer
+  than the one before, up to 30 seconds, so an end is seen late by about a tenth of the
+  time the agent worked. After a failed read the wait doubles instead. A wait before the
+  end time does not go past it.
 - The task ended: its result ends the Step as a reply's would. It asks: the Step
   waits for the client.
 - An old question. An agent may show the question just answered until it takes the
   answer. The call keeps the id of the message that asked last
   (`asked_message_id`); a question from the same message, or one with no id when the
   call has asked before, is not asked again and counts as a failed read. After an
-  answer that the agent refused with an error, it ends the call at once.
+  answer that the agent refused with an error, it ends the call at once. When the
+  answer was written and nothing came back for 600 seconds, the agent is taken to be at
+  work on it, and the old question is no failed read; a proxy that ends the request
+  before that does not give this sign. Nor does a restart: an agent that has the
+  answer, and shows nothing new for about 8 minutes after it, loses the Step as
+  `interrupted`.
 - Hybro gives up at once when the agent does not know the task or answers a task
-  that does not fit the A2A model, after 20 failed reads in a row, and when a read
-  shows the task still at work `orchestrator_call_wait_ceiling_hours` after the last
-  message was sent (`sent_at`). It also gives up at once, with
-  `agent_address_refused`, when a read finds that the agent's address is no longer
-  allowed; that agent is not told. One part that does not fit, as a file with an
+  that does not fit the A2A model, and after 20 failed reads in a row. The first read
+  at or after the end time that shows the task at work, or fails, is the last, and the
+  end time gives the code; a question it shows is not asked when the Step's limit has
+  passed, because no answer could be sent. After a restart, reads may fail past the end
+  time until the first that succeeds, since an agent may start after Hybro. Hybro
+  also gives up at once, with `agent_address_refused`, when a read finds that the
+  agent's address is no longer allowed; that agent is not told. One part that does not fit, as a file with an
   empty `url`, fails the whole task: its other parts are not kept. A body that is not
   JSON, as a proxy's error page, is a failed read.
 - Log. `step_call_followed` has the code and the exception's class of the exchange
@@ -3956,9 +3981,8 @@ task at work, the code is `agent_task_unfinished` in every row.
   ends the call. When that commit fails, nothing follows the call and the agent is
   not told: the Step reads `working` until the next start, which reads the task
   again, or until a cancel, a close or a delete, which then tells no agent.
-- The time limit covers the exchanges only. A pause writes the time they used
-  (`used_seconds`), and the next answer gets what is left. An exchange that a
-  restart cut is not counted.
+- A task whose agent stopped without saying so, as after a crash that its A2A library
+  does not record, reads as at work until the end time or a cancel.
 - A cancel, a close and a delete stop the following as they stop an exchange, and
   tell the agent once (except as above). The first commit wins.
 
@@ -3968,8 +3992,7 @@ Start (`SessionService.start_pass`, before the routes serve). It pages through t
 `interrupted` with its Step. `step_start_pass_finished` logs both counts, `followed`
 and `interrupted`. A shutdown writes nothing and tells no agent. The bundled agents
 keep their tasks in memory, so after a restart of the container their Steps fail
-`interrupted`. An agent whose card has no streaming names its task only in its
-reply: a stop before it ends the Step `interrupted`.
+`interrupted`.
 
 A failed Step's `error` holds Hybro's `code` and `message` (a fixed one: `MESSAGES` in
 `execution/call.py`, and constants in `session/service.py` and, for a copied Step,

@@ -69,8 +69,8 @@ async def _log(rig: StepRig) -> list[tuple[str, str]]:
     return [(e["record"], e["state"]) for e in sorted(events, key=lambda e: e["seq"])]
 
 
-async def _send(rig: StepRig, client) -> str:
-    response = await rig.send(client)
+async def _send(rig: StepRig, client, **body: Any) -> str:
+    response = await rig.send(client, **body)
     assert response.status_code == 200, response.text
     return response.json()["session_id"]
 
@@ -212,10 +212,10 @@ async def test_a_cancel_inside_the_open_transaction(make_rig, mongo, caplog):
 
 async def test_the_time_limit_during_the_write(make_rig, caplog):
     agent = HeldAgent()
-    rig = await make_rig(stub=agent.stub, transport=agent.transport, time_limit=0.2)
+    rig = await make_rig(stub=agent.stub, transport=agent.transport)
     async with rig.client() as client:
         hold = CommitHold(rig.mongo, at="start", skip=1)
-        session_id = await _send(rig, client)
+        session_id = await _send(rig, client, time_limit_seconds=1)
         await hold.wait()
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")

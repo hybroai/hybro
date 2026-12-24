@@ -976,6 +976,31 @@ async def test_a_broken_answer_finds_the_tasks_end(make_rig, mode, olds):
     assert (rig.stub.send_count, len(rig.stub.reads)) == (2, olds + 1)
 
 
+@pytest.mark.parametrize("mode", MODES)
+async def test_an_answer_the_agent_works_on_in_silence(make_rig, mode):
+    """The answer was written and the agent said nothing until the transport gave
+    up, so the task that still shows the old question is at work."""
+    silent = httpx.ReadTimeout("silent")
+    reads = [*[_question()] * 25, completed_task_payload()]
+    rig = await make_rig(stub=_asking(_question(), silent, *reads, mode=mode))
+    async with rig.client() as client:
+        _session_id, step = await _answered(rig, client)
+    assert _reads(step) == COMPLETED
+    assert (rig.stub.send_count, len(rig.stub.reads)) == (2, 26)
+    assert rig.stub.canceled_task_ids == []
+
+
+async def test_a_question_without_an_id_after_a_silent_answer(make_rig):
+    """It could be a new one, which nobody would see: the reads end the Step."""
+    bare = _question(message_id=None)
+    silent = httpx.ReadTimeout("silent")
+    rig = await make_rig(stub=_asking(_question(), silent, bare))
+    async with rig.client() as client:
+        _session_id, step = await _answered(rig, client)
+    assert _reads(step) == ("failed", "delivery_uncertain")
+    assert len(rig.stub.reads) == 20
+
+
 async def test_a_broken_answer_whose_question_stays(make_rig):
     rig = await make_rig(stub=_asking(_question(), BROKE, _question()))
     async with rig.client() as client:
@@ -1309,6 +1334,19 @@ async def test_a_cancel_after_the_answers_result_is_not_told(make_rig, caplog):
     assert rig.stub.canceled_task_ids == []
 
 
+async def test_an_answer_waits_for_its_reply(make_rig):
+    """Its task is known, and a reply at once could still show the old question."""
+    rig = await make_rig(stub=_agent(_ask(), mode="send"))
+    async with rig.client() as client:
+        session_id, question = await rig.asked(client)
+        await rig.reply(client, session_id, question["question_id"], text="Oslo")
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
+    opening, answer = rig.stub.requests
+    assert opening["params"]["configuration"] == {"returnImmediately": True}
+    assert not answer["params"].get("configuration")
+
+
 async def test_a_delete_leaves_the_tasks_of_ended_steps(make_rig):
     rig = await make_rig(stub=_agent(_ask()))
     async with rig.client() as client:
@@ -1340,19 +1378,6 @@ def clock(monkeypatch):
     return _Clock
 
 
-def _limits(rig) -> list[float]:
-    """The time limit of every start from now on."""
-    execution, limits = rig.step_path.execution, []
-    start = execution.start
-
-    def record(call, send, *, time_limit, files=()):
-        limits.append(time_limit)
-        start(call, send, time_limit=time_limit, files=files)
-
-    execution.start = record
-    return limits
-
-
 async def test_the_wait_does_not_use_the_time_limit(make_rig):
     rig = await make_rig(stub=_agent(_ask()))
     async with rig.client() as client:
@@ -1365,35 +1390,9 @@ async def test_the_wait_does_not_use_the_time_limit(make_rig):
         assert 0 <= step["duration_ms"] < 1000
 
 
-async def test_what_is_left_after_each_wait(make_rig):
-    """A rule's wait, then exchanges that took 10 and then 30 seconds in all."""
-    rig = await make_rig(stub=_agent(_ask("One?"), _ask("Two?")), time_limit=100.0)
-    limits = _limits(rig)
-    async with rig.client() as client:
-        await rig.rule(client, "ask")
-        session_id = (await rig.send(client)).json()["session_id"]
-        await rig.answer(client, session_id, "approve")
-        await rig.settle()
-        for used in (10, 30):
-            await rig.set_call(session_id, used_seconds=used)
-            step = await rig.step(client, session_id, "req-1")
-            await rig.reply(
-                client, session_id, step["question"]["question_id"], text="Yes"
-            )
-            await rig.settle()
-        assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
-        (step,) = (await client.get(f"/sessions/{session_id}/steps")).json()["steps"]
-        assert [q["asked_by"] for q in step["questions"]] == [
-            "system",
-            "agent",
-            "agent",
-        ]
-    assert limits == [100.0, 90.0, 70.0]
-
-
 async def test_the_duration_does_not_count_the_waits(make_rig, clock):
     """Two calls of 10 and 20 seconds, with waits before and between."""
-    rig = await make_rig(stub=_agent(_ask()), time_limit=100.0)
+    rig = await make_rig(stub=_agent(_ask()))
     call_ended = rig.step_path.sessions.call_ended
     worked = iter([10, 20])
 
@@ -1417,9 +1416,9 @@ async def test_the_duration_does_not_count_the_waits(make_rig, clock):
 
 
 async def test_nothing_left_ends_the_step(make_rig):
-    rig = await make_rig(stub=_agent(_ask()), time_limit=100.0)
+    rig = await make_rig(stub=_agent(_ask()))
     async with rig.client() as client:
-        session_id, question = await rig.asked(client)
+        session_id, question = await rig.asked(client, time_limit_seconds=100)
         await rig.set_call(session_id, used_seconds=101)
         response = await rig.reply(
             client, session_id, question["question_id"], text="Oslo"
@@ -1433,9 +1432,9 @@ async def test_nothing_left_ends_the_step(make_rig):
 
 
 async def test_a_call_that_runs_over_after_the_answer(make_rig):
-    rig, agent = await _held(make_rig, time_limit=0.5)
+    rig, agent = await _held(make_rig)
     async with rig.client() as client:
-        session_id, question = await rig.asked(client)
+        session_id, question = await rig.asked(client, time_limit_seconds=1)
         await rig.reply(client, session_id, question["question_id"], text="Oslo")
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")

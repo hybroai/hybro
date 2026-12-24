@@ -111,7 +111,6 @@ async def test_one_call_stores_its_step_and_shows_the_reply(rig):
         "agent_id": agent_id,
         "text": with_message("first task", f"go {tag}"),
         "client_request_id": f"{done.turn['turn_id']}:0",
-        "time_limit_seconds": call["send_body"]["time_limit_seconds"],
     }
     assert agent.received == [with_message("first task", f"go {tag}")]
 

@@ -1,7 +1,7 @@
 """The A2A transport of a Step's Agent call, over ``client_facade``.
 
 It fetches the live card, sends one message (a stream when the card says so,
-else one blocking send) and returns what the agent answered: the final task,
+else one send) and returns what the agent answered: the task,
 its reply text, files and ids, or the agent's error answer. It decides nothing about
 the Step: ``execution`` maps each answer, and each exception this module lets
 through, to the call's outcome. A send names no accepted output modes, because Hybro
@@ -188,13 +188,18 @@ async def send(
     message: dict[str, Any],
     progress: CallProgress,
 ) -> AgentReply:
-    """One blocking send. A ``ValueError`` when the answer cannot be read."""
+    """One send. A ``ValueError`` when the answer cannot be read.
+
+    The message that opens a task asks for the task at once, so that Hybro can read
+    and cancel it while the agent works; an agent that ignores this answers when it
+    is done. An answer waits for the reply: its task is known, and a reply at once
+    could still show the answered question."""
     response = await send_message(
         card.card,
         message,
         registered_url=agent_url,
         policy=card.policy,
-        blocking=True,
+        blocking="task_id" in message,
     )
     if not response or response.get("kind") == "error":
         return AgentReply(kind="error", refused=True)
