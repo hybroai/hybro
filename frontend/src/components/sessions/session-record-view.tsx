@@ -80,8 +80,16 @@ function stepsQuery(request: StepsRequest): SessionStepsQuery | undefined {
   }
 }
 
-const isActive = (state: SessionState) =>
-  state === 'working' || state === 'waiting_on_owner' || state === 'waiting_on_client'
+// In the order the backend picks a session's state from its Steps.
+const ACTIVE_STATES: SessionState[] = ['waiting_on_owner', 'waiting_on_client', 'working']
+const isActive = (state: SessionState) => ACTIVE_STATES.includes(state)
+
+// The status to show: an open session with a Step that still reads active is
+// not over, whatever the record of another moment says.
+function shownState(record: SessionRecord, steps: SessionStep[]): SessionState {
+  if (record.state === 'closed' || isActive(record.state)) return record.state
+  return ACTIVE_STATES.find(state => steps.some(step => step.state === state)) ?? record.state
+}
 
 // How soon to read again. The record and its Steps are two reads, so one can
 // miss a change that the other has: until they agree, both poll as for an
@@ -827,7 +835,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
           ) : null}
         </section>
         <DetailsPanel
-          record={data}
+          record={{ ...data, state: shownState(data, sessionSteps) }}
           requests={steps.data?.total_steps ?? 0}
           closing={close.isPending}
           onClose={() => close.mutate()}

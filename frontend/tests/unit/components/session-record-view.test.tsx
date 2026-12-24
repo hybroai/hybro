@@ -1262,9 +1262,10 @@ describe('SessionRecordView polling', () => {
   })
 
   it.each([
-    ['completed', 'Completed', 'Here is the plan', () => replied()],
-    ['closed', 'Closed', 'stopped; the session was closed', () => settledAt({ state: 'closed', questions: [] })],
-  ])('shows how the step ended soon after the record reads %s', async (state, label, text, ended) => {
+    ['completed', 'Working', 'Completed', 'Here is the plan', () => replied()],
+    // A closed session never opens again, so the record is right.
+    ['closed', 'Closed', 'Closed', 'stopped; the session was closed', () => settledAt({ state: 'closed', questions: [] })],
+  ])('shows how the step ended soon after the record reads %s', async (state, until, label, text, ended) => {
     await open()
     expect(screen.getByText('is working on it')).toBeInTheDocument()
 
@@ -1274,20 +1275,21 @@ describe('SessionRecordView polling', () => {
     session(state)
     api.steps = [ended()]
     await poll()
-    expect(status(label)).toBeInTheDocument()
+    expect(status(until)).toBeInTheDocument()
     expect(screen.getByText('is working on it')).toBeInTheDocument()
 
     await soon()
+    expect(status(label)).toBeInTheDocument()
     expect(screen.queryByText('is working on it')).toBeNull()
     expect(screen.getByText(text)).toBeInTheDocument()
   })
 
   it.each([
-    ['working', 'Working', () => working({ step_id: 'cr-2' })],
-    ['waiting_on_owner', 'Needs you', () => step({ step_id: 'cr-2' })],
-    ['waiting_on_client', 'With client', () => step({ step_id: 'cr-2', state: 'waiting_on_client', questions: [question(AGENT_ASKED)] })],
-    ['failed', 'Failed', () => settledAt({ step_id: 'cr-2', state: 'failed', reason: 'agent_unavailable', questions: [] })],
-  ])('reads an idle record again soon after the steps show one that is %s', async (state, label, next) => {
+    ['working', 'Working', 'Working', () => working({ step_id: 'cr-2' })],
+    ['waiting_on_owner', 'Needs you', 'Needs you', () => step({ step_id: 'cr-2' })],
+    ['waiting_on_client', 'With client', 'With client', () => step({ step_id: 'cr-2', state: 'waiting_on_client', questions: [question(AGENT_ASKED)] })],
+    ['failed', 'Completed', 'Failed', () => settledAt({ step_id: 'cr-2', state: 'failed', reason: 'agent_unavailable', questions: [] })],
+  ])('reads an idle record again soon after the steps show one that is %s', async (state, until, label, next) => {
     session('completed')
     api.steps = [replied()]
     await open()
@@ -1296,11 +1298,21 @@ describe('SessionRecordView polling', () => {
     session(state)
     api.steps = [replied(), next()]
     api.getSessionRecord.mockImplementationOnce(async () => before)
-    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
-    expect(status('Completed')).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_100) })
+    expect(status(until)).toBeInTheDocument()
 
+    const [recordReads] = reads()
     await soon()
+    expect(reads()[0]).toBeGreaterThan(recordReads)
     expect(status(label)).toBeInTheDocument()
+  })
+
+  it('shows that the owner is needed when an idle record has steps that work and wait', async () => {
+    session('completed')
+    api.steps = [step(), working({ step_id: 'cr-2' })]
+    await open()
+
+    expect(status('Needs you')).toBeInTheDocument()
   })
 
   it.each([
