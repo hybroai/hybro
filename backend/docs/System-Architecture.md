@@ -3043,7 +3043,11 @@ publishes as `/mcp` on the app's port, and exposes eleven tools: `list_subnets` 
 (`sessions/{id}/questions/{question_id}/answer`), `cancel_step`
 (`sessions/{id}/steps/{step_id}/cancel`), `close_session`
 (`sessions/{id}/close`), and `delete_session` (`DELETE sessions/{id}`), all
-Client API routes. Tool arguments
+Client API routes. `request()` puts each id a client gives into the path: one
+that cannot be an id (blank, or for any but a `step_id`, which the client
+chooses, `.`, `..`, or with a `/` or a control character; also the `session_id`
+`mine`, the path of the list) is a tool error `INVALID_ID` that says where to
+get the value, and nothing is sent. Tool arguments
 call saved groups subnets (`subnet_id`) and translate to `group_id`;
 `list_subnets` strips the app's `[hybro-use-case:<id>]` preset tag. It runs
 from the backend environment with the `mcp` extra of `backend/pyproject.toml`

@@ -275,6 +275,25 @@ LIST_NEXT_ACTIONS = {
     ),
 }
 
+# Where a client gets the value of each id that a tool puts in a backend path.
+ID_NEXT_ACTIONS = {
+    "agent_id": (
+        "Nothing was sent. Pass an agent_id as find_agents or discover_agents shows it."
+    ),
+    "session_id": (
+        "Nothing was sent. Pass the session_id that send_message returned; with a "
+        "client token, list_sessions shows your sessions."
+    ),
+    "step_id": (
+        "Nothing was sent. Pass the step_id from send_message or check_session's "
+        "history."
+    ),
+    "question_id": (
+        "Nothing was sent. Call check_session for the question_id of the question "
+        "that waits for your answer."
+    ),
+}
+
 # The MCP server's own event catalog, rendered by the backend's formatter.
 EVENTS = Catalog()
 # Emitted before uvicorn binds; uvicorn's own startup line confirms the bind.
@@ -642,6 +661,22 @@ _caller_headers: ContextVar[Mapping[str, str] | None] = ContextVar(
 )
 
 
+def is_path_id(name: str, value: str) -> bool:
+    """Whether value can be this id, and so fill its place in a backend path.
+
+    A step_id is the client's own client_request_id, so only a blank one is
+    refused here; the backend judges the rest. Hybro makes every other id
+    itself, and "mine" is the path of the client's own session list.
+    """
+    if not value.strip():
+        return False
+    if name == "step_id":
+        return True
+    if name == "session_id" and value == "mine":
+        return False
+    return value not in (".", "..") and not re.search(r"[/\x00-\x1f\x7f]", value)
+
+
 def caller_headers(ctx: object) -> Mapping[str, str] | None:
     """The MCP request's headers; None on stdio or the in-memory client."""
     return ctx.headers if isinstance(ctx, Context) else None
@@ -815,14 +850,16 @@ def create_server(
         method: Literal["GET", "POST", "DELETE"],
         path: str,
         *,
+        ids: Mapping[str, str] | None = None,
         params: dict[str, str | int] | None = None,
         payload: dict[str, JsonValue] | None = None,
         hints: Mapping[str | int, str] | None = None,
     ) -> dict[str, JsonValue] | CallToolResult:
         """Return the JSON body of a successful call, or a tool error result.
 
-        hints maps a backend error code or status to this tool's own next step;
-        504 is also a response that never came.
+        ids fills the {names} in path with ids the client gave; one that cannot
+        be an id is refused here. hints maps a backend error code or status to
+        this tool's own next step; 504 is also a response that never came.
         """
         # Bound by logged_tool for every tool call.
         http_request_id = get_log_context()["request_id"]
@@ -853,6 +890,20 @@ def create_server(
                 },
                 is_error=True,
             )
+
+        ids = ids or {}
+        for name, value in ids.items():
+            if not is_path_id(name, value):
+                return error(
+                    "INVALID_ID", f"{name} is not a valid ID.", ID_NEXT_ACTIONS[name]
+                )
+        # The HTTP client resolves a segment of plain dots, but not of %2E.
+        path = path.format_map(
+            {
+                name: quote(value, safe="").replace(".", "%2E")
+                for name, value in ids.items()
+            }
+        )
 
         headers = {"X-Request-ID": http_request_id, VIA_HEADER: "mcp"}
         if listen == "public":
@@ -1007,7 +1058,9 @@ def create_server(
 
         Use it when find_agents results are not enough to choose.
         """
-        body = await request("GET", f"agents/{quote(agent_id, safe='')}/profile")
+        body = await request(
+            "GET", "agents/{agent_id}/profile", ids={"agent_id": agent_id}
+        )
         if isinstance(body, CallToolResult):
             return body
         return tool_result(with_subnets(body))
@@ -1202,7 +1255,9 @@ def create_server(
         A message whose agent asked something reads waiting_on_client, with its
         question: answer that with answer_question.
         """
-        body = await request("GET", f"sessions/{quote(session_id, safe='')}")
+        body = await request(
+            "GET", "sessions/{session_id}", ids={"session_id": session_id}
+        )
         if isinstance(body, CallToolResult):
             return body
         reason = body.get("reason") if isinstance(body.get("reason"), str) else None
@@ -1234,7 +1289,9 @@ def create_server(
 
         The record stays readable by the owner in Hybro.
         """
-        body = await request("POST", f"sessions/{quote(session_id, safe='')}/close")
+        body = await request(
+            "POST", "sessions/{session_id}/close", ids={"session_id": session_id}
+        )
         if isinstance(body, CallToolResult):
             return body
         return tool_result(body)
@@ -1261,7 +1318,8 @@ def create_server(
         """
         body = await request(
             "DELETE",
-            f"sessions/{quote(session_id, safe='')}",
+            "sessions/{session_id}",
+            ids={"session_id": session_id},
             hints={
                 "session_not_found": (
                     "The session was not found: it does not exist or is "
@@ -1300,8 +1358,8 @@ def create_server(
         """
         body = await request(
             "POST",
-            f"sessions/{quote(session_id, safe='')}/steps/"
-            f"{quote(step_id, safe='')}/cancel",
+            "sessions/{session_id}/steps/{step_id}/cancel",
+            ids={"session_id": session_id, "step_id": step_id},
             hints=CANCEL_NEXT_ACTIONS,
         )
         if isinstance(body, CallToolResult):
@@ -1361,8 +1419,8 @@ def create_server(
         }
         body = await request(
             "POST",
-            f"sessions/{quote(session_id, safe='')}/questions/"
-            f"{quote(question_id, safe='')}/answer",
+            "sessions/{session_id}/questions/{question_id}/answer",
+            ids={"session_id": session_id, "question_id": question_id},
             payload={key: value for key, value in given.items() if value is not None},
             hints=ANSWER_NEXT_ACTIONS,
         )

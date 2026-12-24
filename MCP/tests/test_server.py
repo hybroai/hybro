@@ -354,7 +354,7 @@ async def test_no_owner_account_points_the_user_to_setup(tool, arguments):
 async def test_check_session_reads_state_and_history():
     calls = []
     status = {
-        "session_id": "s/1",
+        "session_id": "s?1",
         "title": "Write a story",
         "state": "completed",
         "reason": None,
@@ -381,11 +381,11 @@ async def test_check_session_reads_state_and_history():
         calls.append(request)
         return httpx.Response(200, json=status)
 
-    result = await call_with_transport(backend, "check_session", {"session_id": "s/1"})
+    result = await call_with_transport(backend, "check_session", {"session_id": "s?1"})
 
     assert not result.is_error
     assert calls[0].method == "GET"
-    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1"
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%3F1"
     summary = result.structured_content
     assert summary["title"] == "Write a story"
     assert summary["history"][0]["reply"] == "Once upon a time"
@@ -518,14 +518,14 @@ async def test_delete_session_sends_delete():
 
     def backend(request):
         calls.append(request)
-        return httpx.Response(200, json={"session_id": "s/1", "status": "deleted"})
+        return httpx.Response(200, json={"session_id": "s?1", "status": "deleted"})
 
-    result = await call_with_transport(backend, "delete_session", {"session_id": "s/1"})
+    result = await call_with_transport(backend, "delete_session", {"session_id": "s?1"})
 
     assert not result.is_error
     assert calls[0].method == "DELETE"
-    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1"
-    assert result.structured_content == {"session_id": "s/1", "status": "deleted"}
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%3F1"
+    assert result.structured_content == {"session_id": "s?1", "status": "deleted"}
 
 
 async def test_a_delete_the_store_refused_gets_the_general_hint():
@@ -605,12 +605,12 @@ async def test_cancel_step_posts_the_steps_cancel():
         return httpx.Response(200, json=step_status())
 
     result = await call_with_transport(
-        backend, "cancel_step", {"session_id": "s/1", "step_id": "cr/1"}
+        backend, "cancel_step", {"session_id": "s?1", "step_id": "cr/1"}
     )
 
     assert not result.is_error
     assert calls[0].method == "POST"
-    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1/steps/cr%2F1/cancel"
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%3F1/steps/cr%2F1/cancel"
     summary = result.structured_content
     assert summary["step_id"] == "cr/1"
     assert summary["state"] == "failed"
@@ -802,7 +802,7 @@ async def test_find_agents_scopes_search_and_renames_groups():
 async def test_get_agent_escapes_the_agent_id_path_segment():
     calls = []
     profile = {
-        "agent_id": "a/b",
+        "agent_id": "a?b",
         "status": "active",
         "name": "Odd",
         "streaming": False,
@@ -816,10 +816,83 @@ async def test_get_agent_escapes_the_agent_id_path_segment():
         calls.append(request)
         return httpx.Response(200, json=profile)
 
-    result = await call_with_transport(backend, "get_agent", {"agent_id": "a/b"})
+    result = await call_with_transport(backend, "get_agent", {"agent_id": "a?b"})
     assert not result.is_error
     assert result.structured_content["subnets"] == []
-    assert calls[0].url.raw_path == b"/api/v1/agents/a%2Fb/profile"
+    assert calls[0].url.raw_path == b"/api/v1/agents/a%3Fb/profile"
+
+
+# Each tool that puts an id in a path: the argument, and where its value is from.
+PATH_IDS = [
+    ("get_agent", {"agent_id": "story"}, "agent_id", "find_agents"),
+    ("check_session", {"session_id": "s"}, "session_id", "list_sessions"),
+    ("close_session", {"session_id": "s"}, "session_id", "list_sessions"),
+    ("delete_session", {"session_id": "s"}, "session_id", "list_sessions"),
+    ("cancel_step", {"session_id": "s", "step_id": "t"}, "session_id", "list_sessions"),
+    ("cancel_step", {"session_id": "s", "step_id": "t"}, "step_id", "check_session"),
+    (
+        "answer_question",
+        {"session_id": "s", "question_id": "q", "text": "Paris"},
+        "session_id",
+        "list_sessions",
+    ),
+    (
+        "answer_question",
+        {"session_id": "s", "question_id": "q", "text": "Paris"},
+        "question_id",
+        "check_session",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "name", "source", "bad"),
+    [
+        (*case, bad)
+        for case in PATH_IDS
+        for bad in ("", "  ", ".", "..", "a/record", "../agents", "abc\n", "a\x7f")
+        # A client chooses its step ids, so only a blank one is refused.
+        if case[2] != "step_id" or not bad.strip()
+    ]
+    # GET sessions/mine is the client's own list, not a session.
+    + [(*case, "mine") for case in PATH_IDS if case[2] == "session_id"],
+)
+async def test_an_id_that_cannot_be_one_never_reaches_the_backend(
+    tool, arguments, name, source, bad
+):
+    sent = []
+
+    def backend(request):
+        sent.append(request)
+        return httpx.Response(200, json={})
+
+    result = await call_with_transport(backend, tool, {**arguments, name: bad})
+
+    assert result.is_error
+    assert sent == []
+    assert result.structured_content["detail"]["code"] == "INVALID_ID"
+    assert name in result.structured_content["detail"]["message"]
+    assert name in result.structured_content["next_action"]
+    assert source in result.structured_content["next_action"]
+
+
+@pytest.mark.parametrize(
+    ("step_id", "segment"),
+    [(".", b"%2E"), ("..", b"%2E%2E"), ("a/../b", b"a%2F%2E%2E%2Fb")],
+)
+async def test_a_step_id_of_dots_keeps_its_place_in_the_path(step_id, segment):
+    sent = []
+
+    def backend(request):
+        sent.append(request.url.raw_path)
+        return httpx.Response(200, json=step_status(step_id=step_id))
+
+    result = await call_with_transport(
+        backend, "cancel_step", {"session_id": "s", "step_id": step_id}
+    )
+
+    assert not result.is_error
+    assert sent == [b"/api/v1/sessions/s/steps/" + segment + b"/cancel"]
 
 
 @pytest.mark.parametrize(
@@ -1827,7 +1900,7 @@ async def test_check_session_denied_names_the_rule_reason():
 
 
 QUESTION = {
-    "question_id": "q/1",
+    "question_id": "q?1",
     "kind": "information",
     "text": "Plan the trip",
     "items": [
@@ -1953,7 +2026,7 @@ async def test_check_session_leaves_a_check_rule_to_the_owner():
 )
 async def test_answer_question_posts_each_form(form):
     calls = []
-    reply = {"session_id": "s/1", "question_id": "q/1", "status": "accepted"}
+    reply = {"session_id": "s?1", "question_id": "q?1", "status": "accepted"}
     if "answer" in form:
         reply["answer"] = form["answer"]
 
@@ -1962,12 +2035,12 @@ async def test_answer_question_posts_each_form(form):
         return httpx.Response(200, json=reply)
 
     result = await call_with_transport(
-        backend, "answer_question", {"session_id": "s/1", "question_id": "q/1", **form}
+        backend, "answer_question", {"session_id": "s?1", "question_id": "q?1", **form}
     )
 
     assert not result.is_error, result
     assert calls[0].method == "POST"
-    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1/questions/q%2F1/answer"
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%3F1/questions/q%3F1/answer"
     assert json.loads(calls[0].content) == form
     assert result.structured_content["status"] == "accepted"
     assert "check_session" in result.structured_content["next_action"]

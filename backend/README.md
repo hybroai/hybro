@@ -518,7 +518,9 @@ content and JSON text. HTTP and transport errors set `isError` and add a
 `next_action` hint; an HTTP error keeps the backend `detail`. A transport
 failure carries the adapter's own code (`BACKEND_TIMEOUT`,
 `BACKEND_UNAVAILABLE`, `INVALID_BACKEND_RESPONSE` or `CALLER_ADDRESS_UNKNOWN`)
-with a fixed hint. For an HTTP error the hint follows the backend error code
+with a fixed hint. An id that cannot be one, such as an empty `session_id`, is
+`INVALID_ID`: nothing is sent, and the hint says where to get the value. For an
+HTTP error the hint follows the backend error code
 when the adapter knows it, else the HTTP status:
 
 - By code: `session_closed` and `session_not_found` say to start a new
