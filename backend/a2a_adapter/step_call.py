@@ -31,6 +31,7 @@ from .address_policy import AddressRefusedError, DestinationPolicy
 from .bounded_http import A2AResponseTooLargeError
 from .card_data import agent_card_dict, build_agent_card
 from .client_facade import (
+    StreamUse,
     cancel_remote_task,
     fetch_dispatch_card,
     send_message,
@@ -269,16 +270,19 @@ async def stream(
     task's end, or a part of the reply."""
     text = StreamText()
     last: Task | None = None
+    use = StreamUse()
     async with aclosing(
         stream_message(
             card.card,
             message,
             registered_url=agent_url,
             policy=card.policy,
+            use=use,
         )
     ) as frames:
         async for raw in frames:
             if raw.get("kind") == "error":
+                use.answered = True
                 # After a frame the agent has the message, and stopped later.
                 return AgentReply(kind="error", refused=last is None)
             frame, task = parse_stream_frame(raw, message["message_id"])
@@ -288,6 +292,7 @@ async def stream(
             final = text.add(frame, task)
             state = task_state(task)
             if state in TERMINAL_STATES:
+                use.answered = True
                 return AgentReply(
                     kind="task",
                     state=state,
@@ -296,6 +301,7 @@ async def stream(
                     files=text.files,
                 )
             if state in QUESTION_STATES:
+                use.answered = True
                 return AgentReply(kind="task", state=state, task=task)
             if progress.task_id is not None:
                 await task_named()
