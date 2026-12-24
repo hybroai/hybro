@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from chat.orchestrator.agents import AgentLookup, ScopeRefusal
+from chat.orchestrator.agents import LOOKUP_SECONDS, AgentLookup, ScopeRefusal
 from chat.orchestrator.contracts.fingerprint import (
     IDEMPOTENCY_FINGERPRINT_VERSION,
     build_execution_request_fingerprint,
@@ -70,9 +70,10 @@ ROOM_WAITING = "Room is waiting for your input before it can process another mes
 MODE_PROFILES = {"direct": "fast", "supervisor": "ultimate"}
 
 # A resend that meets its own claim, whose message is not stored yet, reads
-# the replay again this often, for this long.
+# that claim again this often, for the longest agent lookup and 2 s for the
+# room read and the store after it.
 REPLAY_RETRY_SECONDS = 0.1
-REPLAY_RETRY_PASSES = 20
+REPLAY_RETRY_PASSES = round((LOOKUP_SECONDS + 2.0) / REPLAY_RETRY_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -220,9 +221,9 @@ async def _active_epoch(send: _Send, deps: AcceptDeps) -> int | None:
 async def _after_lost_claim(
     send: _Send, holder: ChatTurn, deps: AcceptDeps
 ) -> ExecutionAck:
-    """Step 3, a lost unique index: the replay, waited for when the holder is
-    this request's own claim whose message is not stored yet; else
-    ROOM_WAITING when the holder shows a card, ROOM_BUSY otherwise."""
+    """Step 3, a lost unique index: the replay, once this request's own claim,
+    whose message is not stored yet, is written or gone; else ROOM_WAITING
+    when the holder shows a card, ROOM_BUSY otherwise."""
 
     replay = await _replay(send, deps)
     if replay is not None:
@@ -233,9 +234,12 @@ async def _after_lost_claim(
     ):
         for _ in range(REPLAY_RETRY_PASSES):
             await deps.sleep(REPLAY_RETRY_SECONDS)
-            replay = await _replay(send, deps)
-            if replay is not None:
-                return replay
+            claim = await deps.store.get(holder.turn_id)
+            if claim is None or claim.state_version != holder.state_version:
+                break
+        replay = await _replay(send, deps)
+        if replay is not None:
+            return replay
     if any(card.status == "shown" for card in holder.questions):
         # The open turn waits on a card the person sees (B5 plan 4.13).
         return _refusal(send.request, 409, ROOM_WAITING)

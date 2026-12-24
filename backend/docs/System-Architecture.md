@@ -582,10 +582,12 @@ parts so far:
   a card refuses with the pending question's text (`Room is waiting for
   your input ...`) instead of the busy one. The insert of the `accepted` turn is the
   room's claim: the partial unique index allows one open turn per room and
-  one turn per `client_request_id`, and a lost insert replays, waiting up
-  to 2 s when it met its own request's claim with no message yet. It then
-  looks up the agents of the send's scope (`agents.AgentLookup`) and reads the
-  room again; a refused scope, a failed lookup (503) or a room that is gone
+  one turn per `client_request_id`, and a lost insert replays. When it
+  met its own request's claim with no message yet, it first waits until that
+  claim is written or, its send refused, gone: at most as long as one agent
+  lookup may take and 2 s more (about 7 s). With no message by then it is refused
+  with 409. A send whose insert succeeded then looks up the agents of its
+  scope (`agents.AgentLookup`) and reads the room again; a refused scope, a failed lookup (503) or a room that is gone
   deletes the turn, with no message and no status. It then
   stores the message (a refused store deletes the turn),
   writes the message id and memory text, sends the `processing` status, and

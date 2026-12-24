@@ -20,7 +20,7 @@ from chat.orchestrator.accept import (
     AcceptDeps,
     accept,
 )
-from chat.orchestrator.agents import AgentLookup
+from chat.orchestrator.agents import LOOKUP_SECONDS, AgentLookup
 from chat.orchestrator.client import ClientApiRefused, ClientApiUnavailable
 from chat.orchestrator.contracts.status_events import START_FAILED_DETAILS
 from chat.orchestrator.repository import MongoChatTurnStore
@@ -535,64 +535,115 @@ async def test_a_lost_index_runs_the_replay():
     assert len(wired.conversation.persisted) == 1
 
 
-async def test_the_replay_is_retried_for_a_claim_with_no_message_yet():
-    wired = await _wired()
+def _count_sleep(
+    wired: Wired, then: Callable[[float], None] = lambda _waited: None
+) -> list[float]:
+    """Sleeps that take no time; ``then`` gets the seconds waited so far."""
+
     slept: list[float] = []
-    gate = asyncio.Event()
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        then(sum(slept))
+        # Lets the first send go on.
+        await asyncio.sleep(0.001)
+
+    object.__setattr__(wired.deps, "sleep", sleep)
+    return slept
+
+
+async def test_a_resend_waits_for_the_longest_lookup_and_the_store():
+    """The first lookup takes its whole limit, and the store a second more."""
+
+    wired = await _wired()
     persist = wired.conversation.persist_message_to_room
+    stored = asyncio.Event()
 
     async def slow_persist(*args, **kwargs):
-        await gate.wait()
+        await stored.wait()
         return await persist(*args, **kwargs)
 
     wired.conversation.persist_message_to_room = slow_persist  # type: ignore[method-assign]
+    first, listed = await _in_lookup(wired)
 
-    async def sleep(seconds):
-        slept.append(seconds)
-        if len(slept) == 3:
-            gate.set()
-        await asyncio.sleep(0)
+    def pass_time(waited: float) -> None:
+        if waited >= LOOKUP_SECONDS:
+            listed.set()
+        if waited >= LOOKUP_SECONDS + 1:
+            stored.set()
 
-    object.__setattr__(wired.deps, "sleep", sleep)
-    first = asyncio.create_task(accept(_request(), wired.deps))
-    await asyncio.sleep(0.01)
+    slept = _count_sleep(wired, pass_time)
 
     second = await accept(_request(), wired.deps)
-    first_ack = await first
 
+    assert (second.success, second.error) == (True, None)
+    first_ack = await first
+    assert first_ack.success
     assert second.message_id == first_ack.message_id
     assert set(slept) == {0.1}
-    assert len(wired.conversation.persisted) == 1
+    assert not second.should_start_orchestration
+    assert len(wired.conversation.persisted) == len(wired.started) == 1
 
 
-async def test_the_replay_retry_stops_after_two_seconds():
-    """The first send is still in its agent lookup."""
-
+async def test_a_resend_replays_a_message_whose_send_failed_after_the_store():
     wired = await _wired()
-    gate = asyncio.Event()
-    discover = wired.core.discover
-
-    async def stuck(*args, **kwargs):
-        await gate.wait()
-        return await discover(*args, **kwargs)
-
-    wired.core.discover = stuck  # type: ignore[method-assign]
-    slept: list[float] = []
-
-    async def sleep(seconds):
-        slept.append(seconds)
-        await asyncio.sleep(0)
-
-    object.__setattr__(wired.deps, "sleep", sleep)
-    first = asyncio.create_task(accept(_request(), wired.deps))
-    await asyncio.sleep(0.01)
+    first, gate = await _in_lookup(wired)
+    unreadable = AsyncMock(return_value=[])
+    object.__setattr__(wired.deps, "get_messages", unreadable)
+    slept = _count_sleep(wired, lambda _waited: gate.set())
 
     second = await accept(_request(), wired.deps)
 
-    assert second.status_code == 409
-    assert len(slept) == 20
+    assert second.success and sum(slept) < 2
+    with pytest.raises(RuntimeError):
+        await first
+
+
+async def test_the_replay_retry_stops_two_seconds_after_the_longest_lookup():
+    wired = await _wired()
+    first, gate = await _in_lookup(wired)
+    slept = _count_sleep(wired)
+
+    second = await accept(_request(), wired.deps)
+
+    assert (second.status_code, second.error) == (
+        409,
+        "Room is already processing another message.",
+    )
+    assert sum(slept) == pytest.approx(LOOKUP_SECONDS + 2)
     gate.set()
     await first
+
+
+@pytest.mark.parametrize(
+    ("failure", "status_code"),
+    [
+        (ClientApiRefused(404, "NOT_FOUND"), 404),
+        (ClientApiUnavailable("deadline", 503), 503),
+    ],
+)
+async def test_the_replay_retry_stops_once_the_first_send_is_refused(
+    failure, status_code
+):
+    wired = await _wired()
+    request = _request(agent_scope=GROUP_SCOPE)
+    first, gate = await _in_lookup(wired, request)
+
+    def refuse(waited: float) -> None:
+        if waited >= 1:
+            wired.core.fail["discover"] = failure
+            gate.set()
+
+    slept = _count_sleep(wired, refuse)
+
+    second = await accept(request, wired.deps)
+
+    assert (await first).status_code == status_code
+    assert second.status_code == 409
+    assert sum(slept) < 2
+    # The room is free, and the same request id is a new send.
+    wired.core.fail.clear()
+    assert (await accept(request, wired.deps)).success
 
 
 async def test_no_replay_retry_for_another_request():
@@ -743,9 +794,11 @@ def hold_in_lookup(core: FakeCore) -> tuple[asyncio.Event, asyncio.Event]:
     return reached, gate
 
 
-async def _in_lookup(wired: Wired) -> tuple[asyncio.Task[ExecutionAck], asyncio.Event]:
+async def _in_lookup(
+    wired: Wired, request: ExecutionRequest | None = None
+) -> tuple[asyncio.Task[ExecutionAck], asyncio.Event]:
     reached, gate = hold_in_lookup(wired.core)
-    sending = asyncio.create_task(accept(_request(), wired.deps))
+    sending = asyncio.create_task(accept(request or _request(), wired.deps))
     await reached.wait()
     return sending, gate
 
