@@ -73,10 +73,12 @@ from chat.orchestrator.turns import (
     TurnSettlement,
 )
 from common.dto import MessageRecord, RoomInfo
+from common.dto.execution import AgentScopeInput
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.context_utils import split_agent_mentions
 from common.utils.logger import get_logger
+from models.agent_network import AgentDiscoveryResponse
 
 logger = get_logger(__name__)
 
@@ -92,19 +94,30 @@ def _cut(value: Any) -> Any:
     return value.replace(microsecond=(value.microsecond // 1000) * 1000)
 
 
-async def run_turn(task: TurnTask, notes: TurnNotes, deps: TurnDeps) -> None:
+async def run_turn(
+    task: TurnTask,
+    notes: TurnNotes,
+    deps: TurnDeps,
+    scope: AgentScopeInput,
+    listing: AgentDiscoveryResponse,
+) -> None:
+    """A new turn, with its send's scope and the agents that send's lookup
+    listed. A recovered turn needs neither: its catalog is stored."""
+
     host = ChatTurnHost(task, notes, deps)
     try:
-        await _run(host)
+        await _run(host, scope, listing)
     except RoomDeleting:
         # Raised from inside an ``except`` clause too (``_end_for``), so it
         # is caught out here (plan 2.6).
         await host.end_deleting()
 
 
-async def _run(host: ChatTurnHost) -> None:
+async def _run(
+    host: ChatTurnHost, scope: AgentScopeInput, listing: AgentDiscoveryResponse
+) -> None:
     try:
-        state = await _initial_state(host)
+        state = await _initial_state(host, scope)
     except TurnWriteConflict:
         await _start_failed_status(host)
         raise
@@ -113,7 +126,7 @@ async def _run(host: ChatTurnHost) -> None:
         return
 
     async def body() -> Any:
-        if not await _open(host, state):
+        if not await _open(host, state, scope, listing):
             return None
         return await _loop(host)
 
@@ -248,7 +261,9 @@ class _StartError(Exception):
 # -- turn start --------------------------------------------------------------------
 
 
-async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
+async def _initial_state(
+    host: ChatTurnHost, scope: AgentScopeInput
+) -> OrchestratorRunState:
     """Step 1: the loop state from what ``accept`` stored, MongoDB reads and
     the attachments' text, written with the turn ``running``, its files and
     the person's text. No HTTP call happens here.
@@ -289,7 +304,6 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
         attachments=attachments,
         earlier_refs=tuple(resource_ref(file) for file in reversed(earlier)),
     )
-    scope = _scope(message)
     now = host.clock.now()
     user_message = _user_message(turn.user_message_id, message, (), blocks)
     fingerprint = sha256(
@@ -313,8 +327,8 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
         candidate_scope=_build_candidate_scope(
             conversation_id=turn.room_id,
             agent_ids=_known_ids(scope, room),
-            scope_source=scope["source"],
-            group_id=scope.get("group_id"),
+            scope_source=scope.source,
+            group_id=_group_id(scope),
             requesting_subject_id=message.sender_id,
         ),
         status="running",
@@ -355,47 +369,16 @@ async def _initial_state(host: ChatTurnHost) -> OrchestratorRunState:
     return loop_state
 
 
-_SCOPE_SOURCES = frozenset({"mention", "room_default", "all_agents", "saved_group"})
+def _group_id(scope: AgentScopeInput) -> str | None:
+    return scope.group_id if scope.source == "saved_group" else None
 
 
-def _scope(message: MessageRecord) -> dict[str, Any]:
-    """The send's scope from preflight's envelope on the stored message.
+def _known_ids(scope: AgentScopeInput, room: RoomInfo) -> list[str]:
+    """The ids known without the listing: the mention's, the room's, or none."""
 
-    Preflight replaces the ``agent_scope`` the send stored with its envelope
-    (``conversation/preflight.py``, ``prepare_orchestration_envelope``), so
-    the scope is read from the envelope's keys: ``candidate_scope_source``,
-    ``mentioned_agent_ids`` for a mention and ``candidate_scope_group_id``
-    for a saved group. A message without them reads as ``room_default``.
-    """
-
-    extend_info = message.metadata.get("extend_info")
-    info = extend_info if isinstance(extend_info, dict) else {}
-    source = info.get("candidate_scope_source")
-    if source not in _SCOPE_SOURCES:
-        return {"source": "room_default"}
-    if source == "mention":
-        mentioned = info.get("mentioned_agent_ids")
-        agent_ids = [
-            agent_id
-            for agent_id in (mentioned if isinstance(mentioned, list) else [])
-            if isinstance(agent_id, str) and agent_id
-        ]
-        return {"source": source, "agent_ids": agent_ids}
-    if source == "saved_group":
-        group_id = info.get("candidate_scope_group_id")
-        return {
-            "source": source,
-            "group_id": group_id if isinstance(group_id, str) else None,
-        }
-    return {"source": source}
-
-
-def _known_ids(scope: dict[str, Any], room: RoomInfo) -> list[str]:
-    """The ids known without discovery: the mention's, the room's, or none."""
-
-    if scope["source"] == "mention":
-        return [str(agent_id) for agent_id in scope.get("agent_ids") or []]
-    if scope["source"] == "room_default":
+    if scope.source == "mention":
+        return list(dict.fromkeys(scope.agent_ids))
+    if scope.source == "room_default":
         return list(room.agent_set)
     return []
 
@@ -534,8 +517,13 @@ async def room_status(
     return True
 
 
-async def _open(host: ChatTurnHost, state: OrchestratorRunState) -> bool:
-    """Steps 2 to 4: ``run_started``, the Session, discovery and the catalog.
+async def _open(
+    host: ChatTurnHost,
+    state: OrchestratorRunState,
+    scope: AgentScopeInput,
+    listing: AgentDiscoveryResponse,
+) -> bool:
+    """Steps 2 to 4: ``run_started``, the Session and the catalog.
 
     A failure here ends the turn (``_StartError``): no child frame exists
     yet. Returns False when the turn ended (an empty scope).
@@ -549,7 +537,7 @@ async def _open(host: ChatTurnHost, state: OrchestratorRunState) -> bool:
             {"status": state.status, "mode": state.profile.profile_id},
         )
         await _session(host)
-        return await _catalog(host)
+        return await _catalog(host, scope, listing)
     except (TurnWriteConflict, TurnLeftOpen, TurnCanceled, RoomDeleting):
         raise
     except Exception as exc:
@@ -595,7 +583,9 @@ async def _session(host: ChatTurnHost) -> None:
     )
 
 
-async def _catalog(host: ChatTurnHost) -> bool:
+async def _catalog(
+    host: ChatTurnHost, scope: AgentScopeInput, listing: AgentDiscoveryResponse
+) -> bool:
     deps = host.deps
     turn = host.turn
     state = await host._load(turn.turn_id)
@@ -603,17 +593,7 @@ async def _catalog(host: ChatTurnHost) -> bool:
     room = await deps.get_room(turn.room_id)
     if message is None or room is None:
         raise ValueError("the turn's message or room is missing")
-    scope = _scope(message)
-    source = scope["source"]
-    if source == "saved_group" and not scope.get("group_id"):
-        # Without its id a group would read as every agent: fail closed.
-        await host._terminate(state, status="failed", reason="no_agents_in_scope")
-        return False
-    listing = await deps.client.discover(
-        scope.get("group_id") if source == "saved_group" else None,
-        waits=host.task,
-        deadline=host.active_deadline(),
-    )
+    source = scope.source
     known = _known_ids(scope, room)
     resolved = (
         known
@@ -652,7 +632,7 @@ async def _catalog(host: ChatTurnHost) -> bool:
                 conversation_id=turn.room_id,
                 agent_ids=ids,
                 scope_source=source,
-                group_id=scope.get("group_id"),
+                group_id=_group_id(scope),
                 requesting_subject_id=state.request.requesting_subject_id,
             ),
             "transcript": [rebuilt, *state.transcript[1:]],

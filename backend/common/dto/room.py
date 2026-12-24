@@ -23,7 +23,17 @@ class MembershipSeed(FrozenDTO):
     mode: Literal["manual", "saved_group", "all_current_agents"]
     agent_ids: list[str] | None = None
     group_id: str | None = None
-    requesting_user_id: str | None = None
+
+
+class RoomMembers(FrozenDTO):
+    """The agents a new room starts with (id to name), and where they came
+    from."""
+
+    agent_set: dict[str, str]
+    membership_origin: str
+    membership_origin_status: str
+    source_group_id: str | None = None
+    source_group_name: str | None = None
 
 
 class RoomInfo(FrozenDTO):
@@ -49,7 +59,7 @@ class CreateRoomRequest(FrozenDTO):
     owner_id: str
     owner_name: str
     room_name: str
-    membership_seed: MembershipSeed
+    membership: RoomMembers
     extend_info: dict[str, Any] | None = None
     owner_product: str = "chat"
 
@@ -97,6 +107,7 @@ __all__ = [
     "MembershipSeed",
     "MessageRecord",
     "RoomInfo",
+    "RoomMembers",
     "RoomMessageInfo",
     "SavedUserMessage",
     "UserMessageInput",

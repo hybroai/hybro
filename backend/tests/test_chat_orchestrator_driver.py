@@ -204,17 +204,16 @@ async def test_a_lost_first_write_writes_the_status_and_b2_fails_the_turn(caplog
     ("call", "error", "reason"),
     [
         ("open_session", SessionGone(404, "session_not_found"), "session_closed"),
-        ("discover", ClientApiBadResponse(200), "client_api_unavailable"),
-        ("discover", ClientApiRefused(404, None), "client_api_unavailable"),
-        ("discover", ClientApiBadEvent(200), "internal_error"),
+        ("open_session", ClientApiBadResponse(200), "client_api_unavailable"),
+        ("open_session", ClientApiRefused(404, None), "client_api_unavailable"),
+        ("open_session", ClientApiBadEvent(200), "internal_error"),
         ("open_session", ClientApiUnavailable("deadline"), "client_api_unavailable"),
-        ("discover", ClientApiUnavailable("deadline"), "client_api_unavailable"),
         (
-            "discover",
+            "open_session",
             ClientApiUnauthorized(401, "unauthorized"),
             "client_api_unauthorized",
         ),
-        ("discover", RequestConflict(409, "x"), "internal_error"),
+        ("open_session", RequestConflict(409, "x"), "internal_error"),
     ],
 )
 async def test_a_client_error_at_start_settles_the_turn(call, error, reason, caplog):
@@ -289,7 +288,7 @@ async def test_an_empty_scope_ends_no_agents_in_scope():
     assert wired.runtime.requests == []
 
 
-async def test_a_mention_that_discovery_does_not_list_runs_with_no_tools():
+async def test_a_mention_that_is_not_listed_runs_with_no_tools():
     wired = await wire(
         [final_events("hi")],
         scope={"source": "mention", "agent_ids": ["agent-gone"]},
@@ -304,27 +303,24 @@ async def test_a_mention_that_discovery_does_not_list_runs_with_no_tools():
 
 
 @pytest.mark.parametrize(
-    ("scope", "group"),
+    "scope",
     [
-        ({"source": "room_default"}, None),
-        ({"source": "all_agents"}, None),
-        ({"source": "saved_group", "group_id": "group-1"}, "group-1"),
+        {"source": "room_default"},
+        {"source": "all_agents"},
+        {"source": "saved_group", "group_id": "group-1"},
     ],
 )
-async def test_discovery_is_read_once_with_the_group(scope, group):
+async def test_the_catalog_comes_from_the_handed_listing(scope):
     wired = await wire([final_events("hi")], scope=scope)
 
     await wired.run()
 
-    assert [read["group_id"] for read in wired.core.discoveries] == [group]
+    assert wired.core.discoveries == []
     targets = (await wired.stored()).tool_targets
     assert [target.tool_name for target in targets] == [tool_name()]
 
 
 async def test_a_mention_send_keeps_only_the_mentioned_agent():
-    # The scope comes from preflight's envelope on the stored message
-    # (candidate_scope_source, mentioned_agent_ids): its stored agent_scope
-    # is replaced by preflight (plan correction to 7.1).
     core = FakeCore(agents=[agent("agent-a"), agent("agent-b")])
     wired = await wire(
         [final_events("hi")],
@@ -346,7 +342,7 @@ async def test_a_mention_send_keeps_only_the_mentioned_agent():
     ]
 
 
-async def test_a_saved_group_send_lists_its_group():
+async def test_a_saved_group_send_keeps_its_whole_listing():
     core = FakeCore(agents=[agent("agent-b"), agent("agent-c")])
     wired = await wire(
         [final_events("hi")],
@@ -358,26 +354,12 @@ async def test_a_saved_group_send_lists_its_group():
     await wired.run()
 
     stored = await wired.stored()
-    assert [read["group_id"] for read in core.discoveries] == ["group-1"]
     assert stored.loop_state.candidate_scope.source == "saved_group"
     assert stored.loop_state.candidate_scope.group_id == "group-1"
     assert [target.agent_id for target in stored.tool_targets] == [
         "agent-b",
         "agent-c",
     ]
-
-
-async def test_a_saved_group_without_its_id_ends_no_agents_in_scope():
-    # The envelope's candidate_scope_group_id is null.
-    wired = await wire([final_events("hi")], scope={"source": "saved_group"})
-
-    await wired.run()
-
-    stored = await wired.stored()
-    assert stored.status == "failed"
-    assert stored.reason == "no_agents_in_scope"
-    assert wired.core.discoveries == []
-    assert wired.runtime.requests == []
 
 
 async def test_an_addressed_agent_reaches_the_users_message():
@@ -417,7 +399,6 @@ async def test_client_deadlines():
 
     # While the turn runs: now plus the active time left (120 s at start).
     assert wired.core.sessions[0]["deadline"] == 120.0
-    assert wired.core.discoveries[0]["deadline"] == 120.0
     # While it waits: 600 s per send.
     assert core.send_deadlines == [600.0, 600.0]
     # The cancels share one 30-s deadline.

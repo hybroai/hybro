@@ -16,7 +16,7 @@ from chat.orchestrator.contracts.models import ModelStreamEvent
 from chat.orchestrator.task import TurnCanceled
 from common.dto import CancellationAck, RunState
 from tests._chat_model_helpers import final_events, tool_events
-from tests._chat_orchestrator_helpers import NOW, events, until
+from tests._chat_orchestrator_helpers import events, until
 from tests._chat_turn_harness import (
     REQUEST,
     ROOM,
@@ -92,7 +92,7 @@ async def _cancel(orchestrator, message_id: str = USER_MESSAGE, **options: Any):
 async def _live(wired: Wired, orchestrator) -> asyncio.Task[None]:
     """Run the stored turn under the orchestrator, as ``accept`` starts it."""
 
-    orchestrator._start(await wired.stored())  # noqa: SLF001
+    orchestrator._start(await wired.stored(), wired.scope, wired.listing)  # noqa: SLF001
     (runner,) = orchestrator._runners  # noqa: SLF001
     return runner
 
@@ -427,8 +427,7 @@ async def test_a_step_end_and_the_cancel_in_one_drain_keep_the_completed_result(
     assert await wired.folded() == "canceled"
 
 
-@pytest.mark.parametrize("call", ["open_session", "discover"])
-async def test_a_cancel_at_turn_start_ends_canceled(call):
+async def test_a_cancel_at_turn_start_ends_canceled():
     core = FakeCore()
     started = asyncio.Event()
 
@@ -436,21 +435,8 @@ async def test_a_cancel_at_turn_start_ends_canceled(call):
         started.set()
         await waits.wait(asyncio.Event().wait())
 
-    setattr(core, call, held)
+    core.open_session = held  # type: ignore[method-assign]
     wired = await wire([], core=core)
-    if call == "discover":
-        from chat.orchestrator.turns import RoomSessionLink
-
-        await wired.links.insert_if_absent(
-            RoomSessionLink(
-                room_id=ROOM,
-                session_id="session-1",
-                session_count=1,
-                state="open",
-                opened_at=NOW,
-                state_version=0,
-            )
-        )
     runner = asyncio.create_task(wired.run())
     await started.wait()
 
@@ -509,7 +495,7 @@ async def test_aclose_during_a_mid_batch_cancel_ends_the_runner_without_the_fini
 @pytest.mark.parametrize("end_raises", [False, True])
 async def test_a_cancel_while_accept_holds_the_turn_ends_it_canceled(end_raises):
     from tests.test_chat_orchestrator_accept import _orchestrator as accept_orchestrator
-    from tests.test_chat_orchestrator_accept import _request
+    from tests.test_chat_orchestrator_accept import _request, hold_before_start
 
     orchestrator, wired = await accept_orchestrator()
     if end_raises:
@@ -521,11 +507,7 @@ async def test_a_cancel_while_accept_holds_the_turn_ends_it_canceled(end_raises)
             return await replace(turn, expected)
 
         wired.store.replace = raising  # type: ignore[method-assign]
-    conversation = orchestrator._accept.conversation  # noqa: SLF001
-    gate = asyncio.Event()
-    preflight = conversation.run_message_preflight_to_room
-
-    in_preflight = asyncio.Event()
+    reached, gate = hold_before_start(orchestrator)
     claims: list[int] = []
     claim = wired.store.claim
 
@@ -535,14 +517,8 @@ async def test_a_cancel_while_accept_holds_the_turn_ends_it_canceled(end_raises)
 
     wired.store.claim = counted  # type: ignore[method-assign]
 
-    async def held_preflight(context):
-        in_preflight.set()
-        await gate.wait()
-        return await preflight(context)
-
-    conversation.run_message_preflight_to_room = held_preflight
     accepting = asyncio.create_task(orchestrator.accept(_request()))
-    await in_preflight.wait()
+    await reached.wait()
     (turn_id,) = list(orchestrator.live._holds)  # noqa: SLF001
     stored = await wired.store.get(turn_id)
     assert stored is not None and stored.user_message_id is not None

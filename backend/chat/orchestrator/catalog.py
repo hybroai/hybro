@@ -1,10 +1,8 @@
 """The turn's tool catalog, built from agent discovery.
 
-One read of ``GET /agents/discovery`` gives the agents and skills a Step can
-name. The scope narrows them as today's envelope resolver does, then each
-agent gives one tool per skill, or one whole-agent tool when it has none,
-named, labelled and described as today's assembler builds them
-(``execution/orchestrator/a2a_runtime/catalog_assembler.py``).
+The send's one read of ``GET /agents/discovery`` gives the agents and skills a
+Step can name. The scope narrows them, then each agent gives one tool per
+skill, or one whole-agent tool when it has none.
 
 Each model turn's schema adds the turn's files from the run's resource
 manifest (B6 3.3): ``artifact_refs`` and ``attachment_refs`` enums of the

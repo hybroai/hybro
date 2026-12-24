@@ -3,14 +3,12 @@ Integration tests for Agent Matching & Dispatch Pipeline
 
 End-to-end tests verifying data flow across:
 - AgentMatcher → AgentSelectionService
-- ConversationRuntime explicit routing scopes
-- Scope resolution
 - required_input_modes threading
 
 Per design doc §Testing Strategy - Integration Tests.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -22,10 +20,7 @@ from agent.matcher import (
 from agent.selection_service import AgentSelectionService, RoutingStrategy
 from common.dto import AgentInfo
 from common.types import AgentCapabilities, AgentCard
-from conversation.runtime import ConversationRuntime
-from conversation.target_scope import TargetScopeResolver
 from models.agent import Agent, AgentStatus
-from models.room_services_models import ResolvedRoutingScope
 
 # ---- Test Helpers ----
 
@@ -110,87 +105,6 @@ async def test_all_agents_uses_agent_matcher():
         assert result.agents[0].score == 0.8
         assert "Lexical match score: 0.80" in result.agents[0].reason
         assert "Matched 2 agent(s) from 5 candidates" in result.reasoning
-
-
-@pytest.mark.asyncio
-async def test_room_team_bypasses_matcher():
-    """Verify room_team mode returns room agents directly without calling matcher."""
-    from models.room import Room
-
-    # Create room with agents
-    room = Room(
-        conversation_id="room123",
-        room_name="Test Room",
-        room_owner_id="user123",
-        room_owner_name="Test User",
-        room_agent_set={"agent1": "Agent One", "agent2": "Agent Two"},
-    )
-
-    # Mock database service to return agents
-    mock_db = MagicMock()
-    mock_db.get_agent_by_agent_id = AsyncMock(
-        side_effect=lambda aid: _make_agent(aid, f"Agent {aid}", f"Test agent {aid}")
-    )
-
-    conversation_runtime = ConversationRuntime()
-    conversation_runtime._store = mock_db
-
-    result = await conversation_runtime._target_scope.resolve_explicit_target_scope(
-        room=room,
-        message_text="Test message",
-        target_group="room_team",
-        sender_user_id="user123",
-    )
-
-    assert isinstance(result, ResolvedRoutingScope)
-    assert result.selected_agent_set == {
-        "agent1": "Agent One",
-        "agent2": "Agent Two",
-    }
-    assert result.auto_assign_agents is True
-    assert len(result.agents) == 2
-
-
-@pytest.mark.asyncio
-async def test_all_agents_scope_returns_every_active_agent_without_matching():
-    """Execution routing gives the Supervisor the complete active scope."""
-    from models.room import Room
-
-    agents = [
-        _make_agent("agent1", "Agent One", "Handles research"),
-        _make_agent("agent2", "Agent Two", "Handles analysis"),
-    ]
-    room = Room(
-        conversation_id="room123",
-        room_name="Test Room",
-        room_owner_id="user123",
-        room_owner_name="Test User",
-    )
-    store = MagicMock()
-    store.get_all_active_agents = AsyncMock(return_value=agents)
-    resolver = TargetScopeResolver(store=store)
-    resolver.sanitize = AsyncMock(return_value=(agents, []))
-
-    result = await resolver.resolve_explicit_target_scope(
-        room=room,
-        message_text="A request that lexical search would normally filter",
-        target_group="all_agents",
-        sender_user_id="user123",
-    )
-
-    assert isinstance(result, ResolvedRoutingScope)
-    assert result.selected_agent_set == {
-        "agent1": "Agent One",
-        "agent2": "Agent Two",
-    }
-    assert result.auto_assign_agents is True
-    assert result.agents == agents
-    store.get_all_active_agents.assert_awaited_once_with(user_id="user123")
-    resolver.sanitize.assert_awaited_once_with(
-        ["agent1", "agent2"],
-        sender_user_id="user123",
-        required_input_modes=None,
-    )
 
 
 @pytest.mark.asyncio

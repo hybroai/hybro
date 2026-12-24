@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field, ValidationError
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
-from models.agent_network import AgentDiscoveryResponse
+from models.agent_network import AgentDiscoveryResponse, AgentGroupListResponse
 from models.session import (
     SessionClosedEvent,
     SessionFile,
@@ -55,6 +55,7 @@ _STREAM_READ_SECONDS = 45.0
 _SESSIONS_ROUTE = "POST /sessions"
 _MESSAGES_ROUTE = "POST /sessions/messages"
 _DISCOVERY_ROUTE = "GET /agents/discovery"
+_GROUPS_ROUTE = "GET /agents/groups"
 _STEP_ROUTE = "GET /sessions/{session_id}/steps/{step_id}"
 _CANCEL_ROUTE = "POST /sessions/{session_id}/steps/{step_id}/cancel"
 _EVENTS_ROUTE = "GET /sessions/{session_id}/events"
@@ -365,6 +366,21 @@ class ClientApi:
             deadline=deadline,
             method="GET",
             params=None if group_id is None else {"group_id": group_id},
+        )
+
+    async def groups(
+        self, *, waits: TurnWaits, deadline: float
+    ) -> AgentGroupListResponse:
+        """The owner's saved groups."""
+
+        return await self._request(
+            _GROUPS_ROUTE,
+            "/agents/groups",
+            None,
+            AgentGroupListResponse,
+            waits=waits,
+            deadline=deadline,
+            method="GET",
         )
 
     async def read_step(

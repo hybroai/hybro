@@ -248,7 +248,7 @@ async def test_an_accepted_turn_adopts_its_found_message_then_fails_its_start():
 
 
 @pytest.mark.parametrize("logged", ["canceled", "completed", "failed"])
-async def test_an_accepted_turn_keeps_a_status_preflight_wrote(logged):
+async def test_an_accepted_turn_keeps_the_status_its_send_wrote(logged):
     from chat.orchestrator.contracts.status_events import emit_room_processing_status
 
     wired = await wire([])
@@ -658,7 +658,7 @@ async def test_a_failed_closure_marks_the_turn_left_open(path):
 
     core = FakeCore()
     if path == "end_for":
-        core.fail["discover"] = ClientApiUnavailable(reason="deadline")
+        core.fail["open_session"] = ClientApiUnavailable(reason="deadline")
     wired = await wire([], core=core, room_agents=[] if path == "run_turn" else None)
 
     async def broken(turn, run):
@@ -929,7 +929,7 @@ async def test_the_done_callback_recovers_a_task_that_raised(monkeypatch, caplog
     orchestrator = orchestrator_for(wired)
     held: list[bool] = []
 
-    async def body(task, notes, deps):
+    async def body(task, notes, deps, scope, listing):
         raise RuntimeError("bug")
 
     real_recover = facade.recover_turn
@@ -941,7 +941,7 @@ async def test_the_done_callback_recovers_a_task_that_raised(monkeypatch, caplog
     monkeypatch.setattr(facade, "run_turn", body)
     monkeypatch.setattr(facade, "recover_turn", watched)
 
-    orchestrator._start(await wired.stored())  # noqa: SLF001
+    orchestrator._start(await wired.stored(), wired.scope, wired.listing)  # noqa: SLF001
     await settle(orchestrator)
 
     assert held == [True]
@@ -968,7 +968,7 @@ async def test_the_done_callback_recovers_a_settlement_that_returned_open():
 
     wired.message_writer.persist_final_agent_message = once_down  # type: ignore[method-assign]
 
-    orchestrator._start(turn)  # noqa: SLF001
+    orchestrator._start(turn, wired.scope, wired.listing)  # noqa: SLF001
     await settle(orchestrator)
 
     stored = await wired.stored()
@@ -1013,14 +1013,14 @@ async def test_a_runner_that_ends_during_aclose_starts_no_recovery(monkeypatch):
     wired, _ = await crashed_waiting()
     orchestrator = orchestrator_for(wired)
 
-    async def body(task, notes, deps):
+    async def body(task, notes, deps, scope, listing):
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             return  # ends normally, with the turn open
 
     monkeypatch.setattr(facade, "run_turn", body)
-    orchestrator._start(await wired.stored())  # noqa: SLF001
+    orchestrator._start(await wired.stored(), wired.scope, wired.listing)  # noqa: SLF001
     await asyncio.sleep(0)
 
     await orchestrator.aclose()
@@ -1037,13 +1037,13 @@ async def test_accept_hands_no_turn_to_a_closing_orchestrator(monkeypatch):
     orchestrator = orchestrator_for(wired)
     started: list[str] = []
 
-    async def body(task, notes, deps):
+    async def body(task, notes, deps, scope, listing):
         started.append(task.turn.turn_id)
 
     monkeypatch.setattr(facade, "run_turn", body)
     await orchestrator.aclose()
 
-    orchestrator._start(await wired.stored())  # noqa: SLF001
+    orchestrator._start(await wired.stored(), wired.scope, wired.listing)  # noqa: SLF001
 
     assert started == []
     assert orchestrator._runners == set()  # noqa: SLF001

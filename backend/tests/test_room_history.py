@@ -106,8 +106,6 @@ async def test_saving_messages_touches_durable_room_activity():
     facade = ConversationFacade(
         repository=room_repository,
         message_repository=message_repository,
-        agent_registry=AsyncMock(),
-        membership_source=AsyncMock(),
         id_factory=lambda: "m1",
         now=lambda: now,
     )

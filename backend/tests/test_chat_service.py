@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from chat import ChatService
-from common.dto import RoomInfo
+from common.dto import MembershipSeed, RoomInfo, RoomMembers
+from common.errors import ExternalServiceError
 from conversation import RoomDeletionService
 
 
@@ -61,7 +62,14 @@ async def test_chat_service_bind_facade_delegates_room_lifecycle_methods():
     facade.get_room_owner.return_value = "owner"
     facade.delete_room.return_value = True
 
+    members = RoomMembers(
+        agent_set={"a1": "Agent One"},
+        membership_origin="manual",
+        membership_origin_status="manual",
+    )
+    resolve_members = AsyncMock(return_value=members)
     svc.bind_facade(facade)
+    svc.bind_member_resolver(resolve_members)
     svc.bind_room_deletion(
         RoomDeletionService(
             room_lifecycle=facade,
@@ -96,14 +104,91 @@ async def test_chat_service_bind_facade_delegates_room_lifecycle_methods():
     facade.create_room.assert_awaited_once()
     create_request = facade.create_room.await_args.args[0]
     assert create_request.extend_info == {"debateMode": True, "use_supervisor": True}
-    assert create_request.membership_seed.mode == "manual"
-    assert create_request.membership_seed.agent_ids == ["a1"]
-    assert create_request.membership_seed.requesting_user_id == "owner"
+    assert create_request.membership == members
+    seed = resolve_members.await_args.args[0]
+    assert (seed.mode, list(seed.agent_ids)) == ("manual", ["a1"])
     facade.get_room.assert_awaited()
     facade.list_rooms_for_owner.assert_awaited_once_with("owner")
     facade.list_room_history_for_owner.assert_awaited_once_with("owner", limit=100)
     facade.update_room.assert_awaited_once_with("r1", {"room_name": "Renamed"})
     facade.delete_room.assert_awaited_once_with("r1", "owner")
+
+
+async def _create(resolve_members, **fields):
+    svc = ChatService()
+    facade = AsyncMock()
+    facade.create_room.return_value = RoomInfo(
+        conversation_id="r1", room_name="Room", owner_id="owner"
+    )
+    svc.bind_facade(facade)
+    svc.bind_member_resolver(resolve_members)
+    response = await svc.create_room(
+        **{
+            "owner_id": "owner",
+            "owner_name": "Owner",
+            "room_name": "Room",
+            "extend_info": None,
+            "membership_seed_input": None,
+            "room_agent_ids": None,
+            "seed_group_id": None,
+            "seed_all_current_agents": None,
+            **fields,
+        }
+    )
+    return response, facade
+
+
+@pytest.mark.parametrize(
+    ("fields", "seed"),
+    [
+        ({}, MembershipSeed(mode="manual")),
+        (
+            {"membership_seed_input": "manual", "room_agent_ids": ["a1"]},
+            MembershipSeed(mode="manual", agent_ids=["a1"]),
+        ),
+        (
+            {"membership_seed_input": "saved_group", "seed_group_id": "g1"},
+            MembershipSeed(mode="saved_group", group_id="g1"),
+        ),
+        ({"seed_all_current_agents": True}, MembershipSeed(mode="all_current_agents")),
+    ],
+)
+async def test_a_room_is_created_with_the_members_its_seed_resolves_to(fields, seed):
+    members = RoomMembers(
+        agent_set={"a1": "One"},
+        membership_origin="manual",
+        membership_origin_status="manual",
+    )
+    asked = []
+
+    async def resolve_members(given):
+        asked.append(given)
+        return members
+
+    response, facade = await _create(resolve_members, **fields)
+
+    assert response.success is True
+    [given] = asked
+    assert (given.mode, given.group_id) == (seed.mode, seed.group_id)
+    assert given.agent_ids == seed.agent_ids
+    assert facade.create_room.await_args.args[0].membership == members
+
+
+@pytest.mark.parametrize(
+    ("failed", "status_code"),
+    [
+        (ExternalServiceError("Agent selection failed. Please try again."), 503),
+        (ValueError("These agents are not available: a1"), 400),
+        (ValueError("Saved group g1 not found"), 404),
+        (ValueError("You do not have permission to use this saved group"), 403),
+    ],
+)
+async def test_a_room_whose_members_are_refused_is_not_created(failed, status_code):
+    response, facade = await _create(AsyncMock(side_effect=failed))
+
+    assert response.success is False
+    assert (response.status_code, response.error) == (status_code, str(failed))
+    facade.create_room.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -146,32 +231,6 @@ async def test_delete_room_does_not_cleanup_when_requester_is_not_owner():
     assert response.status_code == 403
     assert response.error == "Forbidden"
     facade.delete_room.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_create_room_without_membership_input_seeds_empty_manual_membership():
-    svc = ChatService()
-    facade = AsyncMock()
-    facade.create_room.return_value = RoomInfo(
-        conversation_id="r1", room_name="Room", owner_id="owner", owner_name="Owner"
-    )
-    svc.bind_facade(facade)
-
-    response = await svc.create_room(
-        owner_id="owner",
-        owner_name="Owner",
-        room_name="Room",
-        extend_info=None,
-        membership_seed_input=None,
-        room_agent_ids=None,
-        seed_group_id=None,
-        seed_all_current_agents=None,
-    )
-
-    assert response.success is True
-    seed = facade.create_room.await_args.args[0].membership_seed
-    assert seed.mode == "manual"
-    assert seed.agent_ids is None
 
 
 @pytest.mark.asyncio
@@ -277,13 +336,19 @@ def test_missing_required_bindings_reports_each_unbound_dependency():
     svc = ChatService()
     assert svc.missing_required_bindings() == [
         "facade",
+        "member_resolver",
         "room_deletion",
         "message_reader",
     ]
 
     svc.bind_facade(object())
+    svc.bind_member_resolver(object())
     svc.bind_room_deletion(object())
     assert svc.missing_required_bindings() == ["message_reader"]
 
     svc.bind_message_reader(object())
     assert svc.missing_required_bindings() == []
+
+    # A new lifespan's orchestrator resolves members, never the last one's.
+    svc.reset_bindings()
+    assert "member_resolver" in svc.missing_required_bindings()

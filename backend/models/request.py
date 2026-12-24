@@ -53,7 +53,6 @@ class RoomCenterUserMessageRequest(BaseModel):
     user_name: str | None = None
     user_input: str | None = None
     message_created_at: datetime | None = None
-    extend_info: dict[str, Any] | None = None
     message: RoomUserMessage | None = None
     attachments: list[UserAttachmentRequest] | None = None
     inline_file_ids: list[str] | None = None

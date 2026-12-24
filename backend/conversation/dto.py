@@ -3,18 +3,6 @@
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import Field
-
-from common.dto.base import FrozenDTO
-
-
-class SavedAgentGroupSnapshot(FrozenDTO):
-    group_id: str
-    name: str
-    owner_id: str | None = None
-    type: str | None = None
-    agent_ids: list[str] = Field(default_factory=list)
-
 
 @dataclass(frozen=True)
 class UserMessageInsertResult:
@@ -48,7 +36,6 @@ class RoomTimelinePage:
 __all__ = [
     "RoomTimelineEntry",
     "RoomTimelinePage",
-    "SavedAgentGroupSnapshot",
     "TimelinePosition",
     "UserMessageInsertResult",
 ]

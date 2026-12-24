@@ -19,6 +19,7 @@ import httpx
 from chat.orchestrator import answers as answer_port
 from chat.orchestrator import questions
 from chat.orchestrator.accept import AcceptDeps, accept
+from chat.orchestrator.agents import AgentLookup
 from chat.orchestrator.client import ClientApi
 from chat.orchestrator.core_reads import (
     ClientRequestIdResolver,
@@ -51,13 +52,15 @@ from common.dto import (
     CancellationAck,
     ExecutionAck,
     ExecutionRequest,
+    MembershipSeed,
     MessageRecord,
     ProcessingStatusEvent,
     RoomInfo,
+    RoomMembers,
     RunInfo,
     RunState,
 )
-from common.dto.execution import OwnerCancelCause
+from common.dto.execution import AgentScopeInput, OwnerCancelCause
 from common.json_types import JsonMap
 from common.observability import events as E
 from common.observability import log_id, traced_create_task
@@ -66,6 +69,7 @@ from common.utils.logger import get_logger
 from common.utils.time import utcnow
 from conversation import ConversationRuntime
 from conversation.protocols import ConversationMessageWriter
+from models.agent_network import AgentDiscoveryResponse
 
 logger = get_logger(__name__)
 
@@ -114,6 +118,7 @@ class ChatOrchestrator:
         self._accept = AcceptDeps(
             store=turn_deps.store,
             conversation=conversation,
+            agents=AgentLookup(turn_deps.client, clock=turn_deps.client_clock),
             get_room=turn_deps.get_room,
             get_messages=get_messages,
             epochs=epochs,
@@ -139,6 +144,11 @@ class ChatOrchestrator:
 
     async def accept(self, request: ExecutionRequest) -> ExecutionAck:
         return await accept(request, self._accept)
+
+    async def resolve_members(self, seed: MembershipSeed) -> RoomMembers:
+        """A new room's members (``AgentLookup.resolve_members``)."""
+
+        return await self._accept.agents.resolve_members(seed)
 
     async def cancel(
         self,
@@ -406,22 +416,34 @@ class ChatOrchestrator:
             await asyncio.wait(runners)
         await self._turn_deps.client.aclose()
 
-    def _start(self, turn: ChatTurn) -> None:
+    def _start(
+        self,
+        turn: ChatTurn,
+        scope: AgentScopeInput,
+        listing: AgentDiscoveryResponse,
+    ) -> None:
         """Run an accepted turn in its own task; the live set holds it until
         it ends. While the orchestrator closes, the turn stays ``accepted``
         for the next start."""
 
         if self.recoveries.closing or turn.room_id in self._turn_deps.deleting:
             return
-        self._launch(turn, Hold(self.live, turn.turn_id), "run", "accept")
+        hold = Hold(self.live, turn.turn_id)
+        self._launch(turn, hold, "run", "accept", (scope, listing))
 
     def _launch(
-        self, turn: ChatTurn, hold: Hold, body: Body | str, trigger: Trigger | str
+        self,
+        turn: ChatTurn,
+        hold: Hold,
+        body: Body | str,
+        trigger: Trigger | str,
+        sent: tuple[AgentScopeInput, AgentDiscoveryResponse] | None = None,
     ) -> None:
-        """Start ``turn``'s runner under ``hold``. The task is registered
-        before the runner starts; a ``run`` or ``recover`` runner first reads
-        the turn's stored cancel request and asks it of the task (plan 3.2).
-        A failed read ends the runner before its body, a failed attempt."""
+        """Start ``turn``'s runner under ``hold``; ``sent``, given for a ``run``
+        only, is its send's scope and listing. The task is registered before
+        the runner starts; a ``run`` or ``recover`` runner first reads the
+        turn's stored cancel request and asks it of the task (plan 3.2). A
+        failed read ends the runner before its body, a failed attempt."""
 
         turn_id = turn.turn_id
         deps = self._turn_deps
@@ -435,8 +457,8 @@ class ChatOrchestrator:
                 cause = await deps.store.cancel_requested(turn_id)
                 if cause is not None and task.cancel_cause is None:
                     task.cancel(cause)
-            if body == "run":
-                await run_turn(task, notes, deps)
+            if sent is not None:
+                await run_turn(task, notes, deps, *sent)
             elif body == "cap":
                 await end_at_cap(task, notes, deps, recovery)
             else:

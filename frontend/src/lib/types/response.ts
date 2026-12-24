@@ -114,7 +114,7 @@ export interface RoomAgentRefWire {
   availability: "available" | "inaccessible" | "inactive" | "deleted";
 }
 export interface ScopeResolutionErrorWire {
-  code: "invalid_target" | "group_not_usable" | "unauthorized_mention" | "empty_scope";
+  code: "unauthorized_candidate_scope" | "group_not_usable" | "empty_scope";
   message: string;
 }
 export interface RoomCenterUserMessageResponse {

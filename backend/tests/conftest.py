@@ -188,9 +188,7 @@ def mock_db_service():
     mock.get_rooms_by_owner_id = AsyncMock(return_value=[])
 
     # Agent operations
-    mock.get_agent_by_agent_id = AsyncMock(return_value=None)
     mock.get_all_agents = AsyncMock(return_value=[])
-    mock.get_all_active_agents = AsyncMock(return_value=[])
     mock.create_agent = AsyncMock(return_value=True)
     mock.update_agent = AsyncMock(return_value=True)
     mock.delete_agent = AsyncMock(return_value=True)
@@ -591,8 +589,6 @@ def make_api_gateway_deps(
     def _make(**overrides):
         agent_service = MagicMock()
         agent_service.get_agent = AsyncMock(return_value=None)
-        agent_service.get_agent_by_agent_id = AsyncMock(return_value=None)
-        agent_service.get_agents_by_ids = AsyncMock(return_value=[])
 
         capability_issue_service = MagicMock()
         capability_issue_service.get_issues_for_agent = AsyncMock(return_value=[])

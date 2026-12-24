@@ -17,6 +17,7 @@ from common.dto import (
     MessageRecord,
     ProcessingStatusEvent,
     RoomInfo,
+    RoomMembers,
     RunEventNotification,
     RunInfo,
     RunState,
@@ -26,6 +27,14 @@ from common.dto import (
 )
 from delivery.translator import to_sse_frame
 from llm_gateway.model_registry import ModelInfo
+
+
+def _members(agent_set: dict[str, str] | None = None) -> RoomMembers:
+    return RoomMembers(
+        agent_set=agent_set or {},
+        membership_origin="manual",
+        membership_origin_status="manual",
+    )
 
 
 def test_common_dtos_can_be_instantiated():
@@ -40,7 +49,8 @@ def test_common_dtos_can_be_instantiated():
         content={},
         created_at=now,
     )
-    seed = MembershipSeed(mode="manual", agent_ids=["a1"])
+    MembershipSeed(mode="manual", agent_ids=["a1"])
+    members = _members({"a1": "Agent"})
     RoomInfo(
         conversation_id="r1",
         room_name="Room",
@@ -53,7 +63,7 @@ def test_common_dtos_can_be_instantiated():
         owner_id="u1",
         owner_name="User",
         room_name="Room",
-        membership_seed=seed,
+        membership=members,
     )
     SavedUserMessage(
         conversation_id="r1",
@@ -152,19 +162,19 @@ def test_removed_dtos_are_not_exported():
     assert dto.FileInfo
 
 
-def test_create_room_request_requires_membership_seed():
-    seed = MembershipSeed(mode="manual")
+def test_create_room_request_requires_its_members():
+    members = _members()
     request = CreateRoomRequest(
         owner_id="u1",
         owner_name="User",
         room_name="Room",
-        membership_seed=seed,
+        membership=members,
     )
 
-    assert request.membership_seed == seed
+    assert request.membership == members
     with pytest.raises(PydanticValidationError) as exc_info:
         CreateRoomRequest(owner_id="u1", owner_name="User", room_name="Room")
-    assert exc_info.value.errors()[0]["loc"] == ("membership_seed",)
+    assert exc_info.value.errors()[0]["loc"] == ("membership",)
 
 
 def test_create_room_request_is_unhashable_to_avoid_any_payload_hash_contract():
@@ -172,7 +182,7 @@ def test_create_room_request_is_unhashable_to_avoid_any_payload_hash_contract():
         owner_id="u1",
         owner_name="User",
         room_name="Room",
-        membership_seed=MembershipSeed(mode="manual"),
+        membership=_members(),
         extend_info={"a": 1},
     )
 
@@ -185,7 +195,7 @@ def test_create_room_request_payloads_are_frozen():
         owner_id="u1",
         owner_name="User",
         room_name="Room",
-        membership_seed=MembershipSeed(mode="manual"),
+        membership=_members(),
         extend_info={"a": 1},
     )
 
@@ -220,7 +230,7 @@ def test_frozen_dto_deepcopy_is_isolated_and_still_immutable():
         owner_id="u1",
         owner_name="User",
         room_name="Room",
-        membership_seed=MembershipSeed(mode="manual"),
+        membership=_members(),
         extend_info={"a": 1},
     )
     copied = deepcopy(request)
@@ -240,7 +250,7 @@ def test_frozen_dto_model_copy_deep_true_does_not_raise():
         owner_id="u1",
         owner_name="User",
         room_name="Room",
-        membership_seed=MembershipSeed(mode="manual"),
+        membership=_members(),
         extend_info={"a": 1},
     )
 

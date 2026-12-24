@@ -100,7 +100,7 @@ async def test_a_fault_answers_the_chosen_route_and_the_rest_pass(rig):
     finally:
         rig.proxy.clear()
 
-    # The client retried the 503 and the second discovery passed through.
+    # The send's lookup retried the 503 and the second discovery passed through.
     assert fault.hits == 1
     assert done.turn["status"] == "completed"
 

@@ -446,8 +446,6 @@ async def test_no_model_provider_fails_the_turn(rig):
 
 
 async def test_the_four_scopes_give_the_model_their_agents(rig):
-    # The scope is read from preflight's envelope on the stored message
-    # (candidate_scope_source, mentioned_agent_ids, candidate_scope_group_id).
     first_id, first = await rig.add_agent(name="First")
     second_id, second = await rig.add_agent(name="Second")
     outside_id, outside = await rig.add_agent(name="Outside")
@@ -526,6 +524,131 @@ async def test_a_scope_with_no_listed_agent_runs_the_model_with_no_tools(rig):
     (request,) = done.requests
     assert [tool["name"] for tool in request["tools"]] == ["request_user_input"]
     assert done.turn["tool_targets"] == []
+
+
+async def _refused(rig, room_id: str, scope: dict, agent) -> dict:
+    """The answer of a send whose scope is refused, which leaves nothing."""
+
+    tag = marker("text")
+    request_id = secrets.token_hex(8)
+    rows = len(await rig.rows(room_id))
+    ack = await rig.send(
+        room_id, f"refused {tag}", client_request_id=request_id, scope=scope
+    )
+    assert ack["success"] is False, ack
+    assert await rig.turns(room_id) == []
+    assert await rig.messages(room_id) == []
+    assert len(await rig.rows(room_id)) == rows
+    assert rig.model_requests(tag) == []
+    assert agent.received == []
+    return ack
+
+
+async def test_a_mention_of_an_unknown_agent_is_refused(rig):
+    agent_id, agent = await rig.add_agent()
+    room_id = await rig.create_room([agent_id])
+
+    ack = await _refused(
+        rig, room_id, {"source": "mention", "agent_ids": ["no-such-agent"]}, agent
+    )
+
+    assert ack["status_code"] == 400
+    assert ack["scope_resolution_error"]["code"] == "unauthorized_candidate_scope"
+
+
+async def test_a_deleted_group_is_refused(rig):
+    agent_id, agent = await rig.add_agent()
+    room_id = await rig.create_room([agent_id])
+    created = await rig.owner.post(
+        f"{rig.api_url}/agentGroups", json={"name": "Gone", "agents": [agent_id]}
+    )
+    assert created.status_code == 200, created.text
+    group = created.json()
+    group_id = group.get("group_id") or group["group"]["group_id"]
+    deleted = await rig.owner.delete(f"{rig.api_url}/agentGroups/{group_id}")
+    assert deleted.status_code == 200, deleted.text
+
+    ack = await _refused(
+        rig, room_id, {"source": "saved_group", "group_id": group_id}, agent
+    )
+
+    assert ack["status_code"] == 404
+    assert ack["scope_resolution_error"]["code"] == "group_not_usable"
+
+
+async def test_an_agent_switched_off_is_not_offered_and_its_mention_is_refused(rig):
+    off_id, off = await rig.add_agent(name="Off")
+    on_id, _on = await rig.add_agent(name="On")
+    room_id = await rig.create_room([off_id, on_id])
+    # As the health check stores it; the reason keeps the check from undoing it.
+    await rig.update(
+        "agents",
+        {"agent_id": off_id},
+        {"$set": {"agent_status": "inactive", "inactive_reason": "rig"}},
+    )
+
+    ack = await _refused(
+        rig, room_id, {"source": "mention", "agent_ids": [off_id]}, off
+    )
+    assert ack["status_code"] == 400
+    assert ack["scope_resolution_error"]["code"] == "unauthorized_candidate_scope"
+
+    tag = marker("text")
+    listings = rig.proxy.seen("GET", "/api/v1/agents/discovery")
+    request_id, _ack = await _send(rig, room_id, f"on {tag}")
+    done = await finished(rig, room_id, request_id, tag)
+    assert done.turn["status"] == "completed"
+    assert [t["agent_id"] for t in done.turn["tool_targets"]] == [on_id]
+    # One listing per send.
+    assert rig.proxy.seen("GET", "/api/v1/agents/discovery") == listings + 1
+
+
+async def _create(rig, **seed) -> dict:
+    response = await rig.owner.post(
+        f"{rig.api_url}/rooms",
+        json={"room_name": "Seeded", "room_owner_name": "Rig Owner", **seed},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_a_new_room_takes_its_members_from_the_listing(rig):
+    on_id, _on = await rig.add_agent(name="Member")
+    off_id, _off = await rig.add_agent(name="Off")
+    created = await rig.owner.post(
+        f"{rig.api_url}/agentGroups", json={"name": "Seed", "agents": [off_id, on_id]}
+    )
+    group = created.json()
+    group_id = group.get("group_id") or group["group"]["group_id"]
+    await rig.update(
+        "agents",
+        {"agent_id": off_id},
+        {"$set": {"agent_status": "inactive", "inactive_reason": "rig"}},
+    )
+
+    from_group = await _create(
+        rig, membership_seed_input="saved_group", seed_group_id=group_id
+    )
+    from_all = await _create(rig, membership_seed_input="all_current_agents")
+    manual = await _create(rig, membership_seed_input="manual", room_agent_ids=[on_id])
+    refused = await _create(
+        rig, membership_seed_input="manual", room_agent_ids=[on_id, off_id]
+    )
+    no_group = await _create(
+        rig, membership_seed_input="saved_group", seed_group_id="no-such-group"
+    )
+
+    assert from_group["room"]["room_agent_set"] == {on_id: "Member"}
+    assert from_group["room"]["source_group_name"] == "Seed"
+    assert from_all["room"]["room_agent_set"][on_id] == "Member"
+    assert off_id not in from_all["room"]["room_agent_set"]
+    assert manual["room"]["room_agent_set"] == {on_id: "Member"}
+    assert (refused["success"], refused["status_code"], refused["error"]) == (
+        False,
+        400,
+        f"These agents are not available: {off_id}",
+    )
+    assert (no_group["success"], no_group["status_code"]) == (False, 404)
 
 
 # -- history and quotes ----------------------------------------------------------------

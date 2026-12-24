@@ -87,15 +87,6 @@ async def test_conversation_writes_store_room_id_key() -> None:
             created_at=NOW,
         )
     )
-    assert await stores.update_room_user_message_by_message_id(
-        "user-1",
-        RoomUserMessage(
-            conversation_id="room-1",
-            message_id="user-1",
-            message_type="user",
-            message_content=MessageContent(message_text="edited"),
-        ),
-    )
     agent_message = RoomAgentMessage(
         conversation_id="room-1",
         message_id="agent-1",

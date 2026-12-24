@@ -54,7 +54,7 @@ async def _waiting(core: FakeCore | None = None):
     core.auto_end = None
     wired = await wire([tool_events(task_call("c1"))], core=core)
     orchestrator = orchestrator_for(wired)
-    orchestrator._start(await wired.stored())  # noqa: SLF001
+    orchestrator._start(await wired.stored(), wired.scope, wired.listing)  # noqa: SLF001
     (runner,) = orchestrator._runners  # noqa: SLF001
     await until(lambda: bool(core.sends))
     return wired, core, orchestrator, runner
@@ -222,22 +222,25 @@ async def test_a_room_with_turns_and_no_link_deletes_only_its_turns():
     assert core.deleted_sessions == []
 
 
-async def test_a_room_held_by_accept_waits_for_the_hold_and_writes_no_status():
-    from tests.test_chat_orchestrator_accept import _orchestrator as accept_orchestrator
-    from tests.test_chat_orchestrator_accept import _request
+@pytest.mark.parametrize("held_in", ["lookup", "before_start"])
+async def test_a_room_held_by_accept_waits_for_the_hold_and_writes_no_status(held_in):
+    from tests.test_chat_orchestrator_accept import (
+        _orchestrator as accept_orchestrator,
+    )
+    from tests.test_chat_orchestrator_accept import (
+        _request,
+        hold_before_start,
+        hold_in_lookup,
+    )
 
     orchestrator, accept_wired = await accept_orchestrator()
-    conversation = orchestrator._accept.conversation  # noqa: SLF001
-    gate = asyncio.Event()
-    preflight = conversation.run_message_preflight_to_room
-
-    async def held_preflight(context):
-        await gate.wait()
-        return await preflight(context)
-
-    conversation.run_message_preflight_to_room = held_preflight
+    reached, gate = (
+        hold_in_lookup(accept_wired.core)
+        if held_in == "lookup"
+        else hold_before_start(orchestrator)
+    )
     accepting = asyncio.create_task(orchestrator.accept(_request()))
-    await until(lambda: bool(orchestrator.live._holds))  # noqa: SLF001
+    await reached.wait()
     (turn_id,) = list(orchestrator.live._holds)  # noqa: SLF001
     room_id = (await accept_wired.store.get(turn_id)).room_id
 
@@ -249,9 +252,10 @@ async def test_a_room_held_by_accept_waits_for_the_hold_and_writes_no_status():
         if row["kind"] == "processing_status"
     ]
     gate.set()
-    await accepting
+    ack = await accepting
 
     assert await deleting is True
+    assert ack.status_code == (404 if held_in == "lookup" else 200)
     assert orchestrator._runners == set()  # noqa: SLF001
     statuses = [
         row["payload_public"]["status"]
@@ -464,7 +468,7 @@ async def test_a_turn_of_a_deleting_room_is_not_started():
     orchestrator = orchestrator_for(wired)
     wired.deps.deleting.add(ROOM)
 
-    orchestrator._start(await wired.stored())  # noqa: SLF001
+    orchestrator._start(await wired.stored(), wired.scope, wired.listing)  # noqa: SLF001
 
     assert orchestrator._runners == set()  # noqa: SLF001
     assert wired.turn.turn_id not in orchestrator.live

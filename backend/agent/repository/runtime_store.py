@@ -3,14 +3,10 @@ from __future__ import annotations
 from pymongo.errors import PyMongoError
 
 from agent.protocols import AgentGroupsUnavailable
-from agent.repository.documents import (
-    _safe_parse_agent,
-    _safe_parse_agent_group,
-)
+from agent.repository.documents import _safe_parse_agent_group
 from common.observability import events as E
 from common.observability import get_logger
 from common.utils.mongo_indexes import create_index
-from models.agent import Agent
 from models.agent_group import AgentGroup
 
 logger = get_logger(__name__)
@@ -99,24 +95,6 @@ class AgentRuntimeStore:
             )
             return False
 
-    async def get_all_active_agents(self, user_id: str | None = None) -> list[Agent]:
-        try:
-            docs = await self._agent_repository.list_visible(
-                user_id=user_id,
-                active_only=True,
-                limit=0,
-            )
-            agents = [_safe_parse_agent(doc) for doc in docs if doc is not None]
-            return [agent for agent in agents if agent is not None]
-        except Exception as exc:
-            logger.emit(
-                E.AGENT_RUNTIME_STORE_OPERATION_FAILED,
-                exc=exc,
-                operation="get_all_active_agents",
-                user_id=user_id,
-            )
-            return []
-
     async def get_agent_name_by_agent_id(self, agent_id: str) -> str | None:
         try:
             doc = await self._agent_repository.get_by_id(agent_id)
@@ -132,18 +110,6 @@ class AgentRuntimeStore:
         return (
             card.get("name") if isinstance(card, dict) else getattr(card, "name", None)
         )
-
-    async def get_agent_by_agent_id(self, agent_id: str) -> Agent | None:
-        try:
-            return _safe_parse_agent(await self._agent_repository.get_by_id(agent_id))
-        except Exception as exc:
-            logger.emit(
-                E.AGENT_RUNTIME_STORE_OPERATION_FAILED,
-                exc=exc,
-                operation="get_agent_by_agent_id",
-                agent_id=agent_id,
-            )
-            return None
 
     async def increment_agent_call_count(self, agent_id: str, *, success: bool) -> None:
         try:

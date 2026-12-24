@@ -8,14 +8,13 @@ from typing import Any
 import pytest
 from pymongo.errors import DuplicateKeyError
 
-from common.dto.base import to_stored_conversation_keys
 from conversation.dto import TimelinePosition
 from conversation.idempotency import (
     IdempotencyConflictError,
     UnexpectedUserMessageDuplicateError,
 )
 from conversation.repository import MessageMongoRepository, RoomMongoRepository
-from models.room import MessageContent, RoomAgentMessage, RoomUserMessage
+from models.room import MessageContent, RoomAgentMessage
 
 
 class _ConversationStores:
@@ -551,66 +550,6 @@ async def test_concurrent_duplicate_key_loser_reads_and_returns_winner_message_i
 
 
 @pytest.mark.asyncio
-async def test_user_message_update_cannot_rewrite_persistent_identity_fields():
-    repo, _, user_messages, _ = _message_repo(
-        user_docs=[
-            {
-                "room_id": "room-1",
-                "message_id": "message-1",
-                "client_request_id": "request-1",
-                "idempotency_fingerprint": "fingerprint-1",
-                "idempotency_fingerprint_version": 1,
-            }
-        ]
-    )
-
-    updated = await repo.update_user_message(
-        "message-1",
-        {
-            "room_id": "other-room",
-            "message_id": "other-message",
-            "client_request_id": " padded-request ",
-            "idempotency_fingerprint": "other-fingerprint",
-            "idempotency_fingerprint_version": 2,
-            "message_content": {"message_text": "updated"},
-        },
-    )
-
-    assert updated is True
-    assert user_messages.update_one_calls == [
-        (
-            {"message_id": "message-1"},
-            {"$set": {"message_content": {"message_text": "updated"}}},
-            {},
-        )
-    ]
-    assert user_messages.docs[0]["room_id"] == "room-1"
-    assert user_messages.docs[0]["message_id"] == "message-1"
-    assert user_messages.docs[0]["client_request_id"] == "request-1"
-    assert user_messages.docs[0]["idempotency_fingerprint"] == "fingerprint-1"
-
-
-@pytest.mark.asyncio
-async def test_user_message_update_strips_immutable_timeline_identity():
-    created_at = datetime(2026, 1, 1, tzinfo=UTC)
-    repo, _, users, _ = _message_repo(
-        user_docs=[{"message_id": "u1", "room_id": "r1"}],
-    )
-    updates = {
-        "message_id": "rewritten",
-        "room_id": "other",
-        "message_created_at": created_at,
-        "timeline_sort_us": 1,
-        "message_content": {"message_text": "allowed"},
-    }
-
-    assert await repo.update_user_message("u1", updates) is True
-    assert users.update_one_calls[-1][1]["$set"] == {
-        "message_content": {"message_text": "allowed"}
-    }
-
-
-@pytest.mark.asyncio
 async def test_message_repository_get_by_id_searches_user_first_then_agent():
     repo, _, user_messages, agent_messages = _message_repo(
         user_docs=[{"message_id": "u1", "message_type": "user"}],
@@ -669,89 +608,6 @@ async def test_runtime_store_generates_agent_message_id_when_empty():
     assert await store.add_room_agent_message(message)
     assert message.message_id
     assert message_repository.saved_docs[0]["message_id"] == message.message_id
-
-
-@pytest.mark.asyncio
-async def test_runtime_store_room_runtime_methods_use_repositories_and_dal():
-
-    room_repo, mongo, rooms = _room_repo(
-        [
-            {
-                "room_id": "r1",
-                "room_owner_id": "owner-1",
-                "room_owner_name": "Owner",
-                "room_name": "Room",
-            }
-        ]
-    )
-    message_repo = MessageMongoRepository(mongo=mongo)
-    agents = FakeCollection(
-        [
-            {
-                "agent_id": "agent-1",
-                "agent_card": {
-                    "name": "Agent",
-                    "url": "https://agent.example/.well-known/agent.json",
-                    "version": "1.0",
-                    "capabilities": {},
-                    "skills": [],
-                },
-                "is_public": True,
-            }
-        ]
-    )
-    runs = FakeCollection(
-        [
-            {
-                "run_id": "old",
-                "room_id": "r1",
-                "state": "processing",
-                "updated_at": 1,
-            },
-            {"run_id": "new", "room_id": "r1", "state": "queued", "updated_at": 2},
-            {"run_id": "done", "room_id": "r1", "state": "completed", "updated_at": 3},
-        ]
-    )
-    mongo.collections.update(
-        {
-            "agents": agents,
-            "runs": runs,
-        }
-    )
-    store = _ConversationStores(
-        mongo=mongo,
-        room_repository=room_repo,
-        message_repository=message_repo,
-        agent_repository=object(),
-    )
-
-    user_message = RoomUserMessage(
-        conversation_id="r1",
-        message_id="u1",
-        user_id="owner-1",
-        message_created_at=datetime(2026, 5, 11, tzinfo=UTC),
-        message_content=MessageContent(message_text="hello"),
-    )
-
-    await message_repo.save_user_message(
-        to_stored_conversation_keys(user_message.model_dump(mode="json"))
-    )
-    updated_user_message = RoomUserMessage(
-        conversation_id="r1",
-        message_id="u1",
-        user_id="owner-1",
-        message_created_at=datetime(2026, 5, 11, tzinfo=UTC),
-        message_content=MessageContent(message_text="updated"),
-    )
-    assert await store.update_room_user_message_by_message_id(
-        "u1", updated_user_message
-    )
-    assert (
-        mongo.collections["room_user_messages"].docs[0]["message_content"][
-            "message_text"
-        ]
-        == "updated"
-    )
 
 
 @pytest.mark.asyncio

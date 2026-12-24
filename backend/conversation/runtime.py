@@ -1,13 +1,6 @@
 from common.utils.logger import get_logger
 from conversation.message_reads import RoomMessageReader
 from conversation.message_sending import RoomMessageSender
-from conversation.preflight import (
-    MessagePreflight,
-    RoomMessagePreflightContext,
-)
-from conversation.target_scope import (
-    TargetScopeResolver,
-)
 from conversation.timeline_projection import RoomTimelineProjector
 from conversation.unbound import (
     UNBOUND_RUNTIME_STORE,
@@ -35,7 +28,6 @@ class ConversationRuntime:
         self._facade = None
         self._bound = False
         self._attachment_metadata_reader = None
-        self._capability_issue_reader = None
         self._timeline_projector: RoomTimelineProjector | None = None
         self._user_message_commit: UserMessageCommitService | None = None
 
@@ -49,9 +41,6 @@ class ConversationRuntime:
 
     def bind_attachment_metadata_reader(self, reader) -> None:
         self._attachment_metadata_reader = reader
-
-    def bind_capability_issue_reader(self, reader) -> None:
-        self._capability_issue_reader = reader
 
     def bind_timeline_projector(self, projector: RoomTimelineProjector) -> None:
         self._timeline_projector = projector
@@ -78,24 +67,12 @@ class ConversationRuntime:
     def bind_user_message_commit(self, service: UserMessageCommitService) -> None:
         self._user_message_commit = service
 
-    @property
-    def _target_scope(self) -> TargetScopeResolver:
-        return TargetScopeResolver(
-            store=self._store,
-            capability_issue_reader=getattr(self, "_capability_issue_reader", None),
-        )
-
-    @property
-    def _preflight(self) -> MessagePreflight:
-        return MessagePreflight(store=self._store, target_scope=self._target_scope)
-
     # --- Attachment resolution helpers ---
 
     @property
     def _message_sender(self) -> RoomMessageSender:
         return RoomMessageSender(
             store=self._store,
-            target_scope=self._target_scope,
             facade=self._facade if getattr(self, "_bound", False) else None,
             user_message_commit=getattr(self, "_user_message_commit", None),
             attachment_metadata_reader=getattr(
@@ -122,36 +99,15 @@ class ConversationRuntime:
     async def persist_message_to_room(
         self,
         request: RoomCenterUserMessageRequest,
-        target_group: str = "room_team",
-        mentioned_agent_ids: list[str] | None = None,
         *,
         idempotency_fingerprint: str | None = None,
         idempotency_fingerprint_version: int | None = None,
-    ) -> tuple[RoomCenterUserMessageResponse, RoomMessagePreflightContext | None]:
+    ) -> RoomCenterUserMessageResponse:
         return await self._message_sender.persist_message_to_room(
             request,
-            target_group,
-            mentioned_agent_ids,
             idempotency_fingerprint=idempotency_fingerprint,
             idempotency_fingerprint_version=idempotency_fingerprint_version,
         )
-
-    async def run_message_preflight_to_room(
-        self,
-        context: RoomMessagePreflightContext,
-    ) -> RoomCenterUserMessageResponse:
-        return await self._preflight.run(context)
-
-    def discard_message_preflight(
-        self,
-        context: RoomMessagePreflightContext,
-    ) -> None:
-        """Abort hook Execution calls when it drops a persisted preflight.
-
-        Preflight holds no per-message resources today, so there is nothing to
-        release; the hook stays so Execution's abort path has one owner.
-        """
-        del context
 
     async def inquiry_room_messages_by_room_id(
         self, request: RoomCenterRoomMessageRequest

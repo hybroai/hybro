@@ -87,8 +87,7 @@ class AgentSelectionService:
             message_char_count=len(message_text),
         )
 
-        # Delegate to AgentMatcher — let exceptions propagate so callers
-        # (e.g. TargetScopeResolver.resolve_explicit_target_scope) can surface a proper 500.
+        # Delegate to AgentMatcher; exceptions propagate to the caller.
         match_result = await self._matcher.match(
             message_text=message_text,
             user_id=user_id,

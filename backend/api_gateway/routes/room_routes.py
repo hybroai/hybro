@@ -36,7 +36,6 @@ from models.response import (
 
 router = APIRouter()
 
-_GROUPS_UNAVAILABLE = {503: {"description": "Saved groups are unavailable"}}
 logger = get_logger(__name__)
 
 AGENT_SUGGESTION_FAILED_DETAIL = "Agent suggestion failed."
@@ -217,7 +216,7 @@ async def _persist_room_mode_if_changed(
         )
 
 
-@router.post("/rooms", responses=_GROUPS_UNAVAILABLE)
+@router.post("/rooms")
 async def create_new_room(
     payload: CreateRoomBody,
     user: ClerkUser = Depends(get_current_user),
@@ -470,7 +469,7 @@ async def inquiry_room_messages(
     return await rooms.read_messages(conversation_id, limit=limit, cursor=cursor)
 
 
-@router.post("/rooms/{conversation_id}/messages", responses=_GROUPS_UNAVAILABLE)
+@router.post("/rooms/{conversation_id}/messages")
 async def send_message(
     conversation_id: str,
     request: Request,

@@ -239,6 +239,12 @@ CHAT_TURN_ACCEPTED = define("chat_turn_accepted", INFO, required={"turn_id", "ro
 CHAT_ROOM_EPOCH_LOOKUP_FAILED = define(
     "chat_room_epoch_lookup_failed", WARNING, required={"conversation_id"}
 )
+# The agent lookup of a chat send or of a new room failed: nothing is stored.
+# error_class is the exception's class name, status the core's last one; a send
+# adds its room_id and client_request_id through log_id.
+CHAT_AGENT_LOOKUP_FAILED = define(
+    "chat_agent_lookup_failed", WARNING, required={"error_class", "status"}
+)
 # A turn could not start: no run frame exists, so the room shows a failed send.
 CHAT_TURN_START_FAILED = define(
     "chat_turn_start_failed", ERROR, required={"turn_id", "error_class"}
@@ -468,32 +474,6 @@ QUOTE_DISPLAY_FIELDS_DISCARDED = define(
     DEBUG,
     required={"conversation_id", "client_request_id", "field_names"},
 )
-MEMBERSHIP_AGENTS_FALLBACK_SELECTED = define(
-    "membership_agents_fallback_selected", DEBUG, required={"user_id"}
-)
-MEMBERSHIP_AGENT_FIELDS_NOT_FOUND = define(
-    "membership_agent_fields_not_found",
-    WARNING,
-    required={"agent_id", "missing_agent_fields"},
-)
-MENTIONS_DROPPED = define(
-    "mentions_dropped",
-    WARNING,
-    required={"reason", "dropped_mention_count"},
-)
-TARGET_SCOPE_REJECTED = define(
-    "target_scope_rejected", WARNING, required={"scope_source", "reason"}
-)
-TARGET_SCOPE_RESOLVED = define(
-    "target_scope_resolved",
-    INFO,
-    required={"conversation_id", "scope_source", "candidate_count"},
-)
-TARGET_SCOPE_RESOLUTION_FAILED = define(
-    "target_scope_resolution_failed",
-    ERROR,
-    required={"conversation_id", "scope_source"},
-)
 USER_MESSAGE_PERSIST_STARTED = define(
     "user_message_persist_started",
     INFO,
@@ -501,17 +481,13 @@ USER_MESSAGE_PERSIST_STARTED = define(
         "conversation_id",
         "user_id",
         "client_request_id",
-        "target_group",
-        "candidate_scope_mode",
-        "selected_agent_count",
-        "mentioned_agent_count",
         "message_char_count",
     },
 )
 USER_MESSAGE_PERSISTED = define(
     "user_message_persisted",
     INFO,
-    required={"conversation_id", "message_id", "client_request_id", "target_group"},
+    required={"conversation_id", "message_id", "client_request_id"},
 )
 FILE_REFERENCE_CLAIM_FAILED = define(
     "file_reference_claim_failed",
@@ -533,43 +509,6 @@ FILE_REFERENCE_COMMIT_FAILED = define(
     "file_reference_commit_failed",
     WARNING,
     required={"conversation_id", "message_id", "client_request_id", "file_count"},
-)
-MESSAGE_PREFLIGHT_SCOPE_RESOLVED = define(
-    "message_preflight_scope_resolved",
-    INFO,
-    required={
-        "conversation_id",
-        "message_id",
-        "client_request_id",
-        "target_group",
-        "candidate_count",
-        "auto_assign",
-    },
-)
-ORCHESTRATION_ENVELOPE_PREPARED = define(
-    "orchestration_envelope_prepared",
-    INFO,
-    required={"conversation_id", "message_id", "client_request_id", "candidate_count"},
-)
-ORCHESTRATION_ENVELOPE_PERSIST_FAILED = define(
-    "orchestration_envelope_persist_failed",
-    WARNING,
-    required={"conversation_id", "message_id", "client_request_id"},
-)
-MESSAGE_PREFLIGHT_FAILED = define(
-    "message_preflight_failed",
-    WARNING,
-    required={"conversation_id", "message_id", "client_request_id", "canceled"},
-)
-MESSAGE_PREFLIGHT_COMPLETED = define(
-    "message_preflight_completed",
-    INFO,
-    required={
-        "conversation_id",
-        "message_id",
-        "client_request_id",
-        "preflight_outcome",
-    },
 )
 HITL_PROJECTION_VERIFICATION_FAILED = define(
     "hitl_projection_verification_failed",
@@ -615,9 +554,6 @@ PREFLIGHT_STATUS_EMISSION_FAILED = define(
     "preflight_status_emission_failed",
     WARNING,
     required={"conversation_id", "status_stage"},
-)
-PREFLIGHT_CLEANUP_FAILED = define(
-    "preflight_cleanup_failed", WARNING, required={"conversation_id"}
 )
 ROOM_MEMORY_COLLECTIONS_DROPPED = define("room_memory_collections_dropped", INFO)
 CLIENT_REQUEST_ID_RESOLUTION_FAILED = define(

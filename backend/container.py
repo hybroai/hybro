@@ -67,8 +67,6 @@ from common.public_text import SecretValuesSource, resolve_secret_values
 from common.utils.time import utcnow
 from conversation import ConversationFacade, MessageMongoRepository, RoomMongoRepository
 from conversation.client_request_ids import SSEClientRequestIdResolver
-from conversation.membership import RoomMembershipSeedSource
-from conversation.membership_source import RepositoryRoomMembershipSeedSource
 from conversation.repository import RoomQuoteMongoRepository, StoredHITLRequestReader
 from conversation.repository.room_epochs import (
     ROOM_EPOCHS_COLLECTION,
@@ -663,9 +661,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             agent_selection_llm_service = AgentSelectionLLMService(
                 llm_provider=llm_provider
             )
-            conversation_runtime.bind_capability_issue_reader(
-                agent_capability_issue_service
-            )
             agent_card_resolver = AgentCardResolverImpl()
             _agent_deps = create_agent_deps(
                 mongo=mongo_dal,
@@ -741,13 +736,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 owner=partial(owner_name, owner_account),
             )
             route_inspection_center = AgentInspectionService()
-            membership_source = RepositoryRoomMembershipSeedSource(
-                agent_registry=_agent_facade
-            )
             _room_deps = create_room_deps(
                 mongo=mongo_dal,
-                agent_registry=_agent_deps.agent_registry,
-                membership_source=membership_source,
                 epoch_store=require_room_epoch_store(),
             )
             _room_facade = _room_deps.room_registry
@@ -786,19 +776,12 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             )
             room_runtime_store = SimpleNamespace(
                 add_room_agent_message=message_store.add_room_agent_message,
-                get_agent_by_agent_id=agent_runtime_store.get_agent_by_agent_id,
-                get_agent_group_by_id=agent_runtime_store.get_agent_group_by_id,
-                get_all_active_agents=agent_runtime_store.get_all_active_agents,
                 get_room_by_room_id=room_store.get_room_by_room_id,
                 get_room_user_message_by_message_id=(
                     message_store.get_room_user_message_by_message_id
                 ),
-                update_room_user_message_by_message_id=(
-                    message_store.update_room_user_message_by_message_id
-                ),
             )
 
-            membership_source.bind_store(agent_runtime_store)
             execution_client_request_id_resolver = SSEClientRequestIdResolver(
                 resolver=client_request_id_store,
             )
@@ -1028,6 +1011,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             attachment_text=_attachment_text,
             ask_deadline_hours=runtime.settings.approval_deadline_hours,
         )
+        chat_service.bind_member_resolver(app.state.chat_orchestrator.resolve_members)
         logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)
         # The detail route and the quote check read a turn's calls through the
         # orchestrator.
@@ -1720,8 +1704,6 @@ def create_agent_deps(
 def create_room_deps(
     *,
     mongo: MongoDAL,
-    agent_registry: AgentRegistry,
-    membership_source: RoomMembershipSeedSource,
     epoch_store: Any | None = None,
 ) -> RoomDeps:
     repository = RoomMongoRepository(mongo=mongo)
@@ -1730,8 +1712,6 @@ def create_room_deps(
     facade = ConversationFacade(
         repository=repository,
         message_repository=message_repository,
-        agent_registry=agent_registry,
-        membership_source=membership_source,
         quote_repository=quote_repository,
         id_factory=lambda: uuid4().hex,
         now=utcnow,

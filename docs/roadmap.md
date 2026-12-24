@@ -21,6 +21,7 @@ flowchart LR
 | 3 | Owner check rules and the step view | The owner gates agent calls with rules, and sees each step of a session. | Done |
 | 4 | Move out | The model loop leaves the core and becomes the bundled orchestrator, a client. | Done |
 | 5 | Replace the step path | The code that runs a step is replaced by a small one on the design's records, and stored Sessions move to them with a data migration. | Done |
+| 5-6 | Room chat gets its agents through the Client API | Room chat no longer reads agents and groups inside the process. A step of its own, not a phase. | Done |
 | 6 | Build what does not exist yet | Routing without a named agent, and evaluation by hand. | Later |
 | 7 | The enterprise edition | The `enterprise/` folders, the license key, and the features a team or a company adds. | Later |
 
@@ -109,11 +110,11 @@ does not change.
   - the three agent capability-issue routes, with their service code and the
     `capability_issue_threshold` setting; nothing records a capability issue
     today. The same service backs `AgentExclusionReader`
-    (`CapabilityIssueExclusionReader`) and the Room chat target-scope
-    exclusion (`bind_capability_issue_reader`), through which open issues
+    (`CapabilityIssueExclusionReader`), through which open issues
     stored by earlier versions still exclude their agents, and agent
-    discovery's filter (`APIGatewayDeps.agent_exclusion_reader`). That change
-    removes all three, with the Protocol, and drops the `agent_capability_issues`
+    discovery's filter (`APIGatewayDeps.agent_exclusion_reader`), which Room
+    chat uses too. That change
+    removes both, with the Protocol, and drops the `agent_capability_issues`
     collection, so those agents become selectable again.
   - the marketing pages `/about` and `/pricing`, with `sitemap.ts` and
     `robots.ts`. They are not deprecated first: they are not part of the
@@ -1023,6 +1024,29 @@ user has stored.
   change of its own, after this phase.
 - New names for stored collections that this phase does not replace.
 - Routing without a named agent, evaluation and labels. They are phase 6.
+
+## Between phases 5 and 6: Room chat gets its agents through the Client API
+
+**Goal.** Room chat reads agents and saved groups as any other client does, so
+nothing in it depends on the core's `agent` module.
+
+- A send makes one `GET /agents/discovery`, before its message is stored, and the
+  turn uses that answer. A refused or failed lookup stores nothing.
+- A new room takes its members from the same lookup.
+- The scope, mention and preflight code of `conversation` goes, with the agent
+  reads that only Room chat used. `conversation` is Frozen; this step is the
+  reason for the change, and it only removes from it.
+- Tests hold the boundary: what Room chat's four modules import, what
+  `container.py` hands them, and that they name no agent collection.
+
+**What a user sees.** A new room with an agent that is switched off or excluded
+is refused, where it was created with that agent. A room made from a group or
+from all agents leaves such agents out. A send to a group without available
+agents is refused before it is stored. A failed lookup refuses the send or the
+new room with "Agent selection failed. Please try again.".
+
+**What stays the same.** The rooms routes and their shapes, and everything a user
+has stored.
 
 ## Phase 6: Build what does not exist yet
 

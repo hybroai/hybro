@@ -36,7 +36,6 @@ from common.protocols import (
 @runtime_checkable
 class AgentRepository(Protocol):
     async def get_by_id(self, agent_id: str) -> dict | None: ...
-    async def get_by_ids(self, agent_ids: list[str]) -> list[dict]: ...
     async def get_by_provider(self, provider_id: str) -> list[dict]: ...
     async def get_by_source(self, source: str) -> list[dict]: ...
     async def get_public(self, limit: int = 50) -> list[dict]: ...
@@ -186,16 +185,6 @@ class AgentFacade:
         if doc is None:
             return None
         return agent_card_from_doc(doc)
-
-    async def get_agents_by_ids(self, agent_ids: list[str]) -> list[AgentInfo]:
-        docs = await self._repository.get_by_ids(agent_ids)
-        docs_by_id = {doc.get("agent_id"): doc for doc in docs}
-        ordered_docs: list[dict] = []
-        for agent_id in agent_ids:
-            if agent_id in docs_by_id:
-                ordered_docs.append(docs_by_id[agent_id])
-        enriched = list(ordered_docs)
-        return [agent_info_from_doc(doc) for doc in enriched]
 
     async def list_active_agents(
         self, agent_ids: list[str] | None = None

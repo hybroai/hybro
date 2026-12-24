@@ -9,14 +9,13 @@ import pytest
 
 from chat import ChatFacade
 from common.dto import (
-    AgentInfo,
     AgentMessageInput,
     CreateRoomRequest,
-    MembershipSeed,
+    RoomMembers,
     UserMessageInput,
 )
 from conversation import ConversationFacade
-from conversation.dto import SavedAgentGroupSnapshot, UserMessageInsertResult
+from conversation.dto import UserMessageInsertResult
 from conversation.idempotency import IdempotencyConflictError
 from models.quote import QuoteSourceKind
 from models.request import RoomCenterUserMessageRequest
@@ -31,9 +30,17 @@ from tests._kept_helpers import InMemoryRoomEpochStore
 NOW = datetime(2026, 5, 11, tzinfo=UTC)
 
 
+def manual_members(agent_set: dict[str, str] | None = None) -> RoomMembers:
+    return RoomMembers(
+        agent_set=agent_set or {},
+        membership_origin="manual",
+        membership_origin_status="manual",
+    )
+
+
 @pytest.mark.asyncio
 async def test_update_room_default_mode_uses_atomic_nested_field_write():
-    conversation, rooms, _, _, _ = _facade(
+    conversation, rooms, _ = _facade(
         room_docs=[
             {
                 "room_id": "r1",
@@ -53,8 +60,8 @@ async def test_update_room_default_mode_uses_atomic_nested_field_write():
 
 
 @pytest.mark.asyncio
-async def test_registry_and_ownership_methods_use_repository_and_agent_registry():
-    facade, rooms, _, registry, _ = _facade(
+async def test_room_and_ownership_reads_use_the_repository():
+    facade, rooms, _ = _facade(
         room_docs=[
             {
                 "room_id": "r1",
@@ -64,10 +71,6 @@ async def test_registry_and_ownership_methods_use_repository_and_agent_registry(
                 "room_agent_set": {"a1": "Agent One", "a2": "Agent Two"},
                 "room_created_at": NOW,
             }
-        ],
-        agents=[
-            AgentInfo(agent_id="a1", name="Agent One"),
-            AgentInfo(agent_id="a2", name="Agent Two"),
         ],
     )
 
@@ -83,12 +86,8 @@ async def test_registry_and_ownership_methods_use_repository_and_agent_registry(
 
 
 @pytest.mark.asyncio
-async def test_create_room_validates_required_fields_and_manual_seed():
-    facade, rooms, _, _, _ = _facade(
-        agents=[
-            AgentInfo(agent_id="a1", name="Agent One"),
-            AgentInfo(agent_id="a2", name="Agent Two"),
-        ],
+async def test_create_room_validates_required_fields_and_stores_its_members():
+    facade, rooms, _ = _facade(
         ids=["room-created"],
     )
 
@@ -98,7 +97,7 @@ async def test_create_room_validates_required_fields_and_manual_seed():
                 owner_id="",
                 owner_name="Owner",
                 room_name="Room",
-                membership_seed=MembershipSeed(mode="manual"),
+                membership=manual_members(),
             )
         )
 
@@ -107,7 +106,7 @@ async def test_create_room_validates_required_fields_and_manual_seed():
             owner_id="owner",
             owner_name="Owner",
             room_name="Room",
-            membership_seed=MembershipSeed(mode="manual", agent_ids=["a2", "a1"]),
+            membership=manual_members({"a2": "Agent Two", "a1": "Agent One"}),
         )
     )
 
@@ -138,14 +137,14 @@ async def test_create_room_validates_required_fields_and_manual_seed():
 
 @pytest.mark.asyncio
 async def test_create_room_preserves_initial_extend_info():
-    facade, rooms, _, _, _ = _facade(ids=["room-created"])
+    facade, rooms, _ = _facade(ids=["room-created"])
 
     room = await facade.create_room(
         CreateRoomRequest(
             owner_id="owner",
             owner_name="Owner",
             room_name="Room",
-            membership_seed=MembershipSeed(mode="manual"),
+            membership=manual_members(),
             extend_info={"debateMode": True, "use_supervisor": True},
         )
     )
@@ -158,50 +157,21 @@ async def test_create_room_preserves_initial_extend_info():
 
 
 @pytest.mark.asyncio
-async def test_create_room_supports_saved_group_all_current_and_empty_manual():
-    facade, _, _, _, source = _facade(
-        agents=[
-            AgentInfo(agent_id="a1", name="Agent One", status="active"),
-            AgentInfo(agent_id="a2", name="Agent Two", status="active"),
-        ],
-        saved_groups={
-            "g1": SavedAgentGroupSnapshot(
-                group_id="g1",
-                name="Group One",
-                owner_id="owner",
-                type="custom",
-                agent_ids=["a1"],
-            )
-        },
-        current_agents=[
-            AgentInfo(agent_id="a2", name="Agent Two", status="active"),
-            AgentInfo(agent_id="inactive", name="Inactive", status="inactive"),
-        ],
-        ids=["saved-room", "current-room", "empty-room"],
-    )
+async def test_create_room_stores_where_its_members_came_from():
+    facade, rooms, _ = _facade(ids=["saved-room"])
 
     saved = await facade.create_room(
         CreateRoomRequest(
             owner_id="owner",
             owner_name="Owner",
             room_name="Saved",
-            membership_seed=MembershipSeed(mode="saved_group", group_id="g1"),
-        )
-    )
-    current = await facade.create_room(
-        CreateRoomRequest(
-            owner_id="owner",
-            owner_name="Owner",
-            room_name="Current",
-            membership_seed=MembershipSeed(mode="all_current_agents"),
-        )
-    )
-    empty = await facade.create_room(
-        CreateRoomRequest(
-            owner_id="owner",
-            owner_name="Owner",
-            room_name="Empty",
-            membership_seed=MembershipSeed(mode="manual"),
+            membership=RoomMembers(
+                agent_set={"a1": "Agent One"},
+                membership_origin="saved_group",
+                membership_origin_status="seeded_never_edited",
+                source_group_id="g1",
+                source_group_name="Group One",
+            ),
         )
     )
 
@@ -209,15 +179,12 @@ async def test_create_room_supports_saved_group_all_current_and_empty_manual():
     assert saved.source_group_name == "Group One"
     assert saved.membership_origin == "saved_group"
     assert saved.membership_origin_status == "seeded_never_edited"
-    assert list(current.agent_ids) == ["a2"]
-    assert source.list_current_agents_calls == ["owner"]
-    assert list(empty.agent_ids) == []
-    assert empty.membership_origin == "manual"
+    assert rooms.created_docs[-1]["room_agent_set"] == {"a1": "Agent One"}
 
 
 @pytest.mark.asyncio
 async def test_update_and_delete_room_lifecycle_rules():
-    facade, rooms, messages, _, _ = _facade(
+    facade, rooms, messages = _facade(
         room_docs=[
             {
                 "room_id": "r1",
@@ -254,7 +221,7 @@ async def test_delete_room_uses_normalized_owner_id_from_repository_doc():
         def __str__(self) -> str:
             return "owner"
 
-    facade, rooms, messages, _, _ = _facade(
+    facade, rooms, messages = _facade(
         room_docs=[
             {
                 "room_id": "r1",
@@ -274,7 +241,7 @@ async def test_delete_room_uses_normalized_owner_id_from_repository_doc():
 
 @pytest.mark.asyncio
 async def test_save_user_message_verifies_room_persists_raw_doc_and_returns_saved_dto():
-    facade, _, messages, _, _ = _facade(
+    facade, _, messages = _facade(
         room_docs=[
             {
                 "room_id": "r1",
@@ -322,7 +289,7 @@ async def test_save_user_message_verifies_room_persists_raw_doc_and_returns_save
 
 @pytest.mark.asyncio
 async def test_save_agent_message_verifies_room_and_preserves_metadata():
-    facade, _, messages, _, _ = _facade(
+    facade, _, messages = _facade(
         room_docs=[
             {
                 "room_id": "r1",
@@ -371,7 +338,7 @@ async def test_save_agent_message_verifies_room_and_preserves_metadata():
 
 @pytest.mark.asyncio
 async def test_messages_are_read_by_id_in_the_order_asked():
-    facade, _, messages, _, _ = _facade()
+    facade, _, messages = _facade()
     messages.user_messages["u1"] = {
         "room_id": "r1",
         "message_id": "u1",
@@ -400,7 +367,7 @@ async def test_messages_are_read_by_id_in_the_order_asked():
 
 @pytest.mark.asyncio
 async def test_legacy_user_message_persistence_strips_ephemeral_fields():
-    facade, _, messages, _, _ = _facade(ids=["unused-id"])
+    facade, _, messages = _facade(ids=["unused-id"])
     user_message = RoomUserMessage(
         conversation_id="r1",
         message_id="legacy-user",
@@ -431,7 +398,7 @@ async def test_legacy_user_message_persistence_strips_ephemeral_fields():
 
 @pytest.mark.asyncio
 async def test_facade_persists_internal_fingerprint_and_returns_typed_outcome():
-    facade, _, messages, _, _ = _facade(ids=["generated-message-id"])
+    facade, _, messages = _facade(ids=["generated-message-id"])
     user_message = RoomUserMessage(
         conversation_id="r1",
         message_id="",
@@ -477,7 +444,7 @@ def test_internal_idempotency_fields_are_not_exposed_by_user_message_models():
 
 
 def test_ensure_user_message_id_assigns_once_and_is_idempotent():
-    facade, _, _, _, _ = _facade(ids=["generated-message-id"])
+    facade, _, _ = _facade(ids=["generated-message-id"])
     user_message = RoomUserMessage(
         conversation_id="r1",
         message_id="",
@@ -493,7 +460,7 @@ def test_ensure_user_message_id_assigns_once_and_is_idempotent():
 @pytest.mark.asyncio
 async def test_quote_materialization_validates_source_and_dual_writes_extend_info():
     quote_repo = FakeQuoteRepository()
-    facade, _, messages, _, _ = _facade(quote_repository=quote_repo)
+    facade, _, messages = _facade(quote_repository=quote_repo)
     messages.agent_messages["agent-source"] = {
         "room_id": "r1",
         "message_id": "agent-source",
@@ -542,7 +509,7 @@ async def test_quote_materialization_validates_source_and_dual_writes_extend_inf
 @pytest.mark.asyncio
 async def test_quote_materialization_rejects_invalid_source_room():
     quote_repo = FakeQuoteRepository()
-    facade, _, messages, _, _ = _facade(quote_repository=quote_repo)
+    facade, _, messages = _facade(quote_repository=quote_repo)
     messages.user_messages["other-room-source"] = {
         "room_id": "other",
         "message_id": "other-room-source",
@@ -618,7 +585,7 @@ def _canonical_quote_message(source_message_id: str, source_kind: QuoteSourceKin
 @pytest.mark.asyncio
 async def test_quote_materialization_accepts_same_room_canonical_agent_card():
     quote_repo = FakeQuoteRepository()
-    facade, _, _, _, _ = _facade(quote_repository=quote_repo)
+    facade, _, _ = _facade(quote_repository=quote_repo)
     reader = FakeAgentCallReader({("r1", "run-1", "inv_weather_0001")})
     facade.bind_agent_call_reader(reader)
     user_message = _canonical_quote_message(
@@ -665,7 +632,7 @@ async def test_quote_materialization_rejects_invalid_canonical_agent_card(
     source_message_id, source_kind, bind_reader
 ):
     quote_repo = FakeQuoteRepository()
-    facade, _, _, _, _ = _facade(quote_repository=quote_repo)
+    facade, _, _ = _facade(quote_repository=quote_repo)
     if bind_reader:
         facade.bind_agent_call_reader(
             FakeAgentCallReader(
@@ -697,7 +664,7 @@ async def test_quote_materialization_fails_closed_when_call_lookup_errors():
             raise RuntimeError("run store unavailable")
 
     quote_repo = FakeQuoteRepository()
-    facade, _, _, _, _ = _facade(quote_repository=quote_repo)
+    facade, _, _ = _facade(quote_repository=quote_repo)
     facade.bind_agent_call_reader(FailingReader())
 
     response = await facade.materialize_quote(
@@ -715,14 +682,14 @@ async def test_quote_materialization_fails_closed_when_call_lookup_errors():
 
 async def test_create_room_activates_epoch_after_persist():
     epoch_store = InMemoryRoomEpochStore()
-    facade, rooms, _, _, _ = _facade(ids=["room-created"], epoch_store=epoch_store)
+    facade, rooms, _ = _facade(ids=["room-created"], epoch_store=epoch_store)
 
     room = await facade.create_room(
         CreateRoomRequest(
             owner_id="owner",
             owner_name="Owner",
             room_name="Room",
-            membership_seed=MembershipSeed(mode="manual"),
+            membership=manual_members(),
         )
     )
 
@@ -738,7 +705,7 @@ async def test_create_room_activates_epoch_after_persist():
 @pytest.mark.asyncio
 async def test_create_room_conflict_compensates_and_room_is_not_routable():
     epoch_store = SimpleNamespace(activate=AsyncMock(return_value=("conflict", None)))
-    facade, rooms, _, _, _ = _facade(ids=["room-created"], epoch_store=epoch_store)
+    facade, rooms, _ = _facade(ids=["room-created"], epoch_store=epoch_store)
 
     with pytest.raises(ValueError, match="Room epoch activation conflict"):
         await facade.create_room(
@@ -746,7 +713,7 @@ async def test_create_room_conflict_compensates_and_room_is_not_routable():
                 owner_id="owner",
                 owner_name="Owner",
                 room_name="Room",
-                membership_seed=MembershipSeed(mode="manual"),
+                membership=manual_members(),
             )
         )
 
@@ -757,14 +724,14 @@ async def test_create_room_conflict_compensates_and_room_is_not_routable():
 @pytest.mark.asyncio
 async def test_create_room_tolerates_epoch_replay():
     epoch_store = SimpleNamespace(activate=AsyncMock(return_value=("replayed", None)))
-    facade, rooms, _, _, _ = _facade(ids=["room-created"], epoch_store=epoch_store)
+    facade, rooms, _ = _facade(ids=["room-created"], epoch_store=epoch_store)
 
     room = await facade.create_room(
         CreateRoomRequest(
             owner_id="owner",
             owner_name="Owner",
             room_name="Room",
-            membership_seed=MembershipSeed(mode="manual"),
+            membership=manual_members(),
         )
     )
 
@@ -779,7 +746,7 @@ async def test_create_room_activation_error_compensates():
         raise RuntimeError("mongo down")
 
     epoch_store = SimpleNamespace(activate=activate)
-    facade, rooms, _, _, _ = _facade(ids=["room-created"], epoch_store=epoch_store)
+    facade, rooms, _ = _facade(ids=["room-created"], epoch_store=epoch_store)
 
     with pytest.raises(ValueError, match="Room epoch activation failed"):
         await facade.create_room(
@@ -787,7 +754,7 @@ async def test_create_room_activation_error_compensates():
                 owner_id="owner",
                 owner_name="Owner",
                 room_name="Room",
-                membership_seed=MembershipSeed(mode="manual"),
+                membership=manual_members(),
             )
         )
 
@@ -798,63 +765,23 @@ async def test_create_room_activation_error_compensates():
 def _facade(
     *,
     room_docs: list[dict] | None = None,
-    agents: list[AgentInfo] | None = None,
-    saved_groups: dict[str, SavedAgentGroupSnapshot] | None = None,
-    current_agents: list[AgentInfo] | None = None,
     ids: list[str] | None = None,
     quote_repository=None,
     epoch_store=None,
 ):
     rooms = FakeRoomRepository(room_docs or [])
     messages = FakeMessageRepository()
-    registry = _registry(*(agents or []))
-    source = FakeMembershipSource(
-        saved_groups=saved_groups or {},
-        current_agents=current_agents or [],
-    )
     id_iter = iter(ids or ["generated-id"])
     epoch_store = epoch_store or InMemoryRoomEpochStore()
     facade = ConversationFacade(
         repository=rooms,
         message_repository=messages,
-        agent_registry=registry,
-        membership_source=source,
         quote_repository=quote_repository,
         id_factory=lambda: next(id_iter),
         now=lambda: NOW,
         epoch_store=epoch_store,
     )
-    return facade, rooms, messages, registry, source
-
-
-def _registry(*agents: AgentInfo):
-    by_id = {agent.agent_id: agent for agent in agents}
-    registry = AsyncMock()
-
-    async def get_agents_by_ids(agent_ids: list[str]) -> list[AgentInfo]:
-        return [by_id[agent_id] for agent_id in agent_ids if agent_id in by_id]
-
-    registry.get_agents_by_ids.side_effect = get_agents_by_ids
-    return registry
-
-
-class FakeMembershipSource:
-    def __init__(
-        self,
-        *,
-        saved_groups: dict[str, SavedAgentGroupSnapshot],
-        current_agents: list[AgentInfo],
-    ) -> None:
-        self.saved_groups = saved_groups
-        self.current_agents = current_agents
-        self.list_current_agents_calls: list[str | None] = []
-
-    async def get_saved_group(self, group_id: str) -> SavedAgentGroupSnapshot | None:
-        return self.saved_groups.get(group_id)
-
-    async def list_current_agents(self, user_id: str | None) -> list[AgentInfo]:
-        self.list_current_agents_calls.append(user_id)
-        return list(self.current_agents)
+    return facade, rooms, messages
 
 
 class FakeRoomRepository:

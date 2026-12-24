@@ -41,7 +41,7 @@ class RoomAgentRef(BaseModel):
 class ScopeResolutionError(BaseModel):
     """Structured error for dispatch scope resolution failures."""
 
-    code: str  # invalid_target | group_not_usable | unauthorized_mention | empty_scope
+    code: str  # unauthorized_candidate_scope | group_not_usable | empty_scope
     message: str
 
 

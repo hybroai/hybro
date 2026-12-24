@@ -12,7 +12,6 @@ from conversation.protocols import FinalMessageWriteOutcome
 from conversation.repository.message_documents import (
     _safe_parse_agent_message,
     _safe_parse_user_message,
-    _strip_file_urls,
 )
 from conversation.timeline import normalize_timeline_document
 from models.room import RoomAgentMessage, RoomUserMessage
@@ -78,28 +77,6 @@ class ConversationMessageStore:
                 conversation_id=room_agent_message.conversation_id,
                 message_id=room_agent_message.message_id,
                 agent_id=room_agent_message.agent_id,
-            )
-            return False
-
-    async def update_room_user_message_by_message_id(
-        self, message_id: str, room_user_message: RoomUserMessage
-    ) -> bool:
-        try:
-            update_data = to_stored_conversation_keys(
-                room_user_message.model_dump(exclude_unset=True, mode="json")
-            )
-            _strip_file_urls(update_data)
-            return await self._message_repository.update_user_message(
-                message_id,
-                update_data,
-            )
-        except Exception as exc:
-            logger.emit(
-                E.CONVERSATION_STORE_OPERATION_FAILED,
-                exc=exc,
-                operation="update_room_user_message_by_message_id",
-                conversation_id=room_user_message.conversation_id,
-                message_id=message_id,
             )
             return False
 

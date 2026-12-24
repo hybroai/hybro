@@ -316,7 +316,7 @@ async def test_aclose_cancels_running_turns_and_leaves_them_open(monkeypatch):
     started = asyncio.Event()
     canceled: list[str] = []
 
-    async def body(task, notes, deps):
+    async def body(task, notes, deps, scope, listing):
         started.set()
         try:
             await asyncio.Event().wait()
@@ -329,7 +329,7 @@ async def test_aclose_cancels_running_turns_and_leaves_them_open(monkeypatch):
     orchestrator = _built(asked)
     turn = make_turn(status="accepted")
     await orchestrator.store.insert(turn)
-    orchestrator._start(turn)  # noqa: SLF001
+    orchestrator._start(turn, None, None)  # type: ignore[arg-type]  # noqa: SLF001
     await started.wait()
 
     await orchestrator.aclose()

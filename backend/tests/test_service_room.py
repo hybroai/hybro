@@ -4,15 +4,12 @@ Unit tests for RoomCenter (conversation_runtime.py) -- pure logic methods.
 Tests cover:
 - _looks_like_agent_id heuristic
 - _normalize_room_agent_set canonical shape detection
-- parse_agent_mentions extraction
 - _validate_send_message_request input validation
 """
 
 import ast
-import asyncio
 import logging
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -22,9 +19,7 @@ from conversation.idempotency import (
     IdempotencyConflictError,
     UserMessagePersistenceError,
 )
-from conversation.mentions import parse_agent_mentions
 from conversation.message_sending import RoomMessageSender
-from conversation.preflight import MessagePreflight
 from conversation.runtime import ConversationRuntime
 from conversation.user_message_persistence import (
     UserMessageCommitCommand,
@@ -60,44 +55,6 @@ def _bind_user_message_commit(
     )
     svc.bind_user_message_commit(service)
     return service
-
-
-@pytest.mark.asyncio
-async def test_preflight_token_lifecycle_always_releases_identity_owner(monkeypatch):
-    svc = ConversationRuntime()
-    token = object()
-    context = SimpleNamespace(
-        user_message=SimpleNamespace(message_id="msg-1"), token=token
-    )
-
-    for outcome in ("failed", "canceled", "completed"):
-        response = SimpleNamespace(preflight_outcome=outcome)
-        monkeypatch.setattr(MessagePreflight, "run", AsyncMock(return_value=response))
-
-        assert await svc.run_message_preflight_to_room(context) is response
-
-    ready_response = SimpleNamespace(preflight_outcome="ready")
-    monkeypatch.setattr(MessagePreflight, "run", AsyncMock(return_value=ready_response))
-
-    assert await svc.run_message_preflight_to_room(context) is ready_response
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "failure", [RuntimeError("parse failed"), asyncio.CancelledError()]
-)
-async def test_preflight_token_lifecycle_removes_on_exception_or_cancellation(
-    failure, monkeypatch
-):
-    svc = ConversationRuntime()
-    token = object()
-    context = SimpleNamespace(
-        user_message=SimpleNamespace(message_id="msg-1"), token=token
-    )
-    monkeypatch.setattr(MessagePreflight, "run", AsyncMock(side_effect=failure))
-
-    with pytest.raises(type(failure)):
-        await svc.run_message_preflight_to_room(context)
 
 
 def test_room_services_excludes_dead_compat_helpers_and_stale_wiring():
@@ -337,10 +294,8 @@ async def test_canonical_send_sanitizes_server_owned_user_message_fields(
         assert user_message.quote_id is None
         # Client quote display fields are dropped whether or not a structured
         # quote is present; only materialize_quote writes them.
-        assert user_message.extend_info == {
-            "execution_mode": "direct",
-            "agent_scope": {"source": "room_default"},
-        }
+        assert user_message.extend_info is None
+        assert user_message.client_request_id == "request-1"
         user_message.message_id = "server-message"
         return UserMessageInsertResult(
             message_id="server-message",
@@ -390,16 +345,19 @@ async def test_canonical_send_sanitizes_server_owned_user_message_fields(
     )
 
     with caplog.at_level(logging.DEBUG, logger="conversation.message_sending"):
-        response, context = await svc.persist_message_to_room(
+        response = await svc.persist_message_to_room(
             request,
-            target_group="all_agents",
             idempotency_fingerprint="fingerprint-1",
             idempotency_fingerprint_version=1,
         )
 
     assert response.success is True
     assert response.message_id == "server-message"
-    assert context is not None
+    assert response.conversation_id == "r1"
+    assert response.dispatch_root_message_id == "server-message"
+    assert response.preflight_outcome == "ready"
+    assert response.message is not None
+    assert response.message.message_id == "server-message"
     ignored_logged = any(
         record.getMessage() == "quote_display_fields_discarded"
         for record in caplog.records
@@ -451,7 +409,7 @@ async def test_sequential_replay_skips_quote_attachment_claim_event_and_token(
         AsyncMock(side_effect=AssertionError("replay must not create quote")),
     )
 
-    response, context = await svc.persist_message_to_room(
+    response = await svc.persist_message_to_room(
         RoomCenterUserMessageRequest(
             conversation_id="r1",
             user_id="user-1",
@@ -470,7 +428,6 @@ async def test_sequential_replay_skips_quote_attachment_claim_event_and_token(
     assert response.success is True
     assert response.message_id == "winner-message"
     assert response.dispatch_root_message_id is None
-    assert context is None
     facade.get_user_message_by_idempotency_key.assert_awaited_once_with(
         "r1", "request-1"
     )
@@ -501,7 +458,6 @@ async def test_idempotency_row_without_fingerprint_is_conflict():
     assert response.success is False
     assert response.status_code == 409
     assert response.message_id is None
-    facade.update_user_message.assert_not_awaited()
 
 
 def _release_reasons(caplog) -> list[str]:
@@ -593,7 +549,6 @@ async def test_claim_release_failure_preserves_determined_idempotency_outcome(
     monkeypatch.setattr(
         RoomMessageSender, "_materialize_room_quote", AsyncMock(return_value=None)
     )
-    svc.run_message_preflight_to_room = AsyncMock()
     request = RoomCenterUserMessageRequest(
         conversation_id="r1",
         user_id="user-1",
@@ -606,14 +561,12 @@ async def test_claim_release_failure_preserves_determined_idempotency_outcome(
         ),
     )
 
-    response, context = await svc.persist_message_to_room(
+    response = await svc.persist_message_to_room(
         request,
-        target_group="all_agents",
         idempotency_fingerprint="fingerprint-1",
         idempotency_fingerprint_version=1,
     )
 
-    assert context is None
     if outcome == "conflict":
         assert response.success is False
         assert response.status_code == 409
@@ -629,7 +582,6 @@ async def test_claim_release_failure_preserves_determined_idempotency_outcome(
         file_ids=["file-1"],
     )
     room_files.commit_references.assert_not_awaited()
-    svc.run_message_preflight_to_room.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -760,9 +712,8 @@ async def test_concurrent_loser_deletes_only_its_new_quote_and_returns_winner(
         ),
     )
 
-    response, context = await svc.persist_message_to_room(
+    response = await svc.persist_message_to_room(
         request,
-        target_group="all_agents",
         idempotency_fingerprint="fingerprint-1",
         idempotency_fingerprint_version=1,
     )
@@ -770,7 +721,6 @@ async def test_concurrent_loser_deletes_only_its_new_quote_and_returns_winner(
     assert response.success is True
     assert response.message_id == "winner-message"
     assert response.dispatch_root_message_id is None
-    assert context is None
     facade.delete_room_quote.assert_awaited_once_with("loser-quote")
     assert "winner-quote" not in {
         call.args[0] for call in facade.delete_room_quote.await_args_list
@@ -832,55 +782,6 @@ def test_room_services_migrated_message_methods_do_not_call_legacy_store():
     assert not violations, (
         "Migrated message methods still use legacy store:\n" + "\n".join(violations)
     )
-
-
-# =============================================================================
-# parse_agent_mentions Tests
-# =============================================================================
-
-
-class TestParseAgentMentions:
-    """Tests for @agent mention parsing."""
-
-    def test_parses_single_mention(self, room_center):
-        text = "Hello <@agent-1|AgentOne> please help"
-        agent_set = {"agent-1": "AgentOne"}
-        result = parse_agent_mentions(text, agent_set)
-
-        assert len(result) == 1
-        assert result[0]["agent_id"] == "agent-1"
-        assert result[0]["agent_name"] == "AgentOne"
-        assert result[0]["mention_text"] == "<@agent-1|AgentOne>"
-
-    def test_parses_multiple_mentions(self, room_center):
-        text = "<@a1|Alpha> do X and <@a2|Beta> do Y"
-        agent_set = {"a1": "Alpha", "a2": "Beta"}
-        result = parse_agent_mentions(text, agent_set)
-
-        assert len(result) == 2
-        assert result[0]["agent_id"] == "a1"
-        assert result[1]["agent_id"] == "a2"
-
-    def test_ignores_unknown_agent(self, room_center):
-        """Agent not in room should be silently ignored."""
-        text = "<@unknown|Ghost> do something"
-        agent_set = {}
-        result = parse_agent_mentions(text, agent_set)
-
-        assert len(result) == 0
-
-    def test_returns_empty_for_no_mentions(self, room_center):
-        text = "Just a normal message with no mentions"
-        result = parse_agent_mentions(text, {"a1": "Alpha"})
-        assert result == []
-
-    def test_preserves_position_order(self, room_center):
-        text = "<@b|Beta> then <@a|Alpha>"
-        agent_set = {"a": "Alpha", "b": "Beta"}
-        result = parse_agent_mentions(text, agent_set)
-
-        assert result[0]["agent_id"] == "b"
-        assert result[1]["agent_id"] == "a"
 
 
 # =============================================================================

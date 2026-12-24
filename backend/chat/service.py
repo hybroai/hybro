@@ -6,7 +6,9 @@ from common.dto import (
     CreateRoomRequest,
     MembershipSeed,
     RoomInfo,
+    RoomMembers,
 )
+from common.errors import ExternalServiceError
 from common.json_types import JsonValue
 from common.utils.time import utcnow
 from conversation import RoomDeletionService
@@ -20,12 +22,16 @@ from models.room import Room
 RoomMessagePageReader = Callable[
     [RoomCenterRoomMessageRequest], Awaitable[RoomCenterRoomMessageResponse]
 ]
+# The agents a new room starts with. ``ValueError`` refuses them, and
+# ``ExternalServiceError`` says that they could not be looked up.
+RoomMemberResolver = Callable[[MembershipSeed], Awaitable[RoomMembers]]
 
 
 class ChatService:
     def __init__(self) -> None:
         self._facade = None
         self._bound = False
+        self._member_resolver: RoomMemberResolver | None = None
         self._room_deletion: RoomDeletionService | None = None
         self._message_reader: RoomMessagePageReader | None = None
 
@@ -37,12 +43,20 @@ class ChatService:
         self._facade = facade
         self._bound = True
 
+    def bind_member_resolver(self, resolver: RoomMemberResolver) -> None:
+        self._member_resolver = resolver
+
     def bind_room_deletion(self, service: RoomDeletionService) -> None:
         self._room_deletion = service
 
     def bind_message_reader(self, reader: RoomMessagePageReader) -> None:
         """Bind the conversation timeline page reader that serves room messages."""
         self._message_reader = reader
+
+    def _require_member_resolver(self) -> RoomMemberResolver:
+        if self._member_resolver is None:
+            raise RuntimeError("ChatService member resolver has not been bound")
+        return self._member_resolver
 
     def _require_message_reader(self) -> RoomMessagePageReader:
         reader = getattr(self, "_message_reader", None)
@@ -59,6 +73,7 @@ class ChatService:
     def missing_required_bindings(self) -> list[str]:
         checks = (
             ("facade", getattr(self, "_facade", None) is not None),
+            ("member_resolver", self._member_resolver is not None),
             (
                 "room_deletion",
                 getattr(self, "_room_deletion", None) is not None,
@@ -117,7 +132,6 @@ class ChatService:
     @staticmethod
     def _membership_seed(
         *,
-        owner_id: str,
         membership_seed_input: str | None,
         room_agent_ids: list[str] | None,
         seed_group_id: str | None,
@@ -128,14 +142,10 @@ class ChatService:
                 mode=membership_seed_input,
                 agent_ids=room_agent_ids,
                 group_id=seed_group_id,
-                requesting_user_id=owner_id,
             )
         if seed_all_current_agents:
-            return MembershipSeed(
-                mode="all_current_agents",
-                requesting_user_id=owner_id,
-            )
-        return MembershipSeed(mode="manual", requesting_user_id=owner_id)
+            return MembershipSeed(mode="all_current_agents")
+        return MembershipSeed(mode="manual")
 
     def _room_list_response(
         self, infos: list[RoomInfo]
@@ -200,21 +210,25 @@ class ChatService:
             )
 
         try:
+            membership = await self._require_member_resolver()(
+                self._membership_seed(
+                    membership_seed_input=membership_seed_input,
+                    room_agent_ids=room_agent_ids,
+                    seed_group_id=seed_group_id,
+                    seed_all_current_agents=seed_all_current_agents,
+                )
+            )
             info = await facade.create_room(
                 CreateRoomRequest(
                     owner_id=owner_id,
                     owner_name=owner_name,
                     room_name=room_name,
-                    membership_seed=self._membership_seed(
-                        owner_id=owner_id,
-                        membership_seed_input=membership_seed_input,
-                        room_agent_ids=room_agent_ids,
-                        seed_group_id=seed_group_id,
-                        seed_all_current_agents=seed_all_current_agents,
-                    ),
+                    membership=membership,
                     extend_info=extend_info or None,
                 )
             )
+        except ExternalServiceError as exc:
+            return self._room_error_response(error=exc.message, status_code=503)
         except ValueError as exc:
             return self._room_error_response(error=str(exc))
         return self._room_setting_response_from_info(info)

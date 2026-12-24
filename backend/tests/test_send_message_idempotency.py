@@ -132,12 +132,8 @@ def _execution_request(message_text: str = "hello") -> ExecutionRequest:
 
 async def _send(
     conversation: ConversationRuntime, request: ExecutionRequest
-) -> tuple[RoomCenterUserMessageResponse, bool]:
-    """A stand-in for the deleted send owner: store the message, then preflight.
-
-    Returns the response and whether this request stored the message.
-    """
-    persisted, context = await conversation.persist_message_to_room(
+) -> RoomCenterUserMessageResponse:
+    return await conversation.persist_message_to_room(
         RoomCenterUserMessageRequest(
             conversation_id=request.conversation_id,
             user_id=request.sender_id,
@@ -146,28 +142,20 @@ async def _send(
             attachments=request.attachments,
             inline_file_ids=request.inline_file_ids,
             client_request_id=request.client_request_id,
-            extend_info={"execution_mode": request.mode},
         ),
-        "room_team",
-        list(request.agent_scope.agent_ids),
         idempotency_fingerprint=build_execution_request_fingerprint(request),
         idempotency_fingerprint_version=IDEMPOTENCY_FINGERPRINT_VERSION,
     )
-    if context is None:
-        return persisted, False
-    return await conversation.run_message_preflight_to_room(context), True
 
 
 @pytest.mark.asyncio
-async def test_concurrent_send_requests_create_one_message_and_one_preflight():
+async def test_concurrent_send_requests_create_one_message():
     user_messages = _RacingUniqueCollection()
     message_repository = MessageMongoRepository(mongo=_Mongo(user_messages))
     ids = count(1)
     room_facade = ConversationFacade(
         repository=MagicMock(),
         message_repository=message_repository,
-        agent_registry=MagicMock(),
-        membership_source=MagicMock(),
         id_factory=lambda: f"message-{next(ids)}",
         now=MagicMock(),
     )
@@ -184,15 +172,6 @@ async def test_concurrent_send_requests_create_one_message_and_one_preflight():
                     room_owner_name="User",
                     room_agent_set={},
                     extend_info={},
-                )
-            ),
-            get_agent_by_agent_id=AsyncMock(
-                return_value=SimpleNamespace(
-                    agent_id="agent-1",
-                    agent_card=SimpleNamespace(name="Agent One"),
-                    agent_status="active",
-                    is_public=True,
-                    user_id=None,
                 )
             ),
         )
@@ -220,23 +199,7 @@ async def test_concurrent_send_requests_create_one_message_and_one_preflight():
             files=room_files,
         )
     )
-    preflight_count = 0
-
-    async def preflight(context):
-        nonlocal preflight_count
-        preflight_count += 1
-        message_id = context.user_message.message_id
-        return RoomCenterUserMessageResponse(
-            conversation_id="room-1",
-            message_id=message_id,
-            dispatch_root_message_id=message_id,
-            success=True,
-            status_code=200,
-            preflight_outcome="ready",
-        )
-
-    room_services.run_message_preflight_to_room = AsyncMock(side_effect=preflight)
-    (first, first_stored), (second, second_stored) = await asyncio.gather(
+    first, second = await asyncio.gather(
         _send(room_services, _execution_request()),
         _send(room_services, _execution_request()),
     )
@@ -246,9 +209,11 @@ async def test_concurrent_send_requests_create_one_message_and_one_preflight():
     assert {first.message_id, second.message_id} == {
         user_messages.docs[0]["message_id"]
     }
-    assert sorted((first_stored, second_stored)) == [False, True]
-    assert preflight_count == 1
-    assert room_services.run_message_preflight_to_room.await_count == 1
+    # Only the one that stored the message may start a turn.
+    assert {first.dispatch_root_message_id, second.dispatch_root_message_id} == {
+        None,
+        first.message_id,
+    }
     assert len(room_files.claims) == 2
     assert len(set(room_files.claims)) == 2
     assert "same-client-supplied-message-id" not in room_files.claims
@@ -258,21 +223,17 @@ async def test_concurrent_send_requests_create_one_message_and_one_preflight():
 
     side_effect_counts = (
         len(user_messages.docs),
-        preflight_count,
         len(room_files.claims),
         len(room_files.commits),
         len(room_files.releases),
     )
-    conflict, conflict_stored = await _send(
-        room_services, _execution_request("different text")
-    )
+    conflict = await _send(room_services, _execution_request("different text"))
 
     assert conflict.success is False
     assert conflict.status_code == 409
-    assert conflict_stored is False
+    assert conflict.dispatch_root_message_id is None
     assert (
         len(user_messages.docs),
-        preflight_count,
         len(room_files.claims),
         len(room_files.commits),
         len(room_files.releases),

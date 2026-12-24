@@ -1,4 +1,4 @@
-from conversation.repository.message_documents import _strip_file_urls
+from conversation.facade import _strip_file_urls
 
 
 class TestStripFileUrls:
