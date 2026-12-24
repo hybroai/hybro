@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Loader2, MoreHorizontal, Plus, RefreshCw } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -23,6 +23,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from '@/components/ui/dialog'
 import {
   DropdownMenu,
@@ -91,9 +92,10 @@ function NameField({ value, onChange, autoFocus }: { value: string; onChange: (v
   )
 }
 
-/** Name a new client; then its token, once. */
-function CreateClientDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+/** The button that opens it, and gets the focus back; name a new client; then its token, once. */
+function CreateClientDialog() {
   const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const create = useMutation({
     mutationFn: (value: string) => createClient(value),
@@ -102,7 +104,7 @@ function CreateClientDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   const close = (next: boolean) => {
     // Closing mid-request would drop a token nobody has seen.
     if (!next && create.isPending) return
-    onOpenChange(next)
+    setOpen(next)
     if (!next) {
       // Drop the token with the dialog.
       create.reset()
@@ -116,6 +118,11 @@ function CreateClientDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   const created = create.data
   return (
     <Dialog open={open} onOpenChange={close}>
+      <DialogTrigger asChild>
+        <Button>
+          <Plus data-icon="inline-start" aria-hidden="true" />Create client
+        </Button>
+      </DialogTrigger>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{created ? `Token for ${created.name}` : 'Create a client'}</DialogTitle>
@@ -148,7 +155,7 @@ function CreateClientDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   )
 }
 
-function RenameDialog({ client, onClose }: { client: ClientView; onClose: () => void }) {
+function RenameDialog({ client, onClose, returnFocus }: { client: ClientView; onClose: () => void; returnFocus: () => void }) {
   const queryClient = useQueryClient()
   const [name, setName] = useState(client.name)
   const rename = useMutation({
@@ -164,7 +171,7 @@ function RenameDialog({ client, onClose }: { client: ClientView; onClose: () => 
   }
   return (
     <Dialog open onOpenChange={open => { if (!open) onClose() }}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocus}>
         <DialogHeader>
           <DialogTitle>Rename client</DialogTitle>
           <DialogDescription>Its sessions show the new name. The token stays the same.</DialogDescription>
@@ -183,7 +190,7 @@ function RenameDialog({ client, onClose }: { client: ClientView; onClose: () => 
 }
 
 /** Confirm rotating or revoking; a rotation then shows the new token once. */
-function TokenActionDialog({ client, action, onClose }: { client: ClientView; action: 'rotate' | 'revoke'; onClose: () => void }) {
+function TokenActionDialog({ client, action, onClose, returnFocus }: { client: ClientView; action: 'rotate' | 'revoke'; onClose: () => void; returnFocus: () => void }) {
   const queryClient = useQueryClient()
   const run = useMutation({
     mutationFn: async (): Promise<ClientView | ClientWithToken> => (action === 'rotate' ? rotateClient(client.client_id) : revokeClient(client.client_id)),
@@ -200,7 +207,7 @@ function TokenActionDialog({ client, action, onClose }: { client: ClientView; ac
   if (rotated) {
     return (
       <Dialog open onOpenChange={open => { if (!open) close() }}>
-        <DialogContent className="sm:max-w-xl">
+        <DialogContent className="sm:max-w-xl" onCloseAutoFocus={returnFocus}>
           <DialogHeader>
             <DialogTitle>{`New token for ${rotated.name}`}</DialogTitle>
             <DialogDescription>The old token stopped working. Give the client this new token; its sessions stay.</DialogDescription>
@@ -217,7 +224,7 @@ function TokenActionDialog({ client, action, onClose }: { client: ClientView; ac
   // Closing mid-request would drop a rotated token nobody has seen.
   return (
     <AlertDialog open onOpenChange={open => { if (!open && !run.isPending) close() }}>
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={returnFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{copy.title}</AlertDialogTitle>
           <AlertDialogDescription>{copy.body}</AlertDialogDescription>
@@ -240,10 +247,17 @@ function TokenActionDialog({ client, action, onClose }: { client: ClientView; ac
   )
 }
 
-type Pending = { client: ClientView; action: 'rename' | 'rotate' | 'revoke' }
+type Pending = {
+  client: ClientView
+  action: 'rename' | 'rotate' | 'revoke'
+  /** To the client's Actions button: the dialogs have no Radix trigger. */
+  returnFocus: () => void
+}
 
 function ClientRow({ client, onAction }: { client: ClientView; onAction: (pending: Pending) => void }) {
   const revoked = !client.has_token
+  const actions = useRef<HTMLButtonElement>(null)
+  const open = (action: Pending['action']) => onAction({ client, action, returnFocus: () => actions.current?.focus() })
   return (
     <tr className="border-t">
       <td className="max-w-0 py-3 pr-3 pl-4">
@@ -272,17 +286,17 @@ function ClientRow({ client, onAction }: { client: ClientView; onAction: (pendin
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="iconSm" className="size-8" aria-label={`Actions for ${client.name}`}>
+              <Button ref={actions} variant="ghost" size="iconSm" className="size-8" aria-label={`Actions for ${client.name}`}>
                 <MoreHorizontal aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {/* A managed client is Hybro's: its actions are shown, disabled. */}
-              <DropdownMenuItem disabled={client.managed} onSelect={() => onAction({ client, action: 'rename' })}>Rename</DropdownMenuItem>
+              <DropdownMenuItem disabled={client.managed} onSelect={() => open('rename')}>Rename</DropdownMenuItem>
               {revoked ? null : (
                 <>
-                  <DropdownMenuItem disabled={client.managed} onSelect={() => onAction({ client, action: 'rotate' })}>Rotate token</DropdownMenuItem>
-                  <DropdownMenuItem disabled={client.managed} variant="destructive" onSelect={() => onAction({ client, action: 'revoke' })}>Revoke</DropdownMenuItem>
+                  <DropdownMenuItem disabled={client.managed} onSelect={() => open('rotate')}>Rotate token</DropdownMenuItem>
+                  <DropdownMenuItem disabled={client.managed} variant="destructive" onSelect={() => open('revoke')}>Revoke</DropdownMenuItem>
                 </>
               )}
             </DropdownMenuContent>
@@ -342,7 +356,6 @@ function ClientsTable({ onAction }: { onAction: (pending: Pending) => void }) {
 }
 
 export function ClientsPanel() {
-  const [creating, setCreating] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
   const close = () => setPending(null)
   return (
@@ -357,9 +370,7 @@ export function ClientsPanel() {
             <h2 id="clients-heading" className="text-[15px] font-semibold">Clients</h2>
             <p className="text-sm text-muted-foreground">Each connected app, assistant, or script has its own token, and every step it sends is recorded under its name.</p>
           </div>
-          <Button onClick={() => setCreating(true)}>
-            <Plus data-icon="inline-start" aria-hidden="true" />Create client
-          </Button>
+          <CreateClientDialog />
         </div>
         <ClientsTable onAction={setPending} />
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -367,10 +378,9 @@ export function ClientsPanel() {
           On the machine that runs Hybro, <code className="font-mono">hybro client create --name &lt;name&gt;</code> creates one too.
         </p>
       </section>
-      <CreateClientDialog open={creating} onOpenChange={setCreating} />
-      {pending?.action === 'rename' ? <RenameDialog key={pending.client.client_id} client={pending.client} onClose={close} /> : null}
+      {pending?.action === 'rename' ? <RenameDialog key={pending.client.client_id} client={pending.client} onClose={close} returnFocus={pending.returnFocus} /> : null}
       {pending && pending.action !== 'rename' ? (
-        <TokenActionDialog key={`${pending.action}-${pending.client.client_id}`} client={pending.client} action={pending.action} onClose={close} />
+        <TokenActionDialog key={`${pending.action}-${pending.client.client_id}`} client={pending.client} action={pending.action} onClose={close} returnFocus={pending.returnFocus} />
       ) : null}
     </div>
   )

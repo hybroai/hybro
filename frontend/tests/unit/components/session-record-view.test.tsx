@@ -237,6 +237,61 @@ describe('SessionRecordView', () => {
     await waitFor(() => expect(api.answerSessionQuestion).toHaveBeenLastCalledWith('sess-1', 'int-2', 'refuse', expect.any(Function)))
   })
 
+  it('moves the focus to the answered step when no question is left', async () => {
+    api.steps = [step(), step({ step_id: 'cr-2' })]
+    render(<SessionRecordView sessionId="sess-1" />)
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+    approve.focus()
+    fireEvent.click(approve)
+
+    await waitFor(() => expect(screen.queryByTestId('hitl-response-bar')).toBeNull())
+    expect(screen.getByRole('list', { name: 'Session record' }).children[0]).toHaveFocus()
+    expect(document.activeElement).toHaveAccessibleName(/^No token asked Travel Planner Agent/)
+  })
+
+  it('reads the record and the steps once after an answer, however slow the record is', async () => {
+    render(<SessionRecordView sessionId="sess-1" />)
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+    await screen.findByRole('list', { name: 'Session record' })
+    const after = <T,>(ms: number, read: () => T) => new Promise<T>(resolve => { setTimeout(() => resolve(read()), ms) })
+    api.getSessionRecord.mockClear().mockImplementation(() => after(40, () => api.record))
+    api.getSessionSteps.mockClear().mockImplementation((id: string, _token: unknown, _signal: unknown, options?: StepsQuery) => after(10, () => stepsPage(id, options)))
+    fireEvent.click(approve)
+
+    await waitFor(() => expect(screen.queryByTestId('hitl-response-bar')).toBeNull())
+    expect(api.getSessionRecord).toHaveBeenCalledTimes(1)
+    expect(api.getSessionSteps).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the second answer in mind when the first one fails late', async () => {
+    let fail = () => {}
+    api.answerSessionQuestion.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+      fail = () => reject(new ApiError(503, 'Service Unavailable'))
+    }))
+    let save = () => {}
+    api.answerSessionQuestion.mockImplementationOnce(() => new Promise<void>(resolve => {
+      save = () => {
+        api.record = { ...api.record, waiting_question: null }
+        resolve()
+      }
+    }))
+    api.steps = [step(), step({ step_id: 'cr-2' })]
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderPlain(<QueryClientProvider client={client}><SessionRecordView sessionId="sess-1" /></QueryClientProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    api.record = { ...api.record, waiting_question: NEXT_QUESTION }
+    await act(async () => { await client.invalidateQueries() })
+    await screen.findByText(/^Allow this call to Hotel Agent\?/)
+    const approve = screen.getByRole('button', { name: 'Approve' })
+    approve.focus()
+    fireEvent.click(approve)
+    await act(async () => { fail() })
+    await act(async () => { save() })
+
+    await waitFor(() => expect(screen.queryByTestId('hitl-response-bar')).toBeNull())
+    expect(screen.getByRole('list', { name: 'Session record' }).children[1]).toHaveFocus()
+  })
+
   it('does not answer the next question with the second click of a double click', async () => {
     api.answerSessionQuestion.mockImplementationOnce(async () => {
       api.record = { ...api.record, waiting_question: NEXT_QUESTION }

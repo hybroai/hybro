@@ -154,6 +154,37 @@ describe('Clients tab', () => {
     expect(document.body.textContent).not.toContain(TOKEN)
   })
 
+  it('returns the focus to its button when the create dialog closes', async () => {
+    const user = userEvent.setup()
+    render(<ConnectPage kind="clients" />)
+    const button = screen.getByRole('button', { name: 'Create client' })
+    button.focus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByLabelText('Name')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(button).toHaveFocus())
+  })
+
+  it.each(['Rename', 'Rotate token', 'Revoke'])('returns the focus to the Actions button after %s', async action => {
+    const user = userEvent.setup()
+    render(<ConnectPage kind="clients" />)
+    await user.click(await screen.findByRole('button', { name: 'Actions for CI bot' }))
+    await user.click(await screen.findByRole('menuitem', { name: action }))
+    if (action === 'Rename') {
+      await user.type(await screen.findByLabelText('Name'), '{Enter}')
+    } else {
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: action }))
+    }
+    if (action === 'Rotate token') {
+      const shown = await screen.findByRole('dialog', { name: 'New token for CI bot' })
+      // The confirmation that closed does not take the focus out of the new dialog.
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(shown).toContainElement(document.activeElement as HTMLElement)
+      await user.click(within(shown).getByRole('button', { name: 'Done' }))
+    }
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Actions for CI bot' })).toHaveFocus())
+  })
+
   it('offers the MCP snippet on every listener', async () => {
     const user = userEvent.setup()
     render(<ConnectPage kind="clients" />)

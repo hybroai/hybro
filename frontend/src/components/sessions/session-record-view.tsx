@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -36,6 +36,7 @@ import {
   type SessionStepQuestion,
   type SessionSteps,
   type SessionStepsQuery,
+  type SessionWaitingQuestion,
 } from '@/lib/api/session'
 import { useRoomFile } from '@/hooks/useRoomFile'
 import { ApiError } from '@/lib/api-client'
@@ -163,7 +164,8 @@ function Avatar({ actor, agentId }: { actor: Actor; agentId?: string }) {
   )
 }
 
-function Entry({ actor, agentId, name, action, at, children }: {
+function Entry({ lineId, actor, agentId, name, action, at, children }: {
+  lineId?: string
   actor: Actor
   agentId?: string
   name: string
@@ -175,7 +177,7 @@ function Entry({ actor, agentId, name, action, at, children }: {
     <li className="flex gap-3">
       <Avatar actor={actor} agentId={agentId} />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 pt-1.5">
-        <p className="text-sm leading-5">
+        <p id={lineId} className="text-sm leading-5">
           <span className="font-medium">{name}</span>{' '}
           <span className="text-muted-foreground">{action}</span>
           {at ? (
@@ -373,8 +375,10 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   return <>{entries}</>
 }
 
-function StepEntries({ step, client, answeredBelow }: {
+function StepEntries({ step, lineId, client, answeredBelow }: {
   step: SessionStep
+  // The id of the first entry's line, which names the Step.
+  lineId: string
   client: string
   // The question the bar below answers, if any; several steps can wait at once.
   answeredBelow: string | null
@@ -386,7 +390,7 @@ function StepEntries({ step, client, answeredBelow }: {
   const canceled = step.state === 'failed' && (step.reason === 'canceled' || step.reason?.startsWith('canceled:'))
   return (
     <>
-      <Entry actor="client" name={client} action={step.agent_name ? `asked ${step.agent_name}` : 'sent a request'} at={step.sent_at}>
+      <Entry lineId={lineId} actor="client" name={client} action={step.agent_name ? `asked ${step.agent_name}` : 'sent a request'} at={step.sent_at}>
         <p className="whitespace-pre-wrap">{step.prompt || 'Request text unavailable'}</p>
         {step.skill ? <p className="text-xs text-muted-foreground">Skill: {step.skill}</p> : null}
         <Files label="Files sent" files={step.files} />
@@ -682,15 +686,29 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
     cardRef.current?.scrollIntoView?.({ block: 'center' })
   }, [deciding, steps.isLoading])
 
-  const refresh = async () => {
+  // An answer given here removes the focused button. If nothing else took the
+  // focus since, the next question's bar takes it, else the answered Step.
+  const answered = useRef<SessionWaitingQuestion | null>(null)
+  const waitingId = waiting?.question_id ?? null
+  useEffect(() => {
+    const question = answered.current
+    answered.current = null
+    if (!question || document.activeElement !== document.body) return
+    if (waitingId !== null) cardRef.current?.scrollIntoView?.({ block: 'center' })
+    else stepElements.current.get(question.step_id)?.focus({ preventScroll: true })
+  }, [waitingId])
+
+  // Stable: the bar refreshes again whenever this changes.
+  const refresh = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: recordKey(sessionId) }),
       queryClient.invalidateQueries({ queryKey: stepsKey(sessionId) }),
       queryClient.invalidateQueries({ queryKey: ['sessions'] }),
     ])
-  }
+  }, [queryClient, sessionId])
 
   const answer = async (questionId: string, [{ answer: decision }]: HitlBatchAnswer[]) => {
+    answered.current = waiting ?? null
     try {
       await answerSessionQuestion(sessionId, questionId, decision === 'Approve' ? 'approve' : 'refuse', getToken)
     } catch (error) {
@@ -699,6 +717,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
         void refresh()
         throw error
       }
+      if (answered.current?.question_id === questionId) answered.current = null
       // The question stays open here; if the answer was saved after all, the
       // next one is a 409.
       throw new Error("The answer couldn't be saved. Try again.")
@@ -813,12 +832,15 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
                       if (element) stepElements.current.set(step.step_id, element)
                       return () => { stepElements.current.delete(step.step_id) }
                     }}
-                    className="flex flex-col gap-6"
+                    tabIndex={-1}
+                    aria-labelledby={`session-step-${index}`}
+                    className="flex flex-col gap-6 outline-none"
                   >
                     {index > 0 ? <hr className="border-border" /> : null}
                     <ol className="flex flex-col gap-6">
                       <StepEntries
                         step={step}
+                        lineId={`session-step-${index}`}
                         client={sessionClientName(data)}
                         answeredBelow={waiting?.question_id ?? null}
                       />
@@ -830,7 +852,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
           )}
           {waiting ? (
             <div ref={cardRef}>
-              <HitlResponseBar key={waiting.question_id} hitls={prompts} onSubmit={answer} onRefresh={refresh} />
+              <HitlResponseBar key={waiting.question_id} hitls={prompts} onSubmit={answer} onRefresh={refresh} keepOutsideFocus />
             </div>
           ) : null}
         </section>

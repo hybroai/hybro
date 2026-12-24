@@ -1178,7 +1178,11 @@ segment.
   whole prompt, which scrolls inside the card when long. Approve and Reject call
   `answerSessionQuestion`. A 409 (decided elsewhere, or over) reads the session
   again; after any other error the card stays and says to try again. The page opens
-  scrolled to the card. The record and Steps poll every 4 s while the session is working or waiting
+  scrolled to the card. After an answer given on the page, the focus moves to the next
+  question, which is scrolled into view, or to the answered Step when none is left. A later question
+  that appears by itself does not scroll the page, and no question takes the focus from
+  another element.
+  The record and Steps poll every 4 s while the session is working or waiting
   (on the owner or on its client) and every 20 s otherwise. They are two reads, so while
   their states disagree (an idle record with a loaded Step still active, or an open
   session's newest Step in another state than the record) both poll every 4 s, and
@@ -1832,7 +1836,8 @@ reconnect or snapshot refresh, per `interaction_id` until submitted), presents
 one question at a time, and submits directly from the
 last answer step (no separate review screen). When the open answer surface mounts —
 including after "Applying…" is replaced by a follow-up interaction — the bar
-autofocuses the text/date control (or the prompt heading for choice prompts). While
+autofocuses the text/date control (or the prompt heading for choice prompts). On the
+session page (`keepOutsideFocus`) it does so only when no element has the focus. While
 answers are applying, the bar
 auto-refreshes pending HITL so a follow-up open prompt replaces the recovery UI
 without a manual "Check status" click; that button remains only for
