@@ -625,7 +625,7 @@ async def send_message(
         mode=mode,
         scope_source=source,
         scope_size=len(mentioned_agent_ids or []),
-        attachment_count=len(attachments or []),
+        attachment_count=len(attachments) if isinstance(attachments, list) else 0,
         inline_file_count=len(inline_file_ids or []),
         message_length=_message_text_len(message),
     )

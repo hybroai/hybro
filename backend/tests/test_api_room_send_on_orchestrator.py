@@ -169,6 +169,11 @@ async def test_a_refusal_before_the_port_never_calls_accept(body):
     [
         {"message": "hello"},
         {"attachments": "file-1"},
+        {"attachments": 123},
+        {"attachments": True},
+        {"attachments": 0},
+        {"attachments": {"file_id": "file-1"}},
+        {"attachments": ["file-1"]},
         {"message": {**BODY["message"], "related_message_id": 7}},
     ],
 )
