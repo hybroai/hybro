@@ -478,7 +478,7 @@ function DetailsPanel({ record, requests, closing, onClose, deleting, onDelete }
   onDelete: () => void
 }) {
   return (
-    <aside aria-labelledby="session-details" className="flex h-fit flex-col gap-4 rounded-lg border p-4 lg:sticky lg:top-6">
+    <aside aria-labelledby="session-details" className="flex h-fit min-w-0 flex-col gap-4 rounded-lg border p-4 lg:sticky lg:top-6">
       <h2 id="session-details" className="text-sm font-medium">Details</h2>
       <dl className="flex flex-col gap-3.5">
         <Detail label="Status"><StatusIndicator view={sessionStateView(record.state)} /></Detail>
@@ -776,7 +776,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
     <div className="flex flex-col gap-4 px-6 py-6 max-md:px-3">
       {back}
       {/* The ticket keeps the reader's place itself when earlier Steps load. */}
-      <div className="grid items-start gap-6 [overflow-anchor:none] lg:grid-cols-[minmax(0,1fr)_18rem]">
+      <div className="grid items-start gap-6 break-words [overflow-anchor:none] lg:grid-cols-[minmax(0,1fr)_18rem]">
         <section aria-labelledby="session-title" className="flex min-w-0 max-w-3xl flex-col gap-6">
           {/* The status line sits out of flow in the gap under the title, so it never moves the Steps. */}
           <div className="relative">
