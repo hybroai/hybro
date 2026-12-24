@@ -137,7 +137,7 @@ def _is_private_registration(
 ) -> bool:
     """Whether a registered host's addresses make it a private registration.
 
-    Every address must be private or loopback. A public address makes the
+    No address may be public or link-local. A public address makes the
     registration public, and so does a link-local one: link-local can never be
     dialed, so it must not unlock private targets either.
     """
