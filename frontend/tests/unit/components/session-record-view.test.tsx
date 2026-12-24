@@ -1222,3 +1222,135 @@ describe('SessionRecordView steps paging', () => {
     expect(toast.error).not.toHaveBeenCalled()
   })
 })
+
+// -- The record and the steps are two reads; neither may stay behind the other --
+
+describe('SessionRecordView polling', () => {
+  const working = (overrides: Record<string, unknown> = {}) => step({ state: 'working', questions: [], ...overrides })
+  const replied = (overrides: Record<string, unknown> = {}) => settledAt({ state: 'completed', result: 'Here is the plan', questions: [], ...overrides })
+  const session = (state: string) => { api.record = { ...api.record, state, status: state === 'closed' ? 'closed' : 'open' } }
+  const open = async () => {
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByRole('complementary', { name: 'Details' })
+    await waitFor(() => expect(api.getSessionSteps).toHaveBeenCalled())
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  }
+  // One active poll and the time its reads and their render take.
+  const soon = async () => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_100) })
+  }
+  const reads = () => [api.getSessionRecord.mock.calls.length, api.getSessionSteps.mock.calls.length]
+  const status = (label: string) => within(screen.getByRole('complementary', { name: 'Details' })).queryByText(label)
+  // The reads of one minute, after the page had time to settle on a rate.
+  const readsPerMinute = async () => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    const before = reads()
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    return reads().map((count, index) => count - before[index])
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // `waitFor` and `findBy` move the fake clock only when they see jest's.
+    vi.stubGlobal('jest', { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) })
+    api.record = { ...DEFAULT_RECORD, state: 'working', paused_agent_id: null, waiting_question: null }
+    api.steps = [working()]
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['completed', 'Completed', 'Here is the plan', () => replied()],
+    ['closed', 'Closed', 'stopped; the session was closed', () => settledAt({ state: 'closed', questions: [] })],
+  ])('shows how the step ended soon after the record reads %s', async (state, label, text, ended) => {
+    await open()
+    expect(screen.getByText('is working on it')).toBeInTheDocument()
+
+    // The step ends between the two reads of a poll: only the record has it.
+    const before = { session_id: 'sess-1', steps: api.steps, total_steps: 1 }
+    api.getSessionSteps.mockImplementationOnce(async () => before)
+    session(state)
+    api.steps = [ended()]
+    await poll()
+    expect(status(label)).toBeInTheDocument()
+    expect(screen.getByText('is working on it')).toBeInTheDocument()
+
+    await soon()
+    expect(screen.queryByText('is working on it')).toBeNull()
+    expect(screen.getByText(text)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['working', 'Working', () => working({ step_id: 'cr-2' })],
+    ['waiting_on_owner', 'Needs you', () => step({ step_id: 'cr-2' })],
+    ['waiting_on_client', 'With client', () => step({ step_id: 'cr-2', state: 'waiting_on_client', questions: [question(AGENT_ASKED)] })],
+    ['failed', 'Failed', () => settledAt({ step_id: 'cr-2', state: 'failed', reason: 'agent_unavailable', questions: [] })],
+  ])('reads an idle record again soon after the steps show one that is %s', async (state, label, next) => {
+    session('completed')
+    api.steps = [replied()]
+    await open()
+
+    const before = api.record
+    session(state)
+    api.steps = [replied(), next()]
+    api.getSessionRecord.mockImplementationOnce(async () => before)
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(status('Completed')).toBeInTheDocument()
+
+    await soon()
+    expect(status(label)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['replaces a completed one', () => [replied()], 'completed'],
+    ['is the first one', () => [], 'open'],
+  ])('reads the steps again soon after the record shows a step that failed at once and %s', async (_name, first, state) => {
+    session(state)
+    api.steps = first()
+    await open()
+
+    const before = { session_id: 'sess-1', steps: api.steps, total_steps: api.steps.length }
+    // Every steps read up to the record's misses the new step.
+    const seen = Date.now() + 20_100
+    api.getSessionSteps.mockImplementation(async (id: string, _token: unknown, _signal: unknown, options?: StepsQuery) =>
+      Date.now() < seen ? before : stepsPage(id, options))
+    session('failed')
+    api.steps = [...api.steps, settledAt({ step_id: 'cr-2', state: 'failed', reason: 'agent_unavailable', questions: [] })]
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(status('Failed')).toBeInTheDocument()
+    expect(screen.queryByText('The agent is not available.')).toBeNull()
+
+    await soon()
+    expect(screen.getByText('The agent is not available.')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['completed', () => [replied()]],
+    ['closed', () => [replied()]],
+    ['open', () => []],
+  ])('reads a session that is %s every 20 s', async (state, steps) => {
+    session(state)
+    api.steps = steps()
+    await open()
+
+    expect(await readsPerMinute()).toEqual([3, 3])
+  })
+
+  it('reads no faster than an active session while the steps behind the record cannot load', async () => {
+    await open()
+    session('completed')
+    api.getSessionSteps.mockRejectedValue(new ApiError(503, 'unavailable'))
+
+    expect(await readsPerMinute()).toEqual([15, 15])
+  })
+
+  it('reads every 20 s while the first steps of an idle session cannot load', async () => {
+    session('completed')
+    api.getSessionSteps.mockRejectedValue(new ApiError(503, 'unavailable'))
+    await open()
+
+    expect(await readsPerMinute()).toEqual([3, 3])
+  })
+})

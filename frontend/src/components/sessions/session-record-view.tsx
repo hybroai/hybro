@@ -30,6 +30,7 @@ import {
   getSessionSteps,
   type SessionFile,
   type SessionRecord,
+  type SessionState,
   type SessionStep,
   type SessionStepItem,
   type SessionStepQuestion,
@@ -77,6 +78,19 @@ function stepsQuery(request: StepsRequest): SessionStepsQuery | undefined {
     case 'earlier': return { limit: request.limit }
     case 'all': return undefined
   }
+}
+
+const isActive = (state: SessionState) =>
+  state === 'working' || state === 'waiting_on_owner' || state === 'waiting_on_client'
+
+// How soon to read again. The record and its Steps are two reads, so one can
+// miss a change that the other has: until they agree, both poll as for an
+// active session. An idle session reads as its newest Step, or open with none.
+function pollMs(record: SessionRecord | undefined, steps: SessionStep[] | undefined): number {
+  if (!record) return IDLE_POLL_MS
+  if (isActive(record.state) || steps?.some(step => isActive(step.state))) return ACTIVE_POLL_MS
+  if (!steps || record.state === 'closed') return IDLE_POLL_MS
+  return record.state === (steps.at(-1)?.state ?? 'open') ? IDLE_POLL_MS : ACTIVE_POLL_MS
 }
 
 function isStepNotFound(error: unknown): boolean {
@@ -533,18 +547,17 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   // not offer the buttons again while the page navigates.
   const [removing, setRemoving] = useState(false)
 
+  const refetchInterval = () => pollMs(
+    queryClient.getQueryData<SessionRecord>(recordKey(sessionId)),
+    queryClient.getQueryData<LoadedSteps>(stepsKey(sessionId))?.steps,
+  )
   const record = useQuery({
     queryKey: recordKey(sessionId),
     queryFn: ({ signal }) => getSessionRecord(sessionId, getToken, signal),
-    refetchInterval: query => {
-      const state = query.state.data?.state
-      return state === 'working' || state === 'waiting_on_owner' || state === 'waiting_on_client' ? ACTIVE_POLL_MS : IDLE_POLL_MS
-    },
+    refetchInterval,
     retry: false,
     enabled: !removing,
   })
-  const active = record.data?.state === 'working' || record.data?.state === 'waiting_on_owner' || record.data?.state === 'waiting_on_client'
-  const pollMs = active ? ACTIVE_POLL_MS : IDLE_POLL_MS
 
   // The key never changes: what to ask for lives in refs the read reads, so
   // the loaded Steps stay in the query's data across every change.
@@ -595,7 +608,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
       return { ...response, mode }
     },
     enabled: record.data !== undefined && !removing,
-    refetchInterval: pollMs,
+    refetchInterval,
     // Leaving the ticket drops its Steps: a new mount starts from the newest.
     gcTime: 0,
   })

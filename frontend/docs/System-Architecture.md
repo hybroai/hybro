@@ -1179,7 +1179,9 @@ segment.
   `answerSessionQuestion`. A 409 (decided elsewhere, or over) reads the session
   again; after any other error the card stays and says to try again. The page opens
   scrolled to the card. The record and Steps poll every 4 s while the session is working or waiting
-  (on the owner or on its client) and every 20 s otherwise. Times are formatted in English
+  (on the owner or on its client) and every 20 s otherwise. They are two reads, so while
+  their states disagree (an idle record with a loaded Step still active, or an open
+  session's newest Step in another state than the record) both poll every 4 s. Times are formatted in English
   (`src/lib/session-format.ts`)
   whatever the browser locale. The sidebar **Inbox** entry carries its own
   badge with the number of sessions in `waiting_on_owner`; `useSessions` polls
