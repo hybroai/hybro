@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import socket
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
+from aiohttp import AddrInfoType
 from aiohttp.abc import AbstractResolver
 
 from .address_policy import address_allowed, resolve_allowed
@@ -73,6 +75,17 @@ def _public_address(value: str) -> bool:
     return address_allowed(value, allow_private=False)
 
 
+def _public_socket(addr_info: AddrInfoType) -> socket.socket:
+    """The socket for one address, refused before anything is sent to it.
+
+    aiohttp dials an address written in the URL without asking the resolver. The
+    refusal is an ``OSError``: with several addresses, any other error is lost."""
+    family, kind, proto, _, address = addr_info
+    if not _public_address(str(address[0])):
+        raise OSError(errno.EACCES, "non-public address refused")
+    return socket.socket(family, kind, proto)
+
+
 async def _resolve_public(hostname: str, port: int) -> list[tuple[int, str]]:
     # Artifact URIs come from the agent, never the owner, so only public
     # addresses are allowed whatever the agent's registered address.
@@ -98,6 +111,7 @@ async def fetch_remote_file(uri: str, limit: int) -> tuple[bytes, str]:
         connector = aiohttp.TCPConnector(
             resolver=_PinnedResolver(parsed.hostname, addresses),
             use_dns_cache=False,
+            socket_factory=_public_socket,
         )
         async with aiohttp.ClientSession(
             connector=connector,
@@ -105,16 +119,6 @@ async def fetch_remote_file(uri: str, limit: int) -> tuple[bytes, str]:
             trust_env=False,
         ) as session:
             async with session.get(current, allow_redirects=False) as response:
-                connection = response.connection
-                transport = connection.transport if connection is not None else None
-                peer = transport.get_extra_info("peername") if transport else None
-                peer_address = peer[0] if isinstance(peer, tuple) and peer else None
-                if (
-                    not isinstance(peer_address, str)
-                    or not _public_address(peer_address)
-                    or peer_address not in {address for _, address in addresses}
-                ):
-                    raise ValueError("remote URI peer did not match pinned DNS")
                 if response.status in {301, 302, 303, 307, 308}:
                     if redirect_count >= MAX_REDIRECTS:
                         raise ValueError("too many redirects")
