@@ -26,6 +26,12 @@ from common.utils.time import utcnow
 logger = get_logger(__name__)
 
 _MAX_BACKOFF_SECONDS = 10
+# A task that HarnessRouter keeps reporting as busy is failed after this many
+# attempts rather than rescheduled forever.
+_MAX_BUSY_ATTEMPTS = 30
+# After a failed reconcile, retry sooner than the full interval, but never
+# sooner than this, so a dead HarnessRouter is not polled every tick.
+_MIN_RECONCILE_RETRY_SECONDS = 30.0
 
 
 class A2ABridgeWorker:
@@ -49,7 +55,9 @@ class A2ABridgeWorker:
         self._reconcile_interval_seconds = reconcile_interval_seconds
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
-        self._last_reconcile: float | None = None
+        # Monotonic time the next reconcile may run; None means "right now".
+        self._reconcile_due: float | None = None
+        self._reconcile_failures = 0
 
     async def start(self) -> None:
         await self._recover_tasks()
@@ -103,17 +111,25 @@ class A2ABridgeWorker:
 
     async def _maybe_reconcile(self) -> None:
         now = time.monotonic()
-        if (
-            self._last_reconcile is not None
-            and now - self._last_reconcile < self._reconcile_interval_seconds
-        ):
+        if self._reconcile_due is not None and now < self._reconcile_due:
             return
-        self._last_reconcile = now
         try:
             harnesses = await self._client.list_harnesses()
             await self._registrar.reconcile(harnesses)
         except HarnessRouterError as exc:
+            # A failed reconcile retries sooner than the full interval but
+            # still backs off, so a dead HarnessRouter is neither ignored for
+            # the whole interval nor logged on every tick.
+            self._reconcile_failures += 1
+            delay = min(
+                self._reconcile_interval_seconds,
+                _MIN_RECONCILE_RETRY_SECONDS * 2 ** (self._reconcile_failures - 1),
+            )
+            self._reconcile_due = now + delay
             logger.emit(E.A2A_BRIDGE_RECONCILE_FAILED, exc=exc)
+            return
+        self._reconcile_failures = 0
+        self._reconcile_due = now + self._reconcile_interval_seconds
 
     async def _refresh_working(self) -> None:
         now = utcnow()
@@ -121,20 +137,50 @@ class A2ABridgeWorker:
             task_id = task.get("task_id")
             if not isinstance(task_id, str):
                 continue
-            if task.get("cancel_requested") and not task.get("c1_response_id"):
-                await self._repository.update_task(
-                    task_id,
-                    {
-                        "state": STATE_CANCELED,
-                        "error": "Canceled",
-                        "updated_at": now,
-                    },
-                )
+            if not task.get("c1_response_id"):
+                await self._settle_unaccepted(task, now)
                 continue
             try:
                 await self._service.refresh_task(task)
             except HarnessRouterError:
                 continue
+
+    async def _settle_unaccepted(self, task: dict[str, Any], now: Any) -> None:
+        """Resolve a `working` task that never got a response id.
+
+        A dispatch that crashed after claiming the task leaves it `working`
+        with no response to poll, which wedges its whole context. Cancel it
+        when cancellation was requested and otherwise return it to the queue,
+        bounded by the busy-attempt cap.
+        """
+        task_id = str(task.get("task_id"))
+        if task.get("cancel_requested"):
+            await self._repository.update_task(
+                task_id,
+                {"state": STATE_CANCELED, "error": "Canceled", "updated_at": now},
+            )
+            return
+        attempts = int(task.get("attempts") or 0) + 1
+        if attempts > _MAX_BUSY_ATTEMPTS:
+            await self._repository.update_task(
+                task_id,
+                {
+                    "state": STATE_FAILED,
+                    "attempts": attempts,
+                    "error": "Task could not be dispatched",
+                    "updated_at": now,
+                },
+            )
+            return
+        await self._repository.update_task(
+            task_id,
+            {
+                "state": STATE_SUBMITTED,
+                "attempts": attempts,
+                "not_before": None,
+                "updated_at": now,
+            },
+        )
 
     async def _dispatch_submitted(self) -> None:
         while True:
@@ -172,6 +218,19 @@ class A2ABridgeWorker:
             await self._repository.update_task(
                 task_id,
                 {"state": STATE_FAILED, "error": str(exc), "updated_at": now},
+            )
+            return
+        except Exception as exc:
+            # Never leave the task working without a response to poll: its
+            # context would block every later task.
+            logger.emit(E.A2A_BRIDGE_WORKER_TICK_FAILED, exc=exc)
+            await self._repository.update_task(
+                task_id,
+                {
+                    "state": STATE_FAILED,
+                    "error": "HarnessRouter dispatch failed",
+                    "updated_at": now,
+                },
             )
             return
         response_id = response.get("id")
@@ -221,6 +280,18 @@ class A2ABridgeWorker:
     async def _retry_busy(self, task: dict[str, Any], now: Any) -> None:
         task_id = str(task.get("task_id"))
         attempts = int(task.get("attempts") or 0) + 1
+        if attempts > _MAX_BUSY_ATTEMPTS:
+            await self._repository.update_task(
+                task_id,
+                {
+                    "state": STATE_FAILED,
+                    "attempts": attempts,
+                    "not_before": None,
+                    "error": "HarnessRouter session stayed busy",
+                    "updated_at": now,
+                },
+            )
+            return
         delay = min(_MAX_BACKOFF_SECONDS, 2 ** (attempts - 1))
         await self._repository.update_task(
             task_id,

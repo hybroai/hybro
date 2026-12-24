@@ -1,4 +1,5 @@
 import time
+from typing import Any
 
 import httpx
 
@@ -6,6 +7,7 @@ from common.dto import AgentCardSnapshot
 from common.observability import events as E
 from common.observability import get_logger
 
+from .bounded_http import bearer_headers
 from .card_data import build_agent_card
 from .constants import AGENT_CARD_WELL_KNOWN_PATH, PREV_AGENT_CARD_WELL_KNOWN_PATH
 from .docker_host_fallback import docker_host_fallback_url_for_error
@@ -32,20 +34,26 @@ class AgentCardResolverImpl:
         if self._owns_client:
             await self._client.aclose()
 
-    async def resolve_card(self, agent_url: str) -> AgentCardSnapshot | None:
+    async def resolve_card(
+        self, agent_url: str, *, bearer_token: str | None = None
+    ) -> AgentCardSnapshot | None:
         normalized_url = agent_url.rstrip("/")
         cached = self._cache.get(normalized_url)
         now = time.monotonic()
         if cached and now - cached[0] < self._cache_ttl:
             return cached[1]
 
-        snapshot, last_error = await self._resolve_card_from_url(normalized_url)
+        snapshot, last_error = await self._resolve_card_from_url(
+            normalized_url, bearer_token=bearer_token
+        )
         if snapshot is None and last_error is not None:
             fallback_url = docker_host_fallback_url_for_error(
                 normalized_url, last_error
             )
             if fallback_url is not None:
-                snapshot, last_error = await self._resolve_card_from_url(fallback_url)
+                snapshot, last_error = await self._resolve_card_from_url(
+                    fallback_url, bearer_token=bearer_token
+                )
 
         if snapshot is None and self._log_failures:
             status_fields = (
@@ -67,11 +75,17 @@ class AgentCardResolverImpl:
     async def _resolve_card_from_url(
         self,
         normalized_url: str,
+        *,
+        bearer_token: str | None = None,
     ) -> tuple[AgentCardSnapshot | None, Exception | None]:
         last_error: Exception | None = None
+        headers = bearer_headers(bearer_token)
+        request_kwargs: dict[str, Any] = {} if headers is None else {"headers": headers}
         for path in (AGENT_CARD_WELL_KNOWN_PATH, PREV_AGENT_CARD_WELL_KNOWN_PATH):
             try:
-                response = await self._client.get(f"{normalized_url}{path}")
+                response = await self._client.get(
+                    f"{normalized_url}{path}", **request_kwargs
+                )
                 response.raise_for_status()
                 card = build_agent_card(response.json())
                 return a2a_card_to_snapshot(card, normalized_url), None

@@ -60,11 +60,18 @@ class BridgeService:
         self._blocking_timeout_seconds = blocking_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
 
-    async def get_card(self, agent_id: str) -> dict[str, JsonValue] | None:
+    async def get_card(
+        self, agent_id: str, *, client_host: str | None = None
+    ) -> dict[str, JsonValue] | None:
+        self._require_loopback_host(client_host)
         doc = await self._bridge_agent(agent_id)
         if doc is None:
             return None
         return dict(doc.get("agent_card") or {})
+
+    def _require_loopback_host(self, client_host: str | None) -> None:
+        if self._require_loopback and client_host not in _LOOPBACK_HOSTS:
+            raise A2ABridgeForbiddenError("A2A bridge is only reachable from loopback")
 
     async def handle_jsonrpc(
         self,
@@ -73,8 +80,7 @@ class BridgeService:
         *,
         client_host: str | None = None,
     ) -> dict[str, JsonValue]:
-        if self._require_loopback and client_host not in _LOOPBACK_HOSTS:
-            raise A2ABridgeForbiddenError("A2A bridge is only reachable from loopback")
+        self._require_loopback_host(client_host)
         request_id, envelope_error, method, params = _parse_request(body)
         if envelope_error is not None:
             return _error(request_id, envelope_error[0], envelope_error[1])
@@ -125,6 +131,11 @@ class BridgeService:
         existing = await self._repository.get_context(context_id)
         if existing is not None and existing.get("agent_id") != agent_id:
             return (INVALID_PARAMS, "Context belongs to another agent")
+        continuation_id, continuation_error = await self._continuation_task(
+            agent_id, message, context_id
+        )
+        if continuation_error is not None:
+            return continuation_error
         harness_id = str(doc["bridge"]["harness_id"])
         if existing is None:
             await self._repository.create_context(
@@ -133,7 +144,7 @@ class BridgeService:
                 harness_id=harness_id,
             )
         seq = await self._repository.bump_seq(context_id)
-        task_id = uuid4().hex
+        task_id = continuation_id or uuid4().hex
         now = utcnow()
         document = {
             "task_id": task_id,
@@ -145,6 +156,7 @@ class BridgeService:
             "state": STATE_SUBMITTED,
             "c1_response_id": None,
             "cancel_requested": False,
+            "result_parts": None,
             "result_text": None,
             "error": None,
             "attempts": 0,
@@ -152,12 +164,39 @@ class BridgeService:
             "created_at": now,
             "updated_at": now,
         }
-        await self._repository.create_task(document)
+        if continuation_id is None:
+            await self._repository.create_task(document)
+        else:
+            # A continuation reopens the task it names: the client keeps
+            # polling the same task id, so a new id would abandon it.
+            previous = await self._repository.get_task(continuation_id)
+            kept = {
+                key: previous.get(key)
+                for key in ("created_at",)
+                if isinstance(previous, dict)
+            }
+            await self._repository.update_task(task_id, {**document, **kept})
         if _blocking(params):
             task = await self._wait_for_task(task_id)
         else:
             task = document
         return _task_view(task)
+
+    async def _continuation_task(
+        self, agent_id: str, message: Any, context_id: str
+    ) -> tuple[str | None, tuple[int, str] | None]:
+        """Return the task a ``message.taskId`` continuation revises, if any."""
+        task_id = message.get("taskId") if isinstance(message, dict) else None
+        if task_id is None:
+            return None, None
+        task = await self._repository.get_task(str(task_id))
+        if not isinstance(task, dict):
+            return None, (TASK_NOT_FOUND, "Task not found")
+        if task.get("context_id") != context_id:
+            return None, (INVALID_PARAMS, "Task does not belong to the given context")
+        if task.get("state") not in TERMINAL_TASK_STATES:
+            return None, (INVALID_PARAMS, "Task is still in progress")
+        return str(task_id), None
 
     async def _resolve_context_id(
         self, agent_id: str, message: Any
@@ -247,13 +286,21 @@ class BridgeService:
         try:
             await self._client.cancel_response(str(response_id))
         except HarnessRouterError:
-            refreshed = await self.refresh_task(updated)
+            # The cancel did not land. Clearing the request keeps the worker
+            # from re-canceling on every pass and lets the task finish
+            # normally; the caller sees the task's current state.
+            cleared = await self._update_task(
+                updated,
+                {"cancel_requested": False, "updated_at": utcnow()},
+            )
+            refreshed = await self.refresh_task(cleared)
             return _task_view(refreshed)
         canceled = await self._update_task(
             updated,
             {
                 "state": STATE_CANCELED,
                 "error": "Canceled",
+                "cancel_requested": True,
                 "updated_at": utcnow(),
             },
         )
@@ -366,10 +413,25 @@ def _context_id(message: Any) -> str | None:
 
 
 def _extract_output_text(response: dict[str, Any]) -> str | None:
+    parts = _extract_output_parts(response)
+    texts = [str(part["text"]) for part in parts if "text" in part]
+    joined = "\n\n".join(texts)
+    return joined or None
+
+
+def _extract_output_parts(response: dict[str, Any]) -> list[dict[str, Any]]:
+    """Project one HarnessRouter response's output into A2A artifact parts.
+
+    Text pieces of one content block are joined, and blocks are separated by a
+    blank line, so the text reads as one answer; image, file, and JSON pieces
+    become their own parts after it, so an answer with no text still reaches
+    the caller.
+    """
     output = response.get("output")
     if not isinstance(output, list):
-        return None
-    blocks: list[str] = []
+        return []
+    text_blocks: list[str] = []
+    other_parts: list[dict[str, Any]] = []
     for item in output:
         if not isinstance(item, dict):
             continue
@@ -380,16 +442,76 @@ def _extract_output_text(response: dict[str, Any]) -> str | None:
         for piece in content:
             if not isinstance(piece, dict):
                 continue
-            if piece.get("type") not in {"output_text", "text"}:
+            part = _output_piece_part(piece)
+            if part is None:
                 continue
-            text = piece.get("text")
-            if isinstance(text, str):
-                pieces.append(text)
+            if "text" in part:
+                pieces.append(str(part["text"]))
+            else:
+                other_parts.append(part)
         block = "".join(pieces)
         if block:
-            blocks.append(block)
-    joined = "\n\n".join(blocks)
-    return joined or None
+            text_blocks.append(block)
+    text = "\n\n".join(text_blocks)
+    return ([_text_part(text)] if text else []) + other_parts
+
+
+_TEXT_PIECE_TYPES = frozenset({"output_text", "text", "refusal", "input_text"})
+_IMAGE_PIECE_TYPES = frozenset({"output_image", "image_url", "image", "input_image"})
+_FILE_PIECE_TYPES = frozenset({"output_file", "file"})
+
+
+def _text_part(text: str) -> dict[str, Any]:
+    return {"text": text, "mediaType": "text/plain"}
+
+
+def _output_piece_part(piece: dict[str, Any]) -> dict[str, Any] | None:
+    kind = str(piece.get("type") or "")
+    media_type = piece.get("media_type") or piece.get("mediaType")
+    if kind in _TEXT_PIECE_TYPES:
+        text = piece.get("text")
+        if text is None:
+            text = piece.get("refusal")
+        return {"text": str(text)} if isinstance(text, str) else None
+    if kind in _IMAGE_PIECE_TYPES:
+        return _url_or_raw_part(
+            _piece_url(piece, "image_url", "imageUrl"),
+            _piece_data(piece, "b64_json"),
+            media_type or "image/png",
+        )
+    if kind in _FILE_PIECE_TYPES:
+        return _url_or_raw_part(
+            piece.get("url"), _piece_data(piece, "file_data"), media_type
+        )
+    data = piece.get("json") if kind == "json" else piece.get("data")
+    if isinstance(data, dict | list):
+        return {"data": data, **_media_type(media_type or "application/json")}
+    return None
+
+
+def _piece_url(piece: dict[str, Any], *keys: str) -> Any:
+    value = piece.get("url")
+    for key in keys:
+        if value is None:
+            value = piece.get(key)
+    return value.get("url") if isinstance(value, dict) else value
+
+
+def _piece_data(piece: dict[str, Any], fallback_key: str) -> Any:
+    data = piece.get("data")
+    return data if data is not None else piece.get(fallback_key)
+
+
+def _url_or_raw_part(url: Any, raw: Any, media_type: Any) -> dict[str, Any] | None:
+    if isinstance(url, str) and url:
+        return {"url": url, **_media_type(media_type)}
+    if isinstance(raw, str) and raw:
+        return {"raw": raw, **_media_type(media_type)}
+    return None
+
+
+def _media_type(value: Any) -> dict[str, Any]:
+    return {"mediaType": str(value)} if isinstance(value, str) and value else {}
 
 
 def _extract_error(response: dict[str, Any]) -> str:
@@ -407,9 +529,11 @@ def _response_updates(task: dict[str, Any], response: dict[str, Any]) -> dict[st
     status = str(response.get("status") or "").lower()
     now = utcnow()
     if status == "completed":
+        parts = _extract_output_parts(response)
         return {
             "state": STATE_COMPLETED,
             "result_text": _extract_output_text(response),
+            "result_parts": parts or None,
             "error": None,
             "updated_at": now,
         }
@@ -490,13 +614,25 @@ def _task_view(task: dict[str, Any]) -> dict[str, Any]:
     context_id = task.get("context_id")
     if context_id is not None:
         view["contextId"] = context_id
-    result = task.get("result_text")
-    if result is not None:
+    parts = _artifact_parts(task)
+    if parts:
         view["artifacts"] = [
             {
                 "artifactId": f"{task_id}-a1",
                 "name": "response",
-                "parts": [{"text": str(result), "mediaType": "text/plain"}],
+                "parts": parts,
             }
         ]
     return view
+
+
+def _artifact_parts(task: dict[str, Any]) -> list[dict[str, Any]]:
+    stored = task.get("result_parts")
+    if isinstance(stored, list):
+        parts = [dict(part) for part in stored if isinstance(part, dict)]
+        if parts:
+            return parts
+    result = task.get("result_text")
+    if result is not None:
+        return [_text_part(str(result))]
+    return []

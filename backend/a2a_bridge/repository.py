@@ -123,22 +123,27 @@ class A2ABridgeRepository:
             for row in blocked_rows
             if isinstance(row.get("context_id"), str)
         }
+        query: dict[str, Any] = {
+            "state": STATE_SUBMITTED,
+            "$or": [
+                {"not_before": {"$exists": False}},
+                {"not_before": None},
+                {"not_before": {"$lte": at}},
+            ],
+        }
+        # The blocked contexts are excluded by the query, not after the limit:
+        # otherwise a full page of tasks waiting on busy contexts hides every
+        # claimable task behind it.
+        if blocked:
+            query["context_id"] = {"$nin": sorted(blocked)}
         candidates = await self._tasks.find(
-            {
-                "state": STATE_SUBMITTED,
-                "$or": [
-                    {"not_before": {"$exists": False}},
-                    {"not_before": None},
-                    {"not_before": {"$lte": at}},
-                ],
-            },
+            query,
             sort=[("created_at", 1)],
             limit=_CLAIM_CANDIDATES,
         )
         for candidate in candidates:
             task_id = candidate.get("task_id")
-            context_id = candidate.get("context_id")
-            if not isinstance(task_id, str) or context_id in blocked:
+            if not isinstance(task_id, str):
                 continue
             claimed = await self._tasks.update_one(
                 {"task_id": task_id, "state": STATE_SUBMITTED},

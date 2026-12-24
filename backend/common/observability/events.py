@@ -884,6 +884,9 @@ OAUTH_CODE_EXCHANGE_FAILED = define("oauth_code_exchange_failed", WARNING)
 LOCAL_AGENT_DISCOVERY_CYCLE_FAILED = define(
     "local_agent_discovery_cycle_failed", ERROR, required={"trigger"}
 )
+LOCAL_AGENT_DISCOVERY_HOST_UNRESOLVED = define(
+    "local_agent_discovery_host_unresolved", WARNING, required={"host"}
+)
 LOCAL_AGENTS_DEACTIVATED = define(
     "local_agents_deactivated", INFO, required={"deactivated_count"}, system=True
 )

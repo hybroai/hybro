@@ -46,12 +46,20 @@ def test_build_harness_card_prefixes_non_kimi_names_and_keeps_card_minimal() -> 
     )
 
     assert card["name"] == "Kimi — Dev Full Stack"
-    assert card["url"] == f"{BRIDGE_URL}/{agent_id}"
-    assert card["protocolVersion"] == "1.0"
+    # A 1.0 card names its endpoint only through supportedInterfaces; the
+    # legacy top-level url/protocolVersion fields are rejected by protobuf.
+    assert "url" not in card
+    assert "protocolVersion" not in card
+    assert card["supportedInterfaces"] == [
+        {
+            "url": f"{BRIDGE_URL}/{agent_id}",
+            "protocolBinding": "JSONRPC",
+            "protocolVersion": "1.0",
+        }
+    ]
     assert card["capabilities"] == {
         "streaming": False,
         "pushNotifications": False,
-        "stateTransitionHistory": False,
     }
     skill = card["skills"][0]
     assert skill["id"] == "converse"
@@ -86,9 +94,16 @@ async def test_reconcile_registers_only_kimi_harnesses() -> None:
     assert doc["source"] == "cloud"
     assert doc["agent_status"] == "active"
     assert doc["bridge"] == {"kind": "harness", "harness_id": "kimi-1"}
-    assert doc["agent_card"]["url"] == f"{BRIDGE_URL}/{agent_id}"
+    card_url = f"{BRIDGE_URL}/{agent_id}"
+    assert doc["agent_card"]["supportedInterfaces"][0]["url"] == card_url
     assert doc["agent_card"]["name"] == "Kimi — Dev Full Stack"
-    assert doc["normalized_url"] == f"{BRIDGE_URL}/{agent_id}"
+    # Stored under the same normalization registration applies, so outbound
+    # credential lookups by URL find the record.
+    assert (
+        doc["normalized_url"] == "http://localhost:8000/api/v1/a2a/bridge/" + agent_id
+    )
+    assert doc["public_url"] is None
+    assert doc["is_public"] is True
 
 
 async def test_reconcile_is_idempotent_and_preserves_created_at_and_call_count() -> (

@@ -18,9 +18,12 @@ async def fetch_agent_card_for_inspection(
     agent_url: str,
     *,
     timeout: float = 30.0,
+    bearer_token: str | None = None,
 ) -> AgentCard:
     """Fetch an agent card for inspection and return the internal card model."""
-    payload = await fetch_agent_card_with_fallback(agent_url, timeout=timeout)
+    payload = await fetch_agent_card_with_fallback(
+        agent_url, timeout=timeout, bearer_token=bearer_token
+    )
     return _to_internal_card(payload, agent_url)
 
 
@@ -29,9 +32,12 @@ async def inspect_a2a_connection(
     probe_text: str = "Hello, how are you?",
     *,
     timeout: float = 600.0,
+    bearer_token: str | None = None,
 ) -> dict[str, Any]:
     """Fetch an agent card, dry-send a probe message, and return SDK-free data."""
-    card_data = await fetch_agent_card_with_fallback(agent_url, timeout=timeout)
+    card_data = await fetch_agent_card_with_fallback(
+        agent_url, timeout=timeout, bearer_token=bearer_token
+    )
     internal_card = _to_internal_card(card_data, agent_url)
     message = {
         "role": "user",
@@ -41,7 +47,9 @@ async def inspect_a2a_connection(
     }
 
     try:
-        response = await _probe(card_data, message, timeout=timeout)
+        response = await _probe(
+            card_data, message, timeout=timeout, bearer_token=bearer_token
+        )
     except Exception as exc:
         return {
             "agent_card": internal_card,
@@ -70,13 +78,18 @@ async def _probe(
     message: dict[str, Any],
     *,
     timeout: float,
+    bearer_token: str | None = None,
 ) -> dict[str, Any] | None:
     """Send the probe over whichever transport the agent advertises."""
     accepted_modes = _resolve_accepted_modes(card_data)
     if _capability(card_data, "streaming"):
         last_frame: dict[str, Any] | None = None
         async for frame in stream_message(
-            card_data, message, accepted_output_modes=accepted_modes, timeout=timeout
+            card_data,
+            message,
+            accepted_output_modes=accepted_modes,
+            timeout=timeout,
+            bearer_token=bearer_token,
         ):
             last_frame = frame
         return last_frame
@@ -86,6 +99,7 @@ async def _probe(
         accepted_output_modes=accepted_modes,
         blocking=True,
         timeout=timeout,
+        bearer_token=bearer_token,
     )
 
 

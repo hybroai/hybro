@@ -84,7 +84,7 @@ class Repository:
 
 
 class Resolver:
-    async def resolve_card(self, _url):
+    async def resolve_card(self, _url, *, bearer_token=None):
         return None
 
 

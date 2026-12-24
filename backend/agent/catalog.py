@@ -69,8 +69,15 @@ class AgentCatalogService:
             return AgentRouteResponse(success=False, error=_NOT_FOUND, status_code=404)
         return AgentRouteResponse(success=True)
 
-    async def resolve_card(self, *, agent_url: str) -> AgentRouteResponse:
-        card = await self._facade.resolve_agent_card_from_url(agent_url)
+    async def resolve_card(
+        self, *, agent_url: str, bearer_token: str | None = None
+    ) -> AgentRouteResponse:
+        if bearer_token is None:
+            card = await self._facade.resolve_agent_card_from_url(agent_url)
+        else:
+            card = await self._facade.resolve_agent_card_from_url(
+                agent_url, bearer_token=bearer_token
+            )
         if card is None:
             return AgentRouteResponse(
                 success=False,

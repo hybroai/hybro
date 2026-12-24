@@ -24,7 +24,7 @@ class AgentInspectionService:
         self._validate_agent_card = validator or validate_agent_card_data
 
     async def inspect_agent_card(
-        self, request: InspectionCenterRequest
+        self, request: InspectionCenterRequest, *, bearer_token: str | None = None
     ) -> InspectionCenterResponse:
         try:
             agent_url = request.agent_url
@@ -43,7 +43,10 @@ class AgentInspectionService:
             ) from None
 
         try:
-            card = await a2a_inspection.fetch_agent_card_for_inspection(agent_url)
+            card = await a2a_inspection.fetch_agent_card_for_inspection(
+                agent_url,
+                **({} if bearer_token is None else {"bearer_token": bearer_token}),
+            )
             validation_errors = await self._validate_agent_card(
                 card.model_dump(exclude_none=False)
             )
@@ -72,7 +75,7 @@ class AgentInspectionService:
             )
 
     async def inspect_a2a_connection(
-        self, request: InspectionCenterRequest
+        self, request: InspectionCenterRequest, *, bearer_token: str | None = None
     ) -> InspectionCenterResponse:
         try:
             agent_url = request.agent_url
@@ -93,7 +96,10 @@ class AgentInspectionService:
             ) from None
 
         try:
-            response = await a2a_inspection.inspect_a2a_connection(str(agent_url))
+            response = await a2a_inspection.inspect_a2a_connection(
+                str(agent_url),
+                **({} if bearer_token is None else {"bearer_token": bearer_token}),
+            )
             return InspectionCenterResponse(
                 agent_url=agent_url,
                 agent_card=response.get("agent_card"),

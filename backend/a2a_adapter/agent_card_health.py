@@ -11,6 +11,7 @@ from common.observability import events as E
 from common.observability import get_logger
 from common.types import AgentCard
 
+from .bounded_http import bearer_headers
 from .card_data import build_agent_card
 from .constants import AGENT_CARD_WELL_KNOWN_PATH, PREV_AGENT_CARD_WELL_KNOWN_PATH
 from .docker_host_fallback import with_docker_host_url_fallback
@@ -29,13 +30,19 @@ class AgentCardHealthResult:
 async def fetch_agent_card_for_health(
     agent_url: str,
     client: Any,
+    *,
+    bearer_token: str | None = None,
 ) -> AgentCardHealthResult:
     """Fetch and parse an agent card for health sync without leaking SDK types."""
     base_url = agent_url.rstrip("/")
-    response = await client.get(base_url + AGENT_CARD_WELL_KNOWN_PATH)
+    headers = bearer_headers(bearer_token)
+    request_kwargs: dict[str, Any] = {} if headers is None else {"headers": headers}
+    response = await client.get(base_url + AGENT_CARD_WELL_KNOWN_PATH, **request_kwargs)
 
     if response.status_code == 404:
-        response = await client.get(base_url + PREV_AGENT_CARD_WELL_KNOWN_PATH)
+        response = await client.get(
+            base_url + PREV_AGENT_CARD_WELL_KNOWN_PATH, **request_kwargs
+        )
 
     is_healthy = response.status_code < 400
     if not is_healthy:
@@ -64,6 +71,7 @@ async def probe_agent_card_for_health(
     agent_url: str,
     *,
     timeout: float = 30.0,
+    bearer_token: str | None = None,
 ) -> AgentCardHealthResult:
     """Fetch an agent card with Docker host fallback and normalized failures."""
     try:
@@ -73,6 +81,7 @@ async def probe_agent_card_for_health(
                 lambda candidate_url: fetch_agent_card_for_health(
                     candidate_url,
                     client,
+                    bearer_token=bearer_token,
                 ),
             )
     except httpx.TimeoutException as exc:

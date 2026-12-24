@@ -259,19 +259,35 @@ async def test_message_send_continues_context_from_task_id() -> None:
         AGENT_ID,
         _envelope("SendMessage", _non_blocking(_message_params("hi", "ctx-1"))),
     )
+    first_id = first["result"]["task"]["id"]
+    # A continuation revises a finished task; the first one is marked done here.
+    await service._repository.update_task(
+        first_id,
+        {
+            "state": "completed",
+            "result_text": "done",
+            "updated_at": datetime.now(UTC),
+        },
+    )
     follow_up = _message_params("again")["message"]
-    follow_up["taskId"] = first["result"]["task"]["id"]
+    follow_up["taskId"] = first_id
 
     response = await service.handle_jsonrpc(
         AGENT_ID, _envelope("SendMessage", _non_blocking({"message": follow_up}))
     )
 
     result = response["result"]["task"]
-    assert result["id"] != first["result"]["task"]["id"]
+    # The continuation reopens the task it names, so the caller keeps polling
+    # the same task id.
+    assert result["id"] == first_id
     assert result["contextId"] == "ctx-1"
     context = await service._repository.get_context("ctx-1")
     assert context["next_seq"] == 2
-    assert (await service._repository.get_task(result["id"]))["message_text"] == "again"
+    task = await service._repository.get_task(result["id"])
+    assert task["message_text"] == "again"
+    assert task["state"] == "submitted"
+    assert task["result_text"] is None
+    assert task["attempts"] == 0
 
 
 async def test_message_send_rejects_unknown_or_foreign_task_id() -> None:
@@ -616,7 +632,8 @@ async def test_tasks_cancel_keeps_task_when_cancel_call_fails() -> None:
 
     assert response["result"]["status"]["state"] == "TASK_STATE_WORKING"
     task = await service._repository.get_task("task-1")
-    assert task["cancel_requested"] is True
+    # The failed cancel is rolled back so the task can still finish normally.
+    assert task["cancel_requested"] is False
 
 
 async def test_tasks_cancel_terminal_task_is_not_cancelable() -> None:
@@ -653,3 +670,69 @@ def _raising(exc: Exception):
         raise exc
 
     return raise_it
+
+
+async def test_get_card_enforces_loopback_client_host() -> None:
+    agents = FakeAgentRepository()
+    agents.agents[AGENT_ID] = _agent_doc()
+    service, _, _ = _service(agents=agents, require_loopback=True)
+
+    with pytest.raises(A2ABridgeForbiddenError):
+        await service.get_card(AGENT_ID, client_host="203.0.113.5")
+    assert await service.get_card(AGENT_ID, client_host="127.0.0.1") is not None
+    assert await service.get_card(AGENT_ID, client_host="::1") is not None
+
+
+async def test_message_send_rejects_continuing_a_task_still_in_progress() -> None:
+    agents = FakeAgentRepository()
+    agents.agents[AGENT_ID] = _agent_doc()
+    service, _, _ = _service(agents=agents)
+    _seed_task(service, "task-1", state="working", response_id="resp-1")
+    message = _message_params("again", context_id="ctx-1")["message"]
+    message["taskId"] = "task-1"
+
+    response = await service.handle_jsonrpc(
+        AGENT_ID, _envelope("SendMessage", _non_blocking({"message": message}))
+    )
+
+    assert response["error"]["code"] == INVALID_PARAMS
+    assert response["error"]["message"] == "Task is still in progress"
+
+
+async def test_tasks_get_projects_non_text_output_into_artifact_parts() -> None:
+    agents = FakeAgentRepository()
+    agents.agents[AGENT_ID] = _agent_doc()
+    client = FakeHarnessRouterClient()
+    client.responses["resp-1"] = {
+        "id": "resp-1",
+        "status": "completed",
+        "output": [
+            {
+                "content": [
+                    {
+                        "type": "output_image",
+                        "url": "https://files.example/shot.png",
+                        "media_type": "image/png",
+                    }
+                ]
+            }
+        ],
+    }
+    service, _, _ = _service(agents=agents, client=client)
+    _seed_task(service, "task-1")
+
+    response = await service.handle_jsonrpc(
+        AGENT_ID, _envelope("GetTask", {"id": "task-1"})
+    )
+
+    assert response["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert response["result"]["artifacts"] == [
+        {
+            "artifactId": "task-1-a1",
+            "name": "response",
+            "parts": [
+                {"url": "https://files.example/shot.png", "mediaType": "image/png"}
+            ],
+        }
+    ]
+    json_format.ParseDict(response["result"], Task())

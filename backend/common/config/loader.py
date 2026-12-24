@@ -393,12 +393,25 @@ class Settings(BaseModel):
                 f"{info.field_name} must be an HTTP(S) URL with a hostname "
                 "and no credentials, query, or fragment"
             )
+        # A malformed host or port only fails when the HTTP client is built,
+        # so reject it here rather than at the first outbound request.
+        port = _validated_url_port(parsed, info.field_name)
+        if "%" in parsed.hostname:
+            raise ValueError(
+                f"{info.field_name} must not carry an IPv6 zone identifier"
+            )
+        if "//" in parsed.path or any(
+            segment in {".", ".."} for segment in parsed.path.split("/")
+        ):
+            raise ValueError(
+                f"{info.field_name} must not contain empty or dot path segments"
+            )
         if parsed.scheme == "http" and not _is_private_push_host(parsed.hostname):
             raise ValueError(
                 f"{info.field_name} must use https unless the host is "
                 "loopback, host.docker.internal, or a private RFC 1918 address"
             )
-        return value.rstrip("/")
+        return _rebuilt_base_url(parsed, port)
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -513,9 +526,35 @@ def _is_private_push_host(host: str) -> bool:
         address = ipaddress.ip_address(host)
     except ValueError:
         return False
+    # An IPv4-mapped IPv6 address is judged as the address it maps to.
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
     if address.version == 6:
         return address.is_loopback
     return any(address in network for network in _PRIVATE_PUSH_NETWORKS)
+
+
+def _validated_url_port(parsed, field_name: str) -> int | None:
+    """Return the parsed port, rejecting an empty, non-numeric, or invalid one."""
+    if parsed.netloc.rpartition("@")[2].endswith(":"):
+        raise ValueError(f"{field_name} must not end with an empty port")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{field_name} has an invalid port: {exc}") from None
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError(f"{field_name} must use a port between 1 and 65535")
+    return port
+
+
+def _rebuilt_base_url(parsed, port: int | None) -> str:
+    """Rebuild the URL lowercase-scheme, unbracketed IPv6, and no trailing slash."""
+    host = parsed.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host if port is None else f"{host}:{port}"
+    return f"{parsed.scheme}://{netloc}{parsed.path}".rstrip("/")
 
 
 # Credentials and legacy route hints are never user-editable backend JSON fields.

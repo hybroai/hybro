@@ -1507,8 +1507,10 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     ),
                 )
                 app.state.a2a_bridge_service = bridge_service
-            else:
-                logger.emit(E.A2A_BRIDGE_UNCONFIGURED)
+        elif runtime.settings.a2a_bridge_enabled:
+            # Enabled without agent storage: say so instead of leaving an
+            # operator to guess why no bridge route answers.
+            logger.emit(E.A2A_BRIDGE_UNCONFIGURED)
 
         _bg_started = True
         if _provider_runtime is not None:

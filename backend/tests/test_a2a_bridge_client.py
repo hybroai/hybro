@@ -136,9 +136,10 @@ async def test_list_harnesses_returns_only_dict_items() -> None:
     await client.aclose()
 
 
-async def test_list_harnesses_returns_empty_when_payload_has_no_list() -> None:
+async def test_list_harnesses_rejects_payload_without_a_list() -> None:
     client, _ = _client(lambda request: httpx.Response(200, json={}))
-    assert await client.list_harnesses() == []
+    with pytest.raises(HarnessRouterError):
+        await client.list_harnesses()
     await client.aclose()
 
 
@@ -214,6 +215,37 @@ def test_bridge_url_validator_rejects_unsafe_urls(url: str) -> None:
         Settings(a2a_bridge_base_url=url)
 
     assert "a2a_bridge_base_url" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:abc",
+        "http://127.0.0.1:",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:8000/a/../b",
+        "http://127.0.0.1:8000//b",
+        "http://[::1%25lo]:8000",
+    ],
+)
+def test_bridge_url_validator_rejects_bad_ports_and_paths(url: str) -> None:
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(a2a_bridge_base_url=url)
+
+    assert "a2a_bridge_base_url" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("HTTP://127.0.0.1:8000/api/v1", "http://127.0.0.1:8000/api/v1"),
+        ("http://[::1]:8000/", "http://[::1]:8000"),
+        ("http://[::ffff:127.0.0.1]:8000", "http://[::ffff:127.0.0.1]:8000"),
+    ],
+)
+def test_bridge_url_validator_normalizes_the_base_url(url: str, expected: str) -> None:
+    assert Settings(harnessrouter_base_url=url).harnessrouter_base_url == expected
 
 
 @pytest.mark.parametrize("seconds", [0, -1])

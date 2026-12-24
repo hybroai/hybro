@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Protocol
+from typing import Any, Protocol
 
 from a2a_adapter.agent_card_health import probe_agent_card_for_health
 from common.config.loader import settings
@@ -21,6 +21,17 @@ logger = get_logger(__name__)
 
 # The ``trigger`` of status transitions made by this service.
 _TRIGGER = "health_check"
+
+
+def _doc_bearer_token(doc: dict | None) -> str | None:
+    """The outbound credential stored outside the card, if any.
+
+    Agent records keep it under ``auth.bearer_token``, which the ``Agent``
+    model does not carry, so the token is read from the stored document.
+    """
+    auth = doc.get("auth") if isinstance(doc, dict) else None
+    token = auth.get("bearer_token") if isinstance(auth, dict) else None
+    return token if isinstance(token, str) and token.strip() else None
 
 
 def _reactivatable(agent: Agent) -> bool:
@@ -130,6 +141,7 @@ class AgentHealthService:
         agent_name: str | None,
         *,
         timeout: float | None = None,
+        bearer_token: str | None = None,
     ) -> tuple[bool, CommonAgentCard | None]:
         """
         Check if an agent is reachable by asking the A2A adapter to probe its
@@ -145,6 +157,8 @@ class AgentHealthService:
             agent_url: The registered agent URL to probe
             agent_name: Display name (unused; kept for the probe protocol)
             timeout: Optional override for HTTP timeout (defaults to self.timeout)
+            bearer_token: Outbound credential for this agent, sent as an
+                Authorization header when the agent card is token-protected
 
         Returns:
             Tuple of (is_healthy, fetched_agent_card_or_None)
@@ -152,10 +166,10 @@ class AgentHealthService:
         effective_timeout = timeout if timeout is not None else self.timeout
 
         try:
-            result = await probe_agent_card_for_health(
-                agent_url,
-                timeout=effective_timeout,
-            )
+            probe_kwargs: dict[str, Any] = {"timeout": effective_timeout}
+            if bearer_token is not None:
+                probe_kwargs["bearer_token"] = bearer_token
+            result = await probe_agent_card_for_health(agent_url, **probe_kwargs)
             if result.is_healthy:
                 logger.emit(
                     E.AGENT_HEALTH_PROBE_SUCCEEDED,
@@ -264,10 +278,17 @@ class AgentHealthService:
         return bool(changed)
 
     async def _check_stored_agent(
-        self, agent: Agent
+        self, agent: Agent, *, bearer_token: str | None = None
     ) -> tuple[bool, CommonAgentCard | None]:
+        if bearer_token is None:
+            return await self.check_agent_health(
+                agent.agent_id, agent.agent_card.url, agent.agent_card.name
+            )
         return await self.check_agent_health(
-            agent.agent_id, agent.agent_card.url, agent.agent_card.name
+            agent.agent_id,
+            agent.agent_card.url,
+            agent.agent_card.name,
+            bearer_token=bearer_token,
         )
 
     async def _sync_stored_card(
@@ -289,14 +310,14 @@ class AgentHealthService:
     def _should_stop_retry(self, failure_count: int) -> bool:
         return failure_count == 0 or failure_count >= self.max_consecutive_failures
 
-    async def _load_retry_agent(self, agent_id: str) -> Agent | None:
+    async def _load_retry_agent(self, agent_id: str) -> tuple[Agent, str | None] | None:
         repo_agent = await self._require_repository().get_by_id(agent_id)
         if not repo_agent:
             return None
         agent = self._coerce_agent(repo_agent)
         if agent.agent_status == AgentStatus.deleted:
             return None
-        return agent
+        return agent, _doc_bearer_token(repo_agent)
 
     async def _handle_retry_success(
         self,
@@ -358,11 +379,14 @@ class AgentHealthService:
                 await asyncio.sleep(delay)
 
                 # Re-fetch agent to get current state
-                agent = await self._load_retry_agent(agent_id)
-                if agent is None:
+                loaded = await self._load_retry_agent(agent_id)
+                if loaded is None:
                     break
+                agent, bearer_token = loaded
 
-                is_healthy, fetched_card = await self._check_stored_agent(agent)
+                is_healthy, fetched_card = await self._check_stored_agent(
+                    agent, bearer_token=bearer_token
+                )
 
                 if is_healthy:
                     await self._handle_retry_success(agent_id, agent, fetched_card)
@@ -401,6 +425,11 @@ class AgentHealthService:
                 }
             )
             agents = [self._coerce_agent(agent) for agent in raw_agents]
+            tokens = {
+                doc.get("agent_id"): _doc_bearer_token(doc)
+                for doc in raw_agents
+                if isinstance(doc, dict)
+            }
 
             logger.emit(E.AGENT_HEALTH_CYCLE_STARTED, agent_count=len(agents))
 
@@ -419,7 +448,9 @@ class AgentHealthService:
                     )
                     continue
 
-                is_healthy, fetched_card = await self._check_stored_agent(agent)
+                is_healthy, fetched_card = await self._check_stored_agent(
+                    agent, bearer_token=tokens.get(agent_id)
+                )
 
                 if is_healthy:
                     # Reset failure count and mark as active if was inactive

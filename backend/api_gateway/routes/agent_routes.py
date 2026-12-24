@@ -62,10 +62,11 @@ async def register_agent(
         raise HTTPException(
             status_code=400, detail="bearer_token must be a string when provided"
         )
+    token = _clean_bearer_token(bearer_token)
     response = await catalog.register(
         agent_url=agent_url,
         provider_id=provider_id,
-        bearer_token=(bearer_token or "").strip() or None,
+        bearer_token=token,
     )
 
     if not response.success and response.status_code == 409:
@@ -75,6 +76,25 @@ async def register_agent(
         )
 
     return response
+
+
+def _clean_bearer_token(value: str | None) -> str | None:
+    """Trim a supplied bearer token and reject ones that cannot be a header.
+
+    A token is sent verbatim as ``Authorization: Bearer <token>``, so control
+    characters (notably CR/LF) would break every outbound request.
+    """
+    if value is None:
+        return None
+    token = value.strip()
+    if not token:
+        return None
+    if any(ord(char) < 0x21 or ord(char) == 0x7F for char in token):
+        raise HTTPException(
+            status_code=400,
+            detail="bearer_token must not contain spaces or control characters",
+        )
+    return token
 
 
 @router.get("/agent/getAgent/me")
@@ -221,6 +241,11 @@ async def get_agent_card_from_url(
 
     if not agent_url:
         raise HTTPException(status_code=400, detail="agent_url is required")
+    bearer_token = request_data.get("bearer_token")
+    if isinstance(bearer_token, str) and bearer_token.strip():
+        return await catalog.resolve_card(
+            agent_url=agent_url, bearer_token=bearer_token.strip()
+        )
     return await catalog.resolve_card(agent_url=agent_url)
 
 

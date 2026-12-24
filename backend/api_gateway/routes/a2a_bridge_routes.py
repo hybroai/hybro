@@ -57,12 +57,10 @@ async def _bounded_body(request: Request) -> bytes | JSONResponse:
 )
 async def get_a2a_bridge_card(
     agent_id: str,
+    request: Request,
     bridge: A2ABridgeDependency,
 ) -> JSONResponse:
-    card = await bridge.get_card(agent_id)
-    if card is None:
-        raise HTTPException(status_code=404, detail="Agent card not found")
-    return JSONResponse(card)
+    return await _card_response(agent_id, request, bridge)
 
 
 @router.get(
@@ -71,9 +69,27 @@ async def get_a2a_bridge_card(
 )
 async def get_a2a_bridge_card_alias(
     agent_id: str,
+    request: Request,
     bridge: A2ABridgeDependency,
 ) -> JSONResponse:
-    card = await bridge.get_card(agent_id)
+    return await _card_response(agent_id, request, bridge)
+
+
+async def _card_response(
+    agent_id: str, request: Request, bridge: A2ABridgeDependency
+) -> JSONResponse:
+    """Serve one bridged Agent Card under the same loopback rule as JSON-RPC.
+
+    The card routes share the bridge's ``require_loopback`` setting, so a
+    non-loopback caller gets 403 here just as it does on the POST route.
+    """
+    client_host = request.client.host if request.client else None
+    try:
+        card = await bridge.get_card(agent_id, client_host=client_host)
+    except A2ABridgeForbiddenError:
+        raise HTTPException(
+            status_code=403, detail="A2A bridge is only reachable from loopback"
+        ) from None
     if card is None:
         raise HTTPException(status_code=404, detail="Agent card not found")
     return JSONResponse(card)

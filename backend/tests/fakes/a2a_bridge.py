@@ -7,23 +7,22 @@ from pymongo import ReturnDocument
 
 
 def _matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
-    for key, expected in query.items():
-        if key == "$or":
-            if not any(_matches(document, branch) for branch in expected):
-                return False
-            continue
-        if isinstance(expected, dict) and set(expected) == {"$exists"}:
-            if (key in document) != bool(expected["$exists"]):
-                return False
-            continue
-        if isinstance(expected, dict) and "$lte" in expected:
-            value = document.get(key)
-            if value is None or value > expected["$lte"]:
-                return False
-            continue
-        if document.get(key) != expected:
-            return False
-    return True
+    return all(_matches_key(document, key, expected) for key, expected in query.items())
+
+
+def _matches_key(document: dict[str, Any], key: str, expected: Any) -> bool:
+    if key == "$or":
+        return any(_matches(document, branch) for branch in expected)
+    if not isinstance(expected, dict):
+        return document.get(key) == expected
+    value = document.get(key)
+    if set(expected) == {"$exists"}:
+        return (key in document) == bool(expected["$exists"])
+    if "$lte" in expected:
+        return value is not None and value <= expected["$lte"]
+    if set(expected) == {"$nin"}:
+        return value not in expected["$nin"]
+    return False
 
 
 def _apply(document: dict[str, Any], update: dict[str, Any]) -> None:

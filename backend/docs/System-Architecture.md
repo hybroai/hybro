@@ -265,7 +265,13 @@ SDK: cards and JSON-RPC bodies are plain dicts.
 `container.py` builds the bridge only when `backend.a2a_bridge_enabled` is set
 and both `backend.harnessrouter_base_url` and `backend.harnessrouter_api_key`
 are present; otherwise it logs `a2a_bridge_unconfigured`. The card URL base is
-`backend.a2a_bridge_base_url` or `http://127.0.0.1:8000{api_prefix}/a2a/bridge`.
+`backend.a2a_bridge_base_url`, validated with the same rules as
+`harnessrouter_base_url` (bad ports, paths with `.`/`..`/`//`, and IPv6 zone
+ids are rejected). Bridged
+harness records are `source="cloud"`, `is_public=True`, `provider_id="hybro"`,
+with `normalized_url` normalized like any registration and `public_url` empty
+(the bridge URL is loopback-only). Reconcile clears `inactive_since` when a
+harness returns and only touches agents that are still active.
 
 - Writes: `a2a_bridge_contexts`, `a2a_bridge_tasks`
   (`a2a_bridge.repository.A2ABridgeRepository`); bridge `agents` records through
@@ -2881,17 +2887,24 @@ Methods (A2A 1.0 JSON-RPC):
   `{"id", "contextId", "status": {"state": "TASK_STATE_*", "timestamp"?,
   "message"?}, "artifacts"?: [{"artifactId", "name": "response", "parts"}]}`.
   Failed and canceled tasks carry the error text as a `ROLE_AGENT` status
-  message; completed tasks put `result_text` in one text artifact.
+  message; completed tasks put their output pieces in one artifact
+  (`result_parts`: joined text, plus url/raw/data parts for images, files, and
+  JSON pieces). A `message.taskId` continuation reopens that task instead of
+  minting a new id, so the caller keeps polling the id it sent.
   `status.timestamp` is the last update as ProtoJSON RFC 3339 UTC text ending
   in `Z` (a zone-less `isoformat()` value is rejected by the protobuf client).
 - `GetTask` accepts `params.id` and refreshes the task from HarnessRouter
   before returning the task view. `CancelTask` cancels a `submitted` task or a
   task with no response id immediately, otherwise sets `cancel_requested`,
-  calls `POST /v1/responses/{id}/cancel`, and marks the task `canceled` (a
-  failed cancel call falls back to a refresh).
+  calls `POST /v1/responses/{id}/cancel`, and marks the task `canceled`. When
+  the cancel call fails the `cancel_requested` flag is cleared and the task is
+  refreshed, so it can still finish normally.
 - Error codes: `-32700` parse error, `-32600` invalid request, `-32601` method
-  not found, `-32602` invalid params, and `-32001` for an unknown agent or
-  task (including a task owned by another agent).
+  not found, `-32602` invalid params, `-32000` for an unknown agent, `-32001`
+  for an unknown task (including a task owned by another agent), and `-32002`
+  when a task cannot be canceled.
+- Both the card and JSON-RPC routes enforce `backend.a2a_bridge_require_loopback`:
+  a non-loopback caller gets 403 (`A2A bridge is only reachable from loopback`).
 
 Internal task states are `submitted`, `working`, `completed`, `failed`, and
 `canceled` (the last three are terminal); the 1.0 wire view maps them to
@@ -2900,12 +2913,17 @@ Internal task states are `submitted`, `working`, `completed`, `failed`, and
 reconciles harnesses
 on start and every `backend.a2a_bridge_reconcile_interval_seconds` (listing
 `GET /v1/harnesses` and keeping `base == "kimi"`), refreshes every `working` task via
-`GET /v1/responses/{id}`, and claims `submitted` tasks FIFO (skipping contexts
-that already have a `working` task and tasks whose `not_before` is in the
-future). A 409 from `POST /v1/responses` returns the task to `submitted` with
-`attempts + 1` and `not_before` after `min(10, 2^(attempts - 1))` seconds; other
-HarnessRouter errors fail the task. On start, `working` tasks without a
-`c1_response_id` return to `submitted`. Context is sticky: the worker passes
+`GET /v1/responses/{id}`, and claims `submitted` tasks FIFO (the query skips
+contexts that already have a `working` task, and tasks whose `not_before` is in
+the future). A 409 from `POST /v1/responses` returns the task to `submitted` with
+`attempts + 1` and `not_before` after `min(10, 2^(attempts - 1))` seconds; after
+30 busy attempts the task fails (`HarnessRouter session stayed busy`). Other
+HarnessRouter errors fail the task, and an unexpected dispatch error fails it
+too rather than leaving it `working`. A `working` task with no `c1_response_id`
+is canceled when cancellation was requested and otherwise returned to
+`submitted` (failing after 30 attempts). A `GET /v1/harnesses` payload without a
+`harnesses` list is an error, not an empty list, and a failed reconcile retries
+after 30s, doubling up to the reconcile interval. Context is sticky: the worker passes
 `a2a_bridge_contexts.last_response_id` as `previous_response_id`, and records
 the new response id after acceptance. Response status maps `completed` to
 `completed` (text collected from `output[].content[]`), `failed`/`incomplete`

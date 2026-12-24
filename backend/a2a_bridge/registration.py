@@ -5,6 +5,7 @@ from typing import Any, Protocol
 
 from a2a_bridge.cards import build_harness_card, harness_agent_id, harness_id_of
 from agent import registration_doc_from_card
+from agent.url_utils import normalize_agent_url
 from common.dto.agent import AgentCardSnapshot
 from common.utils.time import utcnow
 
@@ -22,7 +23,12 @@ class BridgeAgentRepository(Protocol):
 
 
 class A2ABridgeRegistrar:
-    """Registers HarnessRouter kimi harnesses as hidden Hybro catalog agents."""
+    """Registers HarnessRouter kimi harnesses as shared Hybro catalog agents.
+
+    The records are ``source="cloud"``, ``is_public=True``, and owned by the
+    ``hybro`` provider id, so every user of this deployment can find and call
+    them; ``public_url`` stays empty because the bridge URL is loopback-only.
+    """
 
     def __init__(
         self,
@@ -42,6 +48,7 @@ class A2ABridgeRegistrar:
         *,
         now: datetime | None = None,
     ) -> dict[str, int]:
+        """Upsert every kimi harness and deactivate the ones that disappeared."""
         at = now or utcnow()
         seen: set[str] = set()
         registered = 0
@@ -65,6 +72,7 @@ class A2ABridgeRegistrar:
             if isinstance(existing, dict):
                 doc["created_at"] = existing.get("created_at") or at
                 doc["call_count"] = existing.get("call_count", 0)
+                doc.pop("inactive_since", None)
                 updated += 1
             else:
                 registered += 1
@@ -72,7 +80,9 @@ class A2ABridgeRegistrar:
         stale = [
             str(doc["agent_id"])
             for doc in await self._list_bridge_docs()
-            if isinstance(doc.get("agent_id"), str) and doc["agent_id"] not in seen
+            if isinstance(doc.get("agent_id"), str)
+            and doc["agent_id"] not in seen
+            and doc.get("agent_status") != "inactive"
         ]
         inactive = await self._agents.mark_agents_inactive(stale, source="cloud")
         return {"registered": registered, "updated": updated, "inactive": inactive}
@@ -109,9 +119,13 @@ class A2ABridgeRegistrar:
             agent_id=agent_id,
             provider_id="hybro",
             card=snapshot,
-            normalized_url=card_url,
+            # The stored URL is normalized the way registration normalizes it,
+            # so outbound credential lookups by URL find this record.
+            normalized_url=normalize_agent_url(card_url),
+            # A loopback bridge URL is not a public URL, so none is advertised.
             public_url=None,
             now=now,
+            # Bridged harnesses are shared with every user of this deployment.
             is_public=True,
             source="cloud",
             bridge={"kind": "harness", "harness_id": harness_id},

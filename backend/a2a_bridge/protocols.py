@@ -12,7 +12,9 @@ class A2ABridgeForbiddenError(Exception):
 
 
 class A2ABridgeService(Protocol):
-    async def get_card(self, agent_id: str) -> dict[str, JsonValue] | None: ...
+    async def get_card(
+        self, agent_id: str, *, client_host: str | None = None
+    ) -> dict[str, JsonValue] | None: ...
 
     async def handle_jsonrpc(
         self,

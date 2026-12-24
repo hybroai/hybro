@@ -12,7 +12,7 @@ class CardResolver:
     def __init__(self, card: AgentCardSnapshot):
         self.card = card
 
-    async def resolve_card(self, _url):
+    async def resolve_card(self, _url, *, bearer_token=None):
         return self.card
 
 

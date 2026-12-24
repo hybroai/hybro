@@ -51,6 +51,12 @@ def build_harness_card(
     agent_id: str,
     card_url: str,
 ) -> dict[str, JsonValue]:
+    """Build the A2A 1.0 Agent Card served for one bridged harness.
+
+    A 1.0 card carries its endpoint only in ``supportedInterfaces``: the
+    legacy top-level ``url``, ``protocolVersion``, and
+    ``stateTransitionHistory`` fields are rejected by a strict protobuf parser.
+    """
     name = _display_name(harness)
     role_words = _role_words(harness)
     description = (
@@ -61,14 +67,18 @@ def build_harness_card(
     return {
         "name": name,
         "description": description,
-        "url": card_url,
         "version": "1.0.0",
-        "protocolVersion": "1.0",
+        "supportedInterfaces": [
+            {
+                "url": card_url,
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": "1.0",
+            }
+        ],
         "provider": {"organization": "Hybro"},
         "capabilities": {
             "streaming": False,
             "pushNotifications": False,
-            "stateTransitionHistory": False,
         },
         "defaultInputModes": ["text"],
         "defaultOutputModes": ["text"],

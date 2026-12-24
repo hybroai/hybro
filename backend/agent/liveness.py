@@ -30,6 +30,7 @@ class AgentHealthProbe(Protocol):
         agent_name: str | None,
         *,
         timeout: float | None = None,
+        bearer_token: str | None = None,
     ) -> tuple[bool, AgentCard | None]: ...
 
     async def sync_agent_card(
@@ -64,11 +65,15 @@ class AgentLivenessService:
         if not agent_url:
             return agent
         try:
+            probe_kwargs: dict[str, object] = {}
+            if agent.bearer_token:
+                probe_kwargs["bearer_token"] = agent.bearer_token
             is_healthy, fetched_card = await health_service.check_agent_health(
                 agent.agent_id,
                 agent_url,
                 agent.name,
                 timeout=settings.cloud_health_check_timeout,
+                **probe_kwargs,
             )
         except Exception as exc:
             # The stored status is returned unchanged.

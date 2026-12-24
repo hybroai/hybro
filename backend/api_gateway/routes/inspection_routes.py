@@ -22,10 +22,9 @@ async def inspect_agent(
         raise HTTPException(status_code=400, detail="agent_url is required")
     logger.emit(E.AGENT_CARD_INSPECTION_RECEIVED, agent_url=agent_url)
     inspection_center_request = InspectionCenterRequest(agent_url=agent_url)
-    inspection_center_response = await center.inspect_agent_card(
-        inspection_center_request
+    return await center.inspect_agent_card(
+        inspection_center_request, **_token_kwargs(request_data)
     )
-    return inspection_center_response
 
 
 @router.post("/inspectionCenter/inspectA2AConnection")
@@ -39,10 +38,15 @@ async def inspect_a2a_connection(
         raise HTTPException(status_code=400, detail="agent_url is required")
     logger.emit(E.AGENT_CONNECTION_INSPECTION_RECEIVED, agent_url=agent_url)
     inspection_center_request = InspectionCenterRequest(agent_url=agent_url)
-    inspection_center_response = await center.inspect_a2a_connection(
-        inspection_center_request
+    return await center.inspect_a2a_connection(
+        inspection_center_request, **_token_kwargs(request_data)
     )
-    return inspection_center_response
+
+
+def _token_kwargs(request_data: dict, /) -> dict[str, str]:
+    """Optional bearer token for token-protected agents under inspection."""
+    token = request_data.get("bearer_token")
+    return {"bearer_token": token} if isinstance(token, str) and token.strip() else {}
 
 
 _mark_declared_owner(router, __name__)

@@ -585,6 +585,10 @@ def _is_retryable_agent_card_fetch_error(exc: BaseException) -> bool:
     status_code = _exception_status_code(exc)
     if status_code is not None:
         return status_code in _RETRYABLE_AGENT_CARD_STATUS_CODES or status_code >= 500
+    # A transport that fails inside an ExceptionGroup (happy-eyeballs, TLS, or
+    # a malformed base URL) carries no status code; retrying is still right.
+    if isinstance(exc, ExceptionGroup):
+        return True
     for current in _exception_chain(exc):
         if isinstance(current, (ConnectionError, TimeoutError)):
             return True

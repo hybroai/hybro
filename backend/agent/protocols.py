@@ -41,7 +41,9 @@ class AgentCatalog(Protocol):
     async def delete(
         self, *, agent_id: str, provider_id: str
     ) -> AgentRouteResponse: ...
-    async def resolve_card(self, *, agent_url: str) -> AgentRouteResponse: ...
+    async def resolve_card(
+        self, *, agent_url: str, bearer_token: str | None = None
+    ) -> AgentRouteResponse: ...
     async def get_visible(
         self, *, agent_id: str, user_id: str | None
     ) -> AgentRouteResponse: ...
@@ -133,10 +135,10 @@ def serialize_agent_suggestion_result(
 @runtime_checkable
 class AgentInspection(Protocol):
     async def inspect_a2a_connection(
-        self, request: InspectionCenterRequest
+        self, request: InspectionCenterRequest, *, bearer_token: str | None = None
     ) -> InspectionCenterResponse: ...
     async def inspect_agent_card(
-        self, request: InspectionCenterRequest
+        self, request: InspectionCenterRequest, *, bearer_token: str | None = None
     ) -> InspectionCenterResponse: ...
 
 

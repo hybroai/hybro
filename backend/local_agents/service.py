@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import socket
 import time
 
 from common.observability import events as E
@@ -35,6 +36,9 @@ class LocalAgentService:
         self._active_trigger: DiscoveryTrigger | None = None
         self._task_lock = asyncio.Lock()
         self._miss_counts: dict[str, int] = {}
+        # Set once the discovery host failed to resolve, so the periodic loop
+        # warns once instead of logging an error every interval.
+        self._host_unresolved = False
 
     @property
     def enabled(self) -> bool:
@@ -106,8 +110,20 @@ class LocalAgentService:
         while self._running:
             try:
                 await self.request_discovery(trigger)
+                self._host_unresolved = False
             except asyncio.CancelledError:
                 raise
+            except socket.gaierror as exc:
+                # The configured discovery host does not exist in this
+                # deployment (host.docker.internal outside Docker, for one).
+                # Warning once keeps a scheduled cycle from filling the log.
+                if not self._host_unresolved:
+                    self._host_unresolved = True
+                    logger.emit(
+                        E.LOCAL_AGENT_DISCOVERY_HOST_UNRESOLVED,
+                        exc=exc,
+                        host=self.config.host,
+                    )
             except Exception as exc:
                 logger.emit(
                     E.LOCAL_AGENT_DISCOVERY_CYCLE_FAILED, exc=exc, trigger=trigger

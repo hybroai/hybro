@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -384,36 +385,84 @@ def bind_agent_credentials(
     The registry is consulted per call, so a token registered or rotated later
     is used without a restart. A registry without ``get_agent_by_url`` leaves
     the call untouched, and an explicit ``bearer_token`` always wins.
+
+    ``stream_message`` is an async generator function, so its wrapper must be
+    one too: an ``async def`` wrapper would return a coroutine instead of an
+    async iterator and break every streaming caller.
     """
-    lookup = getattr(agent_registry, "get_agent_by_url", None)
-    if lookup is None:
+    token_for = _credential_lookup(agent_registry, url_from_argument)
+    if token_for is None:
         return send
+    if inspect.isasyncgenfunction(send):
+
+        @functools.wraps(send)
+        async def bound_stream(*args: Any, **kwargs: Any) -> Any:
+            await _attach_token(token_for, args, kwargs)
+            async for item in send(*args, **kwargs):
+                yield item
+
+        return bound_stream
 
     @functools.wraps(send)
     async def bound(*args: Any, **kwargs: Any) -> Any:
-        if url_from_argument:
-            url = args[0] if args else kwargs.get("agent_url")
-        else:
-            url = _outbound_card_url(args[0] if args else kwargs.get("agent_card_data"))
-        token = None
-        if url:
-            info = await lookup(str(url))
-            token = getattr(info, "bearer_token", None)
-        if token:
-            kwargs.setdefault("bearer_token", token)
+        await _attach_token(token_for, args, kwargs)
         return await send(*args, **kwargs)
 
     return bound
 
 
-def _outbound_card_url(card: Any) -> str | None:
+def _credential_lookup(
+    agent_registry: Any, url_from_argument: bool
+) -> Callable[[tuple[Any, ...], dict[str, Any]], Any] | None:
+    """A per-call token lookup, or None when the registry cannot look up URLs."""
+    lookup = getattr(agent_registry, "get_agent_by_url", None)
+    if lookup is None:
+        return None
+
+    async def token_for(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+        if url_from_argument:
+            urls = [args[0] if args else kwargs.get("agent_url")]
+        else:
+            urls = _outbound_card_urls(
+                args[0] if args else kwargs.get("agent_card_data")
+            )
+        for url in urls:
+            if not url:
+                continue
+            info = await lookup(str(url))
+            token = getattr(info, "bearer_token", None)
+            if token:
+                return str(token)
+        return None
+
+    return token_for
+
+
+async def _attach_token(
+    token_for: Callable[[tuple[Any, ...], dict[str, Any]], Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> None:
+    token = await token_for(args, kwargs)
+    if token:
+        kwargs.setdefault("bearer_token", token)
+
+
+def _outbound_card_urls(card: Any) -> list[str]:
+    """Every URL one card advertises, base URL first, without duplicates."""
     data = agent_card_dict(card)
-    url = data.get("url")
-    if not url:
-        interfaces = data.get("supportedInterfaces") or []
-        if interfaces and isinstance(interfaces[0], dict):
-            url = interfaces[0].get("url")
-    return str(url) if url else None
+    urls: list[str] = []
+    candidates: list[Any] = [data.get("url")]
+    for key in ("supportedInterfaces", "additionalInterfaces"):
+        interfaces = data.get(key) or []
+        if isinstance(interfaces, list):
+            candidates.extend(
+                item.get("url") for item in interfaces if isinstance(item, dict)
+            )
+    for value in candidates:
+        if isinstance(value, str) and value and value not in urls:
+            urls.append(value)
+    return urls
 
 
 def create_orchestrator_runtime(  # noqa: C901

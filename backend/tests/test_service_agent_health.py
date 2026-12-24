@@ -59,9 +59,11 @@ class _Client:
     def __init__(self, responses):
         self.responses = list(responses)
         self.urls: list[str] = []
+        self.headers: list[dict[str, str] | None] = []
 
-    async def get(self, url: str):
+    async def get(self, url: str, **kwargs):
         self.urls.append(url)
+        self.headers.append(kwargs.get("headers"))
         return self.responses.pop(0)
 
 
@@ -83,6 +85,36 @@ class _Repo:
     async def update(self, agent_id: str, updates: dict):
         self.updates.append((agent_id, updates))
         return {}
+
+
+@pytest.mark.asyncio
+async def test_fetch_agent_card_for_health_sends_a_bearer_token():
+    client = _Client([_Response(200, _card_payload())])
+
+    result = await fetch_agent_card_for_health(
+        "https://agent.example/", client, bearer_token="tok"
+    )
+
+    assert result.is_healthy is True
+    assert client.headers == [{"Authorization": "Bearer tok"}]
+
+
+@pytest.mark.asyncio
+async def test_check_agent_health_forwards_the_bearer_token(monkeypatch):
+    captured = {}
+
+    async def _probe(agent_url: str, *, timeout: float, bearer_token=None):
+        captured["bearer_token"] = bearer_token
+        return SimpleNamespace(is_healthy=True, card=None, status_code=200, error=None)
+
+    monkeypatch.setattr("agent.health.probe_agent_card_for_health", _probe)
+    service = AgentHealthService(repository=_Repo())
+
+    await service.check_agent_health(
+        "agent-1", "https://agent.example", "Agent", bearer_token="tok"
+    )
+
+    assert captured["bearer_token"] == "tok"
 
 
 @pytest.mark.asyncio

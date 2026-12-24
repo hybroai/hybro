@@ -14,9 +14,15 @@ class FakeBridgeService:
     def __init__(self) -> None:
         self.card: dict[str, Any] | None = {"name": "Kimi — Dev"}
         self.calls: list[tuple[str, dict[str, Any], str | None]] = []
+        self.card_calls: list[tuple[str, str | None]] = []
         self.forbidden = False
 
-    async def get_card(self, agent_id: str) -> dict[str, Any] | None:
+    async def get_card(
+        self, agent_id: str, *, client_host: str | None = None
+    ) -> dict[str, Any] | None:
+        self.card_calls.append((agent_id, client_host))
+        if self.forbidden:
+            raise A2ABridgeForbiddenError("forbidden")
         if agent_id == "missing":
             return None
         return self.card
@@ -72,6 +78,33 @@ async def test_card_routes_return_404_for_unknown_agent(suffix: str) -> None:
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Agent card not found"}
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [".well-known/agent-card.json", ".well-known/agent.json"],
+)
+async def test_card_routes_return_403_for_non_loopback_client(suffix: str) -> None:
+    bridge = FakeBridgeService()
+    bridge.forbidden = True
+
+    async with _client(_app(bridge), host="203.0.113.5") as client:
+        response = await client.get(f"/api/v1/a2a/bridge/agent-1/{suffix}")
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "A2A bridge is only reachable from loopback"}
+
+
+async def test_card_route_passes_loopback_client_host_to_service() -> None:
+    bridge = FakeBridgeService()
+
+    async with _client(_app(bridge)) as client:
+        response = await client.get(
+            "/api/v1/a2a/bridge/agent-1/.well-known/agent-card.json"
+        )
+
+    assert response.status_code == 200
+    assert bridge.card_calls == [("agent-1", "127.0.0.1")]
 
 
 async def test_jsonrpc_post_passes_loopback_client_host() -> None:

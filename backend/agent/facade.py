@@ -274,8 +274,14 @@ class AgentFacade:
 
         requested_normalized = normalize_agent_url(url)
         card = kwargs.get("resolved_card")
+        bearer_token = kwargs.get("bearer_token")
         if card is None:
-            card = await self._card_resolver.resolve_card(url)
+            if bearer_token is None:
+                card = await self._card_resolver.resolve_card(url)
+            else:
+                card = await self._card_resolver.resolve_card(
+                    url, bearer_token=bearer_token
+                )
         if card is None:
             raise ValueError("agent card could not resolve")
 
@@ -311,7 +317,7 @@ class AgentFacade:
             is_public=kwargs.get("is_public", True),
             rate_limit_per_user_per_hour=kwargs.get("rate_limit_per_user_per_hour"),
             rate_limit_system_per_hour=kwargs.get("rate_limit_system_per_hour"),
-            bearer_token=kwargs.get("bearer_token"),
+            bearer_token=bearer_token,
         )
         if existing is not None:
             doc["inactive_since"] = None
@@ -478,8 +484,12 @@ class AgentFacade:
     async def increment_agent_call_count(self, agent_id: str, *, success: bool) -> None:
         await self._repository.increment_agent_call_count(agent_id, success=success)
 
-    async def resolve_agent_card_from_url(self, url: str) -> AgentCardSnapshot | None:
-        return await self._card_resolver.resolve_card(url)
+    async def resolve_agent_card_from_url(
+        self, url: str, *, bearer_token: str | None = None
+    ) -> AgentCardSnapshot | None:
+        if bearer_token is None:
+            return await self._card_resolver.resolve_card(url)
+        return await self._card_resolver.resolve_card(url, bearer_token=bearer_token)
 
     async def list_visible_agents(
         self,

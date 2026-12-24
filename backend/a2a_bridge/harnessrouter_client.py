@@ -85,7 +85,9 @@ class HarnessRouterClient:
         data = await self._request("GET", "/v1/harnesses")
         harnesses = data.get("harnesses")
         if not isinstance(harnesses, list):
-            return []
+            # An empty list would reconcile away every bridged agent, so a
+            # payload without the list is an error, not "no harnesses".
+            raise HarnessRouterError("HarnessRouter returned no harnesses list")
         return [item for item in harnesses if isinstance(item, dict)]
 
     async def create_response(
