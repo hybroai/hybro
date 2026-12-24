@@ -122,6 +122,7 @@ def _expected(store: ReleasedStore, name: str) -> Doc:
     closed = answer["state"] == "closed"
     return {
         "session_id": store.ids[name],
+        "title": store.session(name)["title"],
         "state": "closed" if closed else history[-1]["state"],
         "reason": None if closed else history[-1]["reason"],
         "agents": answer["agents"],

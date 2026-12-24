@@ -1495,7 +1495,7 @@
           "session"
         ],
         "summary": "Open Session",
-        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. An open's\n`client_request_id` and a message's are separate: the same value may name\nboth.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.",
+        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for you and the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. An open's\n`client_request_id` and a message's are separate: the same value may name\nboth.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.",
         "operationId": "open_session_api_v1_sessions_post",
         "requestBody": {
           "required": true,
@@ -1638,6 +1638,44 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/mine": {
+      "get": {
+        "tags": [
+          "session"
+        ],
+        "summary": "List Own Sessions",
+        "description": "List your 50 most recently active sessions, newest first, closed ones included.\n\n`has_more` is true when you have more. It always needs a client token, also\nwhile this Hybro does not require one: without a token it is 401\n`client_token_required`.",
+        "operationId": "list_own_sessions_api_v1_sessions_mine_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientSessionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "403": {
+            "description": "Refused, or sent without a token from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Clients or the owner are unavailable, or the step store is (step_store_unavailable); retry"
           }
         }
       }
@@ -7843,6 +7881,88 @@
         ],
         "title": "ClientRename"
       },
+      "ClientSessionList": {
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/ClientSessionSummary"
+            },
+            "type": "array",
+            "title": "Sessions"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sessions",
+          "has_more"
+        ],
+        "title": "ClientSessionList",
+        "description": "The client's most recently active sessions, newest first."
+      },
+      "ClientSessionSummary": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "completed",
+              "working",
+              "waiting_on_owner",
+              "waiting_on_client",
+              "rejected",
+              "denied",
+              "failed",
+              "closed"
+            ],
+            "title": "State"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/SessionAgent"
+            },
+            "type": "array",
+            "title": "Agents"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "state",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ClientSessionSummary",
+        "description": "One of the client's sessions."
+      },
       "ClientView": {
         "properties": {
           "client_id": {
@@ -11160,7 +11280,7 @@
               }
             ],
             "title": "Title",
-            "description": "The name the owner sees, cut to one short line. Without it the first message names the session."
+            "description": "The session's name, which you and the owner see, cut to one short line. Without it the first message names the session."
           }
         },
         "additionalProperties": false,
@@ -11542,6 +11662,17 @@
             "type": "string",
             "title": "Session Id"
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -11556,17 +11687,6 @@
               "closed"
             ],
             "title": "State"
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
           },
           "agents": {
             "items": {
@@ -11584,6 +11704,17 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "history": {
             "items": {

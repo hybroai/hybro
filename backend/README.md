@@ -189,9 +189,9 @@ hash of a token and its last four characters. A client Hybro creates for
 itself is listed with `managed: true`; these routes refuse to rename, rotate
 or revoke it with 409 `client_managed`.
 
-The Client API is the fifteen routes a client calls: `GET /agents/discovery`,
+The Client API is the sixteen routes a client calls: `GET /agents/discovery`,
 `GET /agents/groups`, `GET /agents/search`, `GET /agents/{agent_id}/profile`,
-`POST /sessions`, `POST /sessions/messages`,
+`POST /sessions`, `POST /sessions/messages`, `GET /sessions/mine`,
 `POST /sessions/{session_id}/files`,
 `GET /sessions/{session_id}/files/{file_id}/content`, `GET /sessions/{session_id}`,
 `GET /sessions/{session_id}/steps/{step_id}`,
@@ -210,10 +210,12 @@ optional
   `401 client_token_required` when a token is required (the owner's switch
   under **Access > Clients**, on for a fresh install and always with
   `backend.auth_mode="clerk"`), and with `403 cross_site_request` when it
-  comes from a browser page on another site.
+  comes from a browser page on another site. `GET /sessions/mine` always
+  refuses it with `401 client_token_required`: all callers without a token are
+  one client, and would see each other's sessions.
 
 A session belongs to the client that opened it: another client, or a request
-without a token, cannot read, continue or close it (`404 session_not_found`).
+without a token, cannot read, add to or close it (`404 session_not_found`).
 
 
 A session is a conversation a client of the instance owner opens with the
@@ -231,11 +233,16 @@ curl --request POST http://localhost:8000/api/v1/sessions/messages \
   --data '{"agent_id": "<agent_id>", "text": "Generate a travel plan for Kyoto.",
            "client_request_id": "turn-1", "client_label": "Buyer agent"}'
 
-# Continue it, possibly with another agent.
+# Add a step to it, for the same or another agent.
 curl --request POST http://localhost:8000/api/v1/sessions/messages \
   --header 'Content-Type: application/json' \
   --data '{"session_id": "<session_id>", "agent_id": "<agent_id>",
-           "text": "Now list the hotels.", "client_request_id": "turn-2"}'
+           "text": "List hotels in Kyoto for a three-day trip.",
+           "client_request_id": "turn-2"}'
+
+# List your 50 most recently active sessions. This needs a client token.
+curl --header "Authorization: Bearer $HYBRO_TOKEN" \
+  http://localhost:8000/api/v1/sessions/mine
 
 # Add a file to the session, then point a step at it by its file_id.
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/files \
@@ -302,13 +309,18 @@ later message), `state` (`denied` when a check rule stopped the message),
 `message` (a short confirmation with the tip to query the session, or that a
 check rule denied the agent call), and the session's `created_at` and
 `updated_at` (UTC).
-The steps of one session run at once. The agents' responses come from
-`GET /sessions/{session_id}`: `state`, `reason`, `agents`, `created_at`,
+The steps of one session run at once. An agent sees only its own step, not the
+session. The agents' responses come from
+`GET /sessions/{session_id}`: `title`, `state`, `reason`, `agents`, `created_at`,
 `updated_at`, and `history`, which lists each client message oldest first with
 its `step_id`, `text`, `sent_at`, `agent_id`, `agent_name`, `state`,
 `reason`, the agent's final `reply` and `replied_at`, `reply_files`,
 `error`, and, while it reads `waiting_on_client`, the agent's `question`. The
 owner's decisions are never included.
+`GET /sessions/mine` returns `sessions`, the client's 50 most recently active
+ones, newest first and closed ones included, each with `session_id`, `title`,
+`state`, `agents`, `created_at` and `updated_at`, and `has_more`, true when the
+client has more.
 `GET /sessions/{session_id}/steps/{step_id}` reads one step with the same
 fields, and the event stream's `step_state` event of an ended step carries
 them too.
@@ -422,7 +434,7 @@ PYTHONPATH=backend uv run --project backend --frozen --extra mcp --no-env-file p
 ```
 
 The adapter runs from the backend environment with its `mcp` extra (one lock,
-`backend/uv.lock`) and exposes ten tools. Backend
+`backend/uv.lock`) and exposes eleven tools. Backend
 saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
 
 - `list_subnets()`: the caller's subnets with active member counts, from
@@ -438,7 +450,10 @@ saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
   client_label?, include_raw?)`: sends one message in a session through
   `POST /sessions/messages` and returns the receipt. Without `session_id` it
   opens a session; the receipt carries the `session_id` to pass back.
-- `check_session(session_id)`: the session state and its history of client
+- `list_sessions()`: the 50 most recently active sessions of the caller's client
+  token, from `GET /sessions/mine`, to find a `session_id` again. It needs a
+  client token, also while none is required.
+- `check_session(session_id)`: the session's title, state and its history of client
   messages and agents' replies, from `GET /sessions/{session_id}`; each
   history entry carries its `step_id` and `reply_files`, the files its agent
   returned. The tools only list a file: none downloads one or adds one.
@@ -507,9 +522,10 @@ with a fixed hint. For an HTTP error the hint follows the backend error code
 when the adapter knows it, else the HTTP status:
 
 - By code: `session_closed` and `session_not_found` say to start a new
-  session; `request_conflict` to use a new `client_request_id`; `no_account`
-  to create the owner account; `unknown_host` to set `frontend.server_url`;
-  and `cross_site_request` to send a client token.
+  session, the second also that `list_sessions` shows the client's own;
+  `request_conflict` to use a new `client_request_id`; `no_account` to create
+  the owner account; `unknown_host` to set `frontend.server_url`; and
+  `cross_site_request` to send a client token.
 - `answer_question` reads its own hints first: its `session_not_found`,
   `question_not_found`, `question_not_pending` and `invalid_request` each
   name the next step, a `429` says nothing was sent, and a `5xx` or a lost
@@ -517,6 +533,8 @@ when the adapter knows it, else the HTTP status:
 - `cancel_step` reads its own hints first: `session_not_found` and
   `step_not_found` say there is nothing to cancel and where the ids come
   from.
+- `list_sessions` has its own hint for `client_token_required`: ask the user for
+  a client token.
 - By status: a `401` asks for a current client token, a `409` with no known
   code says the agent is inactive or outside the subnet, and `403`, `404`,
   `413`, `422`, `429`, `502` and `504` each have a hint. Any other status gets

@@ -11,6 +11,7 @@ from common.dto.question import Decision
 from common.protocols import PreparedFileStream
 from events import Change
 from models.session import (
+    ClientSessionList,
     SessionClosed,
     SessionDeleted,
     SessionFile,
@@ -105,6 +106,8 @@ class SessionAccess(Protocol):
     async def read_file(
         self, session_id: str, file_id: str, *, chunk_size: int
     ) -> tuple[SessionFile, PreparedFileStream]: ...
+
+    async def list_sessions(self) -> ClientSessionList: ...
 
     async def check(self, session_id: str) -> SessionStatus: ...
 

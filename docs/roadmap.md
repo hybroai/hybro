@@ -1078,6 +1078,22 @@ its client sets a limit. It can be canceled at any time.
 - At the upgrade, a running step whose limit has passed ends. Every Room chat step of
   0.5.0 has a limit: what was left of its turn's time.
 
+## Between phases 5 and 6: A client finds its sessions again
+
+**Goal.** The context belongs to the client: it plans, and it writes what each step's
+agent needs. Runs with real clients on 0.5.0 showed that a client that lost its
+`session_id` could not go on, and that clients thought an agent remembers earlier steps.
+
+- `GET /sessions/mine` and the MCP tool `list_sessions` show a client its own 50 most
+  recently active sessions. They need a client token, also while none is required.
+- `GET /sessions/{session_id}` and `check_session` show the session's title.
+- The MCP texts say that an agent sees only the text of its own step. Each step stays a
+  new A2A context.
+
+**What a client or the owner can notice.** A title given to `POST /sessions` is no longer
+only for the owner: the session's client reads it too. A session opened without a token is
+in no client's list.
+
 ## Phase 6: Build what does not exist yet
 
 **Goal.** The remaining features, built once on the final structure.

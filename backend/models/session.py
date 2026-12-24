@@ -172,8 +172,8 @@ class SessionOpenRequest(BaseModel):
     title: SessionText | None = Field(
         default=None,
         description=(
-            "The name the owner sees, cut to one short line. Without it the "
-            "first message names the session."
+            "The session's name, which you and the owner see, cut to one short "
+            "line. Without it the first message names the session."
         ),
     )
 
@@ -359,18 +359,31 @@ class SessionQuestion(BaseModel):
     _utc_times = field_validator("asked_at", "expires_at")(_utc)
 
 
-class SessionStatus(BaseModel):
-    """The client's view of a session. It never carries the container id."""
+class ClientSessionSummary(BaseModel):
+    """One of the client's sessions."""
 
     session_id: str
+    title: str | None = None
     state: SessionState
-    reason: str | None = None
     agents: list[SessionAgent] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
-    history: list[SessionHistoryEntry] = Field(default_factory=list)
 
     _utc_times = field_validator("created_at", "updated_at")(_utc)
+
+
+class ClientSessionList(BaseModel):
+    """The client's most recently active sessions, newest first."""
+
+    sessions: list[ClientSessionSummary]
+    has_more: bool
+
+
+class SessionStatus(ClientSessionSummary):
+    """The client's view of a session. It never carries the container id."""
+
+    reason: str | None = None
+    history: list[SessionHistoryEntry] = Field(default_factory=list)
 
 
 class SessionStepStatus(BaseModel):
@@ -742,6 +755,8 @@ class SessionInvalidRequest(BaseModel):
 
 __all__ = [
     "RECEIPT_TIP",
+    "ClientSessionList",
+    "ClientSessionSummary",
     "FileId",
     "MAX_SESSION_FILE_BYTES",
     "MAX_STEP_FILES_BYTES",

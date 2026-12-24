@@ -392,7 +392,8 @@ Route groups:
   the container (see [Owner account API](#owner-account-api)).
 
 Four more files hold request checks. `client_token.py` defines
-`get_request_client`, the dependency of the fifteen Client API routes, and
+`get_request_client`, the dependency of the sixteen Client API routes,
+`require_client_token`, which `GET /sessions/mine` adds, and
 `client_token_refusal`, the token check the send, answer and add-file pools
 run before admission (see [`client`](#client)). `owner_session.py` names the owner's
 sign-in cookie (`hybro_session`) and defines `get_owner_session`, the
@@ -1560,7 +1561,7 @@ stands behind it. `SessionService`, `BoundSessionAccess`,
 - Reads, for that copy only: the old `sessions`, `rooms`, `room_user_messages` and
   `orchestrator_runs` (see
   [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)).
-- Exposes: `SessionAccess` (the client's open, send, reads, answer, cancel, close,
+- Exposes: `SessionAccess` (the client's open, send, list, reads, answer, cancel, close,
   delete, and add and read of a file), `OwnerSessionAccess` (the owner's list,
   record, Steps, answer, close and delete) and `SessionService` to `api_gateway`; declares
   `SessionRepository`, `StepRepository` and `CallRules` (implemented by
@@ -1646,10 +1647,10 @@ missing, so a deleted switch fails closed. When the switch is off (never with
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
-`get_request_client` (`api_gateway/client_token.py`) runs on the fifteen Client
+`get_request_client` (`api_gateway/client_token.py`) runs on the sixteen Client
 API routes: `GET /agents/discovery`, `/agents/groups`, `/agents/search`,
 `/agents/{agent_id}/profile`, `POST /sessions`, `POST /sessions/messages`,
-`GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
+`GET /sessions/mine`, `GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
 `POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}`,
 `POST /sessions/{session_id}/files`,
@@ -1666,7 +1667,9 @@ re-check (`ClientRegistry.is_current`, or for "No token" the switch).
 - No header and an `Origin` that does not name Hybro's own address (the rule
   of [Requests from other websites](#requests-from-other-websites)): 403
   `cross_site_request`. A request without `Origin` is accepted.
-- Otherwise the request is the "No token" client.
+- Otherwise the request is the "No token" client. `GET /sessions/mine` refuses it
+  (`require_client_token`) with 401 `client_token_required`, also while no token is
+  required: all callers without one are one client, and would see each other's work.
 - The request acts for the owner (`OwnerAccount.acting_owner()`: the stored
   owner's id and name). 503 `no_account` while no owner account exists; 503
   `clients_unavailable` before startup binds the registry.
@@ -3029,9 +3032,10 @@ agent_network_routes
 
 The repository-root `MCP/server.py` is a standalone API client, not another
 execution owner. It serves Streamable HTTP on `127.0.0.1:8001`, which Caddy
-publishes as `/mcp` on the app's port, and exposes ten tools: `list_subnets` (`agents/groups`), `find_agents`
+publishes as `/mcp` on the app's port, and exposes eleven tools: `list_subnets` (`agents/groups`), `find_agents`
 (`agents/search`), `get_agent` (`agents/{agent_id}/profile`), `discover_agents`
-(`agents/discovery`), `send_message` (`sessions/messages`), `check_session`
+(`agents/discovery`), `send_message` (`sessions/messages`), `list_sessions`
+(`sessions/mine`), `check_session`
 (`sessions/{id}`), `answer_question`
 (`sessions/{id}/questions/{question_id}/answer`), `cancel_step`
 (`sessions/{id}/steps/{step_id}/cancel`), `close_session`
@@ -3107,7 +3111,11 @@ without an `Authorization` header; with one the backend uses the client's
 name). It returns
 the backend receipt with a `next_action`; a `failed` receipt is a tool error and
 `include_raw` adds the backend response. A retry must reuse the
-`client_request_id`; the adapter never retries. `check_session` returns the
+`client_request_id`; the adapter never retries. The instructions, the `text`
+argument and the `next_action` of a completed session say that an agent sees only
+its own step (`STEP_TEXT_RULE`). `list_sessions` takes no arguments and returns the
+client's list with a `next_action`; it has its own hint for `client_token_required`
+(`LIST_NEXT_ACTIONS`). `check_session` returns the
 client view with a `next_action` per state; when the view carries an agent's
 `question`, the `next_action` says to answer it
 with `answer_question`. `answer_question` takes
@@ -3645,7 +3653,8 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets how long the agent may work on the Step (a JSON integer from 1 to 315360000; left out, until it is done, for at most `orchestrator_call_wait_ceiling_hours`) |
 | POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
 | GET | `/sessions/{session_id}/files/{file_id}/content` | the bytes of a file of the session, one its client added or one an agent returned, as an attachment; also once the session is closed (below) |
-| GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files`, `error` and, while it waits for the client, the agent's `question`, below); never `conversation_id`, internal message ids, or owner decisions |
+| GET | `/sessions/mine` | the client's own list: `sessions`, its 50 most recently active ones, newest first, closed ones included, each with `session_id`, `title`, `state`, `agents`, `created_at`, `updated_at` (the names of the client view below), and `has_more`. It always needs a client token (401 `client_token_required`), and reads the `core_session_client_activity` index |
+| GET | `/sessions/{session_id}` | client view: `title`, `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files`, `error` and, while it waits for the client, the agent's `question`, below); never `conversation_id`, internal message ids, or owner decisions |
 | GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, and `question` while it waits for the client (below) |
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
@@ -3666,7 +3675,8 @@ last use). A request without a valid client token is refused before it takes a
 slot (see [`client`](#client)). A send returns the receipt without waiting for
 the agent. `POST /sessions`
 is limited to 64 KiB bodies; it holds no request open, so it has no
-concurrency limit. `GET /sessions` stays the owner's list. Errors use
+concurrency limit. `GET /sessions` stays the owner's list, and `GET /sessions/mine` is
+the client's: each route takes one kind of credential. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
 `session_not_found`/`step_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
 `forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable`/`cursor_ahead` 409,

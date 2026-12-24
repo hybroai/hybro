@@ -447,6 +447,7 @@ jobs:
                       "get_agent",
                       "discover_agents",
                       "send_message",
+                      "list_sessions",
                       "check_session",
                       "close_session",
                       "delete_session",

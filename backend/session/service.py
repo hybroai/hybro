@@ -55,6 +55,8 @@ from models.session import (
     MAX_SESSION_FILE_BYTES,
     MAX_STEP_FILES_BYTES,
     RECEIPT_TIP,
+    ClientSessionList,
+    ClientSessionSummary,
     SessionAgent,
     SessionClient,
     SessionClientChoice,
@@ -114,6 +116,7 @@ logger = get_logger(__name__)
 
 READ_PAGE = 200
 LIST_LIMIT = 100
+CLIENT_LIST_LIMIT = 50
 TITLE_MAX = 120
 FINGERPRINT_CONFLICT_ERROR = (
     "The client_request_id was already used for a different request"
@@ -158,7 +161,7 @@ class _AgentRefused(AppError):
 
 
 def _title(text: str | None) -> str | None:
-    """The owner-facing name: the text on one line, cut to 120 characters."""
+    """The Session's name: the text on one line, cut to 120 characters."""
     line = " ".join((text or "").split())
     if len(line) <= TITLE_MAX:
         return line or None
@@ -620,6 +623,30 @@ class SessionService:
             raise _error("file_not_found", "File not found")
         return file, stream
 
+    async def list_for_client(self, *, client: ClientIdentity) -> ClientSessionList:
+        """The client's 50 Sessions of latest activity, closed ones too."""
+        async with _reading("all", "client_list"):
+            page = await self._sessions.newest(
+                limit=CLIENT_LIST_LIMIT + 1, client_ids=[client.client_id]
+            )
+            sessions = []
+            for record in page[:CLIENT_LIST_LIMIT]:
+                steps = await self._summaries(record.session_id)
+                state, _reason = _state(record, steps)
+                sessions.append(
+                    ClientSessionSummary(
+                        session_id=record.session_id,
+                        title=record.title,
+                        state=state,
+                        agents=_agents(steps),
+                        created_at=record.opened_at,
+                        updated_at=record.last_activity_at,
+                    )
+                )
+        return ClientSessionList(
+            sessions=sessions, has_more=len(page) > CLIENT_LIST_LIMIT
+        )
+
     async def check(self, session_id: str, *, client: ClientIdentity) -> SessionStatus:
         async with _reading(session_id, "check"):
             return await self._check(session_id, client)
@@ -637,6 +664,7 @@ class SessionService:
         state, reason = _state(record, steps)
         return SessionStatus(
             session_id=session_id,
+            title=record.title,
             state=state,
             reason=reason,
             agents=_agents(steps),

@@ -120,6 +120,10 @@ SessionState = Literal[
     "failed",
     "closed",
 ]
+STEP_TEXT_RULE = (
+    "An agent sees only the text of its own step, not the session and not its own "
+    "earlier replies: put everything it needs in the text."
+)
 CHECK_LATER = "Call check_session later with this session_id; do not resend."
 NEW_SESSION = "Start a new session if needed: call send_message without session_id."
 RECEIPT_NEXT_ACTION = (
@@ -134,8 +138,9 @@ NEXT_ACTIONS = {
         "this session_id to send its first message."
     ),
     "completed": (
-        "Done. The latest reply is the last entry in history. Send again with "
-        "the same session_id to continue, possibly with another agent."
+        "Done. The latest reply is the last entry in history. For a next step, "
+        "call send_message with the same session_id, for this or another agent. "
+        + STEP_TEXT_RULE
     ),
     "working": f"The agent is still working. {CHECK_LATER}",
     "waiting_on_owner": (
@@ -186,7 +191,8 @@ HTTP_NEXT_ACTIONS = {
         "The session is closed. Omit session_id to start a new session."
     ),
     "session_not_found": (
-        "The session was not found. Omit session_id to start a new session."
+        "The session was not found. With a client token, list_sessions shows your "
+        "sessions. Omit session_id to start a new session."
     ),
     "unknown_host": (
         "Hybro does not answer to the address this MCP client uses. Ask the "
@@ -255,6 +261,17 @@ CANCEL_NEXT_ACTIONS = {
     "step_not_found": (
         "The step was not found in this session. Use the step_id from "
         "send_message or check_session's history."
+    ),
+}
+
+# list_sessions reads this before HTTP_NEXT_ACTIONS: the backend refuses it
+# without a token also while no token is required.
+LIST_NEXT_ACTIONS = {
+    "client_token_required": (
+        "Listing sessions needs a client token. Ask the user to put one in this "
+        "MCP server's Authorization header (Bearer <token>). A session that was "
+        "opened without a token is not listed, and a client with a token cannot "
+        "reach it."
     ),
 }
 
@@ -461,13 +478,23 @@ class SessionHistoryEntry(BaseModel):
     question: SessionQuestion | None = None
 
 
-class SessionStatus(BaseModel):
+class SessionSummary(BaseModel):
     session_id: str
+    title: str | None = None
     state: SessionState
-    reason: str | None = None
     agents: list[SessionAgent]
     created_at: str
     updated_at: str
+
+
+class SessionList(BaseModel):
+    sessions: list[SessionSummary]
+    has_more: bool
+    next_action: str
+
+
+class SessionStatus(SessionSummary):
+    reason: str | None = None
     history: list[SessionHistoryEntry]
     next_action: str
 
@@ -726,7 +753,9 @@ def create_server(
             "3) Call send_message with plain text. It returns a receipt at once: "
             "status created (a new session) or accepted, the session_id, the "
             "step_id of this message, and its created_at and updated_at. Pass "
-            "session_id back to continue, with the same or another agent. The "
+            "session_id back to add a step to that session, for the same or another "
+            f"agent. {STEP_TEXT_RULE} If you no longer have a session_id, "
+            "list_sessions shows the sessions of your client token. The "
             "steps of one session run at once: when one step needs another's "
             "result, wait until check_session shows the first step ended before "
             "you send the next. "
@@ -1028,15 +1057,16 @@ def create_server(
             Field(
                 min_length=1,
                 max_length=10000,
-                description="The task or reply, in plain text.",
+                description=f"The task, in plain text. {STEP_TEXT_RULE}",
             ),
         ],
         session_id: Annotated[
             str | None,
             Field(
                 description=(
-                    "The session_id from an earlier send_message, to continue "
-                    "that session. Omit to open a new session."
+                    "The session_id from send_message or list_sessions, to add "
+                    "this step to that session. It keeps related steps together; "
+                    "the agent does not see them. Omit to open a new session."
                 )
             ),
         ] = None,
@@ -1128,10 +1158,40 @@ def create_server(
         ),
     )
     @logged_tool
+    async def list_sessions(ctx: Context) -> Annotated[CallToolResult, SessionList]:
+        """List your sessions: the 50 most recently active, newest first.
+
+        Use it to find a session_id that you no longer have. A title is the start
+        of the session's first message, unless the session was opened with a
+        title. The sessions are those of your client token, so other programs
+        that use the same token share them. Needs a client token.
+        """
+        body = await request("GET", "sessions/mine", hints=LIST_NEXT_ACTIONS)
+        if isinstance(body, CallToolResult):
+            return body
+        if not body["sessions"]:
+            action = (
+                "You have no sessions. Call send_message without session_id to "
+                "open one."
+            )
+        else:
+            action = (
+                "Call check_session with a session_id to read its messages and replies."
+            )
+            if body["has_more"]:
+                action += " Older sessions are not shown."
+        return tool_result({**body, "next_action": action})
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=True, idempotent_hint=True, open_world_hint=False
+        ),
+    )
+    @logged_tool
     async def check_session(
         ctx: Context,
         session_id: Annotated[
-            str, Field(description="The session_id returned by send_message.")
+            str, Field(description="A session_id from send_message or list_sessions.")
         ],
     ) -> Annotated[CallToolResult, SessionStatus]:
         """Check a session: its state, agents, and history.
@@ -1167,7 +1227,7 @@ def create_server(
     async def close_session(
         ctx: Context,
         session_id: Annotated[
-            str, Field(description="The session_id returned by send_message.")
+            str, Field(description="A session_id from send_message or list_sessions.")
         ],
     ) -> Annotated[CallToolResult, SessionClosed]:
         """Close a session. Pending work is canceled and further sends refused.
@@ -1191,7 +1251,7 @@ def create_server(
     async def delete_session(
         ctx: Context,
         session_id: Annotated[
-            str, Field(description="The session_id returned by send_message.")
+            str, Field(description="A session_id from send_message or list_sessions.")
         ],
     ) -> Annotated[CallToolResult, SessionDeleted]:
         """Permanently delete a session and all its data.
@@ -1226,7 +1286,7 @@ def create_server(
     async def cancel_step(
         ctx: Context,
         session_id: Annotated[
-            str, Field(description="The session_id returned by send_message.")
+            str, Field(description="A session_id from send_message or list_sessions.")
         ],
         step_id: Annotated[
             str, Field(description="The step_id returned by send_message.")
@@ -1261,7 +1321,7 @@ def create_server(
     async def answer_question(
         ctx: Context,
         session_id: Annotated[
-            str, Field(description="The session_id returned by send_message.")
+            str, Field(description="A session_id from send_message or list_sessions.")
         ],
         question_id: Annotated[
             str, Field(description="The question_id from check_session's question.")

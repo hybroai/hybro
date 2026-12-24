@@ -189,6 +189,7 @@ EXPECTED_METHODS = {
             "close",
             "delete",
             "follow",
+            "list_sessions",
             "open",
             "send",
             "step",

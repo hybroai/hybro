@@ -280,7 +280,97 @@ async def test_last_activity_never_moves_back(make_rig):
         assert second["opened_at"] == first["opened_at"]
 
 
-async def test_the_owner_list_and_record_read_no_prompt_or_reply(make_rig):
+ROW_KEYS = {"session_id", "title", "state", "agents", "created_at", "updated_at"}
+
+
+async def _own(client) -> dict:
+    response = await client.get("/sessions/mine")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_a_client_lists_only_its_own_sessions_newest_activity_first(make_rig):
+    rig = await make_rig()
+    robot_token = (await rig.clients.create("Robot")).token
+    other_token = (await rig.clients.create("Other")).token
+    async with (
+        rig.client() as no_token,
+        rig.client(token=robot_token) as robot,
+        rig.client(token=other_token) as other,
+    ):
+        await rig.send(no_token, "n")
+        theirs = (await rig.send(other, "o")).json()["session_id"]
+        first = (await rig.send(robot, "a")).json()["session_id"]
+        closed = (await rig.send(robot, "b")).json()["session_id"]
+        await rig.settle()
+        await robot.post(f"/sessions/{closed}/close")
+        await rig.send(robot, "c", session_id=first)
+        await rig.settle()
+        mine = await _own(robot)
+        assert [row["session_id"] for row in mine["sessions"]] == [first, closed]
+        assert mine["has_more"] is False
+        assert [r["session_id"] for r in (await _own(other))["sessions"]] == [theirs]
+
+
+async def test_a_row_of_the_clients_list_reads_as_the_session_does(make_rig):
+    gate = asyncio.Event()
+    gate.set()
+    rig = await make_rig(stub=streaming_stub(gate=gate))
+    token = (await rig.clients.create("Robot")).token
+    async with rig.client(token=token) as robot:
+        completed = (await rig.send(robot, "a", text="one\ntwo")).json()["session_id"]
+        await rig.ended(robot, completed, "a")
+        closed = (await rig.send(robot, "b")).json()["session_id"]
+        await rig.ended(robot, closed, "b")
+        await robot.post(f"/sessions/{closed}/close")
+        opened = await rig.open(robot)
+        gate.clear()
+        working = (await rig.send(robot, "c")).json()["session_id"]
+        rows = {row["session_id"]: row for row in (await _own(robot))["sessions"]}
+        assert {session_id: row["state"] for session_id, row in rows.items()} == {
+            completed: "completed",
+            closed: "closed",
+            opened: "open",
+            working: "working",
+        }
+        for session_id, row in rows.items():
+            status = (await robot.get(f"/sessions/{session_id}")).json()
+            assert row == {key: status[key] for key in ROW_KEYS}
+        assert rows[completed]["title"] == "one two"
+        assert rows[opened]["title"] is None
+        gate.set()
+        await rig.ended(robot, working, "c")
+
+
+async def test_the_clients_list_stops_at_fifty_and_says_there_are_more(make_rig):
+    rig = await make_rig()
+    token = (await rig.clients.create("Robot")).token
+    async with rig.client(token=token) as robot:
+        assert await _own(robot) == {"sessions": [], "has_more": False}
+        oldest = await rig.open(robot, "open-0")
+        # Times are kept in whole milliseconds: no other is as old.
+        await asyncio.sleep(0.002)
+        for n in range(1, 50):
+            await rig.open(robot, f"open-{n}")
+        mine = await _own(robot)
+        assert (len(mine["sessions"]), mine["has_more"]) == (50, False)
+        await rig.open(robot, "open-50")
+        mine = await _own(robot)
+        assert (len(mine["sessions"]), mine["has_more"]) == (50, True)
+        assert oldest not in {row["session_id"] for row in mine["sessions"]}
+
+
+@pytest.mark.parametrize("token_required", [False, True])
+async def test_the_clients_list_always_needs_a_token(make_rig, token_required):
+    rig = await make_rig(token_required=token_required)
+    async with rig.client() as client:
+        response = await client.get("/sessions/mine")
+    assert response.status_code == 401
+    assert response.json()["detail"]["code"] == "client_token_required"
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+async def test_the_lists_and_the_record_read_no_prompt_or_reply(make_rig):
     """A Session's state and agents come from a projection of its Steps."""
     rig = await make_rig(stub=streaming_stub(text="the long reply"))
     steps = rig.mongo.collection("core_steps")
@@ -291,10 +381,14 @@ async def test_the_owner_list_and_record_read_no_prompt_or_reply(make_rig):
         projections.append(kwargs.get("projection"))
         return await find(query, **kwargs)
 
-    async with rig.client() as client:
+    token = (await rig.clients.create("Robot")).token
+    async with rig.client(token=token) as client:
         receipt = (await rig.send(client, "req-1", text="the prompt")).json()
         await rig.ended(client, receipt["session_id"], "req-1")
         steps.find = recorded
+        mine = await _own(client)
+        assert mine["sessions"][0]["state"] == "completed"
+        assert len(projections) == 1
         listed = await client.get("/sessions")
         record = await client.get(f"/sessions/{receipt['session_id']}/record")
     assert listed.status_code == record.status_code == 200
@@ -361,12 +455,13 @@ async def test_the_owner_list_sort_has_its_index(make_rig):
     assert [("client_id", 1), ("last_activity_at", -1), ("session_id", 1)] in keys
 
 
-@pytest.mark.parametrize("read", ["open", "follow", "list", "record", "steps"])
+@pytest.mark.parametrize("read", ["open", "follow", "list", "mine", "record", "steps"])
 async def test_a_store_failure_on_any_other_read_is_503(make_rig, read, caplog):
     from pymongo.errors import ServerSelectionTimeoutError
 
     rig = await make_rig()
-    async with rig.client() as client:
+    token = (await rig.clients.create("Robot")).token
+    async with rig.client(token=token) as client:
         session_id = (await rig.send(client, "req-1")).json()["session_id"]
         await rig.settle()
 
@@ -383,6 +478,8 @@ async def test_a_store_failure_on_any_other_read_is_503(make_rig, read, caplog):
             response = await client.get(f"/sessions/{session_id}/events")
         elif read == "list":
             response = await client.get("/sessions")
+        elif read == "mine":
+            response = await client.get("/sessions/mine")
         else:
             response = await client.get(f"/sessions/{session_id}/{read}")
     assert response.status_code == 503, response.text

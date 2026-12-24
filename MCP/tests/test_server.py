@@ -123,7 +123,7 @@ async def test_first_send_opens_a_session_with_minted_ids():
     assert json.loads(result.content[0].text) == summary
 
 
-async def test_send_with_handle_continues_the_session():
+async def test_send_with_handle_adds_a_step_to_the_session():
     sent = []
 
     def backend(request):
@@ -326,7 +326,9 @@ async def test_unknown_session_hint_starts_a_new_session():
     )
 
     assert result.is_error
-    assert "Omit session_id" in result.structured_content["next_action"]
+    hint = result.structured_content["next_action"]
+    assert "Omit session_id" in hint
+    assert "list_sessions" in hint
 
 
 @pytest.mark.parametrize(
@@ -353,6 +355,7 @@ async def test_check_session_reads_state_and_history():
     calls = []
     status = {
         "session_id": "s/1",
+        "title": "Write a story",
         "state": "completed",
         "reason": None,
         "agents": [{"agent_id": "story", "name": "Story"}],
@@ -384,10 +387,85 @@ async def test_check_session_reads_state_and_history():
     assert calls[0].method == "GET"
     assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1"
     summary = result.structured_content
+    assert summary["title"] == "Write a story"
     assert summary["history"][0]["reply"] == "Once upon a time"
     assert summary["history"][0]["step_id"] == "turn-1"
     assert summary["updated_at"] == "2026-10-14T00:01:00Z"
     assert "history" in summary["next_action"]
+
+
+@pytest.mark.parametrize("has_more", [False, True])
+async def test_list_sessions_reads_the_clients_own_sessions(has_more):
+    calls = []
+    row = {
+        "session_id": "s1",
+        "title": "Write a story",
+        "state": "completed",
+        "agents": [{"agent_id": "story", "name": "Story"}],
+        "created_at": "2026-10-14T00:00:00Z",
+        "updated_at": "2026-10-14T00:01:00Z",
+    }
+
+    def backend(request):
+        calls.append((request.method, request.url.path))
+        return httpx.Response(200, json={"sessions": [row], "has_more": has_more})
+
+    result = await call_with_transport(backend, "list_sessions", {})
+
+    assert not result.is_error
+    assert calls == [("GET", "/api/v1/sessions/mine")]
+    listed = result.structured_content
+    assert (listed["sessions"], listed["has_more"]) == ([row], has_more)
+    assert "check_session" in listed["next_action"]
+    assert ("Older sessions are not shown." in listed["next_action"]) is has_more
+
+
+async def test_list_sessions_without_a_session_says_how_to_open_one():
+    result = await call_with_transport(
+        lambda _: httpx.Response(200, json={"sessions": [], "has_more": False}),
+        "list_sessions",
+        {},
+    )
+    assert result.structured_content["next_action"] == (
+        "You have no sessions. Call send_message without session_id to open one."
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "hint"),
+    [
+        ("client_token_required", "Listing sessions needs a client token."),
+        ("unknown_client_token", "Hybro refused the client token."),
+    ],
+)
+async def test_list_sessions_without_a_current_token_names_the_fix(code, hint):
+    error = {"detail": {"code": code, "message": "m"}}
+    result = await call_with_transport(
+        lambda _: httpx.Response(401, json=error), "list_sessions", {}
+    )
+    assert result.is_error
+    assert result.structured_content["next_action"].startswith(hint)
+
+
+async def test_the_texts_say_that_an_agent_sees_only_its_own_step():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        mcp_server = create_server(http)
+        async with Client(mcp_server) as client:
+            tools = (await client.list_tools()).tools
+    send = next(tool for tool in tools if tool.name == "send_message")
+    for text in (
+        mcp_server.instructions,
+        send.input_schema["properties"]["text"]["description"],
+        server.NEXT_ACTIONS["completed"],
+    ):
+        assert server.STEP_TEXT_RULE in text
+    texts = [
+        mcp_server.instructions,
+        *(json.dumps(tool.input_schema) + tool.description for tool in tools),
+        *server.NEXT_ACTIONS.values(),
+        *server.HTTP_NEXT_ACTIONS.values(),
+    ]
+    assert not [text for text in texts if "to continue" in text]
 
 
 @pytest.mark.parametrize(
@@ -775,6 +853,7 @@ async def test_tools_publish_output_schemas():
         "get_agent",
         "discover_agents",
         "send_message",
+        "list_sessions",
         "check_session",
         "close_session",
         "delete_session",
@@ -785,7 +864,9 @@ async def test_tools_publish_output_schemas():
         assert tool.output_schema is not None
     assert tools["send_message"].annotations.destructive_hint is True
     assert tools["find_agents"].annotations.read_only_hint is True
+    assert tools["list_sessions"].annotations.read_only_hint is True
     assert tools["check_session"].annotations.read_only_hint is True
+    assert "title" in tools["check_session"].output_schema["properties"]
     assert tools["close_session"].annotations.destructive_hint is True
     delete = tools["delete_session"].annotations
     assert delete.read_only_hint is False
@@ -1480,11 +1561,13 @@ TOOL_CALLS = [
     ),
     ("discover_agents", {}, {"agents": []}),
     ("send_message", {"agent_id": "story", "text": "Go"}, session_reply()),
+    ("list_sessions", {}, {"sessions": [], "has_more": False}),
     (
         "check_session",
         {"session_id": "sess-1"},
         {
             "session_id": "sess-1",
+            "title": "Plan a trip",
             "state": "working",
             "agents": [],
             "created_at": "2026-10-15T21:52:37Z",

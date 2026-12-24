@@ -347,8 +347,12 @@ answer is refused with 409. The agent may ask again; each ask is a new
 question, and a Step takes 20. A sign-in answer is sent to the agent and not
 stored. After a lost response, read the Step before you answer again.
 
-To continue a session, send again with its `session_id` and a new
-`client_request_id`. Each message is a step, named by the receipt's `step_id`,
+To add a step to a session, send again with its `session_id` and a new
+`client_request_id`. The agent sees only what that step sends, not the session
+and not its own earlier replies, so put everything it needs in the step.
+`GET /api/v1/sessions/mine` lists your 50 most recently active sessions; it
+always needs a client token.
+Each message is a step, named by the receipt's `step_id`,
 and the steps of one session run at once. `GET /api/v1/sessions/<session_id>/steps/<step_id>`
 reads one step, and `POST /api/v1/sessions/<session_id>/steps/<step_id>/cancel`
 cancels it while the session's other steps keep running.
@@ -394,14 +398,15 @@ its data, and stops its running steps.
 
 From an MCP client, the same loop is three tools: `discover_agents`,
 `send_message`, and `check_session`; `answer_question` answers an agent's
-question, `cancel_step` cancels one step, and `delete_session` deletes a
-session.
+question, `cancel_step` cancels one step, `list_sessions` finds a session whose
+`session_id` you no longer have, and `delete_session` deletes a session.
 
 A new install requires a client token on these calls: without one they are
 refused with 401 `client_token_required`. An install that already had data when
 it was upgraded starts with the requirement off and says so once on the
 Overview; the owner turns it on under **Access**, **Clients**. While it is off,
-a call without a token acts as "No token" and needs a `client_label`, and calls
+a call without a token acts as "No token", needs a `client_label` and cannot
+list sessions, and calls
 are refused with 503 `no_account` until the owner account exists. Rotate or
 revoke a token there too; a revoked token is refused at once.
 
@@ -620,7 +625,7 @@ port:
 - `backend/`: The FastAPI platform backend using MongoDB for persistence, plus the image entrypoint (`runtime_entrypoint.py`) that writes each service's configuration and starts the processes.
 - `frontend/`: A Next.js 16 application for chat, local agent discovery, agent management, and inspection.
 - `default_agents/`: Ready-to-use A2A agents, each running as a process in the container. The backend registers them at startup from `default_agents/agents.yaml`.
-- `MCP/`: An adapter exposing ten backend tools over Streamable HTTP at `/mcp`: four for listing and finding agents, five for sending, checking, and canceling steps and closing and deleting sessions, and one for answering an agent's question.
+- `MCP/`: An adapter exposing eleven backend tools over Streamable HTTP at `/mcp`: four for listing and finding agents, six for sending, checking, and canceling steps and listing, closing and deleting sessions, and one for answering an agent's question.
 - `scripts/hybro`: The POSIX shell CLI that starts the container; `install.sh` installs it.
 
 For module boundaries, data flow, and streaming, see
