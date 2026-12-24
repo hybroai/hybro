@@ -306,9 +306,10 @@ A send returns a receipt as soon as Hybro has the message: `session_id`,
 `client_request_id`, `step_id` (the message's step, its `client_request_id`),
 `agent_id`, `status` (`created` when it opened the session, `accepted` for a
 later message), `state` (`denied` when a check rule stopped the message),
-`message` (a short confirmation with the tip to query the session, or that a
-check rule denied the agent call), and the session's `created_at` and
-`updated_at` (UTC).
+`message` (a short confirmation with the tip to query the session, or why no
+response is on its way: a check rule denied the agent call, it waits for the
+owner's decision, the owner rejected it, or the session was closed), and the
+session's `created_at` and `updated_at` (UTC).
 The steps of one session run at once. An agent sees only its own step, not the
 session. The agents' responses come from
 `GET /sessions/{session_id}`: `title`, `state`, `reason`, `agents`, `created_at`,

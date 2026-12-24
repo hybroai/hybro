@@ -76,6 +76,7 @@ from models.session import (
     SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionReceiptStatus,
+    SessionState,
     SessionStatus,
     SessionStep,
     SessionStepEvent,
@@ -124,6 +125,17 @@ FINGERPRINT_CONFLICT_ERROR = (
 _RECEIPT_MESSAGES: dict[SessionReceiptStatus, str] = {
     "created": "Created.",
     "accepted": "Received.",
+}
+# No response is on its way in these states: the receipt says why instead of
+# ``RECEIPT_TIP``. The last two only show on a retry.
+_NO_RESPONSE_TIPS: dict[SessionState, str] = {
+    "denied": "A check rule denied the agent call.",
+    "waiting_on_owner": (
+        "The agent call waits for the owner's decision. Query this session later "
+        "(MCP check_session, or GET /sessions/{session_id})."
+    ),
+    "rejected": "The owner rejected the agent call.",
+    "closed": "The session was closed before the agent answered.",
 }
 _STEP_STATES: dict[str, StepState] = {
     "allow": "running",
@@ -1611,8 +1623,7 @@ class SessionService:
     ) -> SessionMessageResponse:
         status: SessionReceiptStatus = "created" if step.opened_session else "accepted"
         state, _reason = released(step)
-        denied = state == "denied"
-        tip = "A check rule denied the agent call." if denied else RECEIPT_TIP
+        tip = _NO_RESPONSE_TIPS.get(state, RECEIPT_TIP)
         return SessionMessageResponse(
             session_id=record.session_id,
             client_request_id=step.step_id,
