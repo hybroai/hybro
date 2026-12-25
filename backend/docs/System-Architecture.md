@@ -3209,7 +3209,8 @@ reaches the orchestrator. A malformed `message` or `attachments` is refused with
 and authorized through agent discovery; clients never send expanded members. Mention IDs
 define the candidate scope, and naming an Agent also reaches the orchestrator as
 a platform-authored note on the user turn (`[Explicitly addressed by the user:
-<names>]`); the stored `<@agent-id|AgentName>` token is never given to the model.
+<names>]`). In the message itself the model reads each mention as `@AgentName`;
+the stored `<@agent-id|AgentName>` token is never given to it.
 
 The chat route accepts the modes `direct` and `supervisor`, which the bundled
 orchestrator maps to its `fast` and `ultimate` profiles. The mode is stored on

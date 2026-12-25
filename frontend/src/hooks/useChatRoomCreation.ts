@@ -145,8 +145,8 @@ export function useChatRoomCreation({ userId, userName, getToken, onRequireAuth 
       // gets sent. room_default no longer exists as a routing concept.
 
       // Use custom room name if provided, otherwise auto-generate from message
-      // Strip mentions from room name (e.g., <@id|name> -> "")
-      const displayMessage = userMessage.replace(/<@[^|]+\|[^>]+>\s*/g, '').trim()
+      // A mention reads as the agent's name (<@id|name> -> @name)
+      const displayMessage = userMessage.replace(/<@[^|>]+\|([^>]+)>/g, '@$1').trim()
       const roomName = customRoomName || (displayMessage.length > 30 
         ? `${displayMessage.substring(0, 30)}...` 
         : displayMessage) || 'New Chat'

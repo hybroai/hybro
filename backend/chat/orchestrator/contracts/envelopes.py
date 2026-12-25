@@ -57,7 +57,7 @@ class RoomMessageEnvelope:
     # Model-facing projection of ``message_text``. The stored message keeps the
     # editor's ``<@agent-id|AgentName>`` token so the UI can render a chip, but
     # that token carries an internal id and a syntax the model cannot interpret,
-    # so it is removed here. ``message_text`` stays the durable record.
+    # so it reads ``@AgentName`` here. ``message_text`` stays the durable record.
     model_text: str | None = None
     # Display names the user explicitly addressed, in the order they appeared.
     # Naming an Agent is a user instruction to use it, so it reaches the model
@@ -166,8 +166,9 @@ def _addressed_agents_note(names: tuple[str, ...]) -> str:
     """Platform-authored line naming the Agents the user explicitly addressed.
 
     It is rendered as its own part so the model can tell it apart from the
-    user's prose, and it is the only signal that an explicit mention happened —
-    the stored ``<@agent-id|AgentName>`` token never reaches the model.
+    user's prose, and it is the only signal that an explicit mention happened:
+    in the message itself a mention is a plain ``@AgentName``. The stored
+    ``<@agent-id|AgentName>`` token never reaches the model.
     """
     return f"[Explicitly addressed by the user: {', '.join(names)}]"
 
