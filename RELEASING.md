@@ -1,7 +1,8 @@
 # Releasing Hybro
 
-This guide is for maintainers. Users install and upgrade Hybro as described in
-the [README](README.md).
+This guide is for maintainers. Users install Hybro as described in the
+[README](README.md) and upgrade as described in
+[docs/upgrading.md](docs/upgrading.md).
 
 ## Release flow
 

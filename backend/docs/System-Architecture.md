@@ -4376,8 +4376,8 @@ question. Each start copies the Sessions of 0.2.19 to 0.4.10 and then, unless a 
 user has one, deletes their old records and those of room chat's old Agent calls, also
 on an install that ran 0.5.0, which kept them (see
 [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)): the only full way back to
-0.4.x is a copy of the volume from before the upgrade, with `config.json` as the README
-says in [Going back to 0.4.10](../../README.md#going-back-to-0410), step 2. Of the other
+0.4.x is a copy of the volume from before the upgrade, with `config.json` as
+[Going back to 0.4.10](../../docs/upgrading.md#going-back-to-0410) says in step 2. Of the other
 old records this build reads only `hitl_requests`, for the cards of old messages.
 
 `uv run python -m scripts.check_legacy_lifecycle_readiness` still counts, read-only, what
