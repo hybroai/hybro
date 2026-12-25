@@ -19,9 +19,19 @@
   </p>
 </div>
 
-Hybro is a self-hosted control plane for A2A agents. One container runs the UI,
-API, MCP, MongoDB, and the bundled agents. You stay in charge of what runs.
-See [docs/design.md](docs/design.md).
+## Why Hybro
+
+AI agents are becoming more capable, but they still work in silos. People copy
+and paste context, tasks, and results between agents just to get them to work
+together.
+
+**Open protocols make interoperability possible. Hybro makes it practical.**
+
+Hybro connects agents across frameworks, models, and environments. Agents join
+over A2A. Compatible clients reach Hybro over MCP. Hybro doesn't replace your
+agents or orchestrators. It brings them together.
+
+**Bring any agent. Connect across ecosystems. Work together.**
 
 <p align="center">
   <img src="assets/screenshots/chat-demo.gif" alt="One Hybro chat request planning a Tokyo trip: the Travel Planner, Weather, and Image Generator Agents run in parallel and return an itinerary, forecast, and poster" width="800">
@@ -29,74 +39,131 @@ See [docs/design.md](docs/design.md).
 
 ## Quick start
 
-Docker on macOS or Linux, amd64 or arm64. A model key is optional.
+You need Docker on macOS or Linux, amd64 or arm64. A model key is optional.
+
+### Released install
 
 ```bash
 curl -fsSL https://hybro.ai/install.sh | sh
 hybro
 ```
 
-Or install with npm:
+Or install with npm (`npm` must already be on `PATH`):
 
 ```bash
 npm install -g @hybroai/cli
 hybro
 ```
 
-If `hybro` is not found, add the install directory to `PATH`.
+If the shell cannot find `hybro`, add it to `PATH`:
 
-Open the setup link that `hybro` prints (`http://localhost:3000/setup#<code>`).
-The code works once. If you open the address without it, paste the link.
-`hybro status` prints a new one. Create the owner account in the browser, or:
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### From a checkout
+
+```bash
+git clone https://github.com/hybroai/hybro.git
+cd hybro
+./scripts/hybro
+```
+
+Use `./scripts/hybro` wherever this README shows `hybro`. The first build takes
+several minutes. Later starts reuse `hybro:dev`. Rebuild after code changes:
+
+```bash
+./scripts/hybro start --build
+```
+
+| | Released | Checkout |
+|---|---|---|
+| Command | `hybro` | `./scripts/hybro` |
+| App, API, and MCP | http://localhost:3000 | http://localhost:3100 |
+| Data | `hybro-data` | `hybro-dev-data` |
+
+Both share `~/.hybro`. Host-side development: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Start Hybro
+
+`hybro` starts the container, waits until it is ready, and prints the address.
+Ctrl-C stops Hybro.
+
+Run in the background, then print the address:
+
+```bash
+hybro start -d
+hybro status
+```
+
+Until the owner account exists, Hybro also prints a setup link. Open that link
+and create the owner account. The code works once. If you open the address
+without it, paste the link. Print a new link:
+
+```bash
+hybro status
+```
+
+Without a browser:
 
 ```bash
 hybro owner create --name "Ada" --email ada@example.com
 ```
 
-Reset a forgotten password:
-
-```bash
-hybro owner reset-password
-```
-
-Passwords are 8 to 1,024 characters.
-
-Echo Agent works with no model provider. For Room Chat and the other bundled
-agents, open **Settings**, **Model provider**. If ChatGPT sign-in finishes on a
-`localhost:1455` address that does not load, paste that address into the waiting
-panel.
-
-Settings and credentials live in `~/.hybro/` (`HYBRO_HOME` if set). If the page
-does not load:
+If the page does not load:
 
 ```bash
 hybro status
 hybro logs
 ```
 
-## Use the app
+### Set up a model provider
 
-**Chats:** **New chat**, then `@` an agent or keep **All agents**.
-**Rules:** Allow, Deny, or Ask. Ask waits in the **Inbox**.
-**Network:** **Add agent** registers your own A2A agent.
+Echo Agent and MCP work with no model provider. Room Chat and the other bundled
+agents stay inactive until one is saved. Open **Settings**, **Model provider**:
 
-Bundled agents: Echo, Weather, Story, Travel Planner, Image Generator. All but
-Echo need a model provider; Image Generator also needs an image model.
+1. **Provider:** OpenAI, Anthropic, or DeepSeek.
+2. **Connect:** OpenAI takes a ChatGPT sign-in or an API key. Anthropic and
+   DeepSeek take an API key. If ChatGPT sign-in finishes on a `localhost:1455`
+   address that does not load, paste that address into the waiting panel.
+3. **Models:** save the text model. Image Generator also needs an image model.
 
-<p align="center">
-  <img src="assets/screenshots/chat-weather.png" alt="A finished chat with the Weather Agent" width="800">
-</p>
+The provider applies at once.
 
-## Connect a client
+## Send work
 
-MCP is at `http://localhost:3000/mcp` (`3100` from a checkout). Create a token
-under **Access**, **Clients**, or:
+After the owner account exists, send work in the app, over MCP, or over the
+API. From a checkout, use the checkout address in the table above.
+`localhost` means the machine running Hybro.
+
+### Client token
+
+MCP and the API need a client token. Create one under **Access**, **Clients**,
+or:
 
 ```bash
 hybro client create --name my-script
 ```
 
 A new install requires the token.
+
+### In the app
+
+Open **Network** and **Add agent** to register an A2A agent you already run.
+Then open **Chats**, select **New chat**, and ask once. Type `@` to mention an
+agent, or keep **All agents**. If an agent asks a question, answer it in the
+chat. **Reject** cancels the request. The bundled agents are a sample network
+if you do not have your own agents yet.
+
+**Rules:** Allow, Deny, or Ask. Ask waits in the **Inbox**.
+
+Bundled agents: Echo, Weather, Story, Travel Planner, Image Generator. All but
+Echo need a model provider; Image Generator also needs an image model.
+
+### Over MCP
+
+Point a compatible MCP client at `http://localhost:3000/mcp` with the client
+token:
 
 ```json
 {
@@ -110,8 +177,14 @@ A new install requires the token.
 }
 ```
 
-`localhost` means the machine running Hybro. Approve a held step in the
-**Inbox**. From a checkout, use port 3100 in the calls below.
+The client can then find agents, send a message, and read the session. If a
+check rule holds a step, approve it in the **Inbox**. Setup snippets for common
+assistants are under **Access**. Tool list:
+[MCP details](backend/README.md#local-mcp-access).
+
+### Over the API
+
+Use the same client token.
 
 ```bash
 export HYBRO_TOKEN='<token>'
@@ -129,16 +202,13 @@ curl --header "Authorization: Bearer $HYBRO_TOKEN" \
 ```
 
 The send returns a `session_id` at once. Read `history` for the reply.
-`waiting_on_owner` is yours to answer in the Inbox. `waiting_on_client` is the
-client's. A later step needs the same `session_id` and a new
-`client_request_id`, and must include everything the agent needs.
-
-Files, skills, time limits, errors, and MCP tools:
-[backend/README.md](backend/README.md). Those examples use port 8000 on the
-host and 3000 against the image.
-[MCP details](backend/README.md#local-mcp-access).
+Files, skills, time limits, waiting states, and errors:
+[backend/README.md](backend/README.md).
 
 ## Daily commands
+
+The CLI installs Hybro, runs it, and manages the owner account and client
+tokens. It does not send agent messages.
 
 ```bash
 hybro                                 # start; Ctrl-C stops
@@ -156,8 +226,9 @@ hybro upgrade                         # newest release
 hybro --help                          # every command and flag
 ```
 
+Settings and credentials live in `~/.hybro/`, or in `HYBRO_HOME` if set.
 Config: [docs/configuration.md](docs/configuration.md). Provider changes apply
-at once; other settings need:
+at once. Other settings need a restart:
 
 ```bash
 hybro stop
@@ -166,32 +237,15 @@ hybro
 
 ## Run on a server
 
-Default listen address is `127.0.0.1`. `--listen` serves other machines. A
-hostname needs `frontend.server_url`, or requests fail with 421 `unknown_host`.
-HTTPS needs a reverse proxy: [docs/reverse-proxy.md](docs/reverse-proxy.md).
+The default listen address is `127.0.0.1`. Serve other machines:
 
 ```bash
 hybro start -d --listen 0.0.0.0
 ```
 
-## From a checkout
-
-```bash
-git clone https://github.com/hybroai/hybro.git
-cd hybro
-./scripts/hybro
-```
-
-Use `./scripts/hybro` wherever this README shows `hybro`. First build takes
-several minutes; later starts reuse `hybro:dev` until `--build`.
-
-| | Released | Checkout |
-|---|---|---|
-| Command | `hybro` | `./scripts/hybro` |
-| Port | 3000 | 3100 |
-| Data | `hybro-data` | `hybro-dev-data` |
-
-Both share `~/.hybro`. Host-side development: [CONTRIBUTING.md](CONTRIBUTING.md).
+A hostname needs `frontend.server_url`, or requests fail with 421
+`unknown_host`. HTTPS needs a reverse proxy:
+[docs/reverse-proxy.md](docs/reverse-proxy.md).
 
 ## Upgrade
 
@@ -225,7 +279,7 @@ docker rm hybro && docker volume rm hybro-data
 rm "$(command -v hybro)"   # or: npm uninstall -g @hybroai/cli
 ```
 
-Checkout:
+From a checkout:
 
 ```bash
 ./scripts/hybro stop
