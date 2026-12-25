@@ -3,7 +3,7 @@
 Hybro reads one JSON configuration for the backend, the frontend, and the
 bundled agents. This page covers the files, how to edit them, and the backend
 fields most deployments change. Start options such as the port and listener are
-`hybro` flags; see the [README](../README.md#running).
+`hybro` flags; see the [README](../README.md#daily-commands) and `hybro --help`.
 
 ## Configuration contract
 

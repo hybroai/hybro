@@ -81,7 +81,7 @@ earlier one. Without a browser, run
 `./scripts/hybro owner create --name <name> --email <email>`. Set up a model
 provider on the app's Settings page; it is saved to `~/.hybro/config.json` and
 `~/.hybro/auth.json`. See
-[Running](README.md#running) for the other commands.
+[Daily commands](README.md#daily-commands) for the other commands.
 
 ### Backend (`backend/`)
 A backend started on the host reads the same `~/.hybro` configuration (or
