@@ -13,7 +13,10 @@ vi.mock('@/components/file-attachment-button', () => ({
   MAX_ATTACHMENTS: 10,
 }))
 
-const catalog = vi.hoisted(() => ({ agents: undefined as { agent_id: string; name: string }[] | undefined }))
+const catalog = vi.hoisted(() => {
+  const loaded = [{ agent_id: 'r-7', name: 'Retired Agent' }]
+  return { loaded, agents: loaded as { agent_id: string; name: string }[] | undefined }
+})
 vi.mock('@/hooks/room/useAgentCatalog', () => ({ useCachedAgentCatalog: () => catalog.agents }))
 
 vi.mock('@/components/attachment-preview', () => ({
@@ -220,6 +223,7 @@ describe('RoomChatInput – @mention typed by hand', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    catalog.agents = catalog.loaded
   })
 
   afterEach(() => {
@@ -268,7 +272,11 @@ describe('RoomChatInput – @mention typed by hand', () => {
     expect(isListOpen()).toBe(false)
   })
 
-  it('sends the chosen mention in the storage format and keeps the text around it', () => {
+  it.each([
+    ['loaded', catalog.loaded],
+    ['not loaded', undefined],
+  ])('sends the chosen mention in the storage format and keeps the text around it, catalog %s', (_state, agents) => {
+    catalog.agents = agents
     const { editor, onSubmit } = setup('ask @Researcher Onenow')
     window.getSelection()!.collapse(editor.firstChild, 'ask @Researcher One'.length)
     fireEvent.input(editor)
@@ -437,7 +445,16 @@ describe('RoomChatInput – @mention typed by hand', () => {
     it('does not fall back to a shorter name inside the name of an inactive agent', () => {
       catalog.agents = [{ agent_id: 'r-9', name: 'Researcher Nine' }]
       const [sent, dispatch] = send('@Researcher Nine do this')
-      catalog.agents = undefined
+      expect(sent).toBe('@Researcher Nine do this')
+      expect(dispatch).not.toHaveProperty('mentioned_agent_ids')
+    })
+
+    it.each([
+      ['not loaded', undefined],
+      ['empty after a load that timed out', []],
+    ])('leaves a typed name as text while the agent catalog is %s', (_state, agents) => {
+      catalog.agents = agents
+      const [sent, dispatch] = send('@Researcher Nine do this')
       expect(sent).toBe('@Researcher Nine do this')
       expect(dispatch).not.toHaveProperty('mentioned_agent_ids')
     })

@@ -914,8 +914,10 @@ export function RoomChatInput({
   }
 
   const handleSubmit = async () => {
-    const knownNames = [...agents, ...(catalog ?? [])].map(agent => agent.name)
-    const trimmedMessage = resolveTypedMentions(message.trim(), knownNames, scopedAgents)
+    // Without the catalog, an inactive agent's name would be read as a shorter one. A load that timed out leaves it empty.
+    const trimmedMessage = catalog?.length
+      ? resolveTypedMentions(message.trim(), [...agents, ...catalog].map(agent => agent.name), scopedAgents)
+      : message.trim()
     if ((!trimmedMessage && attachments.length === 0) || disableSend || disabled) {
       return
     }
