@@ -5,6 +5,54 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1](https://github.com/hybroai/hybro/compare/v0.5.0...v0.5.1) (2026-12-25)
+
+
+### Features
+
+* **execution:** fail a lost task with agent_task_lost ([f406cfa](https://github.com/hybroai/hybro/commit/f406cfa3618715199a218d1fc91988fcaf3a8924))
+* **execution:** say when an agent requires a sign-in ([d827eb1](https://github.com/hybroai/hybro/commit/d827eb1db804af145145724c5ef3e1f051b0e331))
+* make real multi-agent work reliable ([7bf2deb](https://github.com/hybroai/hybro/commit/7bf2deb54d460352634a1c5af991f9e434ad7123))
+* **mcp:** let a client list its own sessions ([c6e646c](https://github.com/hybroai/hybro/commit/c6e646ce2206d29a352ff497b46bc5bc6f6de83e))
+* **session:** delete the sessions of older releases once they are copied ([c46d5ec](https://github.com/hybroai/hybro/commit/c46d5ec37663825a173416ab87d911f1991241e2))
+* show an agent's own failure text to everyone ([bafa1aa](https://github.com/hybroai/hybro/commit/bafa1aae55a1c4ee7df85b75a2770304ab1feb52))
+
+
+### Bug Fixes
+
+* **a2a:** count only assigned public addresses as public ([4ca2b04](https://github.com/hybroai/hybro/commit/4ca2b0457a772102be0e9db623adba5a183e3f8c))
+* **a2a:** download a linked file whose host name is not ASCII ([fe49af8](https://github.com/hybroai/hybro/commit/fe49af83fdbaee035dbb990ea7f0fa5684926007))
+* **a2a:** limit the memory a compressed linked file takes ([3d951c3](https://github.com/hybroai/hybro/commit/3d951c3d5e18c28f3bff7716d2573ff51a987496))
+* **a2a:** log a stream closed after its answer with the outcome it reached ([65c40a4](https://github.com/hybroai/hybro/commit/65c40a48f9323cce6fea7987019a1882744ecb1d))
+* **chat:** keep a mentioned agent's name in the text the model reads ([0e3df1a](https://github.com/hybroai/hybro/commit/0e3df1a2eb0c52ca47fcc5ef8e6bbeeebfeaa871))
+* **chat:** keep raw mention tokens out of the agent's text ([764e157](https://github.com/hybroai/hybro/commit/764e157b85ae3ee17b462958cf5548bf4c47f292))
+* **chat:** refuse a malformed room message with 400, not 500 ([6aeb817](https://github.com/hybroai/hybro/commit/6aeb817e70a0924e011ff62a7324f5b1c047b115))
+* **chat:** refuse room attachments that are not a list with 400 ([410e3ec](https://github.com/hybroai/hybro/commit/410e3ec3aef185a027695e7eedeeeefa8ed9ea27))
+* **frontend:** drop the red line under a turn the person stopped ([f3b5aea](https://github.com/hybroai/hybro/commit/f3b5aead3379d95ba03a7efb05a381d45fcf32f7))
+* **frontend:** give the use case cards one column where two cut their titles ([365d233](https://github.com/hybroai/hybro/commit/365d2334ecb5d7b575eab1b294bfd733d989ca71))
+* **frontend:** keep a session page's record and steps in step ([b0f734b](https://github.com/hybroai/hybro/commit/b0f734b337bae697e238e40e2d2abd67941a4d35))
+* **frontend:** keep client names readable in a narrow window ([84656ee](https://github.com/hybroai/hybro/commit/84656ee0a5f826d900f8a31eeecc59139ecb7473))
+* **frontend:** keep long words inside the columns of the session page ([9f75d70](https://github.com/hybroai/hybro/commit/9f75d70334ed225b22fdd94261b1bc910532a55b))
+* **frontend:** keep session names readable in a narrow window ([34db3dd](https://github.com/hybroai/hybro/commit/34db3ddc2ba3613fd8ce468863559177f390c521))
+* **frontend:** keep the keyboard focus after a dialog or an answered question ([8998e95](https://github.com/hybroai/hybro/commit/8998e959ab4a94849e778c198cd53b9ee6582613))
+* **frontend:** let a typed mention finish a name with spaces ([e581dc8](https://github.com/hybroai/hybro/commit/e581dc833842da23adb80bbbe55af1f2436be040))
+* **frontend:** name the button that removes an attachment and show it without a mouse ([d3c2575](https://github.com/hybroai/hybro/commit/d3c2575fa59e6f94667caabba12c2c40bd0729cc))
+* **frontend:** name the icon buttons of the message composer ([6a05b03](https://github.com/hybroai/hybro/commit/6a05b03ff621054b64f9cb4ba77b83cb377620da))
+* **frontend:** offer sign-in instead of the form on a used setup link ([821f548](https://github.com/hybroai/hybro/commit/821f548afcd3cfd862a7e4547df22680523b3f30))
+* **frontend:** pause the live connection of a hidden chat tab ([53f7067](https://github.com/hybroai/hybro/commit/53f7067288b43a93cf6799cf727651b2f251c4e1))
+* **frontend:** read a typed full agent name as a mention at send ([03b9884](https://github.com/hybroai/hybro/commit/03b98844c2bd97f4cc63a4fe6f1ab746cd0dad58))
+* **frontend:** read typed agent names only once the catalog is loaded ([b36800f](https://github.com/hybroai/hybro/commit/b36800f9c3af0878c7d329100f135b8b284384b2))
+* **frontend:** show a turn the person stopped as Stopped, in a neutral color ([868fb6f](https://github.com/hybroai/hybro/commit/868fb6f49a7d75b3aa20e79646d46bbf68bae650))
+* **frontend:** show an open session with an active step as active ([647fe6e](https://github.com/hybroai/hybro/commit/647fe6e088d042040423588007d5616471bcc7da))
+* **frontend:** show whole lines of text on the use case cards ([1c00eaf](https://github.com/hybroai/hybro/commit/1c00eafa78ecd128167bf5ba6fb2fd6317a918e8))
+* **mcp:** refuse an id that would leave its place in a backend path ([9893338](https://github.com/hybroai/hybro/commit/98933380dd084fbc54f311227a996efc16e8add8))
+* **mcp:** say which arguments send_message ignored ([c006f51](https://github.com/hybroai/hybro/commit/c006f51fdb340aeeea4d335c1eb8c2b829186ead))
+* **session:** correct two texts of a check rule's question ([f506057](https://github.com/hybroai/hybro/commit/f5060572794abe64c5e27ea4b69aed5aab28d9ca))
+* **session:** refuse a message id with a control character ([653598f](https://github.com/hybroai/hybro/commit/653598f5f950296bd6ab179a7f5890d4195f733d))
+* **session:** run a step until its agent is done ([660b37d](https://github.com/hybroai/hybro/commit/660b37d299001a13d75fb4de5f86f3f9d6aa1d3a))
+* **session:** say in a receipt why no response is on its way ([93c3981](https://github.com/hybroai/hybro/commit/93c3981153567af8a0300b90bac26bb6dd5f7256))
+* **session:** say in the receipt what stopped a message ([8db6321](https://github.com/hybroai/hybro/commit/8db6321095641e140f2cfbf15ef8ea28c2ecea64))
+
 ## [0.5.0](https://github.com/hybroai/hybro/compare/v0.4.10...v0.5.0) (2026-12-24)
 
 
