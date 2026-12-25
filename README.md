@@ -118,6 +118,10 @@ hybro status
 hybro logs
 ```
 
+<p align="center">
+  <img src="assets/screenshots/overview.png" alt="Hybro Overview page" width="800">
+</p>
+
 ### Set up a model provider
 
 Echo Agent and MCP work with no model provider. Room Chat and the other bundled
@@ -130,6 +134,10 @@ agents stay inactive until one is saved. Open **Settings**, **Model provider**:
 3. **Models:** save the text model. Image Generator also needs an image model.
 
 The provider applies at once.
+
+<p align="center">
+  <img src="assets/screenshots/settings.png" alt="Settings on Model provider, before a provider is set up" width="800">
+</p>
 
 ## Send work
 
@@ -151,10 +159,25 @@ A new install requires the token.
 ### In the app
 
 Open **Network** and **Add agent** to register an A2A agent you already run.
+
+<p align="center">
+  <img src="assets/screenshots/network.png" alt="The Network page with two agent teams" width="800">
+</p>
+
 Then open **Chats**, select **New chat**, and ask once. Type `@` to mention an
-agent, or keep **All agents**. If an agent asks a question, answer it in the
-chat. **Reject** cancels the request. The bundled agents are a sample network
-if you do not have your own agents yet.
+agent, or keep **All agents**.
+
+<p align="center">
+  <img src="assets/screenshots/chat-weather.png" alt="A finished chat with the Weather Agent" width="800">
+</p>
+
+If an agent asks a question, answer it in the chat. **Reject** cancels the
+request. The bundled agents are a sample network if you do not have your own
+agents yet.
+
+<p align="center">
+  <img src="assets/screenshots/chat-input-request.png" alt="A chat waiting for the user's answer" width="800">
+</p>
 
 **Rules:** Allow, Deny, or Ask. Ask waits in the **Inbox**.
 
@@ -182,6 +205,10 @@ The client can then find agents, send a message, and read the session. If a
 check rule holds a step, approve it in the **Inbox**. Setup snippets for common
 assistants are under **Access**. Tool list:
 [MCP details](backend/README.md#local-mcp-access).
+
+<p align="center">
+  <img src="assets/screenshots/connect.png" alt="The Access page with the MCP address and client setup commands" width="800">
+</p>
 
 ### Over the API
 
