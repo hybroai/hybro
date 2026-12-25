@@ -81,7 +81,7 @@ for (const [name, text] of [['one long word', WORD], ['a long link', `${LINK} ${
   test(`every text of a session stays in its column with ${name}`, async ({ page }) => {
     await openSession(page, session(text), [
       step({ prompt: text, agent_name: text, skill: text, result: REPLY.replaceAll(WORD, text), questions: [question({ items: [{ label: text, text }], answers: [{ label: text, text }] })] }),
-      step({ step_id: 'step-2', prompt: text, state: 'failed', reason: text, result: null }),
+      step({ step_id: 'step-2', prompt: text, state: 'failed', reason: text, agent_message: text, result: null }),
       step({ step_id: 'step-3', prompt: text, state: 'denied', reason: text, result: null }),
       step({ step_id: 'step-4', prompt: text, state: 'waiting_on_owner', result: null, questions: [question({ question_id: 'question-9', asked_by: 'system', outcome: 'pending', items: [{ label: null, text }] })] }),
     ])
