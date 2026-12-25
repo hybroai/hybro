@@ -428,8 +428,17 @@ describe('canonical Turn renderer', () => {
   })
 
   it.each(['shutdown', 'policy', 'owner_refused', 'room_closed'])('keeps Finished for a Run canceled by %s, not by a stop', (terminalCode) => {
-    render(<CanonicalTurnRenderer turn={turn({ state: 'canceled', terminalCode, durationMs: 1_200 })} />)
+    const { container } = render(<CanonicalTurnRenderer turn={turn({ state: 'canceled', terminalCode, durationMs: 1_200 })} />)
     expect(screen.getByRole('button', { name: /finished, 1\.2s/i })).toBeInTheDocument()
+    expect(container.querySelector('[data-turn-slot="final"]')).toHaveTextContent('Request stopped')
+  })
+
+  it('says only once that the person stopped the Run', () => {
+    const { container } = render(
+      <CanonicalTurnRenderer turn={turn({ state: 'canceled', terminalCode: 'user_requested', durationMs: 1_200 })} />,
+    )
+    expect(screen.getAllByText(/stopped/i)).toHaveLength(1)
+    expect(container.querySelector('.conversation-trace-separator')).toBeNull()
   })
 
   it('uses a neutral Stopped for a Run the person stopped while Trace and Card share canceled call state', () => {
