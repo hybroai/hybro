@@ -67,11 +67,11 @@ describe('mapAgentDisplayProps', () => {
     expect(result.tone).toBe('danger')
   })
 
-  it('returns Canceled with muted tone for canceled status', () => {
+  it('returns Canceled with neutral tone for canceled status', () => {
     const entity = asEntity(createTaskMessage(TASK_STATE.CANCELED))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Canceled')
-    expect(result.tone).toBe('muted')
+    expect(result.tone).toBe('neutral')
   })
 
   it('returns Needs Input for input-required status', () => {

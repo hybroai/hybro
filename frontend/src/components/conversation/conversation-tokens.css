@@ -1087,6 +1087,10 @@
   color: var(--conversation-agent-amber);
 }
 
+.conversation-trace-run-state[data-status='stopped'] {
+  color: var(--conversation-text-muted);
+}
+
 .conversation-trace-duration {
   color: var(--conversation-text-dim);
   font-variant-numeric: tabular-nums;

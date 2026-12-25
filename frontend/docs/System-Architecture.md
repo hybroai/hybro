@@ -538,9 +538,11 @@ DOM order. The Trace uses the owned shadcn `Marker` source plus shadcn
 `Collapsible` and presents only concise tool, Agent-call, retry, ask-user, and
 preparation actions; it never repeats Assistant prose or exposes input/output.
 Its **Work Logs** trigger includes the left-aligned status `Running`,
-`Waiting for input`, or green `Finished`, followed by the whole-Turn duration.
-Failed and canceled terminal Runs also display `Finished`; child action rows
-retain their truthful failure/cancellation state.
+`Waiting for input`, neutral `Stopped` for a Run the person stopped
+(`user_requested`), or green `Finished`, followed by the whole-Turn duration.
+Failed Runs and Runs canceled for another reason also display `Finished`; child
+action rows retain their truthful failure/cancellation state, `Canceled` in a
+neutral color.
 A failed `tool_execution_end` (and its snapshot Tool row) may carry the Agent's
 own `error_code` and `error_message`, else Hybro's (null is treated as absent); the
 backend starts an Agent's own message with "The agent said: "; the fold keeps

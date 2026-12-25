@@ -17,7 +17,7 @@ test.describe('Authenticated flows', () => {
     await expect(turns).toHaveCount(turnsBefore + 1, { timeout: 30_000 })
     const newTurn = turns.last()
     await expect(newTurn.getByText('Finished')).toBeVisible({ timeout: 90_000 })
-    // "Finished" also labels failed and canceled turns, so require a real answer.
+    // "Finished" also labels failed turns, so require a real answer.
     const finalSlot = newTurn.locator('[data-turn-slot="final"]')
     await expect(finalSlot).not.toBeEmpty()
     await expect(finalSlot).not.toContainText('Request failed')

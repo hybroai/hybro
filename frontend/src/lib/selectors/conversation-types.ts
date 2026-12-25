@@ -36,7 +36,7 @@ export function getAgentTheme(agentId: string | undefined, agentName: string): A
 
 export interface AgentDisplayProps {
   label: string
-  tone: 'accent' | 'muted' | 'danger' | 'warning'
+  tone: 'accent' | 'muted' | 'neutral' | 'danger' | 'warning'
   isAnimated: boolean
   ariaLabel: string
 }

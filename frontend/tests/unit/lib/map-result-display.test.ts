@@ -40,6 +40,11 @@ describe('mapResultDisplayProps', () => {
     expect(mapResultDisplayProps(result, true, '').label).toBe('Working')
   })
 
+  it('gives a canceled call a neutral tone, apart from a completed one', () => {
+    expect(mapResultDisplayProps(makeResult({ status: 'canceled' }), false)).toMatchObject({ label: 'Canceled', tone: 'neutral' })
+    expect(mapResultDisplayProps(makeResult({ status: 'completed' }), false).tone).toBe('muted')
+  })
+
   it('names a call that waits for the owner apart from one that needs input', () => {
     const result = makeResult({ status: 'awaiting_input' })
     expect(mapResultDisplayProps(result, false).label).toBe('Needs Input')

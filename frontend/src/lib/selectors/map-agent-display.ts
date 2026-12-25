@@ -33,7 +33,7 @@ export function mapAgentDisplayProps(entity: MessageEntity): AgentDisplayProps {
       return make(name, 'Rejected', 'danger', false)
 
     case 'canceled':
-      return make(name, 'Canceled', 'muted', false)
+      return make(name, 'Canceled', 'neutral', false)
 
     case 'input-required':
       if (!entity.hitlRequestId) return make(name, 'Working', 'accent', true)

@@ -427,9 +427,14 @@ describe('canonical Turn renderer', () => {
     expect(screen.queryByRole('link', { name: 'Open the Inbox' })).not.toBeInTheDocument()
   })
 
-  it('uses Finished for a canceled Run while Trace and Card share canceled call state', () => {
+  it.each(['shutdown', 'policy', 'owner_refused', 'room_closed'])('keeps Finished for a Run canceled by %s, not by a stop', (terminalCode) => {
+    render(<CanonicalTurnRenderer turn={turn({ state: 'canceled', terminalCode, durationMs: 1_200 })} />)
+    expect(screen.getByRole('button', { name: /finished, 1\.2s/i })).toBeInTheDocument()
+  })
+
+  it('uses a neutral Stopped for a Run the person stopped while Trace and Card share canceled call state', () => {
     const value = turn({
-      state: 'canceled', durationMs: 1_200,
+      state: 'canceled', terminalCode: 'user_requested', durationMs: 1_200,
       activity: [toolItem('inv_weather_0001', {
         executionKind: 'agent', targetName: 'Weather Agent', status: 'canceled',
       })],
@@ -441,7 +446,7 @@ describe('canonical Turn renderer', () => {
     useTurnPresentationStore.getState().ensure(value, true)
     const { container } = render(<CanonicalTurnRenderer turn={value} isLastTurn />)
 
-    const trigger = screen.getByRole('button', { name: /finished, 1\.2s/i })
+    const trigger = screen.getByRole('button', { name: /stopped, 1\.2s/i })
     fireEvent.click(trigger)
     const traceCall = container.querySelector('[data-kind="agent-call"]')
     const card = container.querySelector('.conversation-agent-card')
@@ -450,6 +455,9 @@ describe('canonical Turn renderer', () => {
     expect(card).toHaveAttribute('data-call-id', 'inv_weather_0001')
     expect(card).toHaveAttribute('data-status', 'canceled')
     expect(screen.getAllByText('Canceled').length).toBeGreaterThanOrEqual(2)
+    expect(container.querySelector('.conversation-trace-run-state')).toHaveAttribute('data-status', 'stopped')
+    expect(traceCall).toHaveClass('conversation-trace-action-neutral')
+    expect(card!.querySelector('[role="status"]')).toHaveStyle({ color: 'var(--conversation-text-muted)' })
   })
 
   it('shows agent executions as orchestrator log lines without input/output details', () => {

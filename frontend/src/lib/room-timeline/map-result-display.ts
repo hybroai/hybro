@@ -32,7 +32,7 @@ export function mapResultDisplayProps(
     case 'failed':
       return make(name, 'Failed', 'danger', false)
     case 'canceled':
-      return make(name, 'Canceled', 'muted', false)
+      return make(name, 'Canceled', 'neutral', false)
     case 'awaiting_input':
       return make(name, result.awaitsOwner ? OWNER_WAIT_LABEL : 'Needs Input', 'warning', true)
   }

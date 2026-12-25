@@ -56,7 +56,7 @@ function IndexRow({
           ariaLabel: `${result.agentName} — Failed`,
         },
         canceled: {
-          label: 'Canceled', tone: 'muted', isAnimated: false,
+          label: 'Canceled', tone: 'neutral', isAnimated: false,
           ariaLabel: `${result.agentName} — Canceled`,
         },
       } satisfies Record<
