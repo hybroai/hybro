@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor } from '../../utils/test-utils'
 import { readFileSync } from 'node:fs'
 import { RoomChatInput, MAX_MESSAGE_LENGTH } from '@/components/room-chat-input'
 

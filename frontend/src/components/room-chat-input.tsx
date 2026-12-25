@@ -25,12 +25,18 @@ import { DEFAULT_CHAT_MODE } from '@/lib/types/chat-mode'
 import { AttachmentPreview } from './attachment-preview'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { mentionColor } from '@/lib/mention-color'
+import { resolveTypedMentions } from '@/lib/typed-mentions'
+import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
 import { log } from '@/lib/log'
 
 export const MAX_MESSAGE_LENGTH = publicConfig().max_message_length
 const COUNTER_VISIBLE_THRESHOLD = Math.floor(MAX_MESSAGE_LENGTH * 0.95)
 const WARNING_THRESHOLD = Math.floor(MAX_MESSAGE_LENGTH * 0.99)
 const MENTION_CLIPBOARD_MIME = 'application/x-hybro-mentions'
+
+function mentionsIn(message: string): { id: string; name: string }[] {
+  return Array.from(message.matchAll(/<@([^|]+)\|([^>]+)>/g), match => ({ id: match[1], name: match[2] }))
+}
 
 export interface RoomChatInputAgent {
   id: string
@@ -231,6 +237,9 @@ export function RoomChatInput({
     .sort((a, b) => Number(isFullName(b)) - Number(isFullName(a)))
   // Text that matches no agent is ordinary text: the list closes and Enter sends.
   const suggestionsOpen = showAgentSuggestions && (query === '' || filteredAgents.length > 0)
+
+  // Also holds the inactive agents, whose names must not be read as a shorter one.
+  const catalog = useCachedAgentCatalog()
 
   const agentNameMap = useMemo(
     () => Object.fromEntries(agents.map(a => [a.id, a.name])),
@@ -885,15 +894,7 @@ export function RoomChatInput({
   }
 
   // Extract mentioned agents from the message
-  const mentionedAgents = useMemo(() => {
-    const mentionPattern = /<@([^|]+)\|([^>]+)>/g
-    const mentions: { id: string; name: string }[] = []
-    let match
-    while ((match = mentionPattern.exec(message)) !== null) {
-      mentions.push({ id: match[1], name: match[2] })
-    }
-    return mentions
-  }, [message])
+  const mentionedAgents = useMemo(() => mentionsIn(message), [message])
 
   // Put a failed send's draft back, unless the user has started a new one.
   const restoreDraft = (draftMessage: string, draftAttachments: PendingAttachment[]) => {
@@ -911,7 +912,8 @@ export function RoomChatInput({
   }
 
   const handleSubmit = async () => {
-    const trimmedMessage = message.trim()
+    const knownNames = [...agents, ...(catalog ?? [])].map(agent => agent.name)
+    const trimmedMessage = resolveTypedMentions(message.trim(), knownNames, scopedAgents)
     if ((!trimmedMessage && attachments.length === 0) || disableSend || disabled) {
       return
     }
@@ -922,8 +924,9 @@ export function RoomChatInput({
     }
 
     if (trimmedMessage || attachments.length > 0) {
-      const dispatch: MessageDispatchInput = mentionedAgents.length > 0
-        ? { mentioned_agent_ids: [mentionedAgents[0].id, ...mentionedAgents.slice(1).map((agent) => agent.id)] }
+      const [firstMention, ...otherMentions] = mentionsIn(trimmedMessage)
+      const dispatch: MessageDispatchInput = firstMention
+        ? { mentioned_agent_ids: [firstMention.id, ...otherMentions.map((agent) => agent.id)] }
         : selectedGroupDispatch
           ?? resolveSelectedGroupDispatch(selectedGroup ?? BUILTIN_GROUP_ALL_AGENTS)
       const submittedAttachments = attachments.length > 0 ? attachments : undefined

@@ -13,6 +13,9 @@ vi.mock('@/components/file-attachment-button', () => ({
   MAX_ATTACHMENTS: 10,
 }))
 
+const catalog = vi.hoisted(() => ({ agents: undefined as { agent_id: string; name: string }[] | undefined }))
+vi.mock('@/hooks/room/useAgentCatalog', () => ({ useCachedAgentCatalog: () => catalog.agents }))
+
 vi.mock('@/components/attachment-preview', () => ({
   AttachmentPreview: () => null,
 }))
@@ -280,7 +283,9 @@ describe('RoomChatInput – @mention typed by hand', () => {
 
   it.each([
     '@Researcher Two',
-    '@Researcher One do this',
+    '@Researcher Ones do this',
+    '@Researcher One-off do this',
+    'mail a@Researcher One now',
     '@nobody',
     'joe@one',
     'mail joe@fact',
@@ -331,7 +336,7 @@ describe('RoomChatInput – @mention typed by hand', () => {
     expect(isListOpen()).toBe(false)
 
     fireEvent.keyDown(editor, { key: 'Enter' })
-    expect(onSubmit.mock.calls[0][0]).toBe('hi @Researcher One')
+    expect(onSubmit.mock.calls[0][0]).toBe('hi <@r-1|Researcher One>')
   })
 
   it('opens the list from the mention button right after a word', () => {
@@ -376,14 +381,95 @@ describe('RoomChatInput – @mention typed by hand', () => {
     expect(mentionIds(editor)).toEqual(['r-1', 'w-1'])
   })
 
-  it('sends after Escape closed the list on a full name', () => {
+  it('sends a full name as a mention after Escape closed the list', () => {
     const { editor, onSubmit } = setup('@Researcher One')
 
     fireEvent.keyDown(editor, { key: 'Escape' })
     fireEvent.keyDown(editor, { key: 'Enter' })
 
-    expect(mentionIds(editor)).toEqual([])
-    expect(onSubmit.mock.calls[0][0]).toBe('@Researcher One')
+    expect(onSubmit.mock.calls[0][0]).toBe('<@r-1|Researcher One>')
+    expect(onSubmit.mock.calls[0][1]).toEqual({ mentioned_agent_ids: ['r-1'] })
+  })
+
+  describe('at send', () => {
+    const agents = [{ id: 'r-0', name: 'Researcher' }, ...namedAgents]
+
+    function send(text: string, overrides: Record<string, unknown> = {}) {
+      const { editor, onSubmit } = setup(text, { agents, ...overrides })
+      fireEvent.keyDown(editor, { key: 'Enter' })
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      return onSubmit.mock.calls[0]
+    }
+
+    it.each([
+      ['@Researcher One do this', '<@r-1|Researcher One> do this', ['r-1']],
+      ['@researcher one: do this', '<@r-1|Researcher One>: do this', ['r-1']],
+      ['@Researcher One B do this', '<@r-1b|Researcher One B> do this', ['r-1b']],
+      ['@Researcher One Be quick', '<@r-1|Researcher One> Be quick', ['r-1']],
+      ['@Researcher do this', '<@r-0|Researcher> do this', ['r-0']],
+      ['@Researcher One看看', '<@r-1|Researcher One>看看', ['r-1']],
+      ['@Researcher  One\u00a0B do this', '<@r-1b|Researcher One B> do this', ['r-1b']],
+      ['@fact-checker 2.0看看', '<@w-1|fact-checker 2.0>看看', ['w-1']],
+      ['ask (@fact-checker 2.0). Now', 'ask (<@w-1|fact-checker 2.0>). Now', ['w-1']],
+      ['请@研究员 小王 看看', '请<@c-1|研究员 小王> 看看', ['c-1']],
+      ['@Researcher One and @fact-checker 2.0 go', '<@r-1|Researcher One> and <@w-1|fact-checker 2.0> go', ['r-1', 'w-1']],
+    ])('reads %j as a mention', (text, message, ids) => {
+      const [sent, dispatch] = send(text)
+      expect(sent).toBe(message)
+      expect(dispatch).toEqual({ mentioned_agent_ids: ids })
+    })
+
+    it.each([
+      '@Researcher@example.com hi',
+      '@研究员 小王-看 hi',
+      '@Researcher One-off task',
+      '@Researcher One.Please look',
+      '@Researcher One@fact-checker 2.0 compare',
+      '@Researcher One/Researcher compare',
+      // Every reader of the storage format would take the stray `<@` as the start of the mention.
+      '<@U123> said @Researcher One look',
+    ])('leaves %j as text', (text) => {
+      const [sent, dispatch] = send(text)
+      expect(sent).toBe(text)
+      expect(dispatch).not.toHaveProperty('mentioned_agent_ids')
+    })
+
+    it('does not fall back to a shorter name inside the name of an inactive agent', () => {
+      catalog.agents = [{ agent_id: 'r-9', name: 'Researcher Nine' }]
+      const [sent, dispatch] = send('@Researcher Nine do this')
+      catalog.agents = undefined
+      expect(sent).toBe('@Researcher Nine do this')
+      expect(dispatch).not.toHaveProperty('mentioned_agent_ids')
+    })
+
+    it('does not guess where a Chinese name ends, nor fall back to a shorter name', () => {
+      const [sent, dispatch] = send('@研究员 小王子看看', { agents: [...agents, { id: 'c-0', name: '研究员' }] })
+      expect(sent).toBe('@研究员 小王子看看')
+      expect(dispatch).not.toHaveProperty('mentioned_agent_ids')
+    })
+
+    it('does not guess between two agents of the same name, nor fall back to a shorter name', () => {
+      const [sent, dispatch] = send('@Researcher One do this', {
+        agents: [...agents, { id: 'r-2', name: 'Researcher One' }],
+      })
+      expect(sent).toBe('@Researcher One do this')
+      expect(dispatch).not.toHaveProperty('mentioned_agent_ids')
+    })
+
+    it('leaves the name of an agent outside the chosen scope as text', () => {
+      const [sent, dispatch] = send('@Researcher One do this', {
+        roomAgentIds: ['r-0'],
+        selectedGroupDispatch: { message_target_mode: 'room_default' },
+      })
+      expect(sent).toBe('@Researcher One do this')
+      expect(dispatch).toEqual({ message_target_mode: 'room_default' })
+    })
+
+    it('puts the draft back as it was typed when the send fails', async () => {
+      const { editor } = setup('@Researcher One do this', { onSubmit: vi.fn().mockResolvedValue(false) })
+      fireEvent.keyDown(editor, { key: 'Enter' })
+      await waitFor(() => expect(editor.textContent).toBe('@Researcher One do this'))
+    })
   })
 
   it.each([

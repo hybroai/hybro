@@ -1026,6 +1026,8 @@ route's type, but MCP no longer sends it.
 canonical `agent_scope` discriminated union:
 
 - Mention scope: `{ source: 'mention', agent_ids: [...] }` with a non-empty ID tuple.
+  At send, the composer also reads a typed `@` plus an Agent's full name as a mention
+  (`src/lib/typed-mentions.ts`).
 - Room default: `{ source: 'room_default' }`.
 - All visible active Agents: `{ source: 'all_agents' }`.
 - Saved group: `{ source: 'saved_group', group_id }`; the Backend expands and
