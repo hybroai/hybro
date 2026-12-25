@@ -343,7 +343,8 @@ the agent returned or the reply was too large to read (about 135 MiB),
 `skill_not_found` when the
 agent's card has no skill the step names, `question_limit_reached` when the
 agent asked more than 20 questions in the step, `agent_question_unusable`
-when Hybro could not use the agent's question, or another of Hybro's codes.
+when Hybro could not use the agent's question, `agent_task_lost` when the
+agent no longer has the step's task, as after its restart, or another of Hybro's codes.
 `message` is Hybro's own short text for people; read `code` to decide. The
 list may grow; treat an unknown `code` as a failure. One exception: a step run
 on Hybro 0.4.10 or earlier may carry the agent's own code in `code`, with

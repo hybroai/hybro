@@ -271,19 +271,21 @@ async def test_a_secret_in_the_reply_is_redacted(make_rig):
     assert reply.startswith("the key is ")
 
 
-async def test_a_working_blocking_reply_is_unfinished(make_rig):
+async def test_a_working_blocking_reply_is_read_and_its_task_is_lost(make_rig):
     task = completed_task_payload()
     task["status"] = {"state": "TASK_STATE_WORKING"}
     rig = await make_rig(stub=blocking_stub(send_result={"task": task}))
-    assert (await _run(rig))["error"]["code"] == "agent_task_unfinished"
+    assert (await _run(rig))["error"]["code"] == "agent_task_lost"
     # The agent does not know the task any more.
     assert len(rig.stub.reads) == 1
 
 
-async def test_a_stream_without_a_terminal_frame_is_unfinished(make_rig):
+async def test_a_stream_without_a_terminal_frame_is_read_and_its_task_is_lost(
+    make_rig,
+):
     frames = [{"statusUpdate": text_status_update(state="TASK_STATE_WORKING")}]
     rig = await make_rig(stub=streaming_stub(frames=frames))
-    assert (await _run(rig))["error"]["code"] == "agent_task_unfinished"
+    assert (await _run(rig))["error"]["code"] == "agent_task_lost"
     assert (await _call_record(rig))["task_id"] == "task-1"
     assert len(rig.stub.reads) == 1
 
@@ -362,14 +364,14 @@ def _dropping_transport(stub, *, after_frames: list[dict]):
     return lambda: _Transport()
 
 
-async def test_a_drop_mid_stream_is_uncertain_and_keeps_the_task_id(make_rig):
+async def test_a_drop_mid_stream_keeps_the_task_id_and_reads_the_task(make_rig):
     stub = streaming_stub()
     frames = [{"statusUpdate": text_status_update(task_id="task-7")}]
     rig = await make_rig(
         stub=stub, transport=_dropping_transport(stub, after_frames=frames)
     )
     step = await _run(rig)
-    assert step["error"]["code"] == "delivery_uncertain"
+    assert step["error"]["code"] == "agent_task_lost"
     assert stub.send_count == 1
     assert (await _call_record(rig))["task_id"] == "task-7"
     assert [read["id"] for read in stub.reads] == ["task-7"]

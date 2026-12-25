@@ -4,7 +4,7 @@
 ``follow`` then reads the task from the agent when the exchange ended and the task
 did not. Each case ends in one code with a fixed message. Nothing here resends: a
 send that may have reached the agent, whose task cannot be read, ends
-``delivery_uncertain``.
+``delivery_uncertain``, or ``agent_task_lost`` when the agent does not know the task.
 """
 
 from __future__ import annotations
@@ -62,6 +62,7 @@ MESSAGES = {
     "agent_question_unusable": (
         "The agent asked a question that Hybro cannot pass on."
     ),
+    "agent_task_lost": "The agent no longer has this task. Send the request again.",
     "agent_task_unfinished": "Hybro did not get the end of the agent's task.",
     "delivery_uncertain": (
         "The connection to the agent failed during the send; the agent may "
@@ -432,12 +433,14 @@ async def follow(
 
     Giving up fails the call with the code of ``left``, or with
     ``agent_task_unfinished`` once a read has shown the task at work: at once when
-    the agent does not know the task, its answer is ``TASK_UNREADABLE``, or it still
-    shows the answered question after it refused the answer; and after
-    ``FAILED_READS`` failed reads in a row. The first read at or after ``end_time``
-    that shows no end is the last, and the call ends with that time's code; only
-    after a restart may reads fail then, because the agent may start after Hybro. A
-    read whose address is refused ends it at once, as ``agent_address_refused``.
+    the agent's answer is ``TASK_UNREADABLE``, or it still shows the answered
+    question after it refused the answer; and after ``FAILED_READS`` failed reads in
+    a row. The first read at or after ``end_time`` that shows no end is the last, and
+    the call ends with that time's code; only after a restart may reads fail then,
+    because the agent may start after Hybro. An agent that does not know the task ends
+    it at once, as ``agent_task_lost``, and a read whose address is refused, as
+    ``agent_address_refused``. The agent is told in neither case: it has no such task,
+    or may not be dialed.
     """
     code = left.outcome.error.code
     failed_reads, wait = 0, FIRST_WAIT_SECONDS
@@ -449,9 +452,8 @@ async def follow(
             reply = await step_call.read(progress, agent_url=call.agent_url)
             at_work = _at_work(call, left, reply)
         except (step_call.TaskNotFoundError, AddressRefusedError) as last:
-            # The agent is not told: it has no such task, or may not be dialed.
             refused = isinstance(last, AddressRefusedError)
-            ended = "agent_address_refused" if refused else code
+            ended = "agent_address_refused" if refused else "agent_task_lost"
             return CallEnd(failed(ended, progress), last)
         except step_call.REPLY_OVER_LIMIT as large:
             outcome = failed("agent_file_unusable", progress, task_open=True)

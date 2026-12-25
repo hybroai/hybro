@@ -1438,7 +1438,8 @@ follows a result, and it writes no Step.
   [Slow agents and restart](#slow-agents-and-restart)). Every end is one error
   code with a fixed message (`MESSAGES`). The card fetch is tried three times; a
   send is never repeated, and one that may have reached the agent, whose task
-  cannot be read, ends `delivery_uncertain`.
+  cannot be read, ends `delivery_uncertain`, or `agent_task_lost` when the agent
+  does not know the task.
 - `files.py`: the files an agent returned, as bytes. `question.py`: the agent's
   question read from its interaction metadata, and the message that answers it.
 - Writes: `core_agent_calls`, one record per call: the agent and its registered
@@ -3919,7 +3920,7 @@ Step's `question`, in `GET /sessions/{session_id}`, the Step read and the
   `approval_deadline_hours`, with the same timers.
 - Restart. A waiting Step keeps waiting, and its answer is sent after the
   restart. An agent that kept its task only in memory, as the bundled agents
-  do, has lost it, so the answer fails the Step `agent_error_response`. An
+  do, has lost it, so the answer fails the Step `agent_task_lost`. An
   answer that was committed before the restart is not sent again: Hybro reads
   the task (next section).
 - A lost database reply. When MongoDB stores the answer but its reply to Hybro
@@ -3964,7 +3965,9 @@ may finish after the end time, at most 30 seconds when the agent is silent.
 | Hybro stopped | `interrupted` |
 
 With no task id the Step fails at once with that code. Once a read has shown the
-task at work, the code is `agent_task_unfinished` in every row.
+task at work, the code is `agent_task_unfinished` in every row. An agent that answers
+that it does not know the task (`TaskNotFoundError`) ends the Step as
+`agent_task_lost` in every row, also after such a read.
 
 - Schedule. The first read is after half a second, and each wait is a tenth longer
   than the one before, up to 30 seconds, so an end is seen late by about a tenth of the
@@ -4011,7 +4014,7 @@ Start (`SessionService.start_pass`, before the routes serve). It pages through t
 `interrupted` with its Step. `step_start_pass_finished` logs both counts, `followed`
 and `interrupted`. A shutdown writes nothing and tells no agent. The bundled agents
 keep their tasks in memory, so after a restart of the container their Steps fail
-`interrupted`.
+`agent_task_lost`.
 
 A failed Step's `error` holds Hybro's `code` and `message` (a fixed one: `MESSAGES` in
 `execution/call.py`, and constants in `session/service.py` and, for a copied Step,

@@ -205,7 +205,8 @@ class SessionStepError(BaseModel):
     when the agent's card has no skill the Step names,
     ``question_limit_reached`` when the agent asked more Questions than a Step
     takes, ``agent_question_unusable`` when Hybro could not use the agent's
-    question, or another of Hybro's codes when Hybro could not complete the
+    question, ``agent_task_lost`` when the agent no longer has the Step's task, as
+    after its restart, or another of Hybro's codes when Hybro could not complete the
     call. The list may grow:
     treat an unknown ``code`` as a failure with no special meaning.
     """

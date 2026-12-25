@@ -14,6 +14,10 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from pymongo.errors import ServerSelectionTimeoutError
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
 
 from common.a2a_constants import (
     HYBRO_A2A_INTERACTION_ANSWER_METADATA_KEY,
@@ -31,6 +35,7 @@ from tests._step_rig import (
     card,
     until,
 )
+from tests.fakes.a2a_v1 import make_v03_card_json
 from tests.fakes.a2a_v1_agent import (
     A2A10AgentStub,
     completed_task_payload,
@@ -46,6 +51,7 @@ COMPLETED = ("completed", None)
 CANCELED = ("failed", "canceled:client_canceled")
 CLOSED = ("closed", None)
 EXPIRED = ("failed", "question_expired")
+LOST = ("failed", "agent_task_lost")
 MODES = ["stream", "send"]
 SIGN_IN = "TASK_STATE_AUTH_REQUIRED"
 DONE = [{"task": completed_task_payload()}]
@@ -857,15 +863,69 @@ async def test_a_first_send_that_breaks_is_sent_once(make_rig, mode):
     assert len(stub.messages) == 1
 
 
-async def test_an_agent_that_lost_the_task(make_rig):
-    error = {"error": {"code": -32001, "message": "TaskNotFound"}}
-    rig = await make_rig(stub=_asking(_question(), error, error))
+class V03AgentThatForgets:
+    """An A2A 0.3 agent that asks at the first message and then knows no task."""
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+        self.methods: list[str] = []
+        self.app = Starlette(
+            routes=[
+                Route("/.well-known/agent-card.json", self._card),
+                Route("/{path:path}", self._rpc, methods=["POST"]),
+            ]
+        )
+
+    async def _card(self, _request: Request) -> JSONResponse:
+        streaming = {"streaming": self.mode == "stream"}
+        return JSONResponse(make_v03_card_json(url=AGENT_URL, capabilities=streaming))
+
+    async def _rpc(self, request: Request) -> Response:
+        body = await request.json()
+        self.methods.append(body["method"])
+        answer = {"jsonrpc": "2.0", "id": body["id"]}
+        if len(self.methods) > 1:
+            return JSONResponse(answer | UNKNOWN)
+        answer["result"] = {
+            "kind": "task",
+            "id": "task-1",
+            "contextId": "ctx-1",
+            "status": {
+                "state": "input-required",
+                "message": {
+                    "kind": "message",
+                    "messageId": "asks",
+                    "role": "agent",
+                    "parts": [{"kind": "text", "text": "Which city?"}],
+                },
+            },
+        }
+        if self.mode == "send":
+            return JSONResponse(answer)
+        frame = f"data: {json.dumps(answer)}\n\n"
+        return Response(frame, media_type="text/event-stream")
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_v03_agent_that_lost_the_task(make_rig, mode):
+    agent = V03AgentThatForgets(mode)
+    rig = await make_rig(transport=lambda: httpx.ASGITransport(app=agent.app))
+    async with rig.client() as client:
+        _session_id, step = await _answered(rig, client)
+    assert _reads(step) == LOST
+    sent = "message/stream" if mode == "stream" else "message/send"
+    assert agent.methods == [sent, sent, "tasks/get"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_an_agent_that_lost_the_task(make_rig, mode):
+    rig = await make_rig(stub=_asking(_question(), UNKNOWN, UNKNOWN, mode=mode))
     async with rig.client() as client:
         session_id, question = await rig.asked(client)
         await rig.reply(client, session_id, question["question_id"], text="Oslo")
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")
-        assert _reads(step) == ("failed", "agent_error_response")
+        assert _reads(step) == LOST
     assert (rig.stub.send_count, len(rig.stub.reads)) == (2, 1)
     assert rig.stub.canceled_task_ids == []
 
@@ -908,7 +968,7 @@ BROKE = httpx.ReadError("reset")
     [
         ([completed_task_payload()], COMPLETED, []),
         ([AT_WORK, completed_task_payload()], COMPLETED, []),
-        ([UNKNOWN], ("failed", "agent_error_response"), []),
+        ([UNKNOWN], LOST, []),
         ([_question()], ("failed", "agent_error_response"), ["task-1"]),
     ],
     ids=["ended", "at work", "unknown", "still asks"],

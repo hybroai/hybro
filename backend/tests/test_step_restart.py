@@ -288,7 +288,7 @@ async def test_a_task_the_agent_lost(make_held):
     async with rig.client() as client:
         session_id = await _at_work(rig, client)
         await rig.restart()
-        assert await _ended(rig, client, session_id) == INTERRUPTED
+        assert await _ended(rig, client, session_id) == ("failed", "agent_task_lost")
     assert len(agent.stub.reads) == 1 and agent.stub.canceled_task_ids == []
 
 

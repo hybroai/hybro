@@ -1081,6 +1081,8 @@ its client sets a limit. It can be canceled at any time.
   0.5.0 has a limit: what was left of its turn's time.
 - `agent_message` on a failed step is also the text of the agent's last status message.
   In 0.5.0 it needed the metadata key `hybro.ai/a2a/error`.
+- A step whose agent no longer has its task fails `agent_task_lost`. In 0.5.0 it failed
+  with one of several codes, as `interrupted` or `delivery_uncertain`.
 
 ## Between phases 5 and 6: A client finds its sessions again
 

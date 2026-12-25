@@ -199,6 +199,8 @@ UNPARSABLE = {"statusUpdate": text_status_update() | {"final": False}}
 # The SDK reads it; Hybro's own model of a frame does not.
 MALFORMED = {"artifactUpdate": text_artifact_update()}
 MALFORMED["artifactUpdate"]["artifact"]["parts"] = [{"url": "", "filename": "secret"}]
+LOST = ("failed", "agent_task_lost")
+LOST_TEXT = "The agent no longer has this task. Send the request again."
 # How the exchange ended, and the code when following gives up.
 ROWS = {
     "reply": "agent_task_unfinished",
@@ -255,7 +257,8 @@ async def test_each_open_end_is_followed_to_the_tasks_own(make_rig, row):
 @pytest.mark.parametrize("row", ROWS)
 async def test_a_task_the_agent_does_not_know_ends_at_once(make_rig, row):
     rig, step = await _followed(make_rig, row, UNKNOWN)
-    assert _reads(step) == ("failed", ROWS[row])
+    assert _reads(step) == LOST
+    assert step["error"]["message"] == LOST_TEXT
     assert len(rig.stub.reads) == 1
     assert rig.stub.canceled_task_ids == []
 
@@ -263,8 +266,8 @@ async def test_a_task_the_agent_does_not_know_ends_at_once(make_rig, row):
 @pytest.mark.parametrize("row", ROWS)
 async def test_a_task_seen_at_work_and_then_lost(make_rig, row):
     rig, step = await _followed(make_rig, row, AT_WORK, UNKNOWN)
-    assert _reads(step) == ("failed", "agent_task_unfinished")
-    assert step["error"]["message"] == "Hybro did not get the end of the agent's task."
+    assert _reads(step) == LOST
+    assert step["error"]["message"] == LOST_TEXT
     assert len(rig.stub.reads) == 2
     assert rig.stub.canceled_task_ids == []
 

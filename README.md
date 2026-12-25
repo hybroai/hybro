@@ -374,8 +374,8 @@ A step runs until its agent is done, for at most
 you can cancel it at any time. A send's optional `time_limit_seconds` (a whole
 number of seconds) gives the step a shorter limit, at which it fails with
 `error.code` `time_limit_exceeded` and the agent is told to stop. An agent
-that lost its task in a restart, as the bundled agents do, fails the step with
-`interrupted`. An agent that has not named its task after
+that no longer has the step's task, as the bundled agents after a restart, fails
+the step with `agent_task_lost`: send the request again. An agent that has not named its task after
 `orchestrator_passthrough_deadline_seconds` (10 minutes) fails it with
 `time_limit_exceeded`: Hybro could neither cancel nor read such a task.
 A step's read, and each `history` entry, carries `reply_files`, the files its
