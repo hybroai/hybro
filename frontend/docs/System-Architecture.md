@@ -1674,7 +1674,11 @@ password field and shows the backend's message; the page points to
 `hybro owner reset-password` for a forgotten password. After sign-in it goes to
 the `redirect_url` that `safeRedirect` allows, else `/`. `/setup` reads the
 one-time code from the URL fragment (`#<code>`, which the browser never
-sends). With a code it asks for name, email and a password of at least 8
+sends) and `GET /auth/status`. When the owner account exists, no setup link
+works any more, used, expired or wrong: the page says that the link can no
+longer be used and shows a button to `/sign-in`, also when `POST /auth/setup`
+answers `account_exists`. When the status cannot be read, the page goes on as
+without an account. With a code it asks for name, email and a password of at least 8
 characters twice, creates the account with `POST /auth/setup`, and removes
 the code from the address. The form says the link works once and expires in
 24 hours. Without a code the page is a recovery screen: it asks the user to

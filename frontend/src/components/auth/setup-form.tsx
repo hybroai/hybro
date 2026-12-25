@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import Link from 'next/link'
 import { Loader2 } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
@@ -9,7 +10,7 @@ import { FormGroup } from '@/components/settings/form-group'
 import { LoadingButton } from '@/components/settings/loading-button'
 import { PasswordInput } from '@/components/settings/password-input'
 import { PlainHttpWarning } from '@/components/auth/plain-http-warning'
-import { accountErrorMessage, setupOwner } from '@/lib/api/account'
+import { accountErrorMessage, getAuthStatus, setupOwner } from '@/lib/api/account'
 import { ApiError } from '@/lib/api-client'
 import { goTo } from '@/lib/navigation'
 
@@ -96,6 +97,8 @@ function setupErrorMessage(err: unknown): string {
 export function SetupForm() {
   // Null while rendering on the server, which never sees the fragment.
   const code = useSyncExternalStore<string | null>(subscribeToHash, readSetupCode, () => null)
+  // Null until the status answers. With an account no setup link works any more.
+  const [accountExists, setAccountExists] = useState<boolean | null>(null)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -111,6 +114,16 @@ export function SetupForm() {
     previousCode.current = code
     if (code) setError(null)
   }, [code])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    getAuthStatus(controller.signal).then(
+      (status) => { if (!controller.signal.aborted) setAccountExists(status.account_exists) },
+      // The form then shows as for a new instance; sending it says what is wrong.
+      () => { if (!controller.signal.aborted) setAccountExists(false) },
+    )
+    return () => controller.abort()
+  }, [])
 
   const passwordsMatch = password === confirm
   const longEnough = password.length >= MIN_PASSWORD_LENGTH
@@ -139,6 +152,10 @@ export function SetupForm() {
       window.history.replaceState(null, '', window.location.pathname)
       goTo('/')
     } catch (err: unknown) {
+      if (accountDetail(err)?.code === 'account_exists') {
+        setAccountExists(true)
+        return
+      }
       setError(setupErrorMessage(err))
       setBusy(false)
       // A dead code cannot be retried. Drop it so the recovery screen can take a new link.
@@ -148,10 +165,22 @@ export function SetupForm() {
 
   return (
     <Card className="w-full max-w-md">
-      {code === null ? (
+      {code === null || accountExists === null ? (
         <CardContent className="flex min-h-32 items-center justify-center">
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-label="Loading" />
         </CardContent>
+      ) : accountExists ? (
+        <>
+          <CardHeader>
+            <CardTitle>Hybro is already set up</CardTitle>
+            <CardDescription>This link can no longer be used. Sign in with the owner account.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button asChild className="w-full">
+              <Link href="/sign-in">Sign in</Link>
+            </Button>
+          </CardContent>
+        </>
       ) : code === '' ? (
         <>
           <CardHeader>
