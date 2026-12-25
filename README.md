@@ -504,10 +504,10 @@ one is used by the other, and both can run at once.
   to be able to go back, make a backup first: see
   [Going back to 0.4.10](#going-back-to-0410).
 - If you go on in a chat from 0.4.x, Hybro no longer knows what was said on 0.4.x.
-- If you are still on 0.4.x, answer or reject the questions that agents asked you, then
-  wait until no chat or session is working. After the upgrade, a chat that was still
-  working or waiting takes no new message in the browser, and a session's request that
-  was not finished shows as failed.
+- If you are still on 0.4.x, answer or reject what agents asked you, in your chats and
+  in the **Inbox**, then wait until no chat or session is working or waiting for you.
+  After the upgrade, a chat that was not finished takes no new message in the browser,
+  and a session's request that was not finished shows as failed.
 
 ```bash
 hybro upgrade --check       # report; exits non-zero when a newer release exists
