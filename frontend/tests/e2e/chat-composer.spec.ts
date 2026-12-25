@@ -15,10 +15,47 @@ async function openChat(page: Page) {
   await page.keyboard.press('Backspace')
 }
 
+const attach = (page: Page, ...names: string[]) => page.locator('input[type="file"]').first()
+  .setInputFiles(names.map(name => ({ name, mimeType: 'text/plain', buffer: Buffer.from('text') })))
+
 test('a mention typed in one go reaches the agent it names', async ({ page }) => {
   await openChat(page)
   await page.getByTestId('chat-input').pressSequentially('@Researcher One do this')
   const created = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/v1/rooms'))
   await page.keyboard.press('Enter')
   expect(JSON.stringify((await created).postDataJSON())).toContain('agent-1')
+})
+
+test('the keyboard reaches, shows and uses the button that removes an attachment', async ({ page }) => {
+  await openChat(page)
+  await attach(page, 'notes.txt', 'plan.txt')
+  const remove = page.getByRole('button', { name: 'Remove notes.txt' })
+  await expect(remove).toHaveCSS('opacity', '0')
+  await page.getByText('notes.txt').hover()
+  await expect(remove).toHaveCSS('opacity', '1')
+  await page.mouse.move(0, 0)
+  await expect(remove).toHaveCSS('opacity', '0')
+  await page.getByTestId('chat-input').focus()
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.getByRole('button', { name: 'Remove plan.txt' })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(remove).toBeFocused()
+  await expect(remove).toHaveCSS('opacity', '1')
+  await page.keyboard.press('Enter')
+  await expect(remove).toHaveCount(0)
+  await expect(page.getByText('plan.txt')).toBeVisible()
+  await expect(page.getByTestId('chat-input')).toBeFocused()
+})
+
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 800 } })
+
+  test('the button that removes an attachment is visible and works', async ({ page }) => {
+    await openChat(page)
+    await attach(page, 'notes.txt')
+    const remove = page.getByRole('button', { name: 'Remove notes.txt' })
+    await expect(remove).toHaveCSS('opacity', '1')
+    await remove.tap()
+    await expect(page.getByText('notes.txt')).toHaveCount(0)
+  })
 })

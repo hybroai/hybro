@@ -275,6 +275,8 @@ export function RoomChatInput({
   }
 
   const removeAttachment = (id: string) => {
+    // The button goes away with its attachment; keep a keyboard user in the composer.
+    if (document.activeElement?.matches(':focus-visible')) editorRef.current?.focus()
     setAttachments(prev => {
       const target = prev.find(a => a.id === id)
       if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl)
