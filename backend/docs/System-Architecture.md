@@ -3121,7 +3121,10 @@ and `client_label` ("MCP client" when opening a session without one and
 without an `Authorization` header; with one the backend uses the client's
 name). It returns
 the backend receipt with a `next_action`; a `failed` receipt is a tool error and
-`include_raw` adds the backend response. A retry must reuse the
+`include_raw` adds the backend response. Arguments the tool does not have are
+ignored, and the receipt's `next_action` starts by naming them (at most ten names
+of 64 characters, cleaned, never a value; `ignored_arguments`); a backend error
+does not name them. A retry must reuse the
 `client_request_id`; the adapter never retries. The instructions, the `text`
 argument and the `next_action` of a completed session say that an agent sees only
 its own step (`STEP_TEXT_RULE`). `list_sessions` takes no arguments and returns the

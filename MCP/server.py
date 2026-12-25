@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import functools
+import inspect
 import json
 import logging
 import os
@@ -712,6 +713,25 @@ def caller_address(headers: Mapping[str, str] | None) -> dict[str, str]:
     return address
 
 
+def ignored_arguments(ctx: Context, handler: Callable[..., object]) -> str:
+    """A note that names the arguments of this call that the tool does not have.
+
+    The SDK drops them before the handler runs. The names are the caller's own
+    text, so they are cleaned and limited; their values are never repeated.
+    """
+    given = (ctx.request_context.params or {}).get("arguments") or {}
+    known = inspect.signature(handler).parameters.keys() - {"ctx"}
+    unknown = [name for name in given if name not in known]
+    if not unknown:
+        return ""
+    names = ", ".join(
+        "".join(char if char.isprintable() else "?" for char in name[:64])
+        for name in unknown[:10]
+    )
+    more = f" and {len(unknown) - 10} more" if len(unknown) > 10 else ""
+    return f"Ignored arguments: {names}{more}. {handler.__name__} does not have them. "
+
+
 def logged_tool(
     handler: Callable[..., Awaitable[CallToolResult]],
 ) -> Callable[..., Awaitable[CallToolResult]]:
@@ -1196,7 +1216,8 @@ def create_server(
             "message": str(body.get("message", "")),
             "created_at": str(body.get("created_at", "")),
             "updated_at": str(body.get("updated_at", "")),
-            "next_action": (
+            "next_action": ignored_arguments(ctx, send_message)
+            + (
                 next_action(state, None)
                 if state in NO_RESPONSE_STATES
                 else RECEIPT_NEXT_ACTION

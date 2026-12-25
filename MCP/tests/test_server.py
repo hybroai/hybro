@@ -262,6 +262,77 @@ async def test_send_message_says_which_request_ids_are_refused():
     assert "control characters" in schema["description"]
 
 
+IGNORED = "send_message does not have them. "
+
+
+async def send_with(extra, reply=None, call=call_with_transport):
+    """Send a message with extra arguments; the answer and what was sent."""
+    sent = []
+
+    def backend(request):
+        sent.append(json.loads(request.content))
+        return reply or httpx.Response(200, json=session_reply())
+
+    known = {"agent_id": "story", "text": "Go", "client_request_id": "turn-1"}
+    return await call(backend, "send_message", {**known, **extra}), sent
+
+
+async def test_a_send_says_which_arguments_it_ignored():
+    plain, plain_sent = await send_with({})
+    result, sent = await send_with({"files": ["secret-value"], "toolCallId": "c-1"})
+
+    assert not result.is_error
+    assert sent == plain_sent
+    summary = result.structured_content
+    today = plain.structured_content
+    assert today["next_action"] == server.RECEIPT_NEXT_ACTION
+    assert summary == {
+        **today,
+        "next_action": f"Ignored arguments: files, toolCallId. {IGNORED}"
+        + today["next_action"],
+    }
+    assert json.loads(result.content[0].text) == summary
+    assert "secret-value" not in result.content[0].text
+
+
+@pytest.mark.parametrize("state", ["working", "denied", "failed"])
+async def test_every_receipt_over_http_names_the_ignored_arguments(state):
+    # A retry too: the backend answers it with a receipt.
+    reply = httpx.Response(200, json=session_reply(state=state))
+    plain, _ = await send_with({}, reply, call_over_http)
+    result, _ = await send_with({"ctx": 1, "files": []}, reply, call_over_http)
+    assert result["isError"] == plain["isError"] == (state == "failed")
+    assert result["structuredContent"]["next_action"] == (
+        f"Ignored arguments: ctx, files. {IGNORED}"
+        + plain["structuredContent"]["next_action"]
+    )
+
+
+async def test_the_names_of_ignored_arguments_are_cleaned_and_limited():
+    odd = {"a\nb\x00\u202e\u2028": 1, "x" * 500: 1}
+    result, _ = await send_with(odd | {f"extra{n}": n for n in range(20)})
+
+    note = result.structured_content["next_action"].split(f". {IGNORED}")[0]
+    names = note.removeprefix("Ignored arguments: ").split(", ")
+    assert names[:3] == ["a?b???", "x" * 64, "extra0"]
+    assert len(names) == 10
+    assert names[-1] == "extra7 and 12 more"
+
+
+async def test_a_refused_send_keeps_the_backends_answer():
+    error = {"detail": {"code": "session_closed", "message": "Closed."}}
+    plain, _ = await send_with({}, httpx.Response(409, json=error))
+    result, _ = await send_with({"files": []}, httpx.Response(409, json=error))
+    assert result.is_error
+    assert result.structured_content == plain.structured_content
+
+
+async def test_ignored_arguments_are_not_logged(mcp_logs):
+    await send_with({"private_name": "private-value"})
+    assert events(mcp_logs, "mcp_tool_called")
+    assert "private" not in "".join(str(vars(record)) for record in mcp_logs.records)
+
+
 async def test_instructions_say_steps_of_one_session_run_at_once():
     async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
         instructions = create_server(http).instructions

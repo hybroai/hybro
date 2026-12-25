@@ -518,6 +518,10 @@ contains the owner's answer. `include_raw: true` adds the backend response as
 `raw`. A missing `client_request_id` is generated; a retried call must pass the
 same value to get the same receipt instead of a new send. One with a control
 character is refused with `invalid_request`, which names the field.
+Arguments that `send_message` does not have, such as `files`, are ignored: the
+message is sent, and the receipt's `next_action` starts by naming them
+("Ignored arguments: files. send_message does not have them."), also on a
+retry. A backend error does not name them.
 A missing `client_label` defaults to "MCP client" when a session is opened
 without a token; with a token the backend uses the client's name.
 
