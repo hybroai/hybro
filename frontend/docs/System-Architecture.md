@@ -1252,7 +1252,8 @@ destinations; the active item's icon uses the primary color:
   "Chats, N need input".
 - **Inbox** opens `/sessions` and stays active on `/sessions/*`. It lists the
   sessions that outside clients open through MCP or the Sessions API and shows
-  a count badge for sessions in `waiting_on_owner`.
+  a count badge for sessions in `waiting_on_owner`. The table's columns appear by
+  the table's own width, so a name keeps its room beside an open sidebar.
 - **Rules** opens `/rules`, the owner's check rules.
 - **Access** opens `/connect/mcp` and stays active on `/connect/*`.
 - **Settings** opens `/settings/model-provider` and stays active on
