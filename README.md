@@ -79,6 +79,7 @@ several minutes. Later starts reuse `hybro:dev`. Rebuild after code changes:
 | | Released | Checkout |
 |---|---|---|
 | Command | `hybro` | `./scripts/hybro` |
+| Container | `hybro` | `hybro-dev` |
 | App, API, and MCP | http://localhost:3000 | http://localhost:3100 |
 | Data | `hybro-data` | `hybro-dev-data` |
 
