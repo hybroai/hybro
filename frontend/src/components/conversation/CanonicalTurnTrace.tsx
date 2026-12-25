@@ -18,9 +18,15 @@ import { routes } from '@/lib/routes'
 import { useTurnPresentationStore } from '@/stores/turn-presentation-store'
 import { useTurnDurationLabel } from './turn-trace-time'
 
-function traceState(turn: TurnProjection): 'Running' | 'Waiting for input' | 'Finished' {
+/** The trace says "Stopped" for such a Run, so nothing below it repeats that. */
+export function stoppedByPerson(turn: TurnProjection): boolean {
+  return turn.state === 'canceled' && turn.terminalCode === 'user_requested'
+}
+
+function traceState(turn: TurnProjection): 'Running' | 'Waiting for input' | 'Stopped' | 'Finished' {
   if (turn.state === 'active') return 'Running'
   if (turn.state === 'awaiting_input') return 'Waiting for input'
+  if (stoppedByPerson(turn)) return 'Stopped'
   return 'Finished'
 }
 
@@ -110,6 +116,7 @@ function ToolMarker({
         failed && 'conversation-trace-action-danger',
         waiting && 'conversation-trace-action-warning',
         completed && 'conversation-trace-action-success',
+        canceled && 'conversation-trace-action-neutral',
       )}
     >
       <MarkerIcon><Bot /></MarkerIcon>

@@ -131,6 +131,7 @@ function AgentResponseDetailHeader({
   const toneColors: Record<AgentDisplayProps['tone'], string> = {
     accent: 'hsl(var(--color-primary))',
     muted: 'var(--conversation-agent-green)',
+    neutral: 'var(--conversation-text-muted)',
     danger: 'var(--conversation-danger)',
     warning: 'var(--conversation-agent-yellow)',
   }

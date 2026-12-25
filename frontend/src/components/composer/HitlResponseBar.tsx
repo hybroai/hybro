@@ -79,6 +79,8 @@ interface HitlResponseBarProps {
   ) => Promise<void>
   onCancel?: (requestId: string, interactionId?: string) => Promise<void>
   onRefresh?: () => Promise<void>
+  /** Take the focus only when no element has it, and without scrolling. */
+  keepOutsideFocus?: boolean
 }
 
 type DraftValue = HitlDraftValue
@@ -394,7 +396,7 @@ function PromptQuestion({
   )
 }
 
-export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlResponseBarProps) {
+export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, keepOutsideFocus = false }: HitlResponseBarProps) {
   const ordered = useMemo(() => sortHitls(hitls), [hitls])
   const interactionId = ordered[0]?.interactionId
   const interactionKey = `${interactionId ?? 'none'}:${ordered.map(hitl => hitl.hitlId).join(',')}`
@@ -537,6 +539,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
   useEffect(() => {
     if (!answerSurfaceReady) return
     const frame = window.requestAnimationFrame(() => {
+      if (keepOutsideFocus && document.activeElement !== document.body) return
       const acceptsTextInput = currentPromptType === 'text'
         || currentPromptType === 'textarea'
         || currentPromptType === 'date'
@@ -546,10 +549,10 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
         )
         : null
       const target = activeControl ?? headingRef.current
-      target?.focus()
+      target?.focus({ preventScroll: keepOutsideFocus })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [answerSurfaceReady, currentId, currentPromptType, submissionError, interactionKey])
+  }, [answerSurfaceReady, currentId, currentPromptType, submissionError, interactionKey, keepOutsideFocus])
 
   useEffect(() => {
     if (!showApplying || !onRefresh) return

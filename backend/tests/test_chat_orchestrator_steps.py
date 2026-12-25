@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -394,6 +395,37 @@ async def test_end_frame_follows_the_result_status(state, outcome, failure_reaso
     assert (stored.status, stored.reason) == expected
 
 
+@pytest.mark.parametrize(
+    ("agent_message", "shown"),
+    [
+        ("In use by another.", "The agent said: In use by another."),
+        ("m" * 500, "The agent said: " + "m" * 484),
+        (None, "The agent failed the task."),
+    ],
+    ids=["agent", "cut", "hybro"],
+)
+async def test_the_failed_calls_frame_marks_the_agents_own_words(agent_message, shown):
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire([tool_events(task_call("c1")), final_events("done")], core=core)
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+    core.end(
+        core.sends[0]["client_request_id"],
+        "failed",
+        reason="agent_failed",
+        error=SessionStepError(
+            code="agent_failed",
+            message="The agent failed the task.",
+            agent_message=agent_message,
+        ),
+    )
+    await runner
+
+    (end,) = await _ends(wired)
+    assert (end["error_code"], end["error_message"]) == ("agent_failed", shown)
+
+
 async def test_a_denied_call_is_not_a_declaration_failure():
     core = FakeCore()
     core.auto_end = "denied"
@@ -484,7 +516,7 @@ async def test_the_deadline_before_a_send_ends_budget_exhausted():
     original = wired.runtime.stream_turn
 
     async def slow(request, *, signal):
-        wired.clock.extra += __import__("datetime").timedelta(seconds=500)
+        wired.clock.extra += timedelta(seconds=500)
         async for event in original(request, signal=signal):
             yield event
 
@@ -520,9 +552,39 @@ async def test_the_sent_body_is_the_stored_body():
         # D17: the person's message after the task (B6 3.6).
         "text": "Plan a trip\n\n[The user's original message]\nhello",
         "client_request_id": call.step_id,
-        "time_limit_seconds": 120,
         "skill_id": "plan",
     }
+
+
+async def test_a_step_gets_the_mentioned_agents_name_not_the_editors_token():
+    wired = await wire(
+        [tool_events(task_call("c1", task="Plan a trip")), final_events("done")],
+        text="<@agent-a|Atlas> plan it",
+    )
+
+    await wired.run()
+
+    assert [send["text"] for send in wired.core.sends] == [
+        "Plan a trip\n\n[The user's original message]\n@Atlas plan it"
+    ]
+
+
+async def test_a_step_longer_than_the_turns_deadline_leaves_the_turn_its_time():
+    core = FakeCore()
+    core.auto_end = None
+    wired = await wire(
+        [tool_events(task_call("c1")), final_events("done")],
+        core=core,
+    )
+    runner = asyncio.create_task(wired.run())
+    await until(lambda: len(core.sends) == 1)
+
+    # The profile's deadline is 120 s; it does not count the wait.
+    wired.clock.extra += timedelta(hours=2)
+    core.end(core.sends[0]["client_request_id"])
+    await runner
+
+    assert (await wired.stored()).status == "completed"
 
 
 @pytest.mark.parametrize(("profile_id", "limit"), [("fast", 3), ("ultimate", 4)])

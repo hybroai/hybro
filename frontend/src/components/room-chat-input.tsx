@@ -25,12 +25,18 @@ import { DEFAULT_CHAT_MODE } from '@/lib/types/chat-mode'
 import { AttachmentPreview } from './attachment-preview'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { mentionColor } from '@/lib/mention-color'
+import { resolveTypedMentions } from '@/lib/typed-mentions'
+import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
 import { log } from '@/lib/log'
 
 export const MAX_MESSAGE_LENGTH = publicConfig().max_message_length
 const COUNTER_VISIBLE_THRESHOLD = Math.floor(MAX_MESSAGE_LENGTH * 0.95)
 const WARNING_THRESHOLD = Math.floor(MAX_MESSAGE_LENGTH * 0.99)
 const MENTION_CLIPBOARD_MIME = 'application/x-hybro-mentions'
+
+function mentionsIn(message: string): { id: string; name: string }[] {
+  return Array.from(message.matchAll(/<@([^|]+)\|([^>]+)>/g), match => ({ id: match[1], name: match[2] }))
+}
 
 export interface RoomChatInputAgent {
   id: string
@@ -223,9 +229,17 @@ export function RoomChatInput({
     return agents.filter(a => idSet.has(a.id))
   }, [agents, selectedGroup, selectedGroupDispatch, groups, roomAgentIds])
 
-  const filteredAgents = scopedAgents.filter(agent =>
-    agent.name.toLowerCase().includes(mentionQuery.toLowerCase())
-  )
+  // A fully typed name comes first, so Enter picks it over longer names that contain it.
+  const query = mentionQuery.toLowerCase()
+  const isFullName = (agent: RoomChatInputAgent) => agent.name.toLowerCase() === query.trimEnd()
+  const filteredAgents = scopedAgents
+    .filter(agent => agent.name.toLowerCase().includes(query) || isFullName(agent))
+    .sort((a, b) => Number(isFullName(b)) - Number(isFullName(a)))
+  // Text that matches no agent is ordinary text: the list closes and Enter sends.
+  const suggestionsOpen = showAgentSuggestions && (query === '' || filteredAgents.length > 0)
+
+  // Also holds the inactive agents, whose names must not be read as a shorter one.
+  const catalog = useCachedAgentCatalog()
 
   const agentNameMap = useMemo(
     () => Object.fromEntries(agents.map(a => [a.id, a.name])),
@@ -261,6 +275,8 @@ export function RoomChatInput({
   }
 
   const removeAttachment = (id: string) => {
+    // The button goes away with its attachment; keep a keyboard user in the composer.
+    if (document.activeElement?.matches(':focus-visible')) editorRef.current?.focus()
     setAttachments(prev => {
       const target = prev.find(a => a.id === id)
       if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl)
@@ -388,7 +404,8 @@ export function RoomChatInput({
     onExternalValueConsumed?.()
   }, [externalValue, message, onExternalValueConsumed, continuousExternalUpdate])
 
-  // Get plain text from editor (display format)
+  // Get plain text from editor. Finished mentions become newlines of the same
+  // length: offsets match the display format, but no mention is found in them.
   const getEditorText = (): string => {
     if (!editorRef.current) return ''
 
@@ -399,7 +416,7 @@ export function RoomChatInput({
       } else if (node.nodeType === Node.ELEMENT_NODE) {
         const element = node as HTMLElement
         if (element.classList.contains('room-mention')) {
-          text += `@${element.dataset.name || ''}`
+          text += '\n'.repeat(`@${element.dataset.name || ''}`.length)
         } else if (element.tagName === 'BR') {
           text += '\n'
         } else {
@@ -478,37 +495,12 @@ export function RoomChatInput({
     if (!selection || selection.rangeCount === 0 || !editorRef.current) return 0
 
     const range = selection.getRangeAt(0)
+    if (!editorRef.current.contains(range.endContainer)) return getEditorText().length
+
     const preCaretRange = range.cloneRange()
     preCaretRange.selectNodeContents(editorRef.current)
     preCaretRange.setEnd(range.endContainer, range.endOffset)
-
-    let position = 0
-    const traverse = (node: Node): boolean => {
-      if (node === range.endContainer) {
-        position += range.endOffset
-        return true
-      }
-
-      if (node.nodeType === Node.TEXT_NODE) {
-        position += node.textContent?.length || 0
-      } else if (node.nodeType === Node.ELEMENT_NODE) {
-        const element = node as HTMLElement
-        if (element.classList.contains('room-mention')) {
-          position += `@${element.dataset.name || ''}`.length
-        } else {
-          for (const child of Array.from(node.childNodes)) {
-            if (traverse(child)) return true
-          }
-        }
-      }
-      return false
-    }
-
-    for (const child of Array.from(editorRef.current.childNodes)) {
-      if (traverse(child)) break
-    }
-
-    return position
+    return serializeNodes(preCaretRange.cloneContents().childNodes).plain.length
   }
 
   // Set cursor position
@@ -580,9 +572,10 @@ export function RoomChatInput({
     const text = getEditorText()
     setPlainTextLength(text.length)
 
-    // Check for @ mentions
+    // Check for @ mentions. Names may hold spaces, hyphens and any script; an @
+    // after a word character or slash (an address) or before a space is plain text.
     const beforeCursor = text.slice(0, cursorPos)
-    const mentionMatch = beforeCursor.match(/@(\w*)$/)
+    const mentionMatch = beforeCursor.match(/(?<![\w/\p{Script=Latin}])@((?!\s)[^@\n]*)$/u)
 
     if (mentionMatch) {
       setMentionQuery(mentionMatch[1])
@@ -850,7 +843,10 @@ export function RoomChatInput({
   }, [message])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (showAgentSuggestions) {
+    // While an input method composes text, Enter and the arrows belong to it.
+    // Safari ends the composition before the confirming key, which has code 229.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (suggestionsOpen) {
       switch (e.key) {
         case 'ArrowDown':
           e.preventDefault()
@@ -900,15 +896,7 @@ export function RoomChatInput({
   }
 
   // Extract mentioned agents from the message
-  const mentionedAgents = useMemo(() => {
-    const mentionPattern = /<@([^|]+)\|([^>]+)>/g
-    const mentions: { id: string; name: string }[] = []
-    let match
-    while ((match = mentionPattern.exec(message)) !== null) {
-      mentions.push({ id: match[1], name: match[2] })
-    }
-    return mentions
-  }, [message])
+  const mentionedAgents = useMemo(() => mentionsIn(message), [message])
 
   // Put a failed send's draft back, unless the user has started a new one.
   const restoreDraft = (draftMessage: string, draftAttachments: PendingAttachment[]) => {
@@ -926,7 +914,10 @@ export function RoomChatInput({
   }
 
   const handleSubmit = async () => {
-    const trimmedMessage = message.trim()
+    // Without the catalog, an inactive agent's name would be read as a shorter one. A load that timed out leaves it empty.
+    const trimmedMessage = catalog?.length
+      ? resolveTypedMentions(message.trim(), [...agents, ...catalog].map(agent => agent.name), scopedAgents)
+      : message.trim()
     if ((!trimmedMessage && attachments.length === 0) || disableSend || disabled) {
       return
     }
@@ -937,8 +928,9 @@ export function RoomChatInput({
     }
 
     if (trimmedMessage || attachments.length > 0) {
-      const dispatch: MessageDispatchInput = mentionedAgents.length > 0
-        ? { mentioned_agent_ids: [mentionedAgents[0].id, ...mentionedAgents.slice(1).map((agent) => agent.id)] }
+      const [firstMention, ...otherMentions] = mentionsIn(trimmedMessage)
+      const dispatch: MessageDispatchInput = firstMention
+        ? { mentioned_agent_ids: [firstMention.id, ...otherMentions.map((agent) => agent.id)] }
         : selectedGroupDispatch
           ?? resolveSelectedGroupDispatch(selectedGroup ?? BUILTIN_GROUP_ALL_AGENTS)
       const submittedAttachments = attachments.length > 0 ? attachments : undefined
@@ -980,7 +972,7 @@ export function RoomChatInput({
   return (
     <div className="relative">
       {/* Agent suggestions dropdown */}
-      {showAgentSuggestions && (
+      {suggestionsOpen && (
         <div
           ref={suggestionsRef}
           className={cn(
@@ -1205,6 +1197,7 @@ export function RoomChatInput({
                           variant="ghost"
                           size="icon"
                           onClick={() => setIsEditorExpanded(prev => !prev)}
+                          aria-label={isEditorExpanded ? 'Collapse editor' : 'Expand editor'}
                           data-testid="expand-editor"
                           className={cn(
                             actionButtonClass,
@@ -1246,7 +1239,8 @@ export function RoomChatInput({
                         onClick={() => {
                           if (disableMentionButton || !editorRef.current) return
                           editorRef.current.focus()
-                          document.execCommand('insertText', false, '@')
+                          const afterWord = /\S$/.test(getEditorText().slice(0, getCursorPosition()))
+                          document.execCommand('insertText', false, afterWord ? ' @' : '@')
                           handleInput()
                         }}
                       >
@@ -1269,6 +1263,7 @@ export function RoomChatInput({
                             <Button
                               disabled
                               size="icon"
+                              aria-label="Sending..."
                               data-testid="sending-button"
                               className={actionButtonClass}
                             >
@@ -1291,6 +1286,7 @@ export function RoomChatInput({
                           <Button
                             disabled
                             size="icon"
+                            aria-label="Stopping..."
                             data-testid="cancelling-button"
                             className={cn(
                               actionButtonClass,
@@ -1318,6 +1314,7 @@ export function RoomChatInput({
                             "bg-muted text-muted-foreground",
                             "hover:bg-muted/80 transition-colors duration-200",
                           )}
+                          aria-label="Stop"
                           data-testid="stop-processing"
                         >
                           <Square className="h-3.5 w-3.5 fill-current" />

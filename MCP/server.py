@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import functools
+import inspect
 import json
 import logging
 import os
@@ -120,20 +121,27 @@ SessionState = Literal[
     "failed",
     "closed",
 ]
+STEP_TEXT_RULE = (
+    "An agent sees only the text of its own step, not the session and not its own "
+    "earlier replies: put everything it needs in the text."
+)
 CHECK_LATER = "Call check_session later with this session_id; do not resend."
 NEW_SESSION = "Start a new session if needed: call send_message without session_id."
 RECEIPT_NEXT_ACTION = (
     "Hybro has the message. Call check_session with this session_id for the "
     "agents' responses; do not resend."
 )
+# No response is on its way from the agent: the receipt says why instead.
+NO_RESPONSE_STATES = ("denied", "rejected", "waiting_on_owner", "closed")
 NEXT_ACTIONS = {
     "open": (
         "The session is open and has no message yet. Call send_message with "
         "this session_id to send its first message."
     ),
     "completed": (
-        "Done. The latest reply is the last entry in history. Send again with "
-        "the same session_id to continue, possibly with another agent."
+        "Done. The latest reply is the last entry in history. For a next step, "
+        "call send_message with the same session_id, for this or another agent. "
+        + STEP_TEXT_RULE
     ),
     "working": f"The agent is still working. {CHECK_LATER}",
     "waiting_on_owner": (
@@ -184,7 +192,8 @@ HTTP_NEXT_ACTIONS = {
         "The session is closed. Omit session_id to start a new session."
     ),
     "session_not_found": (
-        "The session was not found. Omit session_id to start a new session."
+        "The session was not found. With a client token, list_sessions shows your "
+        "sessions. Omit session_id to start a new session."
     ),
     "unknown_host": (
         "Hybro does not answer to the address this MCP client uses. Ask the "
@@ -253,6 +262,36 @@ CANCEL_NEXT_ACTIONS = {
     "step_not_found": (
         "The step was not found in this session. Use the step_id from "
         "send_message or check_session's history."
+    ),
+}
+
+# list_sessions reads this before HTTP_NEXT_ACTIONS: the backend refuses it
+# without a token also while no token is required.
+LIST_NEXT_ACTIONS = {
+    "client_token_required": (
+        "Listing sessions needs a client token. Ask the user to put one in this "
+        "MCP server's Authorization header (Bearer <token>). A session that was "
+        "opened without a token is not listed, and a client with a token cannot "
+        "reach it."
+    ),
+}
+
+# Where a client gets the value of each id that a tool puts in a backend path.
+ID_NEXT_ACTIONS = {
+    "agent_id": (
+        "Nothing was sent. Pass an agent_id as find_agents or discover_agents shows it."
+    ),
+    "session_id": (
+        "Nothing was sent. Pass the session_id that send_message returned; with a "
+        "client token, list_sessions shows your sessions."
+    ),
+    "step_id": (
+        "Nothing was sent. Pass the step_id from send_message or check_session's "
+        "history."
+    ),
+    "question_id": (
+        "Nothing was sent. Call check_session for the question_id of the question "
+        "that waits for your answer."
     ),
 }
 
@@ -459,13 +498,23 @@ class SessionHistoryEntry(BaseModel):
     question: SessionQuestion | None = None
 
 
-class SessionStatus(BaseModel):
+class SessionSummary(BaseModel):
     session_id: str
+    title: str | None = None
     state: SessionState
-    reason: str | None = None
     agents: list[SessionAgent]
     created_at: str
     updated_at: str
+
+
+class SessionList(BaseModel):
+    sessions: list[SessionSummary]
+    has_more: bool
+    next_action: str
+
+
+class SessionStatus(SessionSummary):
+    reason: str | None = None
     history: list[SessionHistoryEntry]
     next_action: str
 
@@ -613,6 +662,22 @@ _caller_headers: ContextVar[Mapping[str, str] | None] = ContextVar(
 )
 
 
+def is_path_id(name: str, value: str) -> bool:
+    """Whether value can be this id, and so fill its place in a backend path.
+
+    A step_id is the client's own client_request_id, so only a blank one is
+    refused here; the backend judges the rest. Hybro makes every other id
+    itself, and "mine" is the path of the client's own session list.
+    """
+    if not value.strip():
+        return False
+    if name == "step_id":
+        return True
+    if name == "session_id" and value == "mine":
+        return False
+    return value not in (".", "..") and not re.search(r"[/\x00-\x1f\x7f]", value)
+
+
 def caller_headers(ctx: object) -> Mapping[str, str] | None:
     """The MCP request's headers; None on stdio or the in-memory client."""
     return ctx.headers if isinstance(ctx, Context) else None
@@ -646,6 +711,25 @@ def caller_address(headers: Mapping[str, str] | None) -> dict[str, str]:
     if origin := headers.get("origin"):
         address["Origin"] = origin
     return address
+
+
+def ignored_arguments(ctx: Context, handler: Callable[..., object]) -> str:
+    """A note that names the arguments of this call that the tool does not have.
+
+    The SDK drops them before the handler runs. The names are the caller's own
+    text, so they are cleaned and limited; their values are never repeated.
+    """
+    given = (ctx.request_context.params or {}).get("arguments") or {}
+    known = inspect.signature(handler).parameters.keys() - {"ctx"}
+    unknown = [name for name in given if name not in known]
+    if not unknown:
+        return ""
+    names = ", ".join(
+        "".join(char if char.isprintable() else "?" for char in name[:64])
+        for name in unknown[:10]
+    )
+    more = f" and {len(unknown) - 10} more" if len(unknown) > 10 else ""
+    return f"Ignored arguments: {names}{more}. {handler.__name__} does not have them. "
 
 
 def logged_tool(
@@ -724,7 +808,9 @@ def create_server(
             "3) Call send_message with plain text. It returns a receipt at once: "
             "status created (a new session) or accepted, the session_id, the "
             "step_id of this message, and its created_at and updated_at. Pass "
-            "session_id back to continue, with the same or another agent. The "
+            "session_id back to add a step to that session, for the same or another "
+            f"agent. {STEP_TEXT_RULE} If you no longer have a session_id, "
+            "list_sessions shows the sessions of your client token. The "
             "steps of one session run at once: when one step needs another's "
             "result, wait until check_session shows the first step ended before "
             "you send the next. "
@@ -784,14 +870,16 @@ def create_server(
         method: Literal["GET", "POST", "DELETE"],
         path: str,
         *,
+        ids: Mapping[str, str] | None = None,
         params: dict[str, str | int] | None = None,
         payload: dict[str, JsonValue] | None = None,
         hints: Mapping[str | int, str] | None = None,
     ) -> dict[str, JsonValue] | CallToolResult:
         """Return the JSON body of a successful call, or a tool error result.
 
-        hints maps a backend error code or status to this tool's own next step;
-        504 is also a response that never came.
+        ids fills the {names} in path with ids the client gave; one that cannot
+        be an id is refused here. hints maps a backend error code or status to
+        this tool's own next step; 504 is also a response that never came.
         """
         # Bound by logged_tool for every tool call.
         http_request_id = get_log_context()["request_id"]
@@ -822,6 +910,20 @@ def create_server(
                 },
                 is_error=True,
             )
+
+        ids = ids or {}
+        for name, value in ids.items():
+            if not is_path_id(name, value):
+                return error(
+                    "INVALID_ID", f"{name} is not a valid ID.", ID_NEXT_ACTIONS[name]
+                )
+        # The HTTP client resolves a segment of plain dots, but not of %2E.
+        path = path.format_map(
+            {
+                name: quote(value, safe="").replace(".", "%2E")
+                for name, value in ids.items()
+            }
+        )
 
         headers = {"X-Request-ID": http_request_id, VIA_HEADER: "mcp"}
         if listen == "public":
@@ -976,7 +1078,9 @@ def create_server(
 
         Use it when find_agents results are not enough to choose.
         """
-        body = await request("GET", f"agents/{quote(agent_id, safe='')}/profile")
+        body = await request(
+            "GET", "agents/{agent_id}/profile", ids={"agent_id": agent_id}
+        )
         if isinstance(body, CallToolResult):
             return body
         return tool_result(with_subnets(body))
@@ -1026,15 +1130,16 @@ def create_server(
             Field(
                 min_length=1,
                 max_length=10000,
-                description="The task or reply, in plain text.",
+                description=f"The task, in plain text. {STEP_TEXT_RULE}",
             ),
         ],
         session_id: Annotated[
             str | None,
             Field(
                 description=(
-                    "The session_id from an earlier send_message, to continue "
-                    "that session. Omit to open a new session."
+                    "The session_id from send_message or list_sessions, to add "
+                    "this step to that session. It keeps related steps together; "
+                    "the agent does not see them. Omit to open a new session."
                 )
             ),
         ] = None,
@@ -1050,7 +1155,8 @@ def create_server(
                     "Idempotency key for this message, unique across all of this "
                     "client's sessions. A retry of the same message with the same "
                     "value returns the earlier outcome; a different message with "
-                    "it is refused. Generated when omitted."
+                    "it is refused. At most 128 characters, no control characters. "
+                    "Generated when omitted."
                 ),
             ),
         ] = None,
@@ -1110,7 +1216,12 @@ def create_server(
             "message": str(body.get("message", "")),
             "created_at": str(body.get("created_at", "")),
             "updated_at": str(body.get("updated_at", "")),
-            "next_action": RECEIPT_NEXT_ACTION,
+            "next_action": ignored_arguments(ctx, send_message)
+            + (
+                next_action(state, None)
+                if state in NO_RESPONSE_STATES
+                else RECEIPT_NEXT_ACTION
+            ),
         }
         if include_raw:
             result["raw"] = body
@@ -1122,10 +1233,40 @@ def create_server(
         ),
     )
     @logged_tool
+    async def list_sessions(ctx: Context) -> Annotated[CallToolResult, SessionList]:
+        """List your sessions: the 50 most recently active, newest first.
+
+        Use it to find a session_id that you no longer have. A title is the start
+        of the session's first message, unless the session was opened with a
+        title. The sessions are those of your client token, so other programs
+        that use the same token share them. Needs a client token.
+        """
+        body = await request("GET", "sessions/mine", hints=LIST_NEXT_ACTIONS)
+        if isinstance(body, CallToolResult):
+            return body
+        if not body["sessions"]:
+            action = (
+                "You have no sessions. Call send_message without session_id to "
+                "open one."
+            )
+        else:
+            action = (
+                "Call check_session with a session_id to read its messages and replies."
+            )
+            if body["has_more"]:
+                action += " Older sessions are not shown."
+        return tool_result({**body, "next_action": action})
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=True, idempotent_hint=True, open_world_hint=False
+        ),
+    )
+    @logged_tool
     async def check_session(
         ctx: Context,
         session_id: Annotated[
-            str, Field(description="The session_id returned by send_message.")
+            str, Field(description="A session_id from send_message or list_sessions.")
         ],
     ) -> Annotated[CallToolResult, SessionStatus]:
         """Check a session: its state, agents, and history.
@@ -1136,7 +1277,9 @@ def create_server(
         A message whose agent asked something reads waiting_on_client, with its
         question: answer that with answer_question.
         """
-        body = await request("GET", f"sessions/{quote(session_id, safe='')}")
+        body = await request(
+            "GET", "sessions/{session_id}", ids={"session_id": session_id}
+        )
         if isinstance(body, CallToolResult):
             return body
         reason = body.get("reason") if isinstance(body.get("reason"), str) else None
@@ -1161,14 +1304,16 @@ def create_server(
     async def close_session(
         ctx: Context,
         session_id: Annotated[
-            str, Field(description="The session_id returned by send_message.")
+            str, Field(description="A session_id from send_message or list_sessions.")
         ],
     ) -> Annotated[CallToolResult, SessionClosed]:
         """Close a session. Pending work is canceled and further sends refused.
 
         The record stays readable by the owner in Hybro.
         """
-        body = await request("POST", f"sessions/{quote(session_id, safe='')}/close")
+        body = await request(
+            "POST", "sessions/{session_id}/close", ids={"session_id": session_id}
+        )
         if isinstance(body, CallToolResult):
             return body
         return tool_result(body)
@@ -1185,7 +1330,7 @@ def create_server(
     async def delete_session(
         ctx: Context,
         session_id: Annotated[
-            str, Field(description="The session_id returned by send_message.")
+            str, Field(description="A session_id from send_message or list_sessions.")
         ],
     ) -> Annotated[CallToolResult, SessionDeleted]:
         """Permanently delete a session and all its data.
@@ -1195,7 +1340,8 @@ def create_server(
         """
         body = await request(
             "DELETE",
-            f"sessions/{quote(session_id, safe='')}",
+            "sessions/{session_id}",
+            ids={"session_id": session_id},
             hints={
                 "session_not_found": (
                     "The session was not found: it does not exist or is "
@@ -1220,7 +1366,7 @@ def create_server(
     async def cancel_step(
         ctx: Context,
         session_id: Annotated[
-            str, Field(description="The session_id returned by send_message.")
+            str, Field(description="A session_id from send_message or list_sessions.")
         ],
         step_id: Annotated[
             str, Field(description="The step_id returned by send_message.")
@@ -1234,8 +1380,8 @@ def create_server(
         """
         body = await request(
             "POST",
-            f"sessions/{quote(session_id, safe='')}/steps/"
-            f"{quote(step_id, safe='')}/cancel",
+            "sessions/{session_id}/steps/{step_id}/cancel",
+            ids={"session_id": session_id, "step_id": step_id},
             hints=CANCEL_NEXT_ACTIONS,
         )
         if isinstance(body, CallToolResult):
@@ -1255,7 +1401,7 @@ def create_server(
     async def answer_question(
         ctx: Context,
         session_id: Annotated[
-            str, Field(description="The session_id returned by send_message.")
+            str, Field(description="A session_id from send_message or list_sessions.")
         ],
         question_id: Annotated[
             str, Field(description="The question_id from check_session's question.")
@@ -1295,8 +1441,8 @@ def create_server(
         }
         body = await request(
             "POST",
-            f"sessions/{quote(session_id, safe='')}/questions/"
-            f"{quote(question_id, safe='')}/answer",
+            "sessions/{session_id}/questions/{question_id}/answer",
+            ids={"session_id": session_id, "question_id": question_id},
             payload={key: value for key, value in given.items() if value is not None},
             hints=ANSWER_NEXT_ACTIONS,
         )

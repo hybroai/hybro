@@ -11,7 +11,6 @@ ended Step (``step_tool_result``).
 from __future__ import annotations
 
 import asyncio
-import math
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -534,8 +533,6 @@ async def _store_calls(
     modes = {
         entry.definition.name: entry.input_modes for entry in run.tool_catalog.entries
     }
-    remaining = (run.budget.deadline_at - host.clock.now()).total_seconds()
-    time_limit = max(1, math.floor(remaining))
     calls = list(turn.calls)
     for call in accepted:
         index = len(calls)
@@ -550,7 +547,6 @@ async def _store_calls(
                 accepts_text(modes.get(call.tool_name, [])),
             ),
             "client_request_id": step_id,
-            "time_limit_seconds": time_limit,
         }
         if target.skill_id is not None:
             body["skill_id"] = target.skill_id

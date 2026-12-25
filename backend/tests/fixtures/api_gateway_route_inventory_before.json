@@ -1417,6 +1417,25 @@
     "include_in_schema": true
   },
   {
+    "path": "/api/v1/sessions/mine",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_own_sessions",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_session_access",
+      "require_client_token"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
     "path": "/api/v1/sessions/{session_id}",
     "methods": [
       "DELETE"

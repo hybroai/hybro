@@ -7,6 +7,7 @@ import logging
 
 import httpx
 import pytest
+from google.protobuf.json_format import MessageToDict
 
 from a2a_adapter import bounded_http
 from common.a2a_constants import (
@@ -15,11 +16,13 @@ from common.a2a_constants import (
 )
 from tests._step_rig import (
     AGENT_ID,
+    AGENT_URL,
     RefusedAtConnect,
     blocking_stub,
     card,
     streaming_stub,
 )
+from tests.fakes.a2a_v1 import make_v03_card_json
 from tests.fakes.a2a_v1_agent import (
     completed_task_payload,
     text_artifact_update,
@@ -63,12 +66,14 @@ async def test_a_streaming_card_streams_and_sends_the_prompt_once(make_rig):
     assert message["messageId"] == call["message_id"]
 
 
-async def test_a_card_without_streaming_gets_one_blocking_send(make_rig):
-    rig = await make_rig(stub=blocking_stub(text="blocked"))
+async def test_a_card_without_streaming_gets_one_send(make_rig):
+    """It asks for the task at once, so that Hybro knows it while the agent works."""
+    rig = await make_rig(stub=blocking_stub(text="sent"))
     step = await _run(rig)
-    assert step["reply"] == "blocked"
-    assert [r["method"] for r in rig.stub.requests] == ["SendMessage"]
-    assert "pushNotificationConfig" not in json.dumps(rig.stub.requests[0]["params"])
+    assert step["reply"] == "sent"
+    (sent,) = rig.stub.requests
+    assert sent["method"] == "SendMessage"
+    assert sent["params"]["configuration"] == {"returnImmediately": True}
     assert (await _call_record(rig))["mode"] == "send"
 
 
@@ -145,14 +150,16 @@ async def test_a_message_reply_completes(make_rig):
     assert step["reply"] == "hi there"
 
 
-def _failed(state: str = "TASK_STATE_FAILED", error: object = None) -> dict:
+def _failed(
+    state: str = "TASK_STATE_FAILED", error: object = None, text: str = "broke"
+) -> dict:
     task = completed_task_payload(artifacts=[])
     task["status"] = {
         "state": state,
         "message": {
             "messageId": "s",
             "role": "ROLE_AGENT",
-            "parts": [{"text": "broke", "mediaType": "text/plain"}],
+            "parts": [{"text": text, "mediaType": "text/plain"}],
             **(
                 {"metadata": {HYBRO_A2A_ERROR_METADATA_KEY: error}}
                 if error is not None
@@ -182,8 +189,8 @@ async def test_a_failed_task_keeps_the_agents_code_and_message(make_rig):
     ("error", "agent_code", "agent_message"),
     [
         ({"code": "ok", "message": "m" * 900}, "ok", "m" * 500),
-        ({"code": "ok", "message": "m" * 32_001}, "ok", None),
-        ({"code": "bad code!", "message": "x"}, None, None),
+        ({"code": "ok", "message": "m" * 32_001}, "ok", "broke"),
+        ({"code": "bad code!", "message": "x"}, None, "x"),
     ],
 )
 async def test_the_agents_error_is_bounded(make_rig, error, agent_code, agent_message):
@@ -202,7 +209,59 @@ async def test_the_agents_error_is_bounded(make_rig, error, agent_code, agent_me
 )
 async def test_other_terminal_states_fail_with_their_code(make_rig, state, code):
     rig = await make_rig(stub=streaming_stub(frames=[_failed(state=state)]))
-    assert (await _run(rig))["error"]["code"] == code
+    error = (await _run(rig))["error"]
+    assert (error["code"], error["agent_code"]) == (code, None)
+    assert error["agent_message"] == "broke"
+
+
+BUSY = "This agent is in use by another conversation. Key sk-live-123."
+
+
+@pytest.mark.parametrize("how", ["task frame", "status frame", "send"])
+async def test_a_failed_tasks_status_text_is_the_agents_message(make_rig, how):
+    """An agent that follows plain A2A gives its reason in ``status.message``."""
+    failed = _failed(text=BUSY)
+    if how == "send":
+        stub = blocking_stub(send_result=failed)
+    elif how == "task frame":
+        stub = streaming_stub(frames=[failed])
+    else:
+        update = {
+            "taskId": failed["task"]["id"],
+            "contextId": failed["task"]["contextId"],
+            "status": failed["task"]["status"],
+        }
+        stub = streaming_stub(frames=[{"statusUpdate": update}])
+    rig = await make_rig(stub=stub, secret_values=("sk-live-123",))
+
+    step = await _run(rig)
+
+    error = step["error"]
+    assert (step["reason"], error["message"]) == (
+        "agent_failed",
+        "The agent failed the task.",
+    )
+    assert error["agent_code"] is None
+    said = "This agent is in use by another conversation. Key "
+    assert error["agent_message"].startswith(said)
+    assert "sk-live-123" not in error["agent_message"]
+    async with rig.client() as client:
+        session_id = (await _call_record(rig))["session_id"]
+        [owner_step] = (await rig.owner_steps(client, session_id))["steps"]
+    assert owner_step["reason"] == "agent_failed"
+    assert owner_step["agent_message"] == error["agent_message"]
+
+
+async def test_the_status_text_is_cut_as_every_agent_message(make_rig):
+    rig = await make_rig(stub=streaming_stub(frames=[_failed(text="m" * 900)]))
+    assert (await _run(rig))["error"]["agent_message"] == "m" * 500
+
+
+async def test_an_agent_code_goes_with_the_status_text(make_rig):
+    frame = _failed(error={"code": "busy"}, text="In use.")
+    rig = await make_rig(stub=streaming_stub(frames=[frame]))
+    error = (await _run(rig))["error"]
+    assert (error["agent_code"], error["agent_message"]) == ("busy", "In use.")
 
 
 async def test_a_secret_in_the_reply_is_redacted(make_rig):
@@ -215,19 +274,21 @@ async def test_a_secret_in_the_reply_is_redacted(make_rig):
     assert reply.startswith("the key is ")
 
 
-async def test_a_working_blocking_reply_is_unfinished(make_rig):
+async def test_a_working_blocking_reply_is_read_and_its_task_is_lost(make_rig):
     task = completed_task_payload()
     task["status"] = {"state": "TASK_STATE_WORKING"}
     rig = await make_rig(stub=blocking_stub(send_result={"task": task}))
-    assert (await _run(rig))["error"]["code"] == "agent_task_unfinished"
+    assert (await _run(rig))["error"]["code"] == "agent_task_lost"
     # The agent does not know the task any more.
     assert len(rig.stub.reads) == 1
 
 
-async def test_a_stream_without_a_terminal_frame_is_unfinished(make_rig):
+async def test_a_stream_without_a_terminal_frame_is_read_and_its_task_is_lost(
+    make_rig,
+):
     frames = [{"statusUpdate": text_status_update(state="TASK_STATE_WORKING")}]
     rig = await make_rig(stub=streaming_stub(frames=frames))
-    assert (await _run(rig))["error"]["code"] == "agent_task_unfinished"
+    assert (await _run(rig))["error"]["code"] == "agent_task_lost"
     assert (await _call_record(rig))["task_id"] == "task-1"
     assert len(rig.stub.reads) == 1
 
@@ -306,14 +367,14 @@ def _dropping_transport(stub, *, after_frames: list[dict]):
     return lambda: _Transport()
 
 
-async def test_a_drop_mid_stream_is_uncertain_and_keeps_the_task_id(make_rig):
+async def test_a_drop_mid_stream_keeps_the_task_id_and_reads_the_task(make_rig):
     stub = streaming_stub()
     frames = [{"statusUpdate": text_status_update(task_id="task-7")}]
     rig = await make_rig(
         stub=stub, transport=_dropping_transport(stub, after_frames=frames)
     )
     step = await _run(rig)
-    assert step["error"]["code"] == "delivery_uncertain"
+    assert step["error"]["code"] == "agent_task_lost"
     assert stub.send_count == 1
     assert (await _call_record(rig))["task_id"] == "task-7"
     assert [read["id"] for read in stub.reads] == ["task-7"]
@@ -326,6 +387,71 @@ async def test_a_drop_during_the_send_is_uncertain(make_rig):
     )
     assert (await _run(rig))["error"]["code"] == "delivery_uncertain"
     assert stub.send_count == 1
+
+
+SIGN_IN_TEXT = "The agent requires a sign-in, which Hybro does not support yet."
+
+
+class _AnswersSends(httpx.AsyncBaseTransport):
+    """An agent that serves ``card`` and answers every POST with ``status``."""
+
+    def __init__(self, card_json: dict, status: int, body: object = None) -> None:
+        self.card = card_json
+        self.status = status
+        self.body = body
+        self.posts = 0
+
+    async def handle_async_request(self, request):
+        if request.method == "GET":
+            return httpx.Response(200, json=self.card)
+        self.posts += 1
+        return httpx.Response(self.status, json=self.body, request=request)
+
+
+def _card_json(version: str, streaming: bool, binding: str = "JSONRPC") -> dict:
+    capabilities = {"streaming": streaming}
+    if version == "0.3":
+        return make_v03_card_json(
+            url=AGENT_URL, capabilities=capabilities, preferred_transport=binding
+        )
+    return MessageToDict(card(capabilities=capabilities, protocol_binding=binding))
+
+
+@pytest.mark.parametrize("version", ["1.0", "0.3"])
+@pytest.mark.parametrize("streaming", [True, False], ids=["stream", "send"])
+@pytest.mark.parametrize("binding", ["JSONRPC", "HTTP+JSON"])
+@pytest.mark.parametrize("body", [{"error": "Unauthorized"}, "Unauthorized"])
+async def test_a_401_to_the_message_requires_a_sign_in(
+    make_rig, version, streaming, binding, body
+):
+    # Two bodies on which an SDK transport raises an error of its own.
+    agent = _AnswersSends(_card_json(version, streaming, binding), 401, body)
+    rig = await make_rig(transport=lambda: agent)
+    error = (await _run(rig))["error"]
+    assert (error["code"], error["message"]) == ("agent_sign_in_required", SIGN_IN_TEXT)
+    assert agent.posts == 1
+    assert rig.sleeps == []
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["stream", "send"])
+async def test_a_403_to_the_message_stays_uncertain(make_rig, streaming):
+    agent = _AnswersSends(_card_json("1.0", streaming), 403)
+    rig = await make_rig(transport=lambda: agent)
+    assert (await _run(rig))["error"]["code"] == "delivery_uncertain"
+    assert agent.posts == 1
+
+
+@pytest.mark.parametrize("first", [401, 404])
+async def test_a_card_401_requires_a_sign_in(make_rig, first):
+    status = {
+        "/.well-known/agent-card.json": first,
+        "/.well-known/agent.json": 401,
+    }
+    rig = await make_rig(stub=streaming_stub(card_path_status=status))
+    error = (await _run(rig))["error"]
+    assert (error["code"], error["message"]) == ("agent_sign_in_required", SIGN_IN_TEXT)
+    assert rig.sleeps == []
+    assert rig.stub.send_count == 0
 
 
 async def test_a_card_5xx_is_retried_then_transport_unavailable(make_rig):

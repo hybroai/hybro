@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, cleanup } from '@testing-library/react'
+import { render, screen, cleanup } from '../../utils/test-utils'
 import { RoomChatInput } from '@/components/room-chat-input'
 
 vi.mock('@/components/group-selector', () => ({

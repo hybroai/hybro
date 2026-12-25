@@ -2,7 +2,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agent.protocols import AgentSuggestionService, serialize_agent_suggestion_result
 from api_gateway.dependencies import (
@@ -26,6 +26,7 @@ from common.observability import log_id
 from common.protocols import RoomRouteReader
 from common.utils.logger import get_logger
 from models.file_upload import MAX_ATTACHMENT_REFS_PER_REQUEST
+from models.request import INVALID_MESSAGE
 from models.response import (
     ActiveRunRef,
     RoomCenterActiveRunsResponse,
@@ -624,7 +625,7 @@ async def send_message(
         mode=mode,
         scope_source=source,
         scope_size=len(mentioned_agent_ids or []),
-        attachment_count=len(attachments or []),
+        attachment_count=len(attachments) if isinstance(attachments, list) else 0,
         inline_file_count=len(inline_file_ids or []),
         message_length=_message_text_len(message),
     )
@@ -633,18 +634,27 @@ async def send_message(
     if isinstance(message, dict):
         related_message_id = message.get("related_message_id") or ""
 
-    execution_request = ExecutionRequest(
-        conversation_id=conversation_id,
-        sender_id=user.user_id,
-        sender_name=getattr(user, "username", None) or getattr(user, "email", None),
-        message=jsonable_encoder(message),
-        attachments=jsonable_encoder(attachments),
-        inline_file_ids=inline_file_ids,
-        client_request_id=client_request_id,
-        parent_message_id=related_message_id or None,
-        mode=mode,
-        agent_scope=normalized_scope,
-    )
+    try:
+        execution_request = ExecutionRequest(
+            conversation_id=conversation_id,
+            sender_id=user.user_id,
+            sender_name=getattr(user, "username", None) or getattr(user, "email", None),
+            message=jsonable_encoder(message),
+            attachments=jsonable_encoder(attachments),
+            inline_file_ids=inline_file_ids,
+            client_request_id=client_request_id,
+            parent_message_id=related_message_id or None,
+            mode=mode,
+            agent_scope=normalized_scope,
+        )
+    except ValidationError:
+        return RoomCenterUserMessageResponse(
+            message_id=None,
+            message=None,
+            success=False,
+            error=INVALID_MESSAGE,
+            status_code=400,
+        )
     await _persist_room_mode_if_changed(
         conversation_id=conversation_id,
         room=room,

@@ -1,7 +1,8 @@
 # Stores that released versions left
 
 What a released Hybro stored for its Sessions, and what it answered for them. The
-start of a newer version copies such a store (`session/migration.py`). Do not edit
+start of a newer version copies such a store and then deletes it
+(`session/migration.py`). Do not edit
 these files by hand: a test that needs another shape changes its own copy.
 
 - `v0_2_19.json`: from the first release that stored Sessions.

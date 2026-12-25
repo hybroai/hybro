@@ -55,6 +55,8 @@ from models.session import (
     MAX_SESSION_FILE_BYTES,
     MAX_STEP_FILES_BYTES,
     RECEIPT_TIP,
+    ClientSessionList,
+    ClientSessionSummary,
     SessionAgent,
     SessionClient,
     SessionClientChoice,
@@ -74,6 +76,7 @@ from models.session import (
     SessionQuestionAnswer,
     SessionQuestionAnswered,
     SessionReceiptStatus,
+    SessionState,
     SessionStatus,
     SessionStep,
     SessionStepEvent,
@@ -114,6 +117,7 @@ logger = get_logger(__name__)
 
 READ_PAGE = 200
 LIST_LIMIT = 100
+CLIENT_LIST_LIMIT = 50
 TITLE_MAX = 120
 FINGERPRINT_CONFLICT_ERROR = (
     "The client_request_id was already used for a different request"
@@ -121,6 +125,17 @@ FINGERPRINT_CONFLICT_ERROR = (
 _RECEIPT_MESSAGES: dict[SessionReceiptStatus, str] = {
     "created": "Created.",
     "accepted": "Received.",
+}
+# No response is on its way in these states: the receipt says why instead of
+# ``RECEIPT_TIP``. The last two only show on a retry.
+_NO_RESPONSE_TIPS: dict[SessionState, str] = {
+    "denied": "A check rule denied the agent call.",
+    "waiting_on_owner": (
+        "The agent call waits for the owner's decision. Query this session later "
+        "(MCP check_session, or GET /sessions/{session_id})."
+    ),
+    "rejected": "The owner rejected the agent call.",
+    "closed": "The session was closed before the agent answered.",
 }
 _STEP_STATES: dict[str, StepState] = {
     "allow": "running",
@@ -158,7 +173,7 @@ class _AgentRefused(AppError):
 
 
 def _title(text: str | None) -> str | None:
-    """The owner-facing name: the text on one line, cut to 120 characters."""
+    """The Session's name: the text on one line, cut to 120 characters."""
     line = " ".join((text or "").split())
     if len(line) <= TITLE_MAX:
         return line or None
@@ -174,14 +189,6 @@ def _opening_label(label: str | None, client: ClientIdentity) -> str | None:
             "client_label is required to open a session without a client token",
         )
     return label
-
-
-def time_limit(step_seconds: int | None, owner_seconds: float) -> float:
-    """The seconds a Step's exchanges with its agent may take: the smaller of the Step's own limit
-    and the owner's, and the owner's when the Step has none."""
-    if step_seconds is None:
-        return owner_seconds
-    return min(step_seconds, owner_seconds)
 
 
 async def _resolve_agent(
@@ -392,7 +399,6 @@ class SessionService:
         rules: CallRules,
         clients: ClientRegistry,
         counter: AgentCallCounter,
-        time_limit_seconds: float,
         slots: StreamSlots | None = None,
     ) -> None:
         self._sessions = sessions
@@ -404,7 +410,6 @@ class SessionService:
         self._rules = rules
         self._clients = clients
         self._counter = counter
-        self._time_limit_seconds = time_limit_seconds
         self._slots = slots or StreamSlots()
 
     # -- the client ----------------------------------------------------------
@@ -547,7 +552,7 @@ class SessionService:
             self._approval.watch(question)
         if call is not None:
             self._execution.start(
-                call, step.prompt, files=step.files, time_limit=self._limit(step)
+                call, step.prompt, files=step.files, time_limit=step.time_limit_seconds
             )
         return self._receipt(record, step)
 
@@ -630,6 +635,30 @@ class SessionService:
             raise _error("file_not_found", "File not found")
         return file, stream
 
+    async def list_for_client(self, *, client: ClientIdentity) -> ClientSessionList:
+        """The client's 50 Sessions of latest activity, closed ones too."""
+        async with _reading("all", "client_list"):
+            page = await self._sessions.newest(
+                limit=CLIENT_LIST_LIMIT + 1, client_ids=[client.client_id]
+            )
+            sessions = []
+            for record in page[:CLIENT_LIST_LIMIT]:
+                steps = await self._summaries(record.session_id)
+                state, _reason = _state(record, steps)
+                sessions.append(
+                    ClientSessionSummary(
+                        session_id=record.session_id,
+                        title=record.title,
+                        state=state,
+                        agents=_agents(steps),
+                        created_at=record.opened_at,
+                        updated_at=record.last_activity_at,
+                    )
+                )
+        return ClientSessionList(
+            sessions=sessions, has_more=len(page) > CLIENT_LIST_LIMIT
+        )
+
     async def check(self, session_id: str, *, client: ClientIdentity) -> SessionStatus:
         async with _reading(session_id, "check"):
             return await self._check(session_id, client)
@@ -647,6 +676,7 @@ class SessionService:
         state, reason = _state(record, steps)
         return SessionStatus(
             session_id=session_id,
+            title=record.title,
             state=state,
             reason=reason,
             agents=_agents(steps),
@@ -1013,7 +1043,7 @@ class SessionService:
             self._forget(call)
             raise
         self._execution.start(
-            created, step.prompt, files=step.files, time_limit=self._limit(step)
+            created, step.prompt, files=step.files, time_limit=step.time_limit_seconds
         )
 
     async def _run(self, change: Change, step: StepRecord, call_id: str) -> StepRecord:
@@ -1207,7 +1237,7 @@ class SessionService:
                 interaction_id=question.interaction_id,
                 decision_ids=question.decision_ids,
             ),
-            time_limit=self._limit(step) - resumed.used_seconds,
+            time_limit=step.time_limit_seconds,
         )
         return SessionQuestionAnswered(
             session_id=session_id, question_id=question_id, answer=body.answer
@@ -1244,11 +1274,13 @@ class SessionService:
     async def start_pass(self) -> None:
         """Go on with every call the last process left running: follow the agent's
         task in the background, or fail the call ``interrupted``, with its Step, when
-        its record names no task. A failed commit stops the start."""
+        its record names no task. A failed read or commit stops the start."""
         count = followed = 0
         async for call in self._execution.unended():
             if call.task_id is not None:
-                self._execution.recover(call)
+                step = await self._steps.get(call.session_id, call.step_id)
+                limit = step.time_limit_seconds if step is not None else None
+                self._execution.recover(call, time_limit=limit)
                 followed += 1
                 continue
             running = OpenStep(call.step_id, call.call_id, "running")
@@ -1396,9 +1428,6 @@ class SessionService:
     @staticmethod
     def _closed() -> AppError:
         return _error("session_closed", "The session is closed")
-
-    def _limit(self, step: StepRecord) -> float:
-        return time_limit(step.time_limit_seconds, self._time_limit_seconds)
 
     def _stop(self, ended: Iterable[_Ended]) -> None:
         """Stop the running calls of Steps that a commit ended, and tell the agents
@@ -1594,6 +1623,7 @@ class SessionService:
     ) -> SessionMessageResponse:
         status: SessionReceiptStatus = "created" if step.opened_session else "accepted"
         state, _reason = released(step)
+        tip = _NO_RESPONSE_TIPS.get(state, RECEIPT_TIP)
         return SessionMessageResponse(
             session_id=record.session_id,
             client_request_id=step.step_id,
@@ -1601,7 +1631,7 @@ class SessionService:
             agent_id=step.agent_id,
             status=status,
             state=state,
-            message=f"{_RECEIPT_MESSAGES[status]} {RECEIPT_TIP}",
+            message=f"{_RECEIPT_MESSAGES[status]} {tip}",
             created_at=record.opened_at,
             updated_at=record.last_activity_at,
         )
@@ -1644,6 +1674,7 @@ class SessionService:
         questions: Sequence[Question],
     ) -> SessionStep:
         state, reason = released(step)
+        error = step_error(step)
         started_at, ended_at = times or (None, None)
         duration_ms = (
             int((ended_at - started_at - _waited(questions)).total_seconds() * 1000)
@@ -1660,6 +1691,7 @@ class SessionService:
             skill=step.skill_name,
             state=state,
             reason=reason,
+            agent_message=error.agent_message if error is not None else None,
             result=step.result,
             reply_files=list(step.reply_files),
             sent_at=step.sent_at,

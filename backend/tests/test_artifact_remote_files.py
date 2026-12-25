@@ -1,4 +1,6 @@
+import gzip
 import socket
+import tracemalloc
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,6 +11,16 @@ from a2a_adapter.artifact_storage import (
     ArtifactSizeLimitError,
     fetch_remote_file,
 )
+
+
+@pytest.fixture
+def dns(monkeypatch):
+    """Every host is the test server, whose address counts as public."""
+    storage = "a2a_adapter.artifact_storage"
+    dns = AsyncMock(return_value=[(socket.AF_INET, "127.0.0.1")])
+    monkeypatch.setattr(f"{storage}._resolve_public", dns)
+    monkeypatch.setattr(f"{storage}._public_address", lambda _address: True)
+    return dns
 
 
 async def test_remote_file_allows_public_uri_with_internal_looking_path(monkeypatch):
@@ -60,9 +72,7 @@ async def test_remote_file_rejects_non_public_dns_results(monkeypatch, address):
 # A small file has arrived whole, and its connection is released, before it is read.
 @pytest.mark.parametrize("size", [1, 300_000])
 @pytest.mark.parametrize("declared", [True, False])
-async def test_remote_file_may_have_the_bytes_the_caller_allows(
-    monkeypatch, declared, size
-):
+async def test_remote_file_may_have_the_bytes_the_caller_allows(dns, declared, size):
     async def file(request):
         if declared:
             return web.Response(body=b"x" * size, content_type="text/csv")
@@ -73,10 +83,6 @@ async def test_remote_file_may_have_the_bytes_the_caller_allows(
 
     app = web.Application()
     app.router.add_get("/a", file)
-    storage = "a2a_adapter.artifact_storage"
-    local = AsyncMock(return_value=[(socket.AF_INET, "127.0.0.1")])
-    monkeypatch.setattr(f"{storage}._resolve_public", local)
-    monkeypatch.setattr(f"{storage}._public_address", lambda _address: True)
     async with TestServer(app, host="127.0.0.1") as server:
         uri = f"http://files.example:{server.port}/a"
         content, mime_type = await fetch_remote_file(uri, size)
@@ -85,11 +91,59 @@ async def test_remote_file_may_have_the_bytes_the_caller_allows(
             await fetch_remote_file(uri, size - 1)
 
 
+@pytest.mark.parametrize("path", ["file", "redirect"])
+async def test_remote_file_host_may_have_a_name_that_is_not_ascii(dns, path):
+    async def redirect(request):
+        # ``HTTPFound`` would encode the name.
+        location = f"http://bücher.example:{request.url.port}/file"
+        return web.Response(status=302, headers={"Location": location})
+
+    async def file(request):
+        return web.Response(body=b"x", content_type="text/csv")
+
+    app = web.Application()
+    app.router.add_get("/redirect", redirect)
+    app.router.add_get("/file", file)
+    host = "bücher.example" if path == "file" else "files.example"
+    async with TestServer(app, host="127.0.0.1") as server:
+        uri = f"http://{host}:{server.port}/{path}"
+        assert await fetch_remote_file(uri, 1) == (b"x", "text/csv")
+        dns.assert_awaited_with("xn--bcher-kva.example", server.port)
+
+
+async def test_a_compressed_remote_file_is_limited_by_its_own_size(dns):
+    small, limit = b"a,b\n1,2\n" * 1000, 1024 * 1024
+    bodies = {
+        "/small": gzip.compress(small),
+        "/large": gzip.compress(bytes(64 * limit)),
+    }
+
+    async def file(request):
+        return web.Response(
+            body=bodies[request.path],
+            headers={"content-encoding": "gzip", "content-type": "text/csv"},
+        )
+
+    app = web.Application()
+    app.router.add_get("/{name}", file)
+    async with TestServer(app, host="127.0.0.1") as server:
+        uri = f"http://files.example:{server.port}"
+        assert await fetch_remote_file(f"{uri}/small", limit) == (small, "text/csv")
+        tracemalloc.start()
+        try:
+            with pytest.raises(ArtifactSizeLimitError):
+                await fetch_remote_file(f"{uri}/large", limit)
+            assert tracemalloc.get_traced_memory()[1] < 8 * limit
+        finally:
+            tracemalloc.stop()
+
+
 @pytest.mark.parametrize(
     ("host", "resolved"),
     [
         # aiohttp dials an address in the URL without asking the resolver.
         ("127.0.0.1", ["203.0.113.1"]),
+        ("[::ffff:127.0.0.1]", ["203.0.113.1"]),
         ("files.example", ["127.0.0.1"]),
         ("files.example", ["127.0.0.1", "::1"]),
     ],

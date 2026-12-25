@@ -58,7 +58,10 @@ async def test_a_denied_send_stores_a_denied_step_and_no_call(make_rig, opens):
         receipt = response.json()
         session_id = receipt["session_id"]
         assert receipt["state"] == "denied"
-        assert receipt["status"] == ("created" if opens else "accepted")
+        status, taken = ("created", "Created.") if opens else ("accepted", "Received.")
+        assert receipt["status"] == status
+        # No answer will come, so the receipt does not say to look for one.
+        assert receipt["message"] == f"{taken} A check rule denied the agent call."
 
         step = await rig.step(client, session_id, "req-1")
         assert (step["state"], step["reason"]) == ("denied", denied_by(rule_id))

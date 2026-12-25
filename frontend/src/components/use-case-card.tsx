@@ -35,7 +35,8 @@ export function UseCaseCard({ template, catalog, onClick, disabled: busy, unavai
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
       className={cn(
-        "group relative overflow-hidden rounded-[18px] p-6 text-left cursor-pointer",
+        // Clip, not hidden: a hidden overflow lets the aspect ratio make the card shorter than its text.
+        "group relative overflow-clip rounded-[18px] p-6 text-left cursor-pointer",
         "aspect-[5/3] flex flex-col",
         "bg-gradient-to-br from-white to-slate-100 dark:from-[#111122] dark:to-[#0d0d1a]",
         "border border-slate-200/80 dark:border-transparent",

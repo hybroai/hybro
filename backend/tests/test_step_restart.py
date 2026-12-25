@@ -33,6 +33,7 @@ WAITING = ("waiting_on_client", None)
 COMPLETED = ("completed", None)
 CANCELED = ("failed", "canceled:client_canceled")
 INTERRUPTED = ("failed", "interrupted")
+EXCEEDED = ("failed", "time_limit_exceeded")
 AT_WORK = {
     "id": "task-1",
     "contextId": "ctx-1",
@@ -133,7 +134,7 @@ async def test_a_task_that_ended_while_hybro_was_down(make_held, make_rig, mongo
         assert _reads(first["data"]) == WORKING
         await rig.restart()
         await reader.close()
-        await until(lambda: sleep.waits == [1])
+        await until(lambda: sleep.waits == [0.5])
         assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
         resumed = await open_stream(
             rig, session_id, headers={"last-event-id": str(first["id"])}
@@ -181,10 +182,10 @@ async def test_a_task_still_at_work_over_two_restarts(make_held):
         session_id = await _at_work(rig, client)
         for restarts in (1, 2):
             await rig.restart()
-            await until(lambda n=restarts: sleep.waits == [1] * n)
+            await until(lambda n=restarts: sleep.waits == [0.5] * n)
             assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
         sleep.release()
-        await until(lambda: sleep.waits == [1, 1, 2])
+        await until(lambda: len(sleep.waits) == 3)
         assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
         sleep.release()
         assert await _ended(rig, client, session_id) == COMPLETED
@@ -196,8 +197,9 @@ async def test_a_task_still_at_work_over_two_restarts(make_held):
     [
         ([REFUSED] * 3 + [REPORT], COMPLETED, []),
         ([AT_WORK], ("failed", "agent_task_unfinished"), ["task-1"]),
+        ([_question()], WAITING, []),
     ],
-    ids=["ended", "at work"],
+    ids=["ended", "at work", "asks"],
 )
 async def test_the_ceiling_after_a_long_stop(make_held, reads, end, told):
     """Hybro was off for longer than the ceiling; only a task still at work ends."""
@@ -210,6 +212,48 @@ async def test_the_ceiling_after_a_long_stop(make_held, reads, end, told):
         assert await _ended(rig, client, session_id) == end
     assert len(agent.stub.reads) == len(reads)
     assert agent.stub.canceled_task_ids == told
+
+
+async def _off_for(rig: StepRig, session_id: str, seconds: float) -> None:
+    """Stop Hybro, and start it again as if the last message were that old."""
+    await rig.stop()
+    await rig.set_call(
+        session_id, sent_at=datetime.now(UTC) - timedelta(seconds=seconds)
+    )
+    await rig.restart()
+
+
+@pytest.mark.parametrize(
+    ("reads", "end", "told"),
+    [
+        ([REPORT], COMPLETED, []),
+        ([REFUSED] * 3 + [REPORT], COMPLETED, []),
+        ([AT_WORK], EXCEEDED, ["task-1"]),
+        ([_question()], EXCEEDED, ["task-1"]),
+        ([REFUSED] * 20, INTERRUPTED, ["task-1"]),
+    ],
+    ids=["ended", "starts after Hybro", "at work", "asks", "never starts"],
+)
+async def test_the_clients_limit_passed_while_hybro_was_down(
+    make_held, reads, end, told
+):
+    """The time counts, and an answer that came meanwhile is kept."""
+    rig, agent = await make_held(*reads)
+    async with rig.client() as client:
+        session_id = await _at_work(rig, client, time_limit_seconds=60)
+        await _off_for(rig, session_id, 100)
+        assert await _ended(rig, client, session_id) == end
+    assert len(agent.stub.reads) == len(reads)
+    assert agent.stub.canceled_task_ids == told
+
+
+async def test_the_clients_limit_goes_on_after_a_restart(make_held):
+    rig, agent = await make_held(AT_WORK, sleep=asyncio.sleep)
+    async with rig.client() as client:
+        session_id = await _at_work(rig, client, time_limit_seconds=60)
+        await _off_for(rig, session_id, 59.5)
+        assert await _ended(rig, client, session_id) == EXCEEDED
+    assert agent.stub.canceled_task_ids == ["task-1"]
 
 
 async def test_an_agent_that_starts_after_hybro(make_held):
@@ -244,7 +288,7 @@ async def test_a_task_the_agent_lost(make_held):
     async with rig.client() as client:
         session_id = await _at_work(rig, client)
         await rig.restart()
-        assert await _ended(rig, client, session_id) == INTERRUPTED
+        assert await _ended(rig, client, session_id) == ("failed", "agent_task_lost")
     assert len(agent.stub.reads) == 1 and agent.stub.canceled_task_ids == []
 
 
@@ -292,9 +336,9 @@ async def test_a_stop_during_the_end_commit(make_held):
 
 async def test_a_failed_end_commit_and_the_next_start(make_held):
     """The agent was not told, so the next start finds the task's own end."""
-    rig, agent = await make_held(REPORT, time_limit=0.2)
+    rig, agent = await make_held(REPORT)
     async with rig.client() as client:
-        session_id = await _at_work(rig, client)
+        session_id = await _at_work(rig, client, time_limit_seconds=1)
         rig.step_path.events.commit = AsyncMock(side_effect=RuntimeError("down"))
         assert await _ended(rig, client, session_id) == WORKING
         assert agent.stub.canceled_task_ids == []
@@ -365,21 +409,21 @@ async def test_a_stop_around_the_send_of_an_answer(make_held, sent, reads, end, 
     assert agent.stub.canceled_task_ids == told
 
 
-async def test_the_time_used_before_a_restart_counts(make_held):
-    """The next answer's exchange gets what is left of the limit: here nothing."""
+async def test_the_time_used_before_a_question_counts(make_held):
+    """The time since the last message, on top of what was used before it; the
+    answer's exchange gets what is left of the limit."""
     rig, agent = await make_held(_question("q-1"))
     async with rig.client() as client:
-        session_id = await _at_work(rig, client)
-        await rig.stop()
-        await rig.set_call(session_id, used_seconds=300)
-        await rig.restart()
+        session_id = await _at_work(rig, client, time_limit_seconds=151)
+        await rig.set_call(session_id, used_seconds=50)
+        await _off_for(rig, session_id, 100)
         assert await _ended(rig, client, session_id) == WAITING
-        assert (await _call(rig))["used_seconds"] == pytest.approx(300, abs=1)
+        assert (await _call(rig))["used_seconds"] == pytest.approx(150, abs=0.5)
         question = (await rig.step(client, session_id, "req-1"))["question"]
         await rig.reply(client, session_id, question["question_id"], text="Oslo")
-        end = await _ended(rig, client, session_id)
-        assert end == ("failed", "time_limit_exceeded")
-    assert len(agent.messages) == 1
+        assert await _ended(rig, client, session_id) == EXCEEDED
+    assert len(agent.messages) == 2
+    assert agent.stub.canceled_task_ids == ["task-1"]
 
 
 # -- a stop right after the start ------------------------------------------------
@@ -393,7 +437,7 @@ async def test_a_client_stops_a_recovered_call(make_held, caplog, stop, during):
     async with rig.client() as client:
         session_id = await _at_work(rig, client)
         await rig.restart()
-        await until(lambda: sleep.waits == [1])
+        await until(lambda: sleep.waits == [0.5])
         if during == "read":
             agent.stub.read_gate = asyncio.Event()
             sleep.release()
@@ -421,7 +465,7 @@ async def test_a_stop_before_the_recovered_task_begins(make_held):
         rig.build()
         execution = rig.step_path.execution
         (call,) = [call async for call in execution.unended()]
-        execution.recover(call)
+        execution.recover(call, time_limit=None)
         execution.stop_call(call.call_id)
         await rig.settle()
     assert agent.stub.reads == [] and agent.stub.canceled_task_ids == ["task-1"]
@@ -434,7 +478,7 @@ async def test_the_end_a_read_found_beats_a_later_cancel(make_held, caplog):
     async with rig.client() as client:
         session_id = await _at_work(rig, client)
         await rig.restart()
-        await until(lambda: sleep.waits == [1])
+        await until(lambda: sleep.waits == [0.5])
         held = CommitHold(rig.mongo, at="start")
         canceling = asyncio.create_task(_stop(client, session_id, "cancel"))
         await held.wait()
@@ -485,7 +529,7 @@ async def test_the_pass_over_every_kind_of_call(make_rig, mongo, caplog):
             "req-1": WORKING,
             "no-id": INTERRUPTED,
         }
-        await until(lambda: 1 in sleep.waits)
+        await until(lambda: 0.5 in sleep.waits)
         sleep.release()
         assert await _ended(rig, client, session_id) == COMPLETED
         assert [await _call(rig, s) for s in ("ended", "waiting")] == kept

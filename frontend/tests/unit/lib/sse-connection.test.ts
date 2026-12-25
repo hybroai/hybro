@@ -302,6 +302,17 @@ describe('SSEConnection', () => {
       expect(connection.isConnected()).toBe(false)
     })
 
+    it('leaves no timer behind', async () => {
+      const { connection, instance } = await connectAndOpen()
+      for (let index = 0; index < 3; index++) {
+        instance.simulateRawData(': ping\n\n')
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      connection.disconnect()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
     it('should be safe to call disconnect multiple times', async () => {
       const { connection } = await connectAndOpen()
       expect(() => {

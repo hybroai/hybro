@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -30,11 +30,13 @@ import {
   getSessionSteps,
   type SessionFile,
   type SessionRecord,
+  type SessionState,
   type SessionStep,
   type SessionStepItem,
   type SessionStepQuestion,
   type SessionSteps,
   type SessionStepsQuery,
+  type SessionWaitingQuestion,
 } from '@/lib/api/session'
 import { useRoomFile } from '@/hooks/useRoomFile'
 import { ApiError } from '@/lib/api-client'
@@ -77,6 +79,27 @@ function stepsQuery(request: StepsRequest): SessionStepsQuery | undefined {
     case 'earlier': return { limit: request.limit }
     case 'all': return undefined
   }
+}
+
+// In the order the backend picks a session's state from its Steps.
+const ACTIVE_STATES: SessionState[] = ['waiting_on_owner', 'waiting_on_client', 'working']
+const isActive = (state: SessionState) => ACTIVE_STATES.includes(state)
+
+// The status to show: an open session with a Step that still reads active is
+// not over, whatever the record of another moment says.
+function shownState(record: SessionRecord, steps: SessionStep[]): SessionState {
+  if (record.state === 'closed' || isActive(record.state)) return record.state
+  return ACTIVE_STATES.find(state => steps.some(step => step.state === state)) ?? record.state
+}
+
+// How soon to read again. The record and its Steps are two reads, so one can
+// miss a change that the other has: until they agree, both poll as for an
+// active session. An idle session reads as its newest Step, or open with none.
+function pollMs(record: SessionRecord | undefined, steps: SessionStep[] | undefined): number {
+  if (!record) return IDLE_POLL_MS
+  if (isActive(record.state) || steps?.some(step => isActive(step.state))) return ACTIVE_POLL_MS
+  if (!steps || record.state === 'closed') return IDLE_POLL_MS
+  return record.state === (steps.at(-1)?.state ?? 'open') ? IDLE_POLL_MS : ACTIVE_POLL_MS
 }
 
 function isStepNotFound(error: unknown): boolean {
@@ -141,7 +164,8 @@ function Avatar({ actor, agentId }: { actor: Actor; agentId?: string }) {
   )
 }
 
-function Entry({ actor, agentId, name, action, at, children }: {
+function Entry({ lineId, actor, agentId, name, action, at, children }: {
+  lineId?: string
   actor: Actor
   agentId?: string
   name: string
@@ -153,7 +177,7 @@ function Entry({ actor, agentId, name, action, at, children }: {
     <li className="flex gap-3">
       <Avatar actor={actor} agentId={agentId} />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 pt-1.5">
-        <p className="text-sm leading-5">
+        <p id={lineId} className="text-sm leading-5">
           <span className="font-medium">{name}</span>{' '}
           <span className="text-muted-foreground">{action}</span>
           {at ? (
@@ -267,12 +291,14 @@ const FAILURE_TEXT: Record<string, string> = {
   record_unreadable: 'Hybro could not read this request.',
   agent_card_transport_unavailable: 'The agent’s card could not be fetched.',
   agent_card_invalid: 'The agent’s card is not valid.',
+  agent_sign_in_required: 'The agent requires a sign-in, which Hybro does not support yet.',
   agent_address_refused: 'The agent’s card points to an address that Hybro does not allow.',
   skill_not_found: 'The agent does not have this skill.',
   agent_failed: 'The agent failed the task.',
   agent_rejected: 'The agent rejected the task.',
   agent_canceled: 'The agent canceled the task.',
   agent_expired: 'The agent’s task expired.',
+  agent_task_lost: 'The agent no longer has this task. Send the request again.',
   agent_task_unfinished: 'Hybro did not get the end of the agent’s task.',
   delivery_uncertain: 'The connection failed during the send. The agent may have received the request.',
   agent_error_response: 'The agent answered with an error.',
@@ -308,7 +334,8 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   client: string
   open: boolean
 }) {
-  // A check rule asks the owner, an agent its client.
+  // A check rule asks the owner, an agent its client. So only a rule's question
+  // is `open`: the bar below never answers an agent's.
   const byRule = question.asked_by === 'system'
   const asker = byRule ? 'owner' : 'agent'
   const askedBy = byRule ? 'Your check rules' : agent
@@ -318,7 +345,7 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
       actor={asker}
       agentId={agentId}
       name={askedBy}
-      action={open ? 'needs your answer below' : byRule ? 'asked you' : 'asked the client'}
+      action={open ? 'need your answer below' : byRule ? 'asked you' : 'asked the client'}
       at={question.asked_at}
     >
       {!open && question.items.length ? <Items items={question.items} /> : null}
@@ -350,8 +377,10 @@ function QuestionEntries({ question, step, agent, agentId, client, open }: {
   return <>{entries}</>
 }
 
-function StepEntries({ step, client, answeredBelow }: {
+function StepEntries({ step, lineId, client, answeredBelow }: {
   step: SessionStep
+  // The id of the first entry's line, which names the Step.
+  lineId: string
   client: string
   // The question the bar below answers, if any; several steps can wait at once.
   answeredBelow: string | null
@@ -363,9 +392,9 @@ function StepEntries({ step, client, answeredBelow }: {
   const canceled = step.state === 'failed' && (step.reason === 'canceled' || step.reason?.startsWith('canceled:'))
   return (
     <>
-      <Entry actor="client" name={client} action={step.agent_name ? `asked ${step.agent_name}` : 'sent a request'} at={step.sent_at}>
+      <Entry lineId={lineId} actor="client" name={client} action={step.agent_name ? `asked ${step.agent_name}` : 'sent a request'} at={step.sent_at}>
         <p className="whitespace-pre-wrap">{step.prompt || 'Request text unavailable'}</p>
-        {step.skill ? <p className="text-xs text-muted-foreground">Skill: {step.skill}</p> : null}
+        {step.skill && step.skill !== step.agent_name ? <p className="text-xs text-muted-foreground">Skill: {step.skill}</p> : null}
         <Files label="Files sent" files={step.files} />
       </Entry>
       {step.questions.map(question => (
@@ -402,6 +431,7 @@ function StepEntries({ step, client, answeredBelow }: {
       ) : step.state === 'failed' ? (
         <Entry actor="agent" agentId={agentId} name={agent} action={`couldn't finish${after}`} at={step.finished_at}>
           <p className="text-destructive">{failureText(step) ?? 'The request failed.'}</p>
+          {step.agent_message ? <p className="whitespace-pre-wrap text-muted-foreground">{`${agent} said: ${step.agent_message}`}</p> : null}
         </Entry>
       ) : step.state === 'closed' ? (
         <Entry actor="agent" agentId={agentId} name={agent} action="stopped; the session was closed" at={step.finished_at} />
@@ -455,7 +485,7 @@ function DetailsPanel({ record, requests, closing, onClose, deleting, onDelete }
   onDelete: () => void
 }) {
   return (
-    <aside aria-labelledby="session-details" className="flex h-fit flex-col gap-4 rounded-lg border p-4 lg:sticky lg:top-6">
+    <aside aria-labelledby="session-details" className="flex h-fit min-w-0 flex-col gap-4 rounded-lg border p-4 lg:sticky lg:top-6">
       <h2 id="session-details" className="text-sm font-medium">Details</h2>
       <dl className="flex flex-col gap-3.5">
         <Detail label="Status"><StatusIndicator view={sessionStateView(record.state)} /></Detail>
@@ -533,18 +563,17 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   // not offer the buttons again while the page navigates.
   const [removing, setRemoving] = useState(false)
 
+  const refetchInterval = () => pollMs(
+    queryClient.getQueryData<SessionRecord>(recordKey(sessionId)),
+    queryClient.getQueryData<LoadedSteps>(stepsKey(sessionId))?.steps,
+  )
   const record = useQuery({
     queryKey: recordKey(sessionId),
     queryFn: ({ signal }) => getSessionRecord(sessionId, getToken, signal),
-    refetchInterval: query => {
-      const state = query.state.data?.state
-      return state === 'working' || state === 'waiting_on_owner' || state === 'waiting_on_client' ? ACTIVE_POLL_MS : IDLE_POLL_MS
-    },
+    refetchInterval,
     retry: false,
     enabled: !removing,
   })
-  const active = record.data?.state === 'working' || record.data?.state === 'waiting_on_owner' || record.data?.state === 'waiting_on_client'
-  const pollMs = active ? ACTIVE_POLL_MS : IDLE_POLL_MS
 
   // The key never changes: what to ask for lives in refs the read reads, so
   // the loaded Steps stay in the query's data across every change.
@@ -595,7 +624,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
       return { ...response, mode }
     },
     enabled: record.data !== undefined && !removing,
-    refetchInterval: pollMs,
+    refetchInterval,
     // Leaving the ticket drops its Steps: a new mount starts from the newest.
     gcTime: 0,
   })
@@ -660,15 +689,29 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
     cardRef.current?.scrollIntoView?.({ block: 'center' })
   }, [deciding, steps.isLoading])
 
-  const refresh = async () => {
+  // An answer given here removes the focused button. If nothing else took the
+  // focus since, the next question's bar takes it, else the answered Step.
+  const answered = useRef<SessionWaitingQuestion | null>(null)
+  const waitingId = waiting?.question_id ?? null
+  useEffect(() => {
+    const question = answered.current
+    answered.current = null
+    if (!question || document.activeElement !== document.body) return
+    if (waitingId !== null) cardRef.current?.scrollIntoView?.({ block: 'center' })
+    else stepElements.current.get(question.step_id)?.focus({ preventScroll: true })
+  }, [waitingId])
+
+  // Stable: the bar refreshes again whenever this changes.
+  const refresh = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: recordKey(sessionId) }),
       queryClient.invalidateQueries({ queryKey: stepsKey(sessionId) }),
       queryClient.invalidateQueries({ queryKey: ['sessions'] }),
     ])
-  }
+  }, [queryClient, sessionId])
 
   const answer = async (questionId: string, [{ answer: decision }]: HitlBatchAnswer[]) => {
+    answered.current = waiting ?? null
     try {
       await answerSessionQuestion(sessionId, questionId, decision === 'Approve' ? 'approve' : 'refuse', getToken)
     } catch (error) {
@@ -677,6 +720,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
         void refresh()
         throw error
       }
+      if (answered.current?.question_id === questionId) answered.current = null
       // The question stays open here; if the answer was saved after all, the
       // next one is a 409.
       throw new Error("The answer couldn't be saved. Try again.")
@@ -754,7 +798,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
     <div className="flex flex-col gap-4 px-6 py-6 max-md:px-3">
       {back}
       {/* The ticket keeps the reader's place itself when earlier Steps load. */}
-      <div className="grid items-start gap-6 [overflow-anchor:none] lg:grid-cols-[minmax(0,1fr)_18rem]">
+      <div className="grid items-start gap-6 break-words [overflow-anchor:none] lg:grid-cols-[minmax(0,1fr)_18rem]">
         <section aria-labelledby="session-title" className="flex min-w-0 max-w-3xl flex-col gap-6">
           {/* The status line sits out of flow in the gap under the title, so it never moves the Steps. */}
           <div className="relative">
@@ -791,12 +835,15 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
                       if (element) stepElements.current.set(step.step_id, element)
                       return () => { stepElements.current.delete(step.step_id) }
                     }}
-                    className="flex flex-col gap-6"
+                    tabIndex={-1}
+                    aria-labelledby={`session-step-${index}`}
+                    className="flex flex-col gap-6 outline-none"
                   >
                     {index > 0 ? <hr className="border-border" /> : null}
                     <ol className="flex flex-col gap-6">
                       <StepEntries
                         step={step}
+                        lineId={`session-step-${index}`}
                         client={sessionClientName(data)}
                         answeredBelow={waiting?.question_id ?? null}
                       />
@@ -808,12 +855,12 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
           )}
           {waiting ? (
             <div ref={cardRef}>
-              <HitlResponseBar key={waiting.question_id} hitls={prompts} onSubmit={answer} onRefresh={refresh} />
+              <HitlResponseBar key={waiting.question_id} hitls={prompts} onSubmit={answer} onRefresh={refresh} keepOutsideFocus />
             </div>
           ) : null}
         </section>
         <DetailsPanel
-          record={data}
+          record={{ ...data, state: shownState(data, sessionSteps) }}
           requests={steps.data?.total_steps ?? 0}
           closing={close.isPending}
           onClose={() => close.mutate()}

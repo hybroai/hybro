@@ -11,6 +11,7 @@ import pytest
 from pymongo.errors import ServerSelectionTimeoutError
 
 from agent.protocols import AgentGroupsUnavailable
+from models.session import RECEIPT_TIP
 from tests._step_rig import (
     AGENT_ID,
     AGENT_URL,
@@ -157,6 +158,13 @@ async def test_the_owner_reads_the_pending_question(make_rig):
         # The card does not list it: the owner reads the id the client wrote.
         ([{"id": "fix", "name": "Fix"}], "deploy", "Coder - deploy"),
         ([], "deploy", "Coder - deploy"),
+        # A skill with the agent's own name adds nothing, hidden characters or not.
+        ([{"id": "main", "name": "Coder"}], None, "Coder"),
+        ([{"id": "main", "name": "Coder"}], "main", "Coder"),
+        ([{"id": "main", "name": "Coder\u200b"}], "main", "Coder"),
+        ([{"id": "main", "name": "coder"}], "main", "Coder - coder"),
+        # An id the card does not list is shown, whatever it reads as.
+        ([{"id": "fix", "name": "Fix"}], "Coder", "Coder - Coder"),
     ],
 )
 async def test_the_question_names_the_agent_and_the_skill(
@@ -308,10 +316,10 @@ async def test_the_agent_gets_the_prompt_and_the_skill_of_the_step(make_rig):
 
 
 async def test_the_owners_wait_does_not_count_for_the_time_limit(make_rig):
-    rig = await _asking(make_rig, time_limit=0.2)
+    rig = await _asking(make_rig)
     async with rig.client() as client:
         session_id = await _wait(rig, client, time_limit_seconds=1)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(1.1)
         await rig.answer(client, session_id)
         assert (await rig.ended(client, session_id, "req-1"))["state"] == "completed"
         (step,) = (await client.get(f"/sessions/{session_id}/steps")).json()["steps"]
@@ -350,6 +358,45 @@ async def test_a_rejection_ends_the_step_and_the_session_goes_on(make_rig):
         await rig.answer(client, session_id)
         assert (await rig.ended(client, session_id, "req-2"))["state"] == "completed"
     assert rig.stub.send_count == 1
+
+
+async def test_a_receipt_says_why_no_response_is_on_its_way(make_rig):
+    rig = await _asking(make_rig)
+    async with rig.client() as client:
+
+        async def receipt(step_id: str, **body) -> tuple[str, str]:
+            read = (await rig.send(client, step_id, **body)).json()
+            return read["state"], read["message"]
+
+        held = (
+            "waiting_on_owner",
+            "Created. The agent call waits for the owner's decision. "
+            "Query this session later (MCP check_session, or "
+            "GET /sessions/{session_id}).",
+        )
+        assert await receipt("req-1") == held
+        assert await receipt("req-1") == held
+
+        # A retry gets the receipt of the step as it reads now.
+        session_id = await _wait(rig, client)
+        await rig.answer(client, session_id, "refuse")
+        assert await receipt("req-1") == (
+            "rejected",
+            "Created. The owner rejected the agent call.",
+        )
+        await _wait(rig, client, "req-2", session_id=session_id)
+        assert (await client.post(f"/sessions/{session_id}/close")).status_code == 200
+        assert await receipt("req-2", session_id=session_id) == (
+            "closed",
+            "Received. The session was closed before the agent answered.",
+        )
+        assert _untouched(rig)
+
+        # A step that ran keeps the tip to query the session.
+        session_id = await _wait(rig, client, "req-3")
+        await rig.answer(client, session_id)
+        await rig.ended(client, session_id, "req-3")
+        assert await receipt("req-3") == ("completed", f"Created. {RECEIPT_TIP}")
 
 
 # -- the agent at the approval ---------------------------------------------------

@@ -27,6 +27,7 @@ from chat.orchestrator.repository import MongoChatTurnStore
 from chat.orchestrator.task import LiveTurns
 from chat.orchestrator.turns import TurnQuestion
 from common.dto import ExecutionAck, ExecutionRequest, MessageRecord, RoomInfo
+from models.request import INVALID_MESSAGE
 from models.response import RoomCenterUserMessageResponse
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
@@ -376,6 +377,25 @@ async def test_a_bad_client_request_id_is_refused(request_id, error):
     ack = await accept(_request(client_request_id=request_id), wired.deps)
 
     assert (ack.success, ack.status_code, ack.error) == (False, 400, error)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"message": {"message_content": {"message_text": "hi"}}},
+        {"message": {"room_id": ROOM, "message_id": "m-1"}},
+        {"attachments": [{"file_url": "x"}]},
+        # A lone surrogate, which JSON can carry and UTF-8 cannot.
+        {"attachments": [{"file_id": "\ud800"}]},
+    ],
+)
+async def test_a_malformed_message_is_refused(change):
+    wired = await _wired()
+
+    ack = await accept(_request(**change), wired.deps)
+
+    assert (ack.success, ack.status_code, ack.error) == (False, 400, INVALID_MESSAGE)
+    await _nothing_happened(wired)
 
 
 async def test_a_non_chat_room_is_refused():

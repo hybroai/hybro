@@ -1606,6 +1606,30 @@
   {
     "auth_dependencies": [],
     "dependencies": [
+      "get_session_access",
+      "require_client_token"
+    ],
+    "methods": [
+      "GET"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "list_own_sessions",
+    "openapi_response_codes": [
+      "200",
+      "401",
+      "403",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.SessionAccess",
+    "path": "/api/v1/sessions/mine",
+    "response_class": null,
+    "response_model": "ClientSessionList",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
       "get_session_access"
     ],
     "methods": [

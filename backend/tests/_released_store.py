@@ -32,6 +32,33 @@ CORE = [
     "core_files",
 ]
 MARKERS = "migration_markers"
+# What only the releases used.
+OLD = [
+    "session_steps",
+    "orchestrator_runs",
+    "orchestrator_run_events",
+    "orchestrator_recovery_leases",
+    "orchestrator_agent_tool_bindings",
+    "orchestrator_agent_calls",
+    "orchestrator_a2a_observations",
+    "orchestrator_a2a_observation_conflicts",
+    "orchestrator_hitl_interactions",
+    "hitl_interactions",
+    "hitl_resume_commands",
+    "sessions",
+]
+# What the Sessions' rooms shared with Room chat, by the field that names the room.
+SHARED = {
+    "room_user_messages": "room_id",
+    "room_agent_messages": "room_id",
+    "room_events": "room_id",
+    "hitl_requests": "room_id",
+    "orchestrator_room_epochs": "room_id",
+    "runs": "room_id",
+    "run_events": "room_id",
+    "room_event_seq": "_id",
+    "rooms": "room_id",
+}
 
 Doc = dict[str, Any]
 
@@ -165,6 +192,23 @@ class ReleasedStore:
             self.rows[collection].append(row)
         return session["session_id"]
 
+    def fill(self) -> ReleasedStore:
+        """Rows for the collections that the fixtures do not have. One Session room
+        has no ``room_id``, and one a ``room_id`` that is no text."""
+        rooms = [row["room_id"] for row in self.rows["rooms"]]
+        for name in OLD:
+            self.rows.setdefault(name, [{"_id": f"{name}-1", "room_id": rooms[0]}])
+        for name, field in SHARED.items():
+            if name not in self.rows:
+                self.rows[name] = [
+                    {"_id": f"{name}-{room_id}", field: room_id} for room_id in rooms
+                ]
+        self.rows["rooms"] += [
+            {"_id": "no-room-id", "owner_product": "session"},
+            {"_id": "null-room-id", "owner_product": "session", "room_id": None},
+        ]
+        return self
+
     # -- the database ---------------------------------------------------------
 
     async def load(self, mongo: Any) -> ReleasedStore:
@@ -175,6 +219,36 @@ class ReleasedStore:
             if new:
                 await mongo.collection(collection).raw_collection.insert_many(new)
         return self
+
+
+async def add_chat(mongo: Any) -> dict[str, list[Doc]]:
+    """Write what must stay beside the Sessions, and return it as stored: two chat
+    rooms, one of them from before ``owner_product``; what is left of a deleted one;
+    a row that names no room; and collections that hold no Session data."""
+    rows: dict[str, list[Doc]] = {
+        name: [
+            {"_id": f"{name}-{room}", field: room} for room in ("new", "old", "gone")
+        ]
+        + [{"_id": f"{name}-none"}]
+        for name, field in SHARED.items()
+        if name != "rooms"
+    }
+    rows["rooms"] = [
+        {"_id": "chat-new", "room_id": "new", "owner_product": "chat"},
+        {"_id": "chat-old", "room_id": "old"},
+        {"_id": "chat-none", "owner_product": "chat"},
+    ]
+    for name in (
+        "room_files",
+        "room_quotes",
+        "cancelled_messages",
+        "orchestration_runs",
+        "orchestration_run_events",
+    ):
+        rows[name] = [{"_id": f"{name}-new", "room_id": "new"}, {"_id": f"{name}-none"}]
+    for name, documents in rows.items():
+        await mongo.collection(name).raw_collection.insert_many(documents)
+    return await dump(mongo, *rows)
 
 
 async def dump(mongo: Any, *collections: str) -> dict[str, list[Doc]]:
@@ -215,7 +289,7 @@ async def clear(mongo: Any) -> None:
 
 
 WRITES = {"insert_one", "insert_many", "find_one_and_update", "update_one"}
-OPERATIONS = WRITES | {"find", "find_one", "count", "delete_many"}
+OPERATIONS = WRITES | {"find", "find_one", "count", "delete_many", "drop"}
 
 
 class Watched:

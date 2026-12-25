@@ -1,7 +1,7 @@
 """The A2A transport of a Step's Agent call, over ``client_facade``.
 
 It fetches the live card, sends one message (a stream when the card says so,
-else one blocking send) and returns what the agent answered: the final task,
+else one send) and returns what the agent answered: the task,
 its reply text, files and ids, or the agent's error answer. It decides nothing about
 the Step: ``execution`` maps each answer, and each exception this module lets
 through, to the call's outcome. A send names no accepted output modes, because Hybro
@@ -31,6 +31,7 @@ from .address_policy import AddressRefusedError, DestinationPolicy
 from .bounded_http import A2AResponseTooLargeError
 from .card_data import agent_card_dict, build_agent_card
 from .client_facade import (
+    StreamUse,
     cancel_remote_task,
     fetch_dispatch_card,
     send_message,
@@ -43,6 +44,7 @@ from .task_text import (
     ReplyFilesOverLimit,
     StreamText,
     exception_chain,
+    exception_status_code,
     is_retryable_agent_card_fetch_error,
     reply_files,
     reply_text,
@@ -62,6 +64,10 @@ REPLY_OVER_LIMIT = (ReplyFilesOverLimit, A2AResponseTooLargeError)
 
 class CardUnavailable(Exception):
     """The card fetch failed in a way a later attempt may not repeat."""
+
+
+class CardSignInRequired(Exception):
+    """The agent's card answered 401."""
 
 
 class CardInvalid(Exception):
@@ -114,8 +120,8 @@ class AgentReply:
 async def fetch_card(agent_url: str) -> StepCard:
     """The live card, checked against the agent's registered address.
 
-    Raises ``CardUnavailable``, ``CardInvalid`` or ``AddressRefusedError``;
-    nothing has been sent in any of them.
+    Raises ``CardUnavailable``, ``CardSignInRequired``, ``CardInvalid`` or
+    ``AddressRefusedError``; nothing has been sent in any of them.
     """
     policy = DestinationPolicy(agent_url)
     try:
@@ -127,6 +133,8 @@ async def fetch_card(agent_url: str) -> StepCard:
                 raise cause from None
         if is_retryable_agent_card_fetch_error(exc):
             raise CardUnavailable from None
+        if exception_status_code(exc) == 401:
+            raise CardSignInRequired from None
         raise CardInvalid from None
     try:
         card = agent_card_dict(raw_card)
@@ -188,13 +196,18 @@ async def send(
     message: dict[str, Any],
     progress: CallProgress,
 ) -> AgentReply:
-    """One blocking send. A ``ValueError`` when the answer cannot be read."""
+    """One send. A ``ValueError`` when the answer cannot be read.
+
+    The message that opens a task asks for the task at once, so that Hybro can read
+    and cancel it while the agent works; an agent that ignores this answers when it
+    is done. An answer waits for the reply: its task is known, and a reply at once
+    could still show the answered question."""
     response = await send_message(
         card.card,
         message,
         registered_url=agent_url,
         policy=card.policy,
-        blocking=True,
+        blocking="task_id" in message,
     )
     if not response or response.get("kind") == "error":
         return AgentReply(kind="error", refused=True)
@@ -264,16 +277,19 @@ async def stream(
     task's end, or a part of the reply."""
     text = StreamText()
     last: Task | None = None
+    use = StreamUse()
     async with aclosing(
         stream_message(
             card.card,
             message,
             registered_url=agent_url,
             policy=card.policy,
+            use=use,
         )
     ) as frames:
         async for raw in frames:
             if raw.get("kind") == "error":
+                use.answered = True
                 # After a frame the agent has the message, and stopped later.
                 return AgentReply(kind="error", refused=last is None)
             frame, task = parse_stream_frame(raw, message["message_id"])
@@ -283,6 +299,7 @@ async def stream(
             final = text.add(frame, task)
             state = task_state(task)
             if state in TERMINAL_STATES:
+                use.answered = True
                 return AgentReply(
                     kind="task",
                     state=state,
@@ -291,6 +308,7 @@ async def stream(
                     files=text.files,
                 )
             if state in QUESTION_STATES:
+                use.answered = True
                 return AgentReply(kind="task", state=state, task=task)
             if progress.task_id is not None:
                 await task_named()
@@ -319,6 +337,7 @@ __all__ = [
     "AgentReply",
     "CallProgress",
     "CardInvalid",
+    "CardSignInRequired",
     "CardUnavailable",
     "REPLY_OVER_LIMIT",
     "StepCard",

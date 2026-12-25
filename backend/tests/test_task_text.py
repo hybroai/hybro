@@ -366,19 +366,47 @@ def _agent_error_text(text: str) -> str:
             {"code": "llm_quota_exceeded", "message": "Quota exceeded"},
             ("llm_quota_exceeded", "Quota exceeded"),
         ),
-        ({"code": "bad code!", "message": "x"}, (None, None)),
+        ({"code": "bad code!", "message": "x"}, (None, "x")),
+        ({"message": "Out of quota"}, (None, "Out of quota")),
         ({"code": "ok", "message": "m" * 900}, ("ok", "m" * 500)),
-        ("not-a-mapping", (None, None)),
+        ("not-a-mapping", (None, "failed")),
         ({"code": "a" * 64, "message": "m"}, ("a" * 64, "m")),
-        ({"code": "a" * 65, "message": "m"}, (None, None)),
-        ({"code": 7, "message": "m"}, (None, None)),
-        ({"code": "x"}, ("x", None)),
-        ({"code": "x", "message": "   "}, ("x", None)),
+        ({"code": "a" * 65, "message": "m"}, (None, "m")),
+        ({"code": 7, "message": "m"}, (None, "m")),
+        ({"code": "x"}, ("x", "failed")),
+        ({"code": "x", "message": "   "}, ("x", "failed")),
+        ({"code": "x", "message": 7}, ("x", "failed")),
     ],
 )
 def test_agent_error_reads_only_bounded_documented_fields(raw, expected):
+    """Without a usable message under the key, the status text (``failed``) is
+    the agent's message; the code comes from the key only, and each is read alone."""
     task = _failed_task({HYBRO_A2A_ERROR_METADATA_KEY: raw})
     assert agent_error(task, _agent_error_text) == expected
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected"),
+    [
+        ([], None),
+        ([Part(root=TextPart(text="  \n"))], None),
+        (
+            [Part(root=TextPart(text="busy, ")), Part(root=TextPart(text="retry"))],
+            "busy, retry",
+        ),
+    ],
+    ids=["no-part", "blank", "several"],
+)
+def test_agent_error_reads_every_text_part_of_the_status_message(parts, expected):
+    task = _failed_task(None)
+    task.status.message.parts = parts
+    assert agent_error(task, _agent_error_text) == (None, expected)
+
+
+def test_agent_error_without_a_status_message_is_empty():
+    task = _failed_task(None)
+    task.status.message = None
+    assert agent_error(task, _agent_error_text) == (None, None)
 
 
 class _StatusError(Exception):

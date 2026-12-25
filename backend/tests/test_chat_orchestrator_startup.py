@@ -226,8 +226,11 @@ def test_the_chat_profiles_resolve_before_the_first_change_of_a_start():
     )
 
     dropped = source.index("await drop_room_memory_collections(")
+    # The Sessions of older releases go only after they were copied.
+    copied = source.index("await start_step_path(")
+    deleted = source.index("await delete_released_sessions(mongo_dal)")
     ensured = source.index("await app.state.client_registry.ensure_managed_client()")
-    assert resolved < failed < dropped < ensured
+    assert copied < resolved < failed < dropped < deleted < ensured
 
 
 def test_the_default_origin_is_the_backends_own_address():

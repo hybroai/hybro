@@ -218,6 +218,7 @@ bundled orchestrator has no private path.
 |---|---|---|
 | Open a session | Starts one piece of work. | `POST /sessions` opens one before its first step; `POST /sessions/messages` without a `session_id` opens one with its first step. |
 | Send a step | Sends one prompt. It returns a step id at once and does not wait for the agent. | `POST /sessions/messages` |
+| List sessions | Shows a client its own most recently active sessions, so that it finds one again. It always needs a client token. | `GET /sessions/mine` |
 | Add a file | Stores one file in the session, for later steps to point at. | `POST /sessions/{session_id}/files`; a step points at it, or at a file an earlier step's agent returned, with `files` on `POST /sessions/messages`. `GET /sessions/{session_id}/files/{file_id}/content` reads one. |
 | Follow events | Reads what happened to the session's steps, live. A question an agent asked arrives here. | `GET /sessions/{session_id}/events`, a stream of server-sent events the client resumes with `Last-Event-ID` |
 | Answer a question | Answers a question an agent asked: in the client's own words, item by item when the agent sent a questionnaire, or with approve or refuse when the agent asked for approval. | `POST /sessions/{session_id}/questions/{question_id}/answer` |
@@ -232,7 +233,7 @@ What a step carries:
 | A request id | Yes | Makes a retry safe: the same id never runs twice while its session exists. |
 | The agent | No | When given, it is always used. When left out, routing finds one. |
 | Skill | No | Which skill of the agent to call. Left out, the agent's first skill, or the whole agent when it has none. |
-| Time limit | No | Seconds the agent may hold the step's request open, at most the owner's limit; waits for a person do not count, and neither does a task the agent goes on with after the request. Left out, the owner's limit. |
+| Time limit | No | Seconds the agent may work on the step; waits for a person do not count. Left out, the step runs until its agent is done, for at most the owner's limit (7 days). |
 | Labels | No | Keys and values that route rules and standards can match on. |
 | Pointers | No | Earlier results or files in the same Session that the agent should receive, unchanged. |
 
@@ -276,9 +277,11 @@ container.
 - **The owner can turn the requirement off.** Then a request without a token is
   accepted and recorded under one built-in client, "No token". The Panel says
   so while the requirement is off. A request that carries a token is always
-  recorded under its own client. One exception stays refused: a request
-  without a token that a web page on another address made a browser send (see
-  [Requests from other websites](#requests-from-other-websites)).
+  recorded under its own client. Two requests without a token stay refused: one
+  that a web page on another address made a browser send (see
+  [Requests from other websites](#requests-from-other-websites)), and one that
+  lists sessions, because all callers without a token are one client and would
+  see each other's work.
 - **A bad token is always refused.** A request that carries an unknown or
   revoked token is refused, also while the requirement is off. It is never
   recorded under "No token", so revoking a token always takes effect.

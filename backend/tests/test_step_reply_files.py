@@ -398,13 +398,31 @@ async def test_a_file_with_bad_base64_is_unusable():
         await read_files([{"name": "f.bin", "bytes": "not base64!"}])
 
 
-async def test_the_time_limit_ends_a_fetch(make_rig, monkeypatch):
-    async def never():
-        await asyncio.Event().wait()
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("limit", ["the owner's", "the client's"])
+async def test_no_limit_ends_the_fetch_of_a_replys_files(
+    make_rig, monkeypatch, limit, streaming
+):
+    """The agent is done, so its answer is not lost; the fetch has its own limit."""
 
-    _fetches(monkeypatch, never)
-    rig = await make_rig(stub=_streams(_task(LINKED)), time_limit=0.05)
-    await _failed(rig, "time_limit_exceeded")
+    async def slow():
+        await asyncio.sleep(1.05)
+        return b"x", "text/plain"
+
+    _fetches(monkeypatch, slow)
+    result = _task(LINKED)
+    owners = limit == "the owner's"
+    rig = await make_rig(
+        stub=_streams(result) if streaming else _answers(result),
+        request_limit=0.5 if owners else 300,
+    )
+    body = {} if owners else {"time_limit_seconds": 1}
+    async with rig.client() as client:
+        session_id = (await rig.send(client, **body)).json()["session_id"]
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+    assert (step["state"], len(step["reply_files"])) == ("completed", 1)
+    assert rig.stub.canceled_task_ids == []
 
 
 # -- the limits -----------------------------------------------------------------

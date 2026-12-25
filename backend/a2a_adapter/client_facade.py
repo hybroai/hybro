@@ -18,6 +18,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -67,6 +68,18 @@ class A2AClientFacadeError(Exception):
 
 class A2AMessageValidationError(ValueError):
     """Raised when caller message data cannot be represented by the SDK."""
+
+
+@dataclass(slots=True)
+class StreamUse:
+    """What a consumer of ``stream_message`` tells it, for the call's log.
+
+    ``answered`` is set by a consumer that has the answer it wanted and closes the
+    stream; a stream closed without it was given up. Only the consumer knows: it
+    may refuse a final frame, for example one whose files are over a limit.
+    """
+
+    answered: bool = False
 
 
 def _build_card(agent_card_data: Any) -> AgentCard:
@@ -234,6 +247,7 @@ async def stream_message(
     policy: DestinationPolicy | None = None,
     accepted_output_modes: list[str] | None = None,
     timeout: float = 600.0,
+    use: StreamUse | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     started_at = time.perf_counter()
     card: AgentCard | None = None
@@ -285,10 +299,20 @@ async def stream_message(
                 error=exc,
             )
             raise
-        outcome = "error"
-        response_error_type = type(exc).__name__
-        response_error_code = getattr(exc, "code", None)
-        yield _protocol_error_response(exc)
+        normalized = _protocol_error_response(exc)
+        outcome, response_error_type, response_error_code = (
+            _normalized_response_outcome(normalized)
+        )
+        # Before the yield: a consumer that closes the stream here ends it.
+        _log_a2a_completed(
+            card=card,
+            operation="message_stream",
+            started_at=started_at,
+            outcome=outcome,
+            error_type=response_error_type,
+            error_code=response_error_code,
+        )
+        yield normalized
     except asyncio.CancelledError as exc:
         _log_a2a_completed(
             card=card,
@@ -299,12 +323,15 @@ async def stream_message(
         )
         raise
     except GeneratorExit as exc:
+        answered = use is not None and use.answered
         _log_a2a_completed(
             card=card,
             operation="message_stream",
             started_at=started_at,
-            outcome="cancelled",
-            error=exc,
+            outcome=outcome if answered else "cancelled",
+            error=None if answered else exc,
+            error_type=response_error_type,
+            error_code=response_error_code,
         )
         raise
     except Exception as exc:
@@ -525,6 +552,7 @@ def _log_a2a_completed(
 __all__ = [
     "A2AClientFacadeError",
     "A2AMessageValidationError",
+    "StreamUse",
     "cancel_remote_task",
     "fetch_agent_card_with_fallback",
     "fetch_dispatch_card",

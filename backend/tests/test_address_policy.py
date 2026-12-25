@@ -141,6 +141,13 @@ def test_link_local_is_always_refused(address, allow_private):
         "fc00::1",
         "::ffff:10.0.0.8",
         "0.0.0.0",
+        # Python's ``is_global`` takes these for public.
+        "224.0.0.1",
+        "fec0::1",  # site-local
+        "ff02::1",  # multicast
+        "ff0e::1",  # multicast
+        "4000::1",  # never assigned
+        "5f00::1",  # segment routing
     ],
 )
 def test_private_and_loopback_need_a_private_registration(address):
@@ -158,6 +165,7 @@ def test_public_addresses_are_allowed(address):
     ("registered_url", "expected"),
     [
         ("http://127.0.0.1:9001", True),
+        ("http://[fec0::1]:9001", True),
         ("http://localhost:9001", True),
         ("http://[::1]:9001", True),
         ("http://192.168.1.40:9000", True),
@@ -669,6 +677,7 @@ def test_nat64_addresses_are_classified_by_the_embedded_ipv4(address):
     [
         "::7f00:1",  # IPv4-compatible 127.0.0.1
         "::a9fe:a9fe",  # IPv4-compatible 169.254.169.254
+        "::ffff:0:7f00:1",  # IPv4-translated 127.0.0.1
         "64:ff9b:1::7f00:1",  # local-use NAT64 127.0.0.1
         "2002:7f00:1::",  # 6to4 127.0.0.1
         "2001:0:4136:e378:8000:63bf:80ff:fffe",  # Teredo client 127.0.0.1
@@ -682,6 +691,7 @@ def test_ipv6_transition_addresses_are_classified_by_the_embedded_ipv4(address):
     "address",
     [
         "::a9fe:a9fe",
+        "::ffff:0:a9fe:a9fe",
         "64:ff9b:1::a9fe:a9fe",
         "2002:a9fe:a9fe::",
         "2001:0:4136:e378:8000:63bf:5601:5601",  # Teredo client 169.254.169.254

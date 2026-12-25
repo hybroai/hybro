@@ -124,20 +124,20 @@ function SessionRow({ session }: { session: SessionSummary }) {
         >
           {sessionName(session)}
         </Link>
-        <span className="mt-0.5 block truncate text-xs text-muted-foreground md:hidden">
+        <span className="mt-0.5 block truncate text-xs text-muted-foreground @2xl:hidden">
           {sessionClientName(session)}
-          <span className="sm:hidden"> · {formatSessionTime(session.last_activity_at)}</span>
+          <span className="@lg:hidden"> · {formatSessionTime(session.last_activity_at)}</span>
         </span>
       </td>
       <td className="whitespace-nowrap px-3 py-3"><StatusIndicator view={sessionStateView(session.state)} /></td>
-      <td className="hidden max-w-0 px-3 py-3 md:table-cell">
+      <td className="hidden max-w-0 px-3 py-3 @2xl:table-cell">
         <span className="block truncate">{sessionClientName(session)}</span>
         {label ? <ClientLabel label={label} className="block" /> : null}
       </td>
-      <td className="hidden whitespace-nowrap px-3 py-3 tabular-nums text-muted-foreground lg:table-cell">
+      <td className="hidden whitespace-nowrap px-3 py-3 tabular-nums text-muted-foreground @4xl:table-cell">
         <time dateTime={session.opened_at}>{formatSessionTime(session.opened_at)}</time>
       </td>
-      <td className="hidden whitespace-nowrap px-3 py-3 pr-4 tabular-nums text-muted-foreground sm:table-cell">
+      <td className="hidden whitespace-nowrap px-3 py-3 pr-4 tabular-nums text-muted-foreground @lg:table-cell">
         <time dateTime={session.last_activity_at}>{formatSessionTime(session.last_activity_at)}</time>
       </td>
     </tr>
@@ -203,7 +203,9 @@ export function SessionsTablePage() {
         {filtering ? <Button variant="secondary" onClick={clearFilters}>Clear filters</Button> : null}
       </div>
 
-      <div className="overflow-hidden rounded-lg border">
+      {/* Columns appear by the table's width, not the window's: the sidebar takes
+          part of the window, and the fixed columns would leave the name no room. */}
+      <div className="@container overflow-hidden rounded-lg border">
         <table className="w-full table-fixed text-sm">
           <caption className="sr-only">Inbox</caption>
           <thead className="bg-muted/30">
@@ -233,7 +235,7 @@ export function SessionsTablePage() {
                 field="status"
                 state={state}
                 update={update}
-                className="w-32 sm:w-36"
+                className="w-32 @lg:w-36"
                 filtered={state.status.length > 0}
                 filter={SESSION_STATES.map(value => (
                   <DropdownMenuCheckboxItem
@@ -251,7 +253,7 @@ export function SessionsTablePage() {
                 field="client"
                 state={state}
                 update={update}
-                className="hidden w-[22%] md:table-cell"
+                className="hidden w-[22%] @2xl:table-cell"
                 filtered={state.client.length > 0}
                 filter={clients.map(client => (
                   <DropdownMenuCheckboxItem
@@ -270,7 +272,7 @@ export function SessionsTablePage() {
                 field="created"
                 state={state}
                 update={update}
-                className="hidden w-40 lg:table-cell"
+                className="hidden w-40 @4xl:table-cell"
                 filtered={state.created !== 'any'}
                 filter={<RangeFilter value={state.created} onChange={created => update({ created })} />}
               />
@@ -279,7 +281,7 @@ export function SessionsTablePage() {
                 field="updated"
                 state={state}
                 update={update}
-                className="hidden w-40 pr-4 sm:table-cell"
+                className="hidden w-40 pr-4 @lg:table-cell"
                 filtered={state.updated !== 'any'}
                 filter={<RangeFilter value={state.updated} onChange={updated => update({ updated })} />}
               />

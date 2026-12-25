@@ -1,0 +1,118 @@
+import { expect, test, type Page } from '@playwright/test'
+import { mockApi, stopAnimations } from './fixtures/mock-api'
+
+// Layout only, with mocked API answers: it needs no backend and no account.
+const WIDTHS = [375, 768, 1024, 1440]
+const WORD = 'x'.repeat(3000)
+const LINK = `https://example.com/${'path'.repeat(56)}`
+const NORMAL = 'Plan a trip of three days with temples, food and one free evening. '.repeat(6).trim()
+const REPLY = [
+  `Reply ${WORD}`,
+  LINK,
+  `\`${WORD}\``,
+  '```text\n' + 'code '.repeat(100) + '\n```',
+  `| Column | ${'Heading'.repeat(20)} |\n| --- | --- |\n| ${'cell'.repeat(20)} | ${'value'.repeat(40)} |`,
+].join('\n\n')
+
+function step(overrides: Record<string, unknown>) {
+  return {
+    step_id: 'step-1', client_id: 'client-1', prompt: 'Plan a trip', files: [], agent_id: 'agent-1', agent_name: 'Travel Planner Agent',
+    skill: null, chosen_by: 'named', state: 'completed', reason: null, result: 'Done.', reply_files: [],
+    sent_at: '2026-12-23T22:48:00Z', started_at: '2026-12-23T22:48:01Z', finished_at: '2026-12-23T22:49:00Z', duration_ms: 59000,
+    questions: [], ...overrides,
+  }
+}
+
+function question(overrides: Record<string, unknown>) {
+  return {
+    question_id: 'question-1', asked_by: 'agent', prompt_type: 'information', asked_at: '2026-12-23T22:48:02Z', items: [],
+    outcome: 'answered', resolved_at: '2026-12-23T22:48:30Z', answers: [], answered_by: 'client', answered_by_client_id: 'client-1', ...overrides,
+  }
+}
+
+function session(text: string, overrides: Record<string, unknown> = {}) {
+  return {
+    session_id: 'session-1', state: 'waiting_on_owner', paused_agent_id: null, reason: null,
+    agents: [{ agent_id: 'agent-1', name: text }], opened_at: '2026-12-23T22:48:00Z', last_activity_at: '2026-12-23T22:49:00Z',
+    client_label: text, client: { client_id: 'client-1', name: text, has_token: true }, title: text,
+    status: 'open', conversation_id: null, closed_at: null,
+    waiting_question: { question_id: 'question-9', step_id: 'step-4', asked_at: '2026-12-23T22:49:00Z', text: `Allow this call?\n\n${text}` },
+    ...overrides,
+  }
+}
+
+async function openSession(page: Page, record: unknown, steps: unknown[]) {
+  await mockApi(page, {
+    'sessions/session-1/record': record,
+    'sessions/session-1/steps': { session_id: 'session-1', steps, total_steps: steps.length },
+  })
+  await page.goto('/sessions/session-1')
+  await expect(page.getByRole('list', { name: 'Session record' })).toBeVisible()
+  await stopAnimations(page)
+}
+
+/** The texts drawn outside their column, except inside a box that scrolls or cuts them itself. */
+function measure(page: Page) {
+  return page.evaluate(() => {
+    const outside: string[] = []
+    for (const column of [document.querySelector('section[aria-labelledby="session-title"]')!, document.querySelector('aside[aria-labelledby="session-details"]')!]) {
+      const box = column.getBoundingClientRect()
+      if (box.left < 0 || box.right > window.innerWidth + 1) outside.push(`${column.tagName} column`)
+      const walker = document.createTreeWalker(column, NodeFilter.SHOW_TEXT)
+      while (walker.nextNode()) {
+        const text = walker.currentNode
+        let clipped = false
+        for (let parent = text.parentElement; parent && parent !== column; parent = parent.parentElement) {
+          const style = getComputedStyle(parent)
+          clipped ||= style.overflowX === 'auto' || style.overflowX === 'scroll' || style.textOverflow === 'ellipsis' || parent.classList.contains('sr-only')
+        }
+        if (clipped) continue
+        const range = document.createRange()
+        range.selectNodeContents(text)
+        // The space at the end of a kept line hangs past the edge; it draws nothing.
+        if ([...range.getClientRects()].some(rect => rect.right > box.right + 5)) outside.push(text.textContent!.slice(0, 30))
+      }
+    }
+    return { outside, pageOverflow: document.documentElement.scrollWidth - window.innerWidth }
+  })
+}
+
+for (const [name, text] of [['one long word', WORD], ['a long link', `${LINK} ${NORMAL}`]]) {
+  test(`every text of a session stays in its column with ${name}`, async ({ page }) => {
+    await openSession(page, session(text), [
+      step({ prompt: text, agent_name: text, skill: text, result: REPLY.replaceAll(WORD, text), questions: [question({ items: [{ label: text, text }], answers: [{ label: text, text }] })] }),
+      step({ step_id: 'step-2', prompt: text, state: 'failed', reason: text, agent_message: text, result: null }),
+      step({ step_id: 'step-3', prompt: text, state: 'denied', reason: text, result: null }),
+      step({ step_id: 'step-4', prompt: text, state: 'waiting_on_owner', result: null, questions: [question({ question_id: 'question-9', asked_by: 'system', outcome: 'pending', items: [{ label: null, text }] })] }),
+    ])
+    await page.getByRole('button', { name: 'Show full reply' }).click()
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 900 })
+      expect(await measure(page), `at ${width} px`).toEqual({ outside: [], pageOverflow: 0 })
+    }
+  })
+}
+
+test('normal words stay whole, and code blocks and tables scroll inside themselves', async ({ page }) => {
+  await openSession(page, session('Plan a trip', { state: 'completed', waiting_question: null }), [step({ prompt: NORMAL, result: REPLY })])
+  await page.getByRole('button', { name: 'Show full reply' }).click()
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 900 })
+    const at = await page.evaluate(normal => {
+      const scrolls = (element: Element) => element.scrollWidth > element.clientWidth
+      const text = [...document.querySelectorAll('p')].find(p => p.textContent === normal)!.firstChild!
+      const splitWords = [...normal.matchAll(/\S+/g)].filter(word => {
+        const range = document.createRange()
+        range.setStart(text, word.index)
+        range.setEnd(text, word.index + word[0].length)
+        return range.getClientRects().length > 1
+      })
+      return {
+        code: scrolls(document.querySelector('ol pre code')!),
+        table: scrolls(document.querySelector('ol table')!.parentElement!),
+        splitWords: splitWords.map(String),
+      }
+    }, NORMAL)
+    expect(at, `at ${width} px`).toEqual({ code: true, table: true, splitWords: [] })
+  }
+})

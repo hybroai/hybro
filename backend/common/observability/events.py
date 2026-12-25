@@ -616,6 +616,16 @@ RELEASED_SESSION_UNREADABLE = define(
     ERROR,
     required={"session_id", "stored_id", "requests"},
 )
+# Before the old records are deleted: a Session of 0.2.19 to 0.4.10 without a record
+# of today. It could not be read, had no request, or was deleted on 0.5.0 or later;
+# the stores do not show which. ``stored_id`` is the old record's ``_id``.
+RELEASED_SESSION_NOT_COPIED = define(
+    "released_session_not_copied", ERROR, required={"session_id", "stored_id"}
+)
+# Once: the old records of this many Sessions of 0.2.19 to 0.4.10 were deleted.
+RELEASED_SESSIONS_DELETED = define(
+    "released_sessions_deleted", INFO, required={"sessions"}, system=True
+)
 # The client event stream. ``after`` is the integer cursor; ``reason`` of an
 # end is the stream_end reason, ``disconnected`` or ``failed``.
 SESSION_EVENTS_STREAM_OPENED = define(

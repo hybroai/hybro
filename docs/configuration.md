@@ -253,7 +253,7 @@ Waits for the owner or for a remote Agent:
 | Field | Default | Meaning |
 |---|---|---|
 | `backend.approval_deadline_hours` | `168` (seven days) | Hours a question waits for its answer. A check rule's question that expires fails its Step with `question_expired`, and the agent is not called; an agent's question that expires fails its Step with `question_expired` too; a question card in Room chat that expires fails its turn. Must be greater than 0. `null` means no limit. A question keeps the limit it was asked with. |
-| `backend.orchestrator_call_wait_ceiling_hours` | `168` (seven days) | Hours Hybro reads (`tasks/get`) a task that a remote Agent goes on with after its request ended, counted from the last message it was sent. When the task is still at work after them, the step fails with `agent_task_unfinished` and the agent is told to cancel it. Must be greater than 0. |
+| `backend.orchestrator_call_wait_ceiling_hours` | `168` (seven days) | Hours an agent may work on a step, counted from the last message it was sent. When its task is still at work after them, the step fails with `agent_task_unfinished` and the agent is told to cancel it. A step may set a shorter limit with `time_limit_seconds` on `POST /sessions/messages`. Must be greater than 0. |
 | `backend.a2a_push_callback_base_url` | `""` | Has no effect, except that its host is one of the [addresses Hybro answers to](#addresses-hybro-answers-to): Hybro reads each task to its end and registers no push notification. A later release removes it. Still checked: it must be `https`, or plain `http` for loopback (`localhost`, `127.0.0.0/8`, `::1`), `host.docker.internal`, or a private RFC 1918 address. |
 
 ```json
@@ -273,7 +273,7 @@ Steps (`POST /sessions/messages`):
 
 | Field | Default | Meaning |
 |---|---|---|
-| `backend.orchestrator_passthrough_deadline_seconds` | `600` | Seconds an agent may hold a step's request open, whether it streams or not; at the limit the step fails with `time_limit_exceeded`. A task the agent goes on with after that does not count (see `backend.orchestrator_call_wait_ceiling_hours`). A step may set a shorter limit with `time_limit_seconds` on `POST /sessions/messages`; a larger one is cut to this value. The open request also ends after 600 seconds without data from the agent, however high this is. Must be greater than 0. |
+| `backend.orchestrator_passthrough_deadline_seconds` | `600` | Seconds an agent may take to name its task; then the step fails with `time_limit_exceeded`. Most agents name it at once, and `backend.orchestrator_call_wait_ceiling_hours` limits the work on it. It matters for an agent that answers only when it is done: Hybro can neither cancel nor read its task before that. Such a request also ends after 600 seconds without data from the agent, however high this is. Must be greater than 0. |
 | `backend.orchestrator_passthrough_max_transport_retries_per_call` | `2` | Has no effect. A later release removes it. Still checked: it must be greater than 0. |
 
 Sessions:

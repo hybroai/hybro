@@ -347,8 +347,12 @@ answer is refused with 409. The agent may ask again; each ask is a new
 question, and a Step takes 20. A sign-in answer is sent to the agent and not
 stored. After a lost response, read the Step before you answer again.
 
-To continue a session, send again with its `session_id` and a new
-`client_request_id`. Each message is a step, named by the receipt's `step_id`,
+To add a step to a session, send again with its `session_id` and a new
+`client_request_id`. The agent sees only what that step sends, not the session
+and not its own earlier replies, so put everything it needs in the step.
+`GET /api/v1/sessions/mine` lists your 50 most recently active sessions; it
+always needs a client token.
+Each message is a step, named by the receipt's `step_id`,
 and the steps of one session run at once. `GET /api/v1/sessions/<session_id>/steps/<step_id>`
 reads one step, and `POST /api/v1/sessions/<session_id>/steps/<step_id>/cancel`
 cancels it while the session's other steps keep running.
@@ -365,22 +369,23 @@ that agent (its `id` in the agent's card, or its `name` when its `id` is
 missing, blank or not a string); left out, the step calls the agent's first
 skill, or the whole agent when its card lists none. A skill the card does not list
 fails the step with `error.code` `skill_not_found`.
-A send's optional `time_limit_seconds` (a whole number of seconds) gives the
-step a shorter time limit than the owner's
-`orchestrator_passthrough_deadline_seconds`; a larger value is cut to it. At
-the limit the step fails with `error.code` `time_limit_exceeded`. The limit
-covers the request the agent holds open. When the agent goes on with its task
-after that, the step stays `working` while Hybro reads the task, for at most
-`orchestrator_call_wait_ceiling_hours` (7 days), also over a restart of Hybro.
-An agent that lost its task in the restart, as the bundled agents do, fails
-the step with `interrupted`.
+A step runs until its agent is done, for at most
+`orchestrator_call_wait_ceiling_hours` (7 days), also over a restart of Hybro;
+you can cancel it at any time. A send's optional `time_limit_seconds` (a whole
+number of seconds) gives the step a shorter limit, at which it fails with
+`error.code` `time_limit_exceeded` and the agent is told to stop. An agent
+that no longer has the step's task, as the bundled agents after a restart, fails
+the step with `agent_task_lost`: send the request again. An agent that has not named its task after
+`orchestrator_passthrough_deadline_seconds` (10 minutes) fails it with
+`time_limit_exceeded`: Hybro could neither cancel nor read such a task.
 A step's read, and each `history` entry, carries `reply_files`, the files its
 agent returned (each with the `file_id` a later step can list), and `error`,
 null unless the call to the agent failed: `code` and `message` are Hybro's
 (`agent_failed` and the other `agent_<status>` codes when the agent ended the
 call, `file_not_accepted`, `agent_file_unusable` when Hybro cannot keep a file
 the agent returned or the reply is too large to read (about 135 MiB),
-`skill_not_found`, `agent_question_unusable`
+`skill_not_found`, `agent_sign_in_required` when the agent answers with HTTP 401
+(Hybro cannot sign in to an agent yet), `agent_question_unusable`
 when Hybro cannot use the agent's question, `question_limit_reached` when the
 agent asked more than 20 questions in the step, `question_expired` when a
 question was not answered in time, or another code that may be added later), and
@@ -394,14 +399,15 @@ its data, and stops its running steps.
 
 From an MCP client, the same loop is three tools: `discover_agents`,
 `send_message`, and `check_session`; `answer_question` answers an agent's
-question, `cancel_step` cancels one step, and `delete_session` deletes a
-session.
+question, `cancel_step` cancels one step, `list_sessions` finds a session whose
+`session_id` you no longer have, and `delete_session` deletes a session.
 
 A new install requires a client token on these calls: without one they are
 refused with 401 `client_token_required`. An install that already had data when
 it was upgraded starts with the requirement off and says so once on the
 Overview; the owner turns it on under **Access**, **Clients**. While it is off,
-a call without a token acts as "No token" and needs a `client_label`, and calls
+a call without a token acts as "No token", needs a `client_label` and cannot
+list sessions, and calls
 are refused with 503 `no_account` until the owner account exists. Rotate or
 revoke a token there too; a revoked token is refused at once.
 
@@ -532,31 +538,40 @@ changes these for every install:
 
 ### Going back to 0.4.10
 
-The first start after the upgrade copies your sessions and keeps the old ones for
-this release, so you can go back:
+The sessions you see in Hybro stay. The first start of 0.5.1 or later deletes the old
+copy of them that 0.4.x used, so you cannot go back to 0.4.x with them. It also
+deletes what Hybro never copied: questions that agents asked and your answers;
+requests and sessions that could not be read; and what you sent on 0.4.10, after going
+back, in a session that was already copied. The log lists the ids of the sessions that
+could not be read, and of those you deleted yourself, as `released_session_not_copied`.
+Files that agents returned in the old sessions were never copied either; as before,
+Hybro removes them about a day after they were made.
+
+On an install that has sessions from Clerk sign-in, the start deletes none of these
+records. They stay in the database, also those of sessions you deleted in Hybro.
+
+If you need a way back, before the upgrade run `hybro stop` and
+[back up the `hybro-data` volume](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes).
+With `mongodb_url` set, back up that database too. Then run `hybro upgrade` and
+`hybro start`, with your `--port` and `--listen` if you used them. To go back, after
+step 1 below remove the stopped `hybro` container and restore the backup into an empty
+`hybro-data` volume, and with `mongodb_url` set that database too. Everything done
+after the backup is lost.
+
+0.4.10 starts without a backup, but room chat then has no memory of earlier turns and
+no details of old agent calls, and a question that waited at the upgrade can no longer
+be answered. To run it:
 
 1. `hybro stop`.
-2. Take out of `~/.hybro/config.json` any setting you added after the upgrade,
-   such as `backend.proxy_hops`; 0.4.10 does not start with one it does not know.
+2. Take out of `~/.hybro/config.json` any setting you added after the upgrade.
 3. Install the 0.4.10 command: `npm install -g @hybroai/cli@0.4.10`, or put
    `https://github.com/hybroai/hybro/releases/download/v0.4.10/hybro` in place of
    your `hybro` file and make it executable (`chmod 755`).
-4. `hybro start`, with your `--port` and `--listen` if you used them. You may have to
-   choose the model again.
+4. `hybro start`, with your `--port` and `--listen` if you used them.
 
-0.4.10 does not show sessions from after the upgrade, nor what was sent in a session
-after it, and its room chat has lost its memory of earlier turns. Unless you used
-Clerk, it has no sign-in and refuses a `--listen` address that other machines reach
-unless you add `--insecure-no-auth`; anyone who reaches the port then controls Hybro.
-
-When you upgrade again, sessions you opened on 0.4.10 are copied; what you do there in
-a session that was already copied is not. A message sent again on the other version may
-run again.
-
-On 0.4.10, a session you deleted after the upgrade is still there, and so is a
-question that waited at the upgrade. The agent gets your answer to it, but the session,
-or the chat turn, may stay `working` until the next message. 0.4.10 may still show what
-the upgrade could not read (`released_session_unreadable` in the log).
+A message sent again on the other version may run again. Unless you used Clerk, 0.4.10
+has no sign-in and refuses a `--listen` address that other machines reach unless you
+add `--insecure-no-auth`; anyone who reaches the port then controls Hybro.
 
 ### Upgrading from 0.3
 
@@ -620,7 +635,7 @@ port:
 - `backend/`: The FastAPI platform backend using MongoDB for persistence, plus the image entrypoint (`runtime_entrypoint.py`) that writes each service's configuration and starts the processes.
 - `frontend/`: A Next.js 16 application for chat, local agent discovery, agent management, and inspection.
 - `default_agents/`: Ready-to-use A2A agents, each running as a process in the container. The backend registers them at startup from `default_agents/agents.yaml`.
-- `MCP/`: An adapter exposing ten backend tools over Streamable HTTP at `/mcp`: four for listing and finding agents, five for sending, checking, and canceling steps and closing and deleting sessions, and one for answering an agent's question.
+- `MCP/`: An adapter exposing eleven backend tools over Streamable HTTP at `/mcp`: four for listing and finding agents, six for sending, checking, and canceling steps and listing, closing and deleting sessions, and one for answering an agent's question.
 - `scripts/hybro`: The POSIX shell CLI that starts the container; `install.sh` installs it.
 
 For module boundaries, data flow, and streaming, see

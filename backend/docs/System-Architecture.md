@@ -67,9 +67,9 @@ flowchart TD
 | Layer | Module | Owns |
 |---|---|---|
 | Product | `chat` | The owner's rooms as a product: create, read settings, list, history, rename, pin, default mode, delete. |
-| Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, the start pass that takes up the calls a stopped process left running, and the copy at start of the Sessions that 0.2.19 to 0.4.10 stored. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
+| Product | `session` | Sessions and their Steps (`core_sessions`, `core_steps`): open, send, the client's and the owner's reads, the event stream, a Step's end, cancel, close, delete, the start pass that takes up the calls a stopped process left running, the copy at start of the Sessions that 0.2.19 to 0.4.10 stored, and the deletion of their old records. Served at `/sessions`; MCP and the bundled orchestrator reach it through the Client API. |
 | Product | `conversation` | Room chat's room store: rooms, messages, membership, timeline, attachments, user-message commit, quotes, deletion. |
-| Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, ended at its time limit, mapped to its outcome and handed to `session`; following a task the agent goes on with, also after a restart; stopping a call and telling its agent once. |
+| Core | `execution` | Agent calls (`core_agent_calls`): one A2A call per Step over `a2a_adapter`, followed until the agent's task ends, also after a restart, or ended at its time limit; mapped to its outcome and handed to `session`; stopping a call and telling its agent once. |
 | Core | `approval` | Questions (`core_questions`): what a check rule asks the owner and what an agent asks the Step's client, written inside a commit `session` opens, and the timer that tells `session` when one passes its limit (`approval_deadline_hours`). It never decides what follows an answer. |
 | Core | `files` | Files (`core_files`): what a client adds to its Session and what a Step's agent returns, each record written inside a commit `session` opens, and their bytes. |
 | Support | `agent`, `local_agents`, `delivery`, `room_files`, `llm_gateway` | Agent directory, local discovery, Room chat's event log and SSE, its files, and model access. |
@@ -96,8 +96,8 @@ Dependency rules:
 - Cross-module contracts live in `common`; a DTO or Protocol used by one module
   lives in that module.
 - Each module's persistence lives in its own `repository/` package (except the copy of
-  released Sessions, `session/migration.py`, which reads the old collections and
-  `core_steps` and writes its marker directly), and
+  released Sessions and the deletion of their old records, `session/migration.py`,
+  which uses the old collections, `core_steps` and its marker directly), and
   `container.py` builds each store directly over `mongo.collection(...)`. `dal`
   keeps connection management and the generic Mongo client.
 - `a2a_adapter` owns every production import of the A2A SDK and imports nothing
@@ -290,16 +290,16 @@ so a third-party agent may move between public addresses, but:
 
 - A card, a redirect hop, or a Docker-host retry may reach a private, loopback,
   shared (`100.64.0.0/10`), or Docker-host address only when the agent's
-  registered URL is private or loopback. The registered URL is classified by
-  what its host resolves to: an internal hostname that resolves to a private
-  address counts as private; one public answer, a resolution failure, or a
-  missing URL counts as public.
+  registered URL is private: its host is, or resolves to, addresses that are
+  not public. One public answer, a resolution failure, or a missing URL counts
+  as public.
 - Link-local addresses (`169.254.0.0/16`, `fe80::/10`) are always refused.
   A registration that is or resolves to a link-local address does not count
   as private.
-  IPv6 addresses that carry an IPv4 address (IPv4-mapped, NAT64 `64:ff9b::/96`
-  and `64:ff9b:1::/48`, IPv4-compatible, 6to4, and Teredo) are classified as
-  the IPv4 address they carry.
+- IPv6 addresses that carry an IPv4 address (IPv4-mapped, NAT64 `64:ff9b::/96`
+  and `64:ff9b:1::/48`, IPv4-compatible, IPv4-translated, 6to4, and Teredo) are
+  classified as the IPv4 address they carry. Any other IPv6 address is public
+  only inside `2000::/3`, and multicast is never public.
 
 The registered URL is the agent's stored `url` (the address its card was
 fetched from), which the call's record keeps as `agent_url`.
@@ -392,7 +392,8 @@ Route groups:
   the container (see [Owner account API](#owner-account-api)).
 
 Four more files hold request checks. `client_token.py` defines
-`get_request_client`, the dependency of the fifteen Client API routes, and
+`get_request_client`, the dependency of the sixteen Client API routes,
+`require_client_token`, which `GET /sessions/mine` adds, and
 `client_token_refusal`, the token check the send, answer and add-file pools
 run before admission (see [`client`](#client)). `owner_session.py` names the owner's
 sign-in cookie (`hybro_session`) and defines `get_owner_session`, the
@@ -738,7 +739,9 @@ parts so far:
   all is `invalid_tool_call` before any send. A Step's text is the task,
   then, when the agent takes text and room is left within 10,000
   characters, `[The user's original message]` and the turn's
-  `person_text` (D17). A call's body is stored without its files; before
+  `person_text` with each mention as `@AgentName` (D17); a task that already
+  says the same, white space and leading mentions aside, goes alone. A call's body
+  is stored without its files; before
   its first send in a Session, `files.resolve_files` turns its refs into
   that Session's file ids and stores them in one checkpoint named for the
   call and the Session (`chat-files:{call_id}:{session_id}`), so a resend
@@ -1058,7 +1061,8 @@ registered on `events.CATALOG`. Code logs through
   `bundled_agent_registered`, `agent_deactivated`, `agent_reactivated`,
   `local_agents_deactivated`, `job_run_completed`, `job_iteration_failed`,
   `sse_subscription_refused`,
-  `client_token_not_required_on_public_listener` and `released_sessions_copied`.
+  `client_token_not_required_on_public_listener`, `released_sessions_copied` and
+  `released_sessions_deleted`.
   The per-call transport events (`http_request_completed`,
   `llm_call_completed`, `a2a_call_completed`) are not system events.
 - `common.middleware.request_logging` emits one `http_request_completed` per
@@ -1423,9 +1427,9 @@ follows a result, and it writes no Step.
 
 - `service.Execution`: `create`, `keep_task`, `pause`, `resume`, `end` and
   `delete` are writes inside a commit `session` opens. `start` runs a created or
-  resumed call as a task of this process: one exchange with the agent, within the
-  Step's time limit, and when that left the agent's task open, reads of the task
-  until it ends or asks. `recover` goes on with those reads for a call the last
+  resumed call as a task of this process: one exchange with the agent, and when
+  that left the agent's task open, reads of the task until it ends or asks, all
+  within the call's end time. `recover` goes on with those reads for a call the last
   process left running. `stop_call` stops a call whose record a commit ended or
   deleted, and `cancel_remote` tells the agent once. `stop` cancels the calls'
   tasks at shutdown; their records stay running for the next start pass.
@@ -1434,7 +1438,8 @@ follows a result, and it writes no Step.
   [Slow agents and restart](#slow-agents-and-restart)). Every end is one error
   code with a fixed message (`MESSAGES`). The card fetch is tried three times; a
   send is never repeated, and one that may have reached the agent, whose task
-  cannot be read, ends `delivery_uncertain`.
+  cannot be read, ends `delivery_uncertain`, or `agent_task_lost` when the agent
+  does not know the task.
 - `files.py`: the files an agent returned, as bytes. `question.py`: the agent's
   question read from its interaction metadata, and the message that answers it.
 - Writes: `core_agent_calls`, one record per call: the agent and its registered
@@ -1558,9 +1563,10 @@ stands behind it. `SessionService`, `BoundSessionAccess`,
   `files` write for the change. The copy of released Sessions also writes its position,
   `core_sessions_copy` in `migration_markers`, outside a commit.
 - Reads, for that copy only: the old `sessions`, `rooms`, `room_user_messages` and
-  `orchestrator_runs` (see
+  `orchestrator_runs`. Later in the start it deletes the old records, among them the
+  Sessions' rows in Room chat's collections (see
   [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)).
-- Exposes: `SessionAccess` (the client's open, send, reads, answer, cancel, close,
+- Exposes: `SessionAccess` (the client's open, send, list, reads, answer, cancel, close,
   delete, and add and read of a file), `OwnerSessionAccess` (the owner's list,
   record, Steps, answer, close and delete) and `SessionService` to `api_gateway`; declares
   `SessionRepository`, `StepRepository` and `CallRules` (implemented by
@@ -1646,10 +1652,10 @@ missing, so a deleted switch fails closed. When the switch is off (never with
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
-`get_request_client` (`api_gateway/client_token.py`) runs on the fifteen Client
+`get_request_client` (`api_gateway/client_token.py`) runs on the sixteen Client
 API routes: `GET /agents/discovery`, `/agents/groups`, `/agents/search`,
 `/agents/{agent_id}/profile`, `POST /sessions`, `POST /sessions/messages`,
-`GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
+`GET /sessions/mine`, `GET /sessions/{session_id}`, `GET /sessions/{session_id}/steps/{step_id}`,
 `POST /sessions/{session_id}/steps/{step_id}/cancel`,
 `POST /sessions/{session_id}/close`, `DELETE /sessions/{session_id}`,
 `POST /sessions/{session_id}/files`,
@@ -1666,7 +1672,9 @@ re-check (`ClientRegistry.is_current`, or for "No token" the switch).
 - No header and an `Origin` that does not name Hybro's own address (the rule
   of [Requests from other websites](#requests-from-other-websites)): 403
   `cross_site_request`. A request without `Origin` is accepted.
-- Otherwise the request is the "No token" client.
+- Otherwise the request is the "No token" client. `GET /sessions/mine` refuses it
+  (`require_client_token`) with 401 `client_token_required`, also while no token is
+  required: all callers without one are one client, and would see each other's work.
 - The request acts for the owner (`OwnerAccount.acting_owner()`: the stored
   owner's id and name). 503 `no_account` while no owner account exists; 503
   `clients_unavailable` before startup binds the registry.
@@ -1796,7 +1804,8 @@ Operator tools, run from `backend/` as `uv run python -m scripts.<name>`:
 - `delete_legacy_orchestrator_runs`: deletes schema-5 or non-canonical
   `orchestrator_runs` documents with their run events, recovery leases, Agent
   calls, and Agent tool bindings. Dry run by default; `--apply` writes. No
-  archive.
+  archive. Each start drops these collections (see
+  [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)).
 - `migrate_room_timeline_sort_keys`: audits and backfills `timeline_sort_us`
   (see [Stable Room timeline pagination](#stable-room-timeline-pagination)).
 - `check_no_legacy_imports`: fails when Python files import any of the root
@@ -1834,7 +1843,8 @@ Startup phases:
 2. Background services: start the background jobs, then the step path
    (`start_step_path`: refuse a MongoDB without transactions, copy released
    Sessions, run the start pass, watch the pending Questions); bind
-   `APIGatewayDeps`; resolve the chat profiles; build the chat orchestrator with a
+   `APIGatewayDeps`; resolve the chat profiles; drop the old room memory and delete
+   the old records of the released Sessions; build the chat orchestrator with a
    new token for its managed client; and, last, start its recovery pass. A failure
    aborts startup.
 3. Serving: `validate_runtime_bindings` checks the bindings before traffic is
@@ -1875,7 +1885,7 @@ before its replacement is created; `/health` returns 503 if recreation fails.
 | `room_quotes` | `conversation.repository.quote_mongo.RoomQuoteMongoRepository` |
 | `migration_markers` | `conversation.repository.indexes` (timeline marker), `session.migration` (`core_sessions_copy`, the position of the copy of released Sessions) |
 | `room_files` | `room_files.service.RoomFiles` |
-| `hitl_requests`, `hitl_interactions`, `hitl_resume_commands` | none in this build; older builds wrote them |
+| `hitl_requests` | none in this build; older builds wrote them, and Room chat reads them for old cards |
 | `room_events`, `room_event_seq` | `delivery.room_events.MongoRoomEventStore` |
 | `core_events`, `core_event_seq` | `events.log.MongoEventLog` (inside the transaction of the change it records) |
 | `core_sessions` | `session.repository.MongoSessionRepository` (inside a commit) |
@@ -1883,10 +1893,8 @@ before its replacement is created; `/health` returns 503 if recreation fails.
 | `core_agent_calls` | `execution.repository.MongoAgentCallRepository` (inside a commit) |
 | `core_questions` | `approval.repository.MongoQuestionRepository` (inside a commit) |
 | `core_files` | `files.repository.MongoFileRepository` (inside a commit) |
-| `sessions` | none in this build; the Sessions of 0.2.19 to 0.4.10, which `session.migration` reads |
-| `session_steps` | none in this build; an unreleased build wrote it |
-| `orchestrator_runs` | none in this build; the Runs of 0.2.19 to 0.4.10, which `session.migration` reads |
-| `orchestrator_run_events`, `orchestrator_recovery_leases`, `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_hitl_interactions` | none in this build; older builds wrote them |
+| `sessions`, `orchestrator_runs` | none in this build; the Sessions and Runs of 0.2.19 to 0.4.10, which `session.migration` reads and then drops |
+| `session_steps`, `orchestrator_run_events`, `orchestrator_recovery_leases`, `orchestrator_agent_tool_bindings`, `orchestrator_agent_calls`, `orchestrator_a2a_observations`, `orchestrator_a2a_observation_conflicts`, `orchestrator_hitl_interactions`, `hitl_interactions`, `hitl_resume_commands` | none in this build; older builds wrote them, and `session.migration` drops them |
 | `orchestrator_room_epochs` | `conversation.repository.room_epochs.MongoRoomEpochStore` |
 | `diagnostic_system_events` | `diagnostics.repository.mongo.DiagnosticsMongoRepository` (capped, 16 MiB) |
 | `diagnostic_log_records` | `diagnostics.repository.mongo.DiagnosticsMongoRepository` (capped, 32 MiB) |
@@ -1901,12 +1909,13 @@ Room-state deletion is per owner: `RoomFiles.delete_room_state` calls every boun
 `RoomStateOwner` (`chat.orchestrator.deletion.ChatRoomStateOwner`,
 `MessageMongoRepository`, `RoomQuoteMongoRepository`) and succeeds only if all report that no rows remain.
 A room's `room_events` and its `room_event_seq` counter go after its owned data, and
-`orchestrator_room_epochs` keeps the deactivated epoch record. The other
-`orchestrator_*` collections, the `hitl_*` ones,
-`sessions`, `session_steps`, and the room, messages and Runs of a
-Session that 0.4.10 or an older release opened stay as that release left them, also
-when the Session or the room is deleted; and `clients`, `client_settings`,
-`migration_markers`, and
+`orchestrator_room_epochs` keeps the deactivated epoch record. Each start drops the
+collections that `session.migration` drops and deletes the rooms of the released
+Sessions with their rows (see
+[Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)). An install that has a
+Session of a Clerk user keeps all of these as the release left them, also when the
+Session or the room is deleted, and logs nothing about it. Room chat's `hitl_requests`,
+`clients`, `client_settings`, `migration_markers`, and
 `agent_capability_issues` are retained, with no deletion or TTL. A rule in
 `rules` is deleted only by the owner's `DELETE /rules/{rule_id}`, and the
 reorder counter there is kept. `diagnostic_system_events` and
@@ -3029,14 +3038,19 @@ agent_network_routes
 
 The repository-root `MCP/server.py` is a standalone API client, not another
 execution owner. It serves Streamable HTTP on `127.0.0.1:8001`, which Caddy
-publishes as `/mcp` on the app's port, and exposes ten tools: `list_subnets` (`agents/groups`), `find_agents`
+publishes as `/mcp` on the app's port, and exposes eleven tools: `list_subnets` (`agents/groups`), `find_agents`
 (`agents/search`), `get_agent` (`agents/{agent_id}/profile`), `discover_agents`
-(`agents/discovery`), `send_message` (`sessions/messages`), `check_session`
+(`agents/discovery`), `send_message` (`sessions/messages`), `list_sessions`
+(`sessions/mine`), `check_session`
 (`sessions/{id}`), `answer_question`
 (`sessions/{id}/questions/{question_id}/answer`), `cancel_step`
 (`sessions/{id}/steps/{step_id}/cancel`), `close_session`
 (`sessions/{id}/close`), and `delete_session` (`DELETE sessions/{id}`), all
-Client API routes. Tool arguments
+Client API routes. `request()` puts each id a client gives into the path: one
+that cannot be an id (blank, or for any but a `step_id`, which the client
+chooses, `.`, `..`, or with a `/` or a control character; also the `session_id`
+`mine`, the path of the list) is a tool error `INVALID_ID` that says where to
+get the value, and nothing is sent. Tool arguments
 call saved groups subnets (`subnet_id`) and translate to `group_id`;
 `list_subnets` strips the app's `[hybro-use-case:<id>]` preset tag. It runs
 from the backend environment with the `mcp` extra of `backend/pyproject.toml`
@@ -3101,13 +3115,21 @@ Every backend call of a tool also sends `X-Hybro-Via: mcp`, so the backend
 records on the client that its last request came through MCP.
 
 `send_message` takes plain `text` (at most 10,000 characters), `agent_id`, and
-optionally `session_id`, `subnet_id`, `client_request_id` (minted when absent),
+optionally `session_id`, `subnet_id`, `client_request_id` (minted when absent; the
+backend refuses one with a control character),
 and `client_label` ("MCP client" when opening a session without one and
 without an `Authorization` header; with one the backend uses the client's
 name). It returns
 the backend receipt with a `next_action`; a `failed` receipt is a tool error and
-`include_raw` adds the backend response. A retry must reuse the
-`client_request_id`; the adapter never retries. `check_session` returns the
+`include_raw` adds the backend response. Arguments the tool does not have are
+ignored, and the receipt's `next_action` starts by naming them (at most ten names
+of 64 characters, cleaned, never a value; `ignored_arguments`); a backend error
+does not name them. A retry must reuse the
+`client_request_id`; the adapter never retries. The instructions, the `text`
+argument and the `next_action` of a completed session say that an agent sees only
+its own step (`STEP_TEXT_RULE`). `list_sessions` takes no arguments and returns the
+client's list with a `next_action`; it has its own hint for `client_token_required`
+(`LIST_NEXT_ACTIONS`). `check_session` returns the
 client view with a `next_action` per state; when the view carries an agent's
 `question`, the `next_action` says to answer it
 with `answer_question`. `answer_question` takes
@@ -3182,11 +3204,13 @@ effect ordering and compensation.
 `agent_ids` array and `saved_group` carries only `group_id`; each variant rejects
 extra keys. The route reads only `message`, `client_request_id`, `mode`,
 `agent_scope`, and `attachments` from the body, so no other targeting field
-reaches the orchestrator. Room, all-Agent, and saved-group membership are expanded
+reaches the orchestrator. A malformed `message` or `attachments` is refused with
+400, and no message or turn is stored. Room, all-Agent, and saved-group membership are expanded
 and authorized through agent discovery; clients never send expanded members. Mention IDs
 define the candidate scope, and naming an Agent also reaches the orchestrator as
 a platform-authored note on the user turn (`[Explicitly addressed by the user:
-<names>]`); the stored `<@agent-id|AgentName>` token is never given to the model.
+<names>]`). In the message itself the model reads each mention as `@AgentName`;
+the stored `<@agent-id|AgentName>` token is never given to it.
 
 The chat route accepts the modes `direct` and `supervisor`, which the bundled
 orchestrator maps to its `fast` and `ultimate` profiles. The mode is stored on
@@ -3641,10 +3665,11 @@ sees the sessions that clients opened; another signed-in user is 403.
 | Method | Path | Returns |
 |---|---|---|
 | POST | `/sessions` | opens a session before its first Step (below); body `client_request_id`, `client_label`, `title`; returns `session_id`, `client_request_id`, `status` (`created`), `state`, `created_at`, `updated_at` |
-| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets how long the agent may hold the Step's request open (a JSON integer from 1 to 315360000; a value above `orchestrator_passthrough_deadline_seconds` is cut to it; left out, the setting) |
+| POST | `/sessions/messages` | receipt: `session_id`, `client_request_id`, `step_id` (the Step it recorded, equal to `client_request_id`), `agent_id`, `status` (`created`, `accepted`), `state`, `message`, `created_at`, `updated_at`; the body's optional `files` points the Step at files of the session (below), and optional `skill_id` names the skill of the agent the Step calls (1 to 256 characters, not blank, compared as written: a card skill's `id`, or its `name` when its `id` is missing, blank or not a string; left out, the agent's first skill, or the whole agent when its card lists none), and optional `time_limit_seconds` sets how long the agent may work on the Step (a JSON integer from 1 to 315360000; left out, until it is done, for at most `orchestrator_call_wait_ceiling_hours`) |
 | POST | `/sessions/{session_id}/files` | adds one file to the session (multipart part `file`, below); returns `file_id`, `name`, `mime_type`, `size_bytes` |
 | GET | `/sessions/{session_id}/files/{file_id}/content` | the bytes of a file of the session, one its client added or one an agent returned, as an attachment; also once the session is closed (below) |
-| GET | `/sessions/{session_id}` | client view: `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files`, `error` and, while it waits for the client, the agent's `question`, below); never `conversation_id`, internal message ids, or owner decisions |
+| GET | `/sessions/mine` | the client's own list: `sessions`, its 50 most recently active ones, newest first, closed ones included, each with `session_id`, `title`, `state`, `agents`, `created_at`, `updated_at` (the names of the client view below), and `has_more`. It always needs a client token (401 `client_token_required`), and reads the `core_session_client_activity` index |
+| GET | `/sessions/{session_id}` | client view: `title`, `state`, `reason`, `agents`, `created_at`, `updated_at`, `history` of client messages and agents' final replies (each with `reply_files`, `error` and, while it waits for the client, the agent's `question`, below); never `conversation_id`, internal message ids, or owner decisions |
 | GET | `/sessions/{session_id}/steps/{step_id}` | one Step as its client sees it (`SessionStepStatus`, below): `step_id`, `text`, `agent_id`, `agent_name`, `state`, `reason`, `reply`, `sent_at`, `replied_at`, `reply_files`, `error`, and `question` while it waits for the client (below) |
 | POST | `/sessions/{session_id}/steps/{step_id}/cancel` | cancels one Step and returns it as the read route does (below) |
 | POST | `/sessions/{session_id}/close` | `session_id`, `status` |
@@ -3665,7 +3690,8 @@ last use). A request without a valid client token is refused before it takes a
 slot (see [`client`](#client)). A send returns the receipt without waiting for
 the agent. `POST /sessions`
 is limited to 64 KiB bodies; it holds no request open, so it has no
-concurrency limit. `GET /sessions` stays the owner's list. Errors use
+concurrency limit. `GET /sessions` stays the owner's list, and `GET /sessions/mine` is
+the client's: each route takes one kind of credential. Errors use
 `{"detail": {"code", "message", ...}}`: `invalid_request` 422,
 `session_not_found`/`step_not_found`/`agent_not_found`/`subnet_not_found`/`not_found` 404,
 `forbidden` 403, `session_closed`/`request_conflict`/`agent_unavailable`/`cursor_ahead` 409,
@@ -3736,11 +3762,10 @@ parts of a completed reply's artifacts become Files of the session, and the Step
 JSON on its own line. Inline bytes are decoded; an `http(s)` URI is fetched with
 `artifact_storage.fetch_remote_file`, from public addresses only, whatever the
 agent's own address is. Each fetch request ends after 60 seconds, and the files of one
-reply have 5 minutes together. When the open
-request gave the reply, the Step's time limit covers the fetches too; when Hybro read
-it from a followed task, it does not. A reply holds at most 20 files,
-50 MiB each and 100 MiB together. A file Hybro cannot keep (a limit, a refused or
-failed fetch) fails the Step `agent_file_unusable`. A stream that sends a 21st file, or
+reply have 5 minutes together. The call's end time does not cover them: the agent is
+done. A reply holds at most 20 files, 50 MiB each and 100 MiB together. A file Hybro
+cannot keep (a limit, a refused or failed fetch) fails the Step `agent_file_unusable`.
+A stream that sends a 21st file, or
 more than 100 MiB of inline files, ends at that frame, and the agent is told to cancel;
 the 50 MiB limit and the size of a file by URI are checked once the reply is complete.
 The A2A transport cuts a reply at
@@ -3763,7 +3788,10 @@ a failed commit is 503 `step_store_unavailable` and logs `step_write_dropped`. W
 the change asks of the outside (start or stop a call, tell an agent, delete bytes)
 follows the commit. The rules a client can rely on:
 
-- `client_request_id` is required (at most 128 characters, normalized). It is the
+- `client_request_id` is required (at most 128 characters, normalized). A message's
+  must not contain a control character (U+0000 to U+001F or U+007F), else 422
+  `invalid_request` with `fields: ["client_request_id"]`: it becomes part of the
+  Step's address, and the path check refuses such a path. It is the
   Step's id, unique per client (`core_step_client_request`), and the request's
   fingerprint is on the Step. A retry returns the stored Step's receipt and asks the
   rules and the agent nothing; a different body under the same id is
@@ -3900,7 +3928,7 @@ Step's `question`, in `GET /sessions/{session_id}`, the Step read and the
   `approval_deadline_hours`, with the same timers.
 - Restart. A waiting Step keeps waiting, and its answer is sent after the
   restart. An agent that kept its task only in memory, as the bundled agents
-  do, has lost it, so the answer fails the Step `agent_error_response`. An
+  do, has lost it, so the answer fails the Step `agent_task_lost`. An
   answer that was committed before the restart is not sent again: Hybro reads
   the task (next section).
 - A lost database reply. When MongoDB stores the answer but its reply to Hybro
@@ -3920,44 +3948,74 @@ the id at the first frame that names the task, or before Hybro follows a reply
 (`SessionService.task_named`, a commit with no Event), so that a restart finds
 it.
 
+An agent that does not stream is asked to answer the opening message at once
+(`return_immediately`, in A2A 0.3 `blocking: false`), so Hybro knows its task while it
+works, and following is how such a Step normally ends. An agent that ignores this
+answers when it is done, and names its task only then. An answer to a question is sent
+with a blocking request: its task is known.
+
+The end time. A call ends at the Step's `time_limit_seconds`
+(`time_limit_exceeded`), or `orchestrator_call_wait_ceiling_hours` after the last
+message was sent (`sent_at`, `agent_task_unfinished`), whichever is earlier. The limit
+covers the exchanges and the following, and time that Hybro was down; the waits for
+answers do not count: a pause writes the time used so far (`used_seconds`), and the
+next answer gets what is left. While the agent has named no task,
+`orchestrator_passthrough_deadline_seconds` ends the request before that
+(`time_limit_exceeded`): Hybro could neither read nor cancel such a task. The last read
+may finish after the end time, at most 30 seconds when the agent is silent.
+
 | How the exchange ended | The code when following gives up |
 |---|---|
 | A reply, or a stream's end, with the task still at work | `agent_task_unfinished` |
-| The connection broke, or an HTTP error | `delivery_uncertain` |
+| The connection broke, or an HTTP error other than 401 | `delivery_uncertain` |
 | The agent answered with an error, or with no task | `agent_error_response` |
 | Any other exception, as a frame that cannot be parsed | `agent_call_error` |
 | Hybro stopped | `interrupted` |
 
 With no task id the Step fails at once with that code. Once a read has shown the
-task at work, the code is `agent_task_unfinished` in every row.
+task at work, the code is `agent_task_unfinished` in every row. An agent that answers
+that it does not know the task (`TaskNotFoundError`) ends the Step as
+`agent_task_lost` in every row, also after such a read. An agent that answers the
+message, or the card fetch before it, with HTTP 401 did not take the message: the Step
+fails at once with `agent_sign_in_required`, with no retry and no read of a task. A 401
+to a read of a followed task is one failed read.
 
-- Schedule. The first read is after 1 second; the wait doubles up to 30 seconds.
+- Schedule. The first read is after half a second, and each wait is a tenth longer
+  than the one before, up to 30 seconds, so an end is seen late by about a tenth of the
+  time the agent worked. After a failed read the wait doubles instead. A wait before the
+  end time does not go past it.
 - The task ended: its result ends the Step as a reply's would. It asks: the Step
   waits for the client.
 - An old question. An agent may show the question just answered until it takes the
   answer. The call keeps the id of the message that asked last
   (`asked_message_id`); a question from the same message, or one with no id when the
   call has asked before, is not asked again and counts as a failed read. After an
-  answer that the agent refused with an error, it ends the call at once.
+  answer that the agent refused with an error, it ends the call at once. When the
+  answer was written and nothing came back for 600 seconds, the agent is taken to be at
+  work on it, and the old question is no failed read; a proxy that ends the request
+  before that does not give this sign. Nor does a restart: an agent that has the
+  answer, and shows nothing new for about 8 minutes after it, loses the Step as
+  `interrupted`.
 - Hybro gives up at once when the agent does not know the task or answers a task
-  that does not fit the A2A model, after 20 failed reads in a row, and when a read
-  shows the task still at work `orchestrator_call_wait_ceiling_hours` after the last
-  message was sent (`sent_at`). It also gives up at once, with
-  `agent_address_refused`, when a read finds that the agent's address is no longer
-  allowed; that agent is not told. One part that does not fit, as a file with an
+  that does not fit the A2A model, and after 20 failed reads in a row. The first read
+  at or after the end time that shows the task at work, or fails, is the last, and the
+  end time gives the code; a question it shows is not asked when the Step's limit has
+  passed, because no answer could be sent. After a restart, reads may fail past the end
+  time until the first that succeeds, since an agent may start after Hybro. Hybro
+  also gives up at once, with `agent_address_refused`, when a read finds that the
+  agent's address is no longer allowed; that agent is not told. One part that does not fit, as a file with an
   empty `url`, fails the whole task: its other parts are not kept. A body that is not
   JSON, as a proxy's error page, is a failed read.
 - Log. `step_call_followed` has the code and the exception's class of the exchange
   that Hybro follows, which the task's own end then replaces.
 - Telling the agent. When Hybro ends a call whose task may still run (a give-up
   except for an unknown task, the time limit, a reply over a limit, a question it
-  cannot use), `session` asks the agent to cancel it, once, after the commit that
+  cannot use, a 401 to an answer), `session` asks the agent to cancel it, once, after the commit that
   ends the call. When that commit fails, nothing follows the call and the agent is
   not told: the Step reads `working` until the next start, which reads the task
   again, or until a cancel, a close or a delete, which then tells no agent.
-- The time limit covers the exchanges only. A pause writes the time they used
-  (`used_seconds`), and the next answer gets what is left. An exchange that a
-  restart cut is not counted.
+- A task whose agent stopped without saying so, as after a crash that its A2A library
+  does not record, reads as at work until the end time or a cancel.
 - A cancel, a close and a delete stop the following as they stop an exchange, and
   tell the agent once (except as above). The first commit wins.
 
@@ -3967,8 +4025,7 @@ Start (`SessionService.start_pass`, before the routes serve). It pages through t
 `interrupted` with its Step. `step_start_pass_finished` logs both counts, `followed`
 and `interrupted`. A shutdown writes nothing and tells no agent. The bundled agents
 keep their tasks in memory, so after a restart of the container their Steps fail
-`interrupted`. An agent whose card has no streaming names its task only in its
-reply: a stop before it ends the Step `interrupted`.
+`agent_task_lost`.
 
 A failed Step's `error` holds Hybro's `code` and `message` (a fixed one: `MESSAGES` in
 `execution/call.py`, and constants in `session/service.py` and, for a copied Step,
@@ -3983,7 +4040,7 @@ grow.
 pass and before the routes serve. It reads the old `sessions` of the local owner,
 their `rooms`, `room_user_messages` and `orchestrator_runs`, and writes none of them.
 No other code of the step path (`session`, `execution`, `approval`, `events`, `files`)
-reads rooms or Runs.
+reads rooms or Runs, except the deletion below.
 
 - Order. Old Sessions are read by `_id`, 50 at a time, and the requests of one 10 at a
   time. Each page of requests is one `EventLog.commit`: the first writes the `open` Event,
@@ -4012,6 +4069,28 @@ reads rooms or Runs.
   class. A failed read or commit is no such case: it stops the start.
 - A Session without requests, or of another owner (a Clerk install), is not copied and
   not logged. `released_sessions_copied` counts what this start copied.
+
+`delete_released_sessions` (same file) runs at each start after the copy, once the chat
+profiles were accepted: a start that is refused before has deleted nothing. A failure
+stops the start, and the next one goes on.
+
+- Clerk. When `sessions` holds a Session whose `owner_user_id` is a text other than the
+  local owner's, it deletes nothing and logs nothing, at any start: also the old records
+  of the install's other Sessions stay.
+- The log. Before anything goes, `released_session_not_copied` names each old Session
+  without a `core_sessions` record by its id and `_id`: one that could not be read, one
+  without requests, or one deleted since the copy. Not named: a copied Session's
+  questions and returned files, its requests that could not be read, and what 0.4.10
+  added to it after the copy.
+- Rooms. For each room with `owner_product: "session"` its rows go from
+  `room_user_messages`, `room_agent_messages`, `room_events`, `room_event_seq`,
+  `hitl_requests`, `orchestrator_room_epochs`, `runs` and `run_events`, then the room.
+  Rows of other rooms stay. A returned file, which no message names, goes with the
+  cleaner of `room_files`.
+- Collections. It drops the ones that only older builds used (see
+  [Collection ownership](#collection-ownership)), `sessions` last, and then logs
+  `released_sessions_deleted` with the number of old Sessions. A start that finds none
+  logs nothing. The marker of the copy stays.
 
 #### Client event stream and reads
 
@@ -4093,7 +4172,8 @@ External agent contract: publish a standard Agent Card and be registered; return
 `input-required` with typed `hybro.ai/a2a/interaction` metadata, or
 `auth-required` for a sign-in, to ask the Step's client (see
 [Waiting for the client](#waiting-for-the-client); an untyped
-`input-required` with status text is asked as one free-text question); on `failed` or `rejected`, optionally put
+`input-required` with status text is asked as one free-text question); on `failed` or `rejected`, say why
+in the text of `status.message`, and optionally put
 `{"code": "<identifier>", "message": "<short reason>"}` under
 `hybro.ai/a2a/error` in `status.message.metadata` (code
 `[A-Za-z][A-Za-z0-9_.:-]{0,63}`, message capped at 500 characters); support
@@ -4102,13 +4182,18 @@ not proceed", sent when Hybro ends a call whose task may still run.
 
 A failed call's `hybro.ai/a2a/error` code and message are stored apart from
 Hybro's own, as `agent_code` and `agent_message` of the Step's `error`; `code` and
-`message` hold only Hybro's. `execution` makes the message public before it is stored
+`message` hold only Hybro's. When the key gives no usable message, `agent_message` is
+the text of the task's `status.message`; `agent_code` comes only from the key. This
+holds for every task that ended `failed`, `rejected`, `canceled` or `expired`. `execution` makes the message public before it is stored
 (`public_text.public_agent_error_text`): one over 32,000 characters once stripped is
 dropped (the agent's code is still stored); any other is sanitized whole, with the
 secret values that `container.py` hands it (startup settings, handoff tokens, and the
 current and recently replaced credentials of `ProviderRuntime`), then cut to 500
-characters. A chat turn gives its model the agent's code, else Hybro's, and shows both
-on the call's card.
+characters. A chat turn gives its model, in the failed call's tool result, the agent's
+code and message, each else Hybro's, marked "diagnostic only, not evidence". The call's
+end frame carries the same two, with "The agent said: " before an agent's message (the
+two together cut to 500 characters); the card shows the message, else the code. The owner's read of a Step has `agent_message` too, for
+the session page.
 
 ## Room Files
 
@@ -4285,8 +4370,10 @@ stream's wake-ups live in that process, so two backends must not share a databas
 ### Deployment readiness
 
 An upgrade needs no step before it. Each start copies the Sessions of 0.2.19 to 0.4.10
-(see [Sessions](#sessions)). Of the other old records this build reads only
-`hitl_requests`, for the cards of old messages.
+and then deletes their old records (see
+[Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)): the only full way back to
+0.4.x is a copy of the volume from before the upgrade. Of the other old records this
+build reads only `hitl_requests`, for the cards of old messages.
 
 `uv run python -m scripts.check_legacy_lifecycle_readiness` still counts, read-only, what
 releases before 0.4 left behind, and

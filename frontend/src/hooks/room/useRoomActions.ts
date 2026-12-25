@@ -44,13 +44,17 @@ export function useRoomActions(
         cancellation.outcome === 'pending_reconciliation'
         || cancellation.outcome === 'canceled'
       ) {
-        lifecycle.armCancelTimeout(() => {
-          const cancelling = useRoomUiStore.getState().getRoomFlags(conversationId).cancelling
-          if (cancelling) {
-            lifecycle.setCancelTimedOut(true)
-            toast.warning('Cancellation is taking longer than expected — the agent may still be stopping')
+        const warnIfStillStopping = () => {
+          if (!useRoomUiStore.getState().getRoomFlags(conversationId).cancelling) return
+          if (document.hidden) {
+            // The stream of a hidden tab is paused, so the turn may have ended.
+            lifecycle.armCancelTimeout(warnIfStillStopping)
+            return
           }
-        })
+          lifecycle.setCancelTimedOut(true)
+          toast.warning('Cancellation is taking longer than expected — the agent may still be stopping')
+        }
+        lifecycle.armCancelTimeout(warnIfStillStopping)
         try {
           await reconcileWithDb(conversationId)
         } catch (reconcileError) {

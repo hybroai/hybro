@@ -156,10 +156,12 @@ class StreamText:
 def agent_error(
     task: Any, agent_error_text: AgentErrorText
 ) -> tuple[str | None, str | None]:
-    """Read the agent's own failure code from the documented metadata key.
+    """The agent's own failure code and message.
 
-    Untrusted remote data: only a short identifier code and the message made
-    public by ``agent_error_text`` are kept; anything else is ignored.
+    Both come from the documented metadata key. When it gives no usable message,
+    the message is the text of the task's ``status.message``, where plain A2A puts
+    the reason. Untrusted remote data: only a short identifier code and the message
+    made public by ``agent_error_text`` are kept.
     """
     message = getattr(getattr(task, "status", None), "message", None)
     metadata = getattr(message, "metadata", None)
@@ -168,15 +170,12 @@ def agent_error(
         if isinstance(metadata, Mapping)
         else None
     )
-    if not isinstance(raw, Mapping):
-        return None, None
-    code = raw.get("code")
+    keyed = raw if isinstance(raw, Mapping) else {}
+    code, text = keyed.get("code"), keyed.get("message")
     if not isinstance(code, str) or not _AGENT_ERROR_CODE.fullmatch(code):
-        return None, None
-    text = raw.get("message")
-    if not isinstance(text, str) or not text.strip():
-        return code, None
-    return code, agent_error_text(text) or None
+        code = None
+    public = agent_error_text(text) if isinstance(text, str) else ""
+    return code, public or agent_error_text(get_text_from_message(message)) or None
 
 
 _RETRYABLE_AGENT_CARD_STATUS_CODES = frozenset({408, 425, 429})
@@ -222,7 +221,7 @@ def exception_chain(exc: BaseException) -> list[BaseException]:
     return chain
 
 
-def _exception_status_code(exc: BaseException) -> int | None:
+def exception_status_code(exc: BaseException) -> int | None:
     for current in exception_chain(exc):
         value = getattr(current, "status_code", None)
         if type(value) is int:
@@ -236,7 +235,7 @@ def _exception_status_code(exc: BaseException) -> int | None:
 
 def is_retryable_agent_card_fetch_error(exc: BaseException) -> bool:
     """A card fetch failure that a later attempt may not repeat."""
-    status_code = _exception_status_code(exc)
+    status_code = exception_status_code(exc)
     if status_code is not None:
         return status_code in _RETRYABLE_AGENT_CARD_STATUS_CODES or status_code >= 500
     for current in exception_chain(exc):
@@ -258,6 +257,7 @@ __all__ = [
     "StreamText",
     "agent_error",
     "exception_chain",
+    "exception_status_code",
     "is_retryable_agent_card_fetch_error",
     "reply_files",
     "reply_text",

@@ -189,9 +189,9 @@ hash of a token and its last four characters. A client Hybro creates for
 itself is listed with `managed: true`; these routes refuse to rename, rotate
 or revoke it with 409 `client_managed`.
 
-The Client API is the fifteen routes a client calls: `GET /agents/discovery`,
+The Client API is the sixteen routes a client calls: `GET /agents/discovery`,
 `GET /agents/groups`, `GET /agents/search`, `GET /agents/{agent_id}/profile`,
-`POST /sessions`, `POST /sessions/messages`,
+`POST /sessions`, `POST /sessions/messages`, `GET /sessions/mine`,
 `POST /sessions/{session_id}/files`,
 `GET /sessions/{session_id}/files/{file_id}/content`, `GET /sessions/{session_id}`,
 `GET /sessions/{session_id}/steps/{step_id}`,
@@ -210,10 +210,12 @@ optional
   `401 client_token_required` when a token is required (the owner's switch
   under **Access > Clients**, on for a fresh install and always with
   `backend.auth_mode="clerk"`), and with `403 cross_site_request` when it
-  comes from a browser page on another site.
+  comes from a browser page on another site. `GET /sessions/mine` always
+  refuses it with `401 client_token_required`: all callers without a token are
+  one client, and would see each other's sessions.
 
 A session belongs to the client that opened it: another client, or a request
-without a token, cannot read, continue or close it (`404 session_not_found`).
+without a token, cannot read, add to or close it (`404 session_not_found`).
 
 
 A session is a conversation a client of the instance owner opens with the
@@ -231,11 +233,16 @@ curl --request POST http://localhost:8000/api/v1/sessions/messages \
   --data '{"agent_id": "<agent_id>", "text": "Generate a travel plan for Kyoto.",
            "client_request_id": "turn-1", "client_label": "Buyer agent"}'
 
-# Continue it, possibly with another agent.
+# Add a step to it, for the same or another agent.
 curl --request POST http://localhost:8000/api/v1/sessions/messages \
   --header 'Content-Type: application/json' \
   --data '{"session_id": "<session_id>", "agent_id": "<agent_id>",
-           "text": "Now list the hotels.", "client_request_id": "turn-2"}'
+           "text": "List hotels in Kyoto for a three-day trip.",
+           "client_request_id": "turn-2"}'
+
+# List your 50 most recently active sessions. This needs a client token.
+curl --header "Authorization: Bearer $HYBRO_TOKEN" \
+  http://localhost:8000/api/v1/sessions/mine
 
 # Add a file to the session, then point a step at it by its file_id.
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/files \
@@ -287,27 +294,34 @@ the step without calling the agent; a retry with another `skill_id` is
 `409 request_conflict`.
 
 A send's optional `time_limit_seconds` (a JSON integer from 1 to 315360000)
-is the time limit of the step's call to its agent; a value above
-`orchestrator_passthrough_deadline_seconds` is cut to it, and left out the
-setting applies. It covers the request the agent holds open, whether the agent
-streams or not; at the limit the step fails with `error.code`
-`time_limit_exceeded`. A task the agent goes on with after that request does
-not count: the step stays `working` while Hybro reads the task, for at most
-`orchestrator_call_wait_ceiling_hours`. A retry with another value is
-`409 request_conflict`.
+limits how long the agent may work on the step, whether it streams or not; at
+the limit the step fails with `error.code` `time_limit_exceeded` and the agent
+is told to stop. Waits for the answers to questions do not count. Left out, the
+step runs until its agent is done. Either way it runs for at most
+`orchestrator_call_wait_ceiling_hours`, and an agent that has not named its
+task after `orchestrator_passthrough_deadline_seconds` fails it with
+`time_limit_exceeded`. A retry with another value is `409 request_conflict`.
 
 A send returns a receipt as soon as Hybro has the message: `session_id`,
 `client_request_id`, `step_id` (the message's step, its `client_request_id`),
 `agent_id`, `status` (`created` when it opened the session, `accepted` for a
-later message), `state`, `message` (a short confirmation with the tip to
-query the session), and the session's `created_at` and `updated_at` (UTC).
-The steps of one session run at once. The agents' responses come from
-`GET /sessions/{session_id}`: `state`, `reason`, `agents`, `created_at`,
+later message), `state` (`denied` when a check rule stopped the message),
+`message` (a short confirmation with the tip to query the session, or why no
+response is on its way: a check rule denied the agent call, it waits for the
+owner's decision, the owner rejected it, or the session was closed), and the
+session's `created_at` and `updated_at` (UTC).
+The steps of one session run at once. An agent sees only its own step, not the
+session. The agents' responses come from
+`GET /sessions/{session_id}`: `title`, `state`, `reason`, `agents`, `created_at`,
 `updated_at`, and `history`, which lists each client message oldest first with
 its `step_id`, `text`, `sent_at`, `agent_id`, `agent_name`, `state`,
 `reason`, the agent's final `reply` and `replied_at`, `reply_files`,
 `error`, and, while it reads `waiting_on_client`, the agent's `question`. The
 owner's decisions are never included.
+`GET /sessions/mine` returns `sessions`, the client's 50 most recently active
+ones, newest first and closed ones included, each with `session_id`, `title`,
+`state`, `agents`, `created_at` and `updated_at`, and `has_more`, true when the
+client has more.
 `GET /sessions/{session_id}/steps/{step_id}` reads one step with the same
 fields, and the event stream's `step_state` event of an ended step carries
 them too.
@@ -318,7 +332,8 @@ them too.
 null unless the call to the agent did not succeed. Then `code` and
 `message` are Hybro's, and `agent_code` and `agent_message` the agent's own
 (the message sanitized and cut to 500 characters; a message over 32,000
-characters is dropped), or null. `code` is
+characters is dropped), or null. `agent_message` is the message the agent put
+under `hybro.ai/a2a/error`, else the text of its task's `status.message`. `code` is
 `agent_failed`, `agent_rejected`, `agent_expired` or `agent_canceled` when
 the agent ended the call, `file_not_accepted` when the
 agent does not take one of the step's files, `file_not_found` or
@@ -326,9 +341,12 @@ agent does not take one of the step's files, `file_not_found` or
 store a returned one), `agent_file_unusable` when Hybro could not keep a file
 the agent returned or the reply was too large to read (about 135 MiB),
 `skill_not_found` when the
-agent's card has no skill the step names, `question_limit_reached` when the
+agent's card has no skill the step names, `agent_sign_in_required` when the agent
+answered the message, or the fetch of its card, with HTTP 401 (Hybro cannot sign in to
+an agent yet), `question_limit_reached` when the
 agent asked more than 20 questions in the step, `agent_question_unusable`
-when Hybro could not use the agent's question, or another of Hybro's codes.
+when Hybro could not use the agent's question, `agent_task_lost` when the
+agent no longer has the step's task, as after its restart, or another of Hybro's codes.
 `message` is Hybro's own short text for people; read `code` to decide. The
 list may grow; treat an unknown `code` as a failure. One exception: a step run
 on Hybro 0.4.10 or earlier may carry the agent's own code in `code`, with
@@ -359,6 +377,8 @@ refused at a check rule's ask reads `rejected`. Text is limited to 10,000
 characters. A step's `files` name files of its session: one added with
 `POST /sessions/{session_id}/files`, or one an agent returned. Retrying with the same `client_request_id`, including an
 earlier request's, returns that request's receipt without sending it again.
+A send's `client_request_id` has 1 to 128 characters and no control character
+(422 `invalid_request` otherwise), because it is part of the step's address.
 
 The owner-only routes (`GET /sessions`, `GET /sessions/{session_id}/record`,
 `POST /sessions/{session_id}/record/close`,
@@ -421,7 +441,7 @@ PYTHONPATH=backend uv run --project backend --frozen --extra mcp --no-env-file p
 ```
 
 The adapter runs from the backend environment with its `mcp` extra (one lock,
-`backend/uv.lock`) and exposes ten tools. Backend
+`backend/uv.lock`) and exposes eleven tools. Backend
 saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
 
 - `list_subnets()`: the caller's subnets with active member counts, from
@@ -437,7 +457,10 @@ saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
   client_label?, include_raw?)`: sends one message in a session through
   `POST /sessions/messages` and returns the receipt. Without `session_id` it
   opens a session; the receipt carries the `session_id` to pass back.
-- `check_session(session_id)`: the session state and its history of client
+- `list_sessions()`: the 50 most recently active sessions of the caller's client
+  token, from `GET /sessions/mine`, to find a `session_id` again. It needs a
+  client token, also while none is required.
+- `check_session(session_id)`: the session's title, state and its history of client
   messages and agents' replies, from `GET /sessions/{session_id}`; each
   history entry carries its `step_id` and `reply_files`, the files its agent
   returned. The tools only list a file: none downloads one or adds one.
@@ -493,7 +516,12 @@ agent's question waits for the client, `rejected`,
 entry's `reply`. A `failed` receipt sets `isError`. The client view never
 contains the owner's answer. `include_raw: true` adds the backend response as
 `raw`. A missing `client_request_id` is generated; a retried call must pass the
-same value to get the same receipt instead of a new send.
+same value to get the same receipt instead of a new send. One with a control
+character is refused with `invalid_request`, which names the field.
+Arguments that `send_message` does not have, such as `files`, are ignored: the
+message is sent, and the receipt's `next_action` starts by naming them
+("Ignored arguments: files. send_message does not have them."), also on a
+retry. A backend error does not name them.
 A missing `client_label` defaults to "MCP client" when a session is opened
 without a token; with a token the backend uses the client's name.
 
@@ -502,13 +530,16 @@ content and JSON text. HTTP and transport errors set `isError` and add a
 `next_action` hint; an HTTP error keeps the backend `detail`. A transport
 failure carries the adapter's own code (`BACKEND_TIMEOUT`,
 `BACKEND_UNAVAILABLE`, `INVALID_BACKEND_RESPONSE` or `CALLER_ADDRESS_UNKNOWN`)
-with a fixed hint. For an HTTP error the hint follows the backend error code
+with a fixed hint. An id that cannot be one, such as an empty `session_id`, is
+`INVALID_ID`: nothing is sent, and the hint says where to get the value. For an
+HTTP error the hint follows the backend error code
 when the adapter knows it, else the HTTP status:
 
 - By code: `session_closed` and `session_not_found` say to start a new
-  session; `request_conflict` to use a new `client_request_id`; `no_account`
-  to create the owner account; `unknown_host` to set `frontend.server_url`;
-  and `cross_site_request` to send a client token.
+  session, the second also that `list_sessions` shows the client's own;
+  `request_conflict` to use a new `client_request_id`; `no_account` to create
+  the owner account; `unknown_host` to set `frontend.server_url`; and
+  `cross_site_request` to send a client token.
 - `answer_question` reads its own hints first: its `session_not_found`,
   `question_not_found`, `question_not_pending` and `invalid_request` each
   name the next step, a `429` says nothing was sent, and a `5xx` or a lost
@@ -516,6 +547,8 @@ when the adapter knows it, else the HTTP status:
 - `cancel_step` reads its own hints first: `session_not_found` and
   `step_not_found` say there is nothing to cancel and where the ids come
   from.
+- `list_sessions` has its own hint for `client_token_required`: ask the user for
+  a client token.
 - By status: a `401` asks for a current client token, a `409` with no known
   code says the agent is inactive or outside the subnet, and `403`, `404`,
   `413`, `422`, `429`, `502` and `504` each have a hint. Any other status gets
@@ -597,4 +630,5 @@ uv run python -m scripts.check_legacy_lifecycle_readiness
 `check_legacy_lifecycle_readiness` counts the legacy lifecycle and data-shape
 records in the configured Mongo database (or `--mongo-url`/`--database`) that
 must reach zero before each legacy-removal step; each line names the step it
-gates.
+gates. A start deletes the old Session collections and the Runs, so their lines read
+zero; an install that has a Session of a Clerk user keeps them.

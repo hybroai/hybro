@@ -39,7 +39,7 @@ class AgentCall:
     agent's, kept from the first frame or reply that named them.
 
     ``sent_at`` is when the last message to the agent was committed, and
-    ``used_seconds`` how long the exchanges before it were open.
+    ``used_seconds`` how long the call ran before it, without the waits for answers.
     ``asked_message_id`` is None until the agent asks, then the id of the message
     that asked last, or "" when it had none.
     """
@@ -68,7 +68,7 @@ class CallOutcome:
     needs.
 
     ``mode`` is None when the call ended before it chose one. ``used_seconds`` is
-    how long the call's exchanges were open, this one included.
+    how long a waiting call has run, without the waits for answers.
     """
 
     state: Literal["waiting", "done", "failed", "canceled"]

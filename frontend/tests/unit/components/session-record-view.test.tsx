@@ -91,6 +91,7 @@ function step(overrides: Record<string, unknown> = {}) {
     chosen_by: 'named',
     state: 'waiting_on_owner',
     reason: null,
+    agent_message: null,
     result: null,
     reply_files: [],
     sent_at: '2026-10-14T09:00:00Z',
@@ -156,7 +157,7 @@ describe('SessionRecordView', () => {
     const record = await screen.findByRole('list', { name: 'Session record' })
     expect(within(record).getByText('No token')).toBeInTheDocument()
     expect(within(record).getByText('asked Travel Planner Agent')).toBeInTheDocument()
-    expect(within(record).getByText('needs your answer below')).toBeInTheDocument()
+    expect(within(record).getByText('need your answer below')).toBeInTheDocument()
     // The question itself is only in the card, not repeated in the record.
     expect(within(record).queryByText(/Allow this call/)).toBeNull()
     const card = await screen.findByRole('region', { name: 'Your check rule needs your approval' })
@@ -235,6 +236,61 @@ describe('SessionRecordView', () => {
     expect(await screen.findByText(/^Allow this call to Hotel Agent\?/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
     await waitFor(() => expect(api.answerSessionQuestion).toHaveBeenLastCalledWith('sess-1', 'int-2', 'refuse', expect.any(Function)))
+  })
+
+  it('moves the focus to the answered step when no question is left', async () => {
+    api.steps = [step(), step({ step_id: 'cr-2' })]
+    render(<SessionRecordView sessionId="sess-1" />)
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+    approve.focus()
+    fireEvent.click(approve)
+
+    await waitFor(() => expect(screen.queryByTestId('hitl-response-bar')).toBeNull())
+    expect(screen.getByRole('list', { name: 'Session record' }).children[0]).toHaveFocus()
+    expect(document.activeElement).toHaveAccessibleName(/^No token asked Travel Planner Agent/)
+  })
+
+  it('reads the record and the steps once after an answer, however slow the record is', async () => {
+    render(<SessionRecordView sessionId="sess-1" />)
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+    await screen.findByRole('list', { name: 'Session record' })
+    const after = <T,>(ms: number, read: () => T) => new Promise<T>(resolve => { setTimeout(() => resolve(read()), ms) })
+    api.getSessionRecord.mockClear().mockImplementation(() => after(40, () => api.record))
+    api.getSessionSteps.mockClear().mockImplementation((id: string, _token: unknown, _signal: unknown, options?: StepsQuery) => after(10, () => stepsPage(id, options)))
+    fireEvent.click(approve)
+
+    await waitFor(() => expect(screen.queryByTestId('hitl-response-bar')).toBeNull())
+    expect(api.getSessionRecord).toHaveBeenCalledTimes(1)
+    expect(api.getSessionSteps).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the second answer in mind when the first one fails late', async () => {
+    let fail = () => {}
+    api.answerSessionQuestion.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+      fail = () => reject(new ApiError(503, 'Service Unavailable'))
+    }))
+    let save = () => {}
+    api.answerSessionQuestion.mockImplementationOnce(() => new Promise<void>(resolve => {
+      save = () => {
+        api.record = { ...api.record, waiting_question: null }
+        resolve()
+      }
+    }))
+    api.steps = [step(), step({ step_id: 'cr-2' })]
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderPlain(<QueryClientProvider client={client}><SessionRecordView sessionId="sess-1" /></QueryClientProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    api.record = { ...api.record, waiting_question: NEXT_QUESTION }
+    await act(async () => { await client.invalidateQueries() })
+    await screen.findByText(/^Allow this call to Hotel Agent\?/)
+    const approve = screen.getByRole('button', { name: 'Approve' })
+    approve.focus()
+    fireEvent.click(approve)
+    await act(async () => { fail() })
+    await act(async () => { save() })
+
+    await waitFor(() => expect(screen.queryByTestId('hitl-response-bar')).toBeNull())
+    expect(screen.getByRole('list', { name: 'Session record' }).children[1]).toHaveFocus()
   })
 
   it('does not answer the next question with the second click of a double click', async () => {
@@ -474,6 +530,16 @@ describe('SessionRecordView', () => {
     api.record = { ...api.record, state: 'waiting_on_owner' }
   })
 
+  it('leaves out a skill that only repeats the agent\'s name', async () => {
+    api.record = { ...api.record, waiting_question: null, state: 'completed' }
+    api.steps = [settledAt({ state: 'completed', result: 'Hello', agent_name: 'Pi (hybro)', skill: 'Pi (hybro)', questions: [] })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    expect(await within(record).findByText('asked Pi (hybro)')).toBeInTheDocument()
+    expect(within(record).queryByText(/^Skill:/)).toBeNull()
+  })
+
   describe('files', () => {
     const NOTES = { file_id: 'a'.repeat(32), name: 'notes.txt', mime_type: 'text/plain', size_bytes: 5 }
     const OUT = { file_id: 'b'.repeat(32), name: 'out.csv', mime_type: 'text/csv', size_bytes: 2 * 1024 * 1024 }
@@ -668,6 +734,8 @@ describe('SessionRecordView', () => {
     ['agent_rejected', 'The agent rejected the task.'],
     ['agent_canceled', 'The agent canceled the task.'],
     ['agent_expired', 'The agent’s task expired.'],
+    ['agent_task_lost', 'The agent no longer has this task. Send the request again.'],
+    ['agent_sign_in_required', 'The agent requires a sign-in, which Hybro does not support yet.'],
     ['agent_task_unfinished', 'Hybro did not get the end of the agent’s task.'],
     ['delivery_uncertain', 'The connection failed during the send. The agent may have received the request.'],
     ['agent_error_response', 'The agent answered with an error.'],
@@ -687,6 +755,17 @@ describe('SessionRecordView', () => {
     const record = await screen.findByRole('list', { name: 'Session record' })
     expect(within(record).getByText(text)).toBeInTheDocument()
     if (reason !== text) expect(within(record).queryByText(reason)).toBeNull()
+  })
+
+  it('shows the agent\'s own words after the failure, marked as the agent\'s', async () => {
+    api.record = { ...api.record, waiting_question: null }
+    api.steps = [settledAt({ state: 'failed', reason: 'agent_failed', agent_name: 'Pi (hybro)', agent_message: 'In use by another.', questions: [] })]
+    render(<SessionRecordView sessionId="sess-1" />)
+
+    const record = await screen.findByRole('list', { name: 'Session record' })
+    const failure = within(record).getByText('The agent failed the task.')
+    const said = within(record).getByText('Pi (hybro) said: In use by another.')
+    expect(failure.compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it.each(['canceled', 'canceled:room_closed'])('shows a Step that failed as %s as canceled', async (reason) => {
@@ -711,7 +790,7 @@ describe('SessionRecordView', () => {
 
     const record = await screen.findByRole('list', { name: 'Session record' })
     // The bar answers int-1; the second step's question shows its own text.
-    expect(within(record).getAllByText('needs your answer below')).toHaveLength(1)
+    expect(within(record).getAllByText('need your answer below')).toHaveLength(1)
     expect(within(record).getByText('Allow this call to Hotel Agent?')).toBeInTheDocument()
     expect(within(record).queryByText('Allow this call to Travel Planner Agent - Trip planning?')).toBeNull()
   })
@@ -745,7 +824,7 @@ describe('SessionRecordView', () => {
     render(<SessionRecordView sessionId="sess-1" />)
 
     const record = await screen.findByRole('list', { name: 'Session record' })
-    const asked = within(record).getByText('needs your answer below').closest('li') as HTMLElement
+    const asked = within(record).getByText('need your answer below').closest('li') as HTMLElement
     expect(within(asked).getByText('Your check rules')).toBeInTheDocument()
   })
 
@@ -1220,5 +1299,149 @@ describe('SessionRecordView steps paging', () => {
     await act(async () => { held.resolve(stepsPage('sess-1', { limit: 100 })) })
 
     expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+// -- The record and the steps are two reads; neither may stay behind the other --
+
+describe('SessionRecordView polling', () => {
+  const working = (overrides: Record<string, unknown> = {}) => step({ state: 'working', questions: [], ...overrides })
+  const replied = (overrides: Record<string, unknown> = {}) => settledAt({ state: 'completed', result: 'Here is the plan', questions: [], ...overrides })
+  const session = (state: string) => { api.record = { ...api.record, state, status: state === 'closed' ? 'closed' : 'open' } }
+  const open = async () => {
+    render(<SessionRecordView sessionId="sess-1" />)
+    await screen.findByRole('complementary', { name: 'Details' })
+    await waitFor(() => expect(api.getSessionSteps).toHaveBeenCalled())
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  }
+  // One active poll and the time its reads and their render take.
+  const soon = async () => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_100) })
+  }
+  const reads = () => [api.getSessionRecord.mock.calls.length, api.getSessionSteps.mock.calls.length]
+  const status = (label: string) => within(screen.getByRole('complementary', { name: 'Details' })).queryByText(label)
+  // The reads of one minute, after the page had time to settle on a rate.
+  const readsPerMinute = async () => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    const before = reads()
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    return reads().map((count, index) => count - before[index])
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // `waitFor` and `findBy` move the fake clock only when they see jest's.
+    vi.stubGlobal('jest', { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) })
+    api.record = { ...DEFAULT_RECORD, state: 'working', paused_agent_id: null, waiting_question: null }
+    api.steps = [working()]
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['completed', 'Working', 'Completed', 'Here is the plan', () => replied()],
+    // A closed session never opens again, so the record is right.
+    ['closed', 'Closed', 'Closed', 'stopped; the session was closed', () => settledAt({ state: 'closed', questions: [] })],
+  ])('shows how the step ended soon after the record reads %s', async (state, until, label, text, ended) => {
+    await open()
+    expect(screen.getByText('is working on it')).toBeInTheDocument()
+
+    // The step ends between the two reads of a poll: only the record has it.
+    const before = { session_id: 'sess-1', steps: api.steps, total_steps: 1 }
+    api.getSessionSteps.mockImplementationOnce(async () => before)
+    session(state)
+    api.steps = [ended()]
+    await poll()
+    expect(status(until)).toBeInTheDocument()
+    expect(screen.getByText('is working on it')).toBeInTheDocument()
+
+    await soon()
+    expect(status(label)).toBeInTheDocument()
+    expect(screen.queryByText('is working on it')).toBeNull()
+    expect(screen.getByText(text)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['working', 'Working', 'Working', () => working({ step_id: 'cr-2' })],
+    ['waiting_on_owner', 'Needs you', 'Needs you', () => step({ step_id: 'cr-2' })],
+    ['waiting_on_client', 'With client', 'With client', () => step({ step_id: 'cr-2', state: 'waiting_on_client', questions: [question(AGENT_ASKED)] })],
+    ['failed', 'Completed', 'Failed', () => settledAt({ step_id: 'cr-2', state: 'failed', reason: 'agent_unavailable', questions: [] })],
+  ])('reads an idle record again soon after the steps show one that is %s', async (state, until, label, next) => {
+    session('completed')
+    api.steps = [replied()]
+    await open()
+
+    const before = api.record
+    session(state)
+    api.steps = [replied(), next()]
+    api.getSessionRecord.mockImplementationOnce(async () => before)
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_100) })
+    expect(status(until)).toBeInTheDocument()
+
+    const [recordReads] = reads()
+    await soon()
+    expect(reads()[0]).toBeGreaterThan(recordReads)
+    expect(status(label)).toBeInTheDocument()
+  })
+
+  it('shows that the owner is needed when an idle record has steps that work and wait', async () => {
+    session('completed')
+    api.steps = [step(), working({ step_id: 'cr-2' })]
+    await open()
+
+    expect(status('Needs you')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['replaces a completed one', () => [replied()], 'completed'],
+    ['is the first one', () => [], 'open'],
+  ])('reads the steps again soon after the record shows a step that failed at once and %s', async (_name, first, state) => {
+    session(state)
+    api.steps = first()
+    await open()
+
+    const before = { session_id: 'sess-1', steps: api.steps, total_steps: api.steps.length }
+    // Every steps read up to the record's misses the new step.
+    const seen = Date.now() + 20_100
+    api.getSessionSteps.mockImplementation(async (id: string, _token: unknown, _signal: unknown, options?: StepsQuery) =>
+      Date.now() < seen ? before : stepsPage(id, options))
+    session('failed')
+    api.steps = [...api.steps, settledAt({ step_id: 'cr-2', state: 'failed', reason: 'agent_unavailable', questions: [] })]
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(status('Failed')).toBeInTheDocument()
+    expect(screen.queryByText('The agent is not available.')).toBeNull()
+
+    await soon()
+    expect(screen.getByText('The agent is not available.')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['completed', () => [replied()]],
+    ['closed', () => [replied()]],
+    ['open', () => []],
+  ])('reads a session that is %s every 20 s', async (state, steps) => {
+    session(state)
+    api.steps = steps()
+    await open()
+
+    expect(await readsPerMinute()).toEqual([3, 3])
+  })
+
+  it('reads no faster than an active session while the steps behind the record cannot load', async () => {
+    await open()
+    session('completed')
+    api.getSessionSteps.mockRejectedValue(new ApiError(503, 'unavailable'))
+
+    expect(await readsPerMinute()).toEqual([15, 15])
+  })
+
+  it('reads every 20 s while the first steps of an idle session cannot load', async () => {
+    session('completed')
+    api.getSessionSteps.mockRejectedValue(new ApiError(503, 'unavailable'))
+    await open()
+
+    expect(await readsPerMinute()).toEqual([3, 3])
   })
 })

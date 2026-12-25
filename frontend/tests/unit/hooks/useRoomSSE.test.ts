@@ -19,8 +19,9 @@ vi.mock('@/lib/api/sse', () => {
   }
 })
 
-import { useRoomSSE } from '@/hooks/useRoomSSE'
+import { HIDDEN_PAUSE_MS, useRoomSSE } from '@/hooks/useRoomSSE'
 import { recentLogs } from '@/lib/log'
+import { setTabHidden } from '../../utils/tab-visibility'
 
 describe('useRoomSSE', () => {
   beforeEach(() => {
@@ -259,5 +260,98 @@ describe('useRoomSSE', () => {
     ])
     expect(events[0].fields.error).toMatchObject({ name: 'Error' })
     expect(JSON.stringify(events[0])).not.toContain('Network down')
+  })
+
+  describe('while the tab is hidden', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      cleanup()
+      setTabHidden(false)
+      vi.useRealTimers()
+    })
+
+    const setHidden = (hidden: boolean) => act(() => setTabHidden(hidden))
+    const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+    const open = (props = { conversationId: 'room-1', enabled: true }) => {
+      const view = renderHook((current: typeof props) => useRoomSSE(current), { initialProps: props })
+      if (!document.hidden) act(() => (capturedOptions.onOpen as () => void)())
+      return view
+    }
+
+    it('keeps the connection on a quick switch away and back', () => {
+      const { result } = open()
+      setHidden(true)
+      wait(HIDDEN_PAUSE_MS - 1)
+      setHidden(false)
+      wait(60_000)
+      expect(mockDisconnectFn).not.toHaveBeenCalled()
+      expect(mockConnectFn).toHaveBeenCalledTimes(1)
+      expect(result.current.connected).toBe(true)
+    })
+
+    it('gives the connection up after the delay, without an error or a retry, and connects again when shown', () => {
+      const { result } = open()
+      act(() => (capturedOptions.onError as (e: Event) => void)(new Event('error')))
+      setHidden(true)
+      wait(HIDDEN_PAUSE_MS)
+      expect(mockDisconnectFn).toHaveBeenCalled()
+      expect(result.current).toMatchObject({ connected: false, connecting: false, error: null, paused: true })
+      expect(vi.getTimerCount()).toBe(0)
+
+      setHidden(false)
+      expect(mockConnectFn).toHaveBeenCalledTimes(2)
+      expect(result.current.paused).toBe(false)
+    })
+
+    it('stops waiting to retry a connection that failed for good', () => {
+      open()
+      act(() => (capturedOptions.onClose as (reason: string) => void)('permanent-failure'))
+      setHidden(true)
+      wait(HIDDEN_PAUSE_MS)
+      expect(vi.getTimerCount()).toBe(0)
+      wait(60_000)
+      expect(mockConnectFn).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not connect for a gap recovery that comes late, but takes the fresh snapshot when shown', () => {
+      const { result } = open()
+      setHidden(true)
+      wait(HIDDEN_PAUSE_MS)
+      act(() => result.current.reconnectWithSnapshot())
+      expect(mockConnectFn).toHaveBeenCalledTimes(1)
+
+      setHidden(false)
+      expect(mockConnectFn).toHaveBeenCalledTimes(2)
+      expect(capturedOptions.snapshot).toBe(true)
+    })
+
+    it('does not connect a tab opened in the background until it is shown', () => {
+      setTabHidden(true)
+      open()
+      wait(60_000)
+      expect(mockConnectFn).not.toHaveBeenCalled()
+      setHidden(false)
+      expect(mockConnectFn).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['before the pause', 1],
+      ['during the pause', HIDDEN_PAUSE_MS],
+    ])('leaves nothing behind when the chat is left %s', (_when, ms) => {
+      const { unmount } = open()
+      setHidden(true)
+      wait(ms)
+      unmount()
+      expect(mockDisconnectFn).toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+
+      setTabHidden(false)
+      setTabHidden(true)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(mockConnectFn).toHaveBeenCalledTimes(1)
+    })
   })
 })

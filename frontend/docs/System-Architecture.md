@@ -538,11 +538,14 @@ DOM order. The Trace uses the owned shadcn `Marker` source plus shadcn
 `Collapsible` and presents only concise tool, Agent-call, retry, ask-user, and
 preparation actions; it never repeats Assistant prose or exposes input/output.
 Its **Work Logs** trigger includes the left-aligned status `Running`,
-`Waiting for input`, or green `Finished`, followed by the whole-Turn duration.
-Failed and canceled terminal Runs also display `Finished`; child action rows
-retain their truthful failure/cancellation state.
+`Waiting for input`, neutral `Stopped` for a Run the person stopped
+(`user_requested`), or green `Finished`, followed by the whole-Turn duration.
+Failed Runs and Runs canceled for another reason also display `Finished`; child
+action rows retain their truthful failure/cancellation state, `Canceled` in a
+neutral color.
 A failed `tool_execution_end` (and its snapshot Tool row) may carry the Agent's
-own `error_code` and `error_message` (null is treated as absent); the fold keeps
+own `error_code` and `error_message`, else Hybro's (null is treated as absent); the
+backend starts an Agent's own message with "The agent said: "; the fold keeps
 them as `errorCode`/`errorMessage`, and the Agent Card shows the message, or the
 code, under the failed status. When the user mentioned an Agent (`<@id|Name>`
 chips) and every call to that Agent in the Turn failed, the Final Answer is
@@ -843,6 +846,19 @@ Room DB synchronization lives under `src/lib/room-sync/`:
   DB shows the turn terminal (`turnTerminalStatus` or all Agent tasks terminal).
   There is no periodic poll: missed events are recovered by the reducer's gap
   detection and snapshot re-request.
+- Treats the first connection of a tab that was hidden since it loaded its messages
+  as a reconnect, so it reconciles too.
+
+**Hidden tabs.** Over HTTP/1.1 a browser opens six connections to one site, and
+every open chat tab holds one for its stream. `useRoomSSE` therefore closes the
+stream of a tab that has been hidden for `HIDDEN_PAUSE_MS` (5 s), and does not
+connect a tab opened in the background until it is shown. A pause is the same as
+`enabled: false`: it clears the error and the reconnect timers, and a late
+`reconnectWithSnapshot` waits until the tab is shown. When the tab is shown it
+connects at once. The snapshot restores the Turns and questions, live deltas after
+its `room_seq` go on from there, and the DB reconcile loads User messages sent
+elsewhere, whose text no snapshot holds. The "taking longer than expected" warning
+of a Stop waits while the tab is hidden, because the Turn may have ended.
 
 ## 11. Timeline And View Models
 
@@ -1025,6 +1041,8 @@ route's type, but MCP no longer sends it.
 canonical `agent_scope` discriminated union:
 
 - Mention scope: `{ source: 'mention', agent_ids: [...] }` with a non-empty ID tuple.
+  At send, the composer also reads a typed `@` plus an Agent's full name as a mention
+  (`src/lib/typed-mentions.ts`), once the agent catalog is loaded; until then it stays text.
 - Room default: `{ source: 'room_default' }`.
 - All visible active Agents: `{ source: 'all_agents' }`.
 - Saved group: `{ source: 'saved_group', group_id }`; the Backend expands and
@@ -1146,7 +1164,7 @@ segment.
   an avatar per actor (a registered agent's own `getAgentAvatarUri` avatar,
   by the Step's `agent_id`; a generic agent avatar for the
   external client or a Step without an agent; "You" for the owner): the client asked an agent (the prompt, and the
-  skill when the Step has one), the agent, or your check rules for a rule's
+  skill when the Step has one whose name is not the agent's), the agent, or your check rules for a rule's
   Question, asked you (each
   question under its header), and who answered, from the Question's
   `answered_by`: you answered (your answer text), the client answered
@@ -1157,7 +1175,8 @@ segment.
   `expired`), and the answer to an agent's sign-in reads "Not stored",
   the agent replied after its duration (long replies fold behind Show full
   reply), or couldn't finish (a known failure code as a sentence, the run's
-  own summary as it is, and "The request failed." for an unknown code), or
+  own summary as it is, and "The request failed." for an unknown code; then the
+  agent's own `agent_message`, when there is one, as "<agent> said: …"), or
   never started. A session opened without a Step reads Open (`open`) and
   shows "No requests yet."; a `denied` Step reads as the
   owner's check rules denying the agent call, with the backend's sentence
@@ -1178,8 +1197,16 @@ segment.
   whole prompt, which scrolls inside the card when long. Approve and Reject call
   `answerSessionQuestion`. A 409 (decided elsewhere, or over) reads the session
   again; after any other error the card stays and says to try again. The page opens
-  scrolled to the card. The record and Steps poll every 4 s while the session is working or waiting
-  (on the owner or on its client) and every 20 s otherwise. Times are formatted in English
+  scrolled to the card. After an answer given on the page, the focus moves to the next
+  question, which is scrolled into view, or to the answered Step when none is left. A later question
+  that appears by itself does not scroll the page, and no question takes the focus from
+  another element.
+  The record and Steps poll every 4 s while the session is working or waiting
+  (on the owner or on its client) and every 20 s otherwise. They are two reads, so while
+  their states disagree (an idle record with a loaded Step still active, or an open
+  session's newest Step in another state than the record) both poll every 4 s, and
+  while an open session's record reads idle but a loaded Step is still active, the
+  status shown is that Step's. Times are formatted in English
   (`src/lib/session-format.ts`)
   whatever the browser locale. The sidebar **Inbox** entry carries its own
   badge with the number of sessions in `waiting_on_owner`; `useSessions` polls
@@ -1242,7 +1269,8 @@ destinations; the active item's icon uses the primary color:
   "Chats, N need input".
 - **Inbox** opens `/sessions` and stays active on `/sessions/*`. It lists the
   sessions that outside clients open through MCP or the Sessions API and shows
-  a count badge for sessions in `waiting_on_owner`.
+  a count badge for sessions in `waiting_on_owner`. The table's columns appear by
+  the table's own width, so a name keeps its room beside an open sidebar.
 - **Rules** opens `/rules`, the owner's check rules.
 - **Access** opens `/connect/mcp` and stays active on `/connect/*`.
 - **Settings** opens `/settings/model-provider` and stays active on
@@ -1664,7 +1692,11 @@ password field and shows the backend's message; the page points to
 `hybro owner reset-password` for a forgotten password. After sign-in it goes to
 the `redirect_url` that `safeRedirect` allows, else `/`. `/setup` reads the
 one-time code from the URL fragment (`#<code>`, which the browser never
-sends). With a code it asks for name, email and a password of at least 8
+sends) and `GET /auth/status`. When the owner account exists, no setup link
+works any more, used, expired or wrong: the page says that the link can no
+longer be used and shows a button to `/sign-in`, also when `POST /auth/setup`
+answers `account_exists`. When the status cannot be read, the page goes on as
+without an account. With a code it asks for name, email and a password of at least 8
 characters twice, creates the account with `POST /auth/setup`, and removes
 the code from the address. The form says the link works once and expires in
 24 hours. Without a code the page is a recovery screen: it asks the user to
@@ -1828,7 +1860,8 @@ reconnect or snapshot refresh, per `interaction_id` until submitted), presents
 one question at a time, and submits directly from the
 last answer step (no separate review screen). When the open answer surface mounts —
 including after "Applying…" is replaced by a follow-up interaction — the bar
-autofocuses the text/date control (or the prompt heading for choice prompts). While
+autofocuses the text/date control (or the prompt heading for choice prompts). On the
+session page (`keepOutsideFocus`) it does so only when no element has the focus. While
 answers are applying, the bar
 auto-refreshes pending HITL so a follow-up open prompt replaces the recovery UI
 without a manual "Check status" click; that button remains only for

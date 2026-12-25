@@ -47,7 +47,7 @@ from common.utils.logger import get_logger
 from common.utils.time import utcnow
 from conversation import ConversationRuntime
 from models.agent_network import AgentDiscoveryResponse
-from models.request import RoomCenterUserMessageRequest
+from models.request import INVALID_MESSAGE, RoomCenterUserMessageRequest
 
 logger = get_logger(__name__)
 
@@ -121,6 +121,7 @@ class _Send:
     client_request_id: str
     fingerprint: str
     room: RoomInfo
+    message: RoomCenterUserMessageRequest
 
 
 async def accept(request: ExecutionRequest, deps: AcceptDeps) -> ExecutionAck:
@@ -164,7 +165,8 @@ async def accept(request: ExecutionRequest, deps: AcceptDeps) -> ExecutionAck:
 
 
 async def _prepare(request: ExecutionRequest, deps: AcceptDeps) -> _Send | ExecutionAck:
-    """Step 0: the mode, the request id, the fingerprint and the room."""
+    """Step 0: the mode, the request id, the fingerprint, the room and the
+    message."""
 
     if request.mode not in MODE_PROFILES:
         return _refusal(request, 400, MODE_REQUIRED)
@@ -181,11 +183,18 @@ async def _prepare(request: ExecutionRequest, deps: AcceptDeps) -> _Send | Execu
         return _refusal(request, 404, ROOM_NOT_FOUND)
     if room.owner_product != "chat":
         return _refusal(request, 409, CHAT_ROOM_ONLY)
+    try:
+        message = _room_request(request)
+        fingerprint = build_execution_request_fingerprint(request)
+    except ValueError:
+        # Not a room message, or text that is not valid Unicode.
+        return _refusal(request, 400, INVALID_MESSAGE)
     return _Send(
         request=request,
         client_request_id=client_request_id,
-        fingerprint=build_execution_request_fingerprint(request),
+        fingerprint=fingerprint,
         room=room,
+        message=message,
     )
 
 
@@ -246,8 +255,7 @@ async def _after_lost_claim(
     return _refusal(send.request, 409, ROOM_BUSY)
 
 
-def _room_request(send: _Send) -> RoomCenterUserMessageRequest:
-    request = send.request
+def _room_request(request: ExecutionRequest) -> RoomCenterUserMessageRequest:
     # Validated from a dict, which coerces the request's JSON message and
     # attachments.
     return RoomCenterUserMessageRequest.model_validate(
@@ -258,7 +266,7 @@ def _room_request(send: _Send) -> RoomCenterUserMessageRequest:
             "message": request.message,
             "attachments": request.attachments,
             "inline_file_ids": request.inline_file_ids,
-            "client_request_id": send.client_request_id,
+            "client_request_id": request.client_request_id,
         }
     )
 
@@ -296,7 +304,7 @@ async def _store_and_start(
         else:
             ack = room_response_to_execution_ack(
                 await deps.conversation.persist_message_to_room(
-                    _room_request(send),
+                    send.message,
                     idempotency_fingerprint=send.fingerprint,
                     idempotency_fingerprint_version=IDEMPOTENCY_FINGERPRINT_VERSION,
                 )

@@ -26,6 +26,7 @@ from api_gateway.routes import room_routes
 from api_gateway.routes.room_routes import send_message
 from common.auth import ClerkUser
 from common.dto import ExecutionAck
+from models.request import INVALID_MESSAGE
 from tests.conftest import FakeChatOrchestrator
 
 OWNER = "owner-1"
@@ -161,6 +162,38 @@ async def test_a_refusal_before_the_port_never_calls_accept(body):
     assert response.success is False
     assert response.status_code == 400
     assert orchestrator.accepted == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"message": "hello"},
+        {"attachments": "file-1"},
+        {"attachments": 123},
+        {"attachments": True},
+        {"attachments": 0},
+        {"attachments": {"file_id": "file-1"}},
+        {"attachments": ["file-1"]},
+        {"message": {**BODY["message"], "related_message_id": 7}},
+    ],
+)
+async def test_a_message_that_cannot_be_read_is_refused(change):
+    orchestrator = FakeChatOrchestrator()
+    rooms = _rooms()
+
+    response = await send_message(
+        ROOM,
+        _request({**BODY, **change}),
+        _user(),
+        store=_store(),
+        orchestrator=orchestrator,
+        rooms=rooms,
+    )
+
+    assert response.success is False
+    assert (response.status_code, response.error) == (400, INVALID_MESSAGE)
+    assert orchestrator.accepted == []
+    rooms.update_room_default_mode.assert_not_awaited()
 
 
 async def test_the_send_route_is_503_when_the_app_has_no_orchestrator():

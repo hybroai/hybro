@@ -342,6 +342,19 @@ describe('useChatRoomCreation', () => {
       expect(pending?.mode).toBe('supervisor')
     })
 
+    it.each([
+      ['<@a-1|Echo>, say hi', '@Echo, say hi'],
+      ['Send <@a-1|Echo>\'s draft to <@a-2|Atlas>', 'Send @Echo\'s draft to @Atlas'],
+      ['<@a-1|Echo>', '@Echo'],
+    ])('names the room after %j with each mention as the agent\'s name', async (message, name) => {
+      mockCreateNewRoom.mockResolvedValue({ success: true, room: { conversation_id: 'room-name' } })
+      const { result } = renderHook(() => useChatRoomCreation(defaultProps))
+
+      await act(async () => { await result.current.createRoomWithMessage(message) })
+
+      expect(mockCreateNewRoom.mock.calls[0][0]).toBe(name)
+    })
+
     it('should preserve explicit mention dispatch when selectedAgents seed the room', async () => {
       mockCreateNewRoom.mockResolvedValue({
         success: true,

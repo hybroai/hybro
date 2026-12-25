@@ -828,13 +828,15 @@ against a scripted A2A agent.
 - What cannot be read does not stop the start: such a request becomes a Step that
   `failed` with `record_unreadable`, such a Session is not copied, and the log
   names both. A failure of MongoDB stops the start, and the next one goes on.
-- The old collections stay for one release, so that a user can go back. The
-  README and the release notes say how.
-- The next release keeps the copy, since a user may skip this one. At start, right
-  after the copy, it drops `sessions`, `session_steps`, the `orchestrator_*` and `hitl_*`
-  collections that nothing else reads, and the Sessions' rooms with their rows,
-  among them those of deleted rooms. What the copy could not read goes too. The copy
-  itself goes with the support for upgrades from 0.4.x.
+- 0.5.0 kept the old collections, so that a user could go back.
+- 0.5.1 keeps the copy, since a user may skip 0.5.0. At start, after the copy and once
+  the chat profiles were accepted, it drops `sessions`, `session_steps`, and the
+  `orchestrator_*` and `hitl_*` collections that nothing else reads, and it deletes the
+  Sessions' rooms with their rows. `hitl_requests` and `orchestrator_room_epochs` stay
+  for Room chat. What was not copied goes too, and the log names each such Session. An
+  install that has a Session of a Clerk user keeps all old records. The README and the
+  release notes say so. The copy and the deletion go with the support for upgrades from
+  0.4.x.
 - It is tested on a v0.4.10 volume on the dev instance before it is released.
 - Room chat's rooms and messages are not touched.
 
@@ -993,7 +995,7 @@ old code stays readable at the commit before piece 1.
 
 - Every piece's own line in the table holds.
 - The step path has no room, chat message, Run, turn or tool call, except what the
-  copy of released Sessions reads. A boundary
+  copy of released Sessions reads and the deletion after it removes. A boundary
   test keeps `session`, `execution`, `approval`, `events` and `files` from
   importing `conversation`, `delivery` or `chat`
   (`test_core_step_modules_import_no_room_chat_or_route_module`).
@@ -1047,6 +1049,64 @@ new room with "Agent selection failed. Please try again.".
 
 **What stays the same.** The rooms routes and their shapes, and everything a user
 has stored.
+
+## Between phases 5 and 6: A step runs until its agent is done
+
+**Goal.** One rule for every step, found by running real jobs on 0.5.0: it runs until
+its agent is done, for at most `orchestrator_call_wait_ceiling_hours` (7 days), unless
+its client sets a limit. It can be canceled at any time.
+
+- A message that opens a step asks an agent that does not stream for its task at once.
+  Before this, Hybro learned the task only with the finished answer: a cancel did not
+  reach the agent, a restart lost the step, and 10 minutes ended it.
+- `orchestrator_passthrough_deadline_seconds` (10 minutes) ends only a request whose
+  agent has named no task. In 0.5.0 it ended every open request.
+- Room chat sets no limit of its own.
+
+**What a client or the owner can notice.**
+
+- `time_limit_seconds` covers the whole step. In 0.5.0 it did not count a task the
+  agent went on with after the request, and a value above the owner's setting was cut
+  to it.
+- A step whose agent works for longer than 10 minutes goes on. A Room chat turn stays
+  open as long as its step.
+- An agent that stops without saying so, as after a crash that its A2A library does not
+  record (the Python SDK 0.3, the JavaScript SDK), leaves its step `working` until a
+  cancel or a limit. In 0.5.0 the open request of an agent that does not stream failed
+  at once. The Python SDK 1.x records the crash with its default request handler, and
+  the step fails `agent_failed`.
+- An agent that does not stream needs `tasks/get`, which the A2A specification asks for,
+  and each copy of it behind a load balancer must know the tasks of the others.
+- At the upgrade, a running step whose limit has passed ends. Every Room chat step of
+  0.5.0 has a limit: what was left of its turn's time.
+- `agent_message` on a failed step is also the text of the agent's last status message.
+  In 0.5.0 it needed the metadata key `hybro.ai/a2a/error`.
+- A step whose agent no longer has its task fails `agent_task_lost`. In 0.5.0 it failed
+  with one of several codes, as `interrupted` or `delivery_uncertain`.
+- A step whose agent answers with HTTP 401 fails `agent_sign_in_required`. In 0.5.0 it
+  failed with `delivery_uncertain`, or `agent_card_invalid` when the card answered so.
+
+## Between phases 5 and 6: A client finds its sessions again
+
+**Goal.** The context belongs to the client: it plans, and it writes what each step's
+agent needs. Runs with real clients on 0.5.0 showed that a client that lost its
+`session_id` could not go on, and that clients thought an agent remembers earlier steps.
+
+- `GET /sessions/mine` and the MCP tool `list_sessions` show a client its own 50 most
+  recently active sessions. They need a client token, also while none is required.
+- `GET /sessions/{session_id}` and `check_session` show the session's title.
+- The MCP texts say that an agent sees only the text of its own step. Each step stays a
+  new A2A context.
+
+**What a client or the owner can notice.** A title given to `POST /sessions` is no longer
+only for the owner: the session's client reads it too. A session opened without a token is
+in no client's list.
+
+## Between phases 5 and 6: The old Session records go
+
+At start, 0.5.1 deletes what 0.2.19 to 0.4.10 stored of their Sessions (see "Stored
+data" in phase 5). A user who wants to go back to 0.4.x with them needs a copy of the
+volume from before the upgrade.
 
 ## Phase 6: Build what does not exist yet
 

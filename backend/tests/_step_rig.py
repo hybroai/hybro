@@ -335,7 +335,7 @@ class StepRig:
         mongo: FakeMongo | None = None,
         secret_values: tuple[str, ...] = (),
         sleep: Callable[[float], Awaitable[None]] | None = None,
-        time_limit: float = 300.0,
+        request_limit: float = 300.0,
         wait_ceiling_hours: float = 168.0,
         ask_deadline_hours: float | None = None,
     ) -> None:
@@ -366,7 +366,7 @@ class StepRig:
         self._options = {
             "secret_values": lambda: secret_values,
             "sleep": sleep or no_sleep,
-            "time_limit_seconds": time_limit,
+            "request_limit_seconds": request_limit,
             "wait_ceiling_hours": wait_ceiling_hours,
             "ask_deadline_hours": ask_deadline_hours,
         }
@@ -458,6 +458,14 @@ class StepRig:
     ) -> dict[str, Any]:
         """The owner's record of the Session."""
         response = await client.get(f"/sessions/{session_id}/record")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def owner_steps(
+        self, client: httpx.AsyncClient, session_id: str
+    ) -> dict[str, Any]:
+        """The owner's view of the Session's Steps."""
+        response = await client.get(f"/sessions/{session_id}/steps")
         assert response.status_code == 200, response.text
         return response.json()
 

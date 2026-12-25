@@ -4,11 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const signIn = vi.fn()
 const setupOwner = vi.fn()
+const getAuthStatus = vi.fn()
 const assign = vi.fn()
 vi.mock('@/lib/api/account', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/account')>()),
   signIn: (...args: unknown[]) => signIn(...args),
   setupOwner: (...args: unknown[]) => setupOwner(...args),
+  getAuthStatus: (...args: unknown[]) => getAuthStatus(...args),
 }))
 vi.mock('@/lib/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/navigation')>()),
@@ -17,12 +19,20 @@ vi.mock('@/lib/navigation', async (importOriginal) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  getAuthStatus.mockResolvedValue({ account_exists: false, owner: null })
   window.location.hash = ''
 })
 afterEach(cleanup)
 
 function fill(label: RegExp, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } })
+}
+
+/** Renders the setup page and waits until it knows whether the account exists. */
+async function renderSetup() {
+  const { SetupForm } = await import('@/components/auth/setup-form')
+  render(<SetupForm />)
+  await waitFor(() => expect(screen.queryByLabelText('Loading')).not.toBeInTheDocument())
 }
 
 describe('SignInForm', () => {
@@ -65,8 +75,7 @@ describe('SetupForm', () => {
   it('reads the code from the fragment and creates the owner', async () => {
     window.location.hash = '#fixture-code'
     setupOwner.mockResolvedValue({ owner: {} })
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fill(/^Name/, 'Ada')
     fill(/^Email/, 'ada@example.com')
     fill(/^Password/, 'fixture-password')
@@ -79,8 +88,7 @@ describe('SetupForm', () => {
   })
 
   it('without a code, asks for the setup link instead of the account form', async () => {
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     expect(screen.getByText('Open your setup link')).toBeInTheDocument()
     expect(screen.getByText(/prints a new link and replaces the earlier one/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Create account' })).not.toBeInTheDocument()
@@ -88,8 +96,7 @@ describe('SetupForm', () => {
 
   it('uses a pasted setup link as the code', async () => {
     setupOwner.mockResolvedValue({ owner: {} })
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fill(/^Setup link/, 'http://localhost:3100/setup#pasted-code')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(screen.getByText('Create your owner account')).toBeInTheDocument()
@@ -106,8 +113,7 @@ describe('SetupForm', () => {
 
   it('sends the code currently in the fragment after a paste', async () => {
     setupOwner.mockResolvedValue({ owner: {} })
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fill(/^Setup link/, 'http://localhost:3100/setup#old-code')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     window.location.hash = '#new-code'
@@ -124,8 +130,7 @@ describe('SetupForm', () => {
 
   it('accepts a bare code and drops trailing punctuation', async () => {
     setupOwner.mockResolvedValue({ owner: {} })
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fill(/^Setup link/, 'bare-code.')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(window.location.hash).toBe('#bare-code')
@@ -140,8 +145,7 @@ describe('SetupForm', () => {
   })
 
   it('reads the setup url from the three lines the terminal prints', async () => {
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fill(/^Setup link/, [
       'Create the owner account by opening this link:',
       'http://localhost:3000/setup#terminal-code',
@@ -158,8 +162,7 @@ describe('SetupForm', () => {
     setupOwner.mockRejectedValue(new ApiError(403, 'forbidden', {
       detail: { code: 'invalid_setup_code', message: 'This setup link is no longer valid.' },
     }))
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fill(/^Name/, 'Ada')
     fill(/^Email/, 'ada@example.com')
     fill(/^Password/, 'fixture-password')
@@ -177,8 +180,7 @@ describe('SetupForm', () => {
     setupOwner.mockRejectedValue(new ApiError(403, 'forbidden', {
       detail: { code: 'invalid_setup_code', message: 'This setup link is no longer valid.' },
     }))
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fill(/^Name/, 'Ada')
     fill(/^Email/, 'ada@example.com')
     fill(/^Password/, 'fixture-password')
@@ -192,8 +194,7 @@ describe('SetupForm', () => {
   })
 
   it('continues when Enter is pressed in the paste field', async () => {
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     const field = screen.getByLabelText(/^Setup link/)
     fill(/^Setup link/, 'http://localhost:3100/setup#enter-code')
     fireEvent.keyDown(field, { key: 'Enter' })
@@ -203,16 +204,14 @@ describe('SetupForm', () => {
 
   it('returns to the paste field from the account form', async () => {
     window.location.hash = '#fixture-code'
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fireEvent.click(screen.getByRole('button', { name: 'Use another link' }))
     expect(screen.getByText('Open your setup link')).toBeInTheDocument()
     expect(window.location.hash).toBe('')
   })
 
   it('refuses a link that has no setup code', async () => {
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fill(/^Setup link/, 'http://localhost:3100/setup')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(screen.getByText(/no setup code/)).toBeInTheDocument()
@@ -229,8 +228,7 @@ describe('SetupForm', () => {
         choices: ['user_a', 'user_b'],
       },
     }))
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fill(/^Name/, 'Ada')
     fill(/^Email/, 'ada@example.com')
     fill(/^Password/, 'fixture-password')
@@ -244,12 +242,44 @@ describe('SetupForm', () => {
 
   it('does not send mismatched passwords', async () => {
     window.location.hash = '#fixture-code'
-    const { SetupForm } = await import('@/components/auth/setup-form')
-    render(<SetupForm />)
+    await renderSetup()
     fill(/^Name/, 'Ada')
     fill(/^Email/, 'ada@example.com')
     fill(/^Password/, 'fixture-password')
     fill(/^Confirm password/, 'other-fixture')
     expect(screen.getByRole('button', { name: 'Create account' })).toBeDisabled()
+  })
+
+  it.each(['#used-code', ''])('with an owner account, says the link is over and offers sign-in (fragment "%s")', async (hash) => {
+    window.location.hash = hash
+    getAuthStatus.mockResolvedValue({ account_exists: true, owner: null })
+    await renderSetup()
+    expect(screen.getByText(/This link can no longer be used/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/sign-in')
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(setupOwner).not.toHaveBeenCalled()
+  })
+
+  it('offers sign-in when the account was created while the form was open', async () => {
+    const { ApiError } = await import('@/lib/api-client')
+    window.location.hash = '#fixture-code'
+    setupOwner.mockRejectedValue(new ApiError(409, 'conflict', {
+      detail: { code: 'account_exists', message: 'The owner account already exists.' },
+    }))
+    await renderSetup()
+    fill(/^Name/, 'Ada')
+    fill(/^Email/, 'ada@example.com')
+    fill(/^Password/, 'fixture-password')
+    fill(/^Confirm password/, 'fixture-password')
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
+    expect(await screen.findByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/sign-in')
+    expect(screen.queryByRole('button', { name: 'Create account' })).not.toBeInTheDocument()
+  })
+
+  it('shows the form when the account status cannot be read', async () => {
+    window.location.hash = '#fixture-code'
+    getAuthStatus.mockRejectedValue(new Error('unreachable'))
+    await renderSetup()
+    expect(screen.getByText('Create your owner account')).toBeInTheDocument()
   })
 })

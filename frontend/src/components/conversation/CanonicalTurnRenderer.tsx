@@ -10,7 +10,7 @@ import { MarkdownContent } from '@/components/markdown-content'
 import { Separator } from '@/components/ui/separator'
 import { specificPublicAgentName } from '@/lib/agent-display-name'
 import { UserMessageBlock } from './UserMessageBlock'
-import { CanonicalTurnTrace } from './CanonicalTurnTrace'
+import { CanonicalTurnTrace, stoppedByPerson } from './CanonicalTurnTrace'
 import { AgentIndex } from './AgentIndex'
 import { ArtifactList } from '@/components/artifact-list'
 import { useAuth } from '@/lib/auth'
@@ -202,7 +202,7 @@ function CanonicalFinalAnswer({
       </div>
     )
   }
-  if (turn.state === 'canceled') {
+  if (turn.state === 'canceled' && !stoppedByPerson(turn)) {
     return (
       <div ref={surfaceRef} className="canonical-terminal-summary" data-canonical-final-answer>
         <strong>Request stopped</strong>
@@ -234,7 +234,7 @@ function CanonicalTurnRendererComponent({
   const hasFollowingContent = turn.state !== 'awaiting_input'
     && (Boolean(assistant?.text)
       || turn.state === 'failed'
-      || turn.state === 'canceled'
+      || (turn.state === 'canceled' && !stoppedByPerson(turn))
       || results.length > 0)
 
   return (

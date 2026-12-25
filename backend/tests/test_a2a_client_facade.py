@@ -6,6 +6,7 @@ framing from the specification. That keeps these tests honest: they assert what
 an agent receives and what callers get back, not which SDK call was made.
 """
 
+import asyncio
 import contextlib
 import logging
 from typing import Any
@@ -22,7 +23,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from a2a_adapter import client_facade, inspection, remote_task
+from a2a_adapter import client_facade, inspection, remote_task, step_call
+from a2a_adapter.address_policy import DestinationPolicy
+from a2a_adapter.artifact_storage import MAX_FILE_PARTS
 from a2a_adapter.card_data import build_agent_card
 from a2a_adapter.translators import a2a_card_to_snapshot, facade_result_to_model
 from common.types import AgentCard, Message, MessageRole, Task, TaskState
@@ -35,6 +38,7 @@ from tests.fakes.a2a_v1 import (
 from tests.fakes.a2a_v1_agent import (
     A2A10AgentStub,
     completed_task_payload,
+    input_required_task_payload,
     new_message_id,
     text_artifact_update,
     text_status_update,
@@ -388,6 +392,144 @@ async def test_stream_message_early_close_logs_cancelled_completion(
     assert len(records) == 1
     assert records[0].operation == "message_stream"
     assert records[0].outcome == "cancelled"
+
+
+async def _stream_step(**overrides: Any) -> step_call.AgentReply:
+    async def task_named() -> None:
+        return None
+
+    kwargs: dict[str, Any] = {
+        "agent_url": "http://agent.test",
+        "message": _user_message(),
+        "progress": step_call.CallProgress(),
+        "task_named": task_named,
+    }
+    card = step_call.StepCard(
+        card=_streaming_card(), policy=DestinationPolicy("http://agent.test")
+    )
+    return await step_call.stream(card, **(kwargs | overrides))
+
+
+def _stream_record(caplog) -> logging.LogRecord:
+    """The one ``a2a_call_completed`` of the call."""
+    [record] = [r for r in caplog.records if r.getMessage() == "a2a_call_completed"]
+    assert record.operation == "message_stream"
+    return record
+
+
+_WORKING = {"statusUpdate": text_status_update()}
+_REJECTED = {"error": {"code": -32602, "message": "private agent text"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("last_frame", "state"),
+    [
+        ({"task": completed_task_payload()}, "completed"),
+        ({"statusUpdate": text_status_update(state="TASK_STATE_FAILED")}, "failed"),
+        (
+            {
+                "message": {
+                    "messageId": "m-1",
+                    "role": "ROLE_AGENT",
+                    "parts": [{"text": "done"}],
+                }
+            },
+            "completed",
+        ),
+        ({"task": input_required_task_payload()}, "input-required"),
+        (
+            {"task": input_required_task_payload(state="TASK_STATE_AUTH_REQUIRED")},
+            "auth-required",
+        ),
+    ],
+)
+async def test_a_stream_closed_after_its_answer_is_logged_as_a_success(
+    monkeypatch, caplog, last_frame, state
+):
+    # The frame after the answer is never read: the consumer closes the stream.
+    stub = A2A10AgentStub(frames=[_WORKING, last_frame, _WORKING])
+    _agent_client(monkeypatch, stub.app)
+    caplog.set_level(logging.INFO, logger=client_facade.__name__)
+
+    assert (await _stream_step()).state == state
+
+    record = _stream_record(caplog)
+    assert record.outcome == "success"
+    assert record.levelno == logging.INFO
+    assert not hasattr(record, "error_type")
+    assert not hasattr(record, "error_stack")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("frames", "error_type", "error_code"),
+    [
+        ([_REJECTED], "A2AJSONRPCError", -32602),
+        ([_WORKING, _REJECTED], "A2AJSONRPCError", -32602),
+        ([{}, _WORKING], "A2AResponseError", None),
+    ],
+)
+async def test_a_stream_closed_after_an_error_answer_is_logged_as_that_error(
+    monkeypatch, caplog, frames, error_type, error_code
+):
+    _agent_client(monkeypatch, A2A10AgentStub(frames=frames).app)
+    caplog.set_level(logging.INFO, logger=client_facade.__name__)
+
+    assert (await _stream_step()).kind == "error"
+
+    record = _stream_record(caplog)
+    assert record.outcome == "error"
+    assert record.levelno == logging.ERROR
+    assert record.error_type == error_type
+    assert record.error_code == error_code
+    assert not hasattr(record, "error_stack")
+    assert "private agent text" not in str(vars(record))
+
+
+@pytest.mark.asyncio
+async def test_an_error_answer_read_to_the_end_is_logged_once(monkeypatch, caplog):
+    _agent_client(monkeypatch, A2A10AgentStub(frames=[_REJECTED]).app)
+    caplog.set_level(logging.INFO, logger=client_facade.__name__)
+
+    stream = client_facade.stream_message(
+        _streaming_card(), _user_message(), registered_url=None
+    )
+    assert [frame["kind"] async for frame in stream] == ["error"]
+
+    assert _stream_record(caplog).outcome == "error"
+
+
+@pytest.mark.asyncio
+async def test_a_final_frame_over_a_limit_is_not_logged_as_a_success(
+    monkeypatch, caplog
+):
+    files = [{"raw": "AA==", "filename": "f"}] * (MAX_FILE_PARTS + 1)
+    task = completed_task_payload(artifacts=[{"artifactId": "art-1", "parts": files}])
+    _agent_client(monkeypatch, A2A10AgentStub(frames=[{"task": task}]).app)
+    caplog.set_level(logging.INFO, logger=client_facade.__name__)
+
+    with pytest.raises(step_call.ReplyFilesOverLimit):
+        await _stream_step()
+
+    assert _stream_record(caplog).outcome == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_stream_given_up_before_its_answer_is_logged_as_cancelled(
+    monkeypatch, caplog
+):
+    async def stopped() -> None:
+        raise asyncio.CancelledError
+
+    stub = A2A10AgentStub(frames=[_WORKING, {"task": completed_task_payload()}])
+    _agent_client(monkeypatch, stub.app)
+    caplog.set_level(logging.INFO, logger=client_facade.__name__)
+
+    with pytest.raises(asyncio.CancelledError):
+        await _stream_step(task_named=stopped)
+
+    assert _stream_record(caplog).outcome == "cancelled"
 
 
 # ---------------------------------------------------------------------------

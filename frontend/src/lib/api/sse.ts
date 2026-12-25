@@ -148,12 +148,13 @@ export class SSEConnection {
         // Race reader.read() against a timeout so silently-stalled connections
         // (proxy dropped TCP without FIN/RST) are detected. Backend sends a
         // heartbeat every 30s; 90s without any data means the stream is dead.
+        let readTimer: ReturnType<typeof setTimeout> | undefined
         const result = await Promise.race([
           reader.read(),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('SSE read timeout')), this.readTimeoutMs)
-          ),
-        ])
+          new Promise<never>((_, reject) => {
+            readTimer = setTimeout(() => reject(new Error('SSE read timeout')), this.readTimeoutMs)
+          }),
+        ]).finally(() => clearTimeout(readTimer))
 
         if (result.done) {
           break

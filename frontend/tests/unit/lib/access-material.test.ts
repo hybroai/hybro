@@ -63,10 +63,10 @@ describe('access materials', () => {
     expect(material.toolCalls).not.toContain('group_id')
   })
 
-  it('shows how to continue and check a session', () => {
+  it('shows how to add steps to a session and check it', () => {
     const material = buildAccessMaterial('mcp', 'http://127.0.0.1:8001/mcp', '/api/v1')
     expect(material.toolCalls).toContain('check_session({"session_id": "<session_id from send_message>"})')
-    expect(material.prompt).toContain('session_id')
+    expect(material.prompt).toContain('pass it back to add steps to that session, and put everything an agent needs in the text, because it does not see earlier steps. Call check_session while')
   })
 
   it('keeps the whole-network MCP prompt unscoped', () => {

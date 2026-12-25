@@ -31,6 +31,7 @@ SYSTEM_EVENTS = frozenset(
         "sse_subscription_refused",
         "client_token_not_required_on_public_listener",
         "released_sessions_copied",
+        "released_sessions_deleted",
     }
 )
 

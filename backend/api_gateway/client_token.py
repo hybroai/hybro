@@ -211,6 +211,19 @@ async def client_token_refusal(scope: Scope) -> Response | None:
 RequestClientDependency = Annotated[ClientCaller, Depends(get_request_client)]
 
 
+async def require_client_token(caller: RequestClientDependency) -> None:
+    """For a route that "No token" may not use, also while no token is required:
+    all callers without one are one client, and would see each other's work."""
+    if not caller.client.has_token:
+        _refuse(
+            401,
+            "client_token_required",
+            "Listing sessions needs a client token: send it as "
+            "Authorization: Bearer <token>.",
+            challenge=True,
+        )
+
+
 def get_caller_check(
     caller: RequestClientDependency, clients: ClientRegistryDependency
 ) -> CallerCheck:
@@ -257,4 +270,5 @@ __all__ = [
     "get_signed_in_owner",
     "get_client_registry",
     "refuse_unset_requirement",
+    "require_client_token",
 ]

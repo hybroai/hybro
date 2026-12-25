@@ -13,7 +13,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -23,6 +23,7 @@ from common.observability import get_logger, log_id
 from events import Change
 from execution.call import (
     CallEnd,
+    EndTime,
     Sleep,
     TaskNamed,
     call_error,
@@ -79,10 +80,11 @@ class Execution:
 
     ``create``, ``keep_task``, ``pause``, ``resume``, ``end`` and ``delete`` are writes
     inside a commit ``session`` opens; ``start`` runs a created or resumed call and
-    hands its outcome to ``CallEnded``: one exchange with the agent, within the time
-    limit, and when that left the agent's task open, reads of the task until it ends
-    or asks, for at most ``wait_ceiling_hours`` after the last message. ``recover``
-    goes on with those reads for a call that the last process left running.
+    hands its outcome to ``CallEnded``: one exchange with the agent, and when that
+    left the agent's task open, reads of the task until it ends or asks. ``recover``
+    goes on with those reads for a call that the last process left running. A call
+    ends at its Step's time limit, or ``wait_ceiling_hours`` after the last message;
+    an exchange whose agent names no task ends after ``request_limit_seconds``.
     ``stop_call`` stops a call whose record a commit ended or deleted, and
     ``cancel_remote`` tells the agent of a call that waited, or whose task goes on
     after Hybro ended it. It never decides what follows a result.
@@ -98,12 +100,14 @@ class Execution:
         *,
         files: Files,
         secret_values: Callable[[], Iterable[str]],
+        request_limit_seconds: float,
         wait_ceiling_hours: float,
         sleep: Sleep = asyncio.sleep,
     ) -> None:
         self._calls = calls
         self._files = files
         self._secret_values = secret_values
+        self._request_limit = timedelta(seconds=request_limit_seconds)
         self._wait_ceiling = timedelta(hours=wait_ceiling_hours)
         self._sleep = sleep
         self._ended: CallEnded | None = None
@@ -179,12 +183,11 @@ class Execution:
         call: AgentCall,
         send: str | AnswerMessage,
         *,
-        time_limit: float,
+        time_limit: int | None,
         files: Sequence[SessionFile] = (),
     ) -> None:
         """Send a created call's prompt with the Step's ``files``, or a resumed
-        one's answer, and run the call; its exchange takes at most ``time_limit``
-        seconds."""
+        one's answer, and run the call, for at most the Step's ``time_limit``."""
         if self._ended is None:
             raise RuntimeError("Execution.start before bind")
         if not self._holds(call):
@@ -197,19 +200,37 @@ class Execution:
             self.forget(call)
             self._not_started(call, "shutting_down")
             return
-        exchange = partial(self._exchange, call, send, files, time_limit)
-        self._launch(self._running[call.call_id], exchange, self._ended)
+        end_time = self._end_time(call, time_limit)
+        exchange = partial(self._exchange, call, send, files, end_time)
+        self._launch(self._running[call.call_id], exchange, end_time, self._ended)
 
-    def recover(self, call: AgentCall) -> None:
+    def recover(self, call: AgentCall, *, time_limit: int | None) -> None:
         """Follow, in the background, the task of a call that the last process left
         running. Nothing is sent: the agent may have the last message."""
         if self._ended is None:
             raise RuntimeError("Execution.recover before bind")
         running = self._running[call.call_id] = _Running(call)
-        self._launch(running, self._interrupted, self._ended)
+        end_time = self._end_time(call, time_limit)
+        self._launch(running, self._interrupted, end_time, self._ended)
 
-    def _launch(self, running: _Running, exchange: _Exchange, ended: CallEnded) -> None:
-        running.task = self._spawn(self._run(running, exchange, ended))
+    def _launch(
+        self,
+        running: _Running,
+        exchange: _Exchange,
+        end_time: EndTime,
+        ended: CallEnded,
+    ) -> None:
+        running.task = self._spawn(self._run(running, exchange, end_time, ended))
+
+    def _end_time(self, call: AgentCall, time_limit: int | None) -> EndTime:
+        """The owner's ceiling, or the Step's own limit when that is earlier. Both
+        count from the last message, and the limit also what was used before it."""
+        ceiling = EndTime(call.sent_at + self._wait_ceiling, "agent_task_unfinished")
+        if time_limit is None:
+            return ceiling
+        left = timedelta(seconds=time_limit - call.used_seconds)
+        limit = EndTime(call.sent_at + left, "time_limit_exceeded")
+        return min(limit, ceiling)
 
     def _spawn(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(work)
@@ -266,7 +287,11 @@ class Execution:
             running.task_kept = await ended.task_named(running.call, running.progress)
 
     async def _run(
-        self, running: _Running, exchange: _Exchange, ended: CallEnded
+        self,
+        running: _Running,
+        exchange: _Exchange,
+        end_time: EndTime,
+        ended: CallEnded,
     ) -> None:
         call = running.call
         running.begun = True
@@ -274,14 +299,13 @@ class Execution:
         task_named = partial(self._task_named, running, ended)
         try:
             end = await exchange(running.progress, task_named)
-            used_seconds = call.used_seconds + time.monotonic() - started
             if end.left_open and running.progress.task_id is not None:
                 self._log_followed(call, end)
                 end = await follow(
                     call,
                     end,
                     progress=running.progress,
-                    ceiling=self._wait_ceiling,
+                    end_time=end_time,
                     secret_values=self._secret_values,
                     task_named=task_named,
                     sleep=self._sleep,
@@ -297,7 +321,14 @@ class Execution:
             return
         finally:
             self.forget(call)
-        outcome = replace(end.outcome, used_seconds=used_seconds)
+        outcome = end.outcome
+        if outcome.state == "waiting":
+            if end_time.code == "time_limit_exceeded" and end_time.left() <= 0:
+                # No answer could be sent, so nobody is asked.
+                outcome = failed(end_time.code, running.progress, task_open=True)
+            else:
+                used = (datetime.now(UTC) - call.sent_at).total_seconds()
+                outcome = replace(outcome, used_seconds=call.used_seconds + used)
         if end.files:
             outcome = await self._keep(outcome, end.files)
         fields = {}
@@ -322,17 +353,30 @@ class Execution:
         call: AgentCall,
         send: str | AnswerMessage,
         files: Sequence[SessionFile],
-        time_limit: float,
+        end_time: EndTime,
         progress: step_call.CallProgress,
         task_named: TaskNamed,
     ) -> CallEnd:
-        """Send one message and run its exchange, for at most ``time_limit``
-        seconds."""
+        """Send one message and run its exchange until ``end_time``. While the agent
+        has named no task, Hybro could neither read nor cancel one, so the owner's
+        request limit ends it before that."""
+        limit = end_time
+        if call.task_id is None:
+            request_end = datetime.now(UTC) + self._request_limit
+            limit = min(EndTime(request_end, "time_limit_exceeded"), end_time)
+
+        async def named() -> None:
+            # Before the write, which may be slow or fail.
+            nonlocal limit
+            limit = end_time
+            timeout.reschedule(asyncio.get_running_loop().time() + limit.left())
+            await task_named()
+
         try:
-            if time_limit <= 0:
+            if limit.left() <= 0:
                 # The agent used the whole limit before it asked.
                 raise TimeoutError
-            async with asyncio.timeout(time_limit):
+            async with asyncio.timeout(limit.left()) as timeout:
                 return await run_call(
                     call,
                     send,
@@ -340,12 +384,13 @@ class Execution:
                     store=self._files,
                     progress=progress,
                     secret_values=self._secret_values,
-                    task_named=task_named,
+                    task_named=named,
+                    timeout=timeout,
                     sleep=self._sleep,
                 )
         except TimeoutError:
             # ``run_call`` lets no ``TimeoutError`` through: this is the limit.
-            return CallEnd(failed("time_limit_exceeded", progress, task_open=True))
+            return CallEnd(failed(limit.code, progress, task_open=True))
 
     @staticmethod
     async def _interrupted(

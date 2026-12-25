@@ -382,6 +382,38 @@ async def test_an_addressed_agent_reaches_the_users_message():
     assert stored.loop_state.candidate_scope.agent_ids == ["agent-a"]
 
 
+@pytest.mark.parametrize(
+    ("text", "seen"),
+    [
+        (
+            "Send <@agent-a|Atlas>'s draft to <@agent-b|Echo> for a check",
+            "Send @Atlas's draft to @Echo for a check",
+        ),
+        ("<@agent-a|Atlas>, ask <@agent-b|Echo>", "@Atlas, ask @Echo"),
+        ("<@agent-a|Atlas> <@agent-b|Echo>", "@Atlas @Echo"),
+        (
+            "<@agent-b|Echo>\n<@agent-a|Atlas>:\n    a  = 1\n",
+            "@Echo\n@Atlas:\n    a  = 1",
+        ),
+    ],
+)
+async def test_the_model_reads_each_mention_as_the_agents_name(text, seen):
+    wired = await wire(
+        [final_events("hi")],
+        core=FakeCore(
+            agents=[agent("agent-a", name="Atlas"), agent("agent-b", name="Echo")]
+        ),
+        text=text,
+        scope={"source": "mention", "agent_ids": ["agent-a", "agent-b"]},
+    )
+
+    await wired.run()
+
+    note, _, message = _first_user(wired).partition("\n")
+    assert note.startswith("[Explicitly addressed by the user: ")
+    assert message == seen
+
+
 # -- client deadlines (7.4) ----------------------------------------------------------
 
 
@@ -788,7 +820,7 @@ async def test_the_catalogs_rebuild_keeps_the_blocks_after_the_addressed_note():
     first = (await wired.stored()).loop_state.transcript[0]
     assert [part.text for part in first.content] == [
         "[Explicitly addressed by the user: agent-a]",
-        "check this",
+        "@agent-a check this",
         f"[attachment {FILE_A} (text/csv)]:\ntext of {FILE_A}",
     ]
     assert reader.read == [FILE_A]

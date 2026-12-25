@@ -1,9 +1,8 @@
 """Client sessions with the owner's agents, and the owner's session views.
 
-The Client API routes (open, send, check, read one step, answer its agent's
-question, cancel one step, add and read a file, close, delete, and the event
-stream) take a client
-token; the owner's views (the list, the record and the steps), the owner's answer
+The Client API routes (open, send, list its own sessions, check, read one step,
+answer its agent's question, cancel one step, add and read a file, close, delete,
+and the event stream) take a client token; the owner's views (the list, the record and the steps), the owner's answer
 to a check rule's question and the owner's close and delete take the owner.
 """
 
@@ -14,6 +13,7 @@ from typing import Annotated, Any
 
 from fastapi import (
     APIRouter,
+    Depends,
     Header,
     HTTPException,
     Query,
@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from starlette.types import Receive, Scope, Send
 
-from api_gateway.client_token import CallerCheckDependency
+from api_gateway.client_token import CallerCheckDependency, require_client_token
 from api_gateway.dependencies import (
     OwnerSessionAccessDependency,
     SessionAccessDependency,
@@ -37,6 +37,7 @@ from common.errors import AppError
 from models.session import (
     MAX_SESSION_FILE_BYTES,
     ClientIdFilter,
+    ClientSessionList,
     OwnerQuestionAnswer,
     SessionClosed,
     SessionDeleted,
@@ -172,6 +173,8 @@ class _BodyRoute(APIRoute):
 
 _BODY_FIELD_HINTS = {
     "body": "the request body",
+    "client_request_id": "client_request_id, 1 to 128 characters; for a message, "
+    "no control characters",
     "file": "file, one part of multipart/form-data with a filename",
     "session_id": "session_id, 1 to 256 characters",
 }
@@ -222,15 +225,15 @@ async def send_session_message(
     `skill_not_found`. A retry of the same `client_request_id` with another
     `skill_id` is `request_conflict`.
 
-    `time_limit_seconds`, a whole number from 1 to 315360000 (422
-    otherwise), limits how long the agent may hold the step's request open,
-    whether the agent streams or not. A value above the owner's limit is cut to
-    it; left out, the owner's limit applies. A task the agent goes on with after
-    the request does not count, and the step reads `working` until it ends; nor
-    does the wait for the answer to an agent's question. At the limit the step fails with `error.code`
-    `time_limit_exceeded`, and the agent is told to stop when it has given a
-    task id. A retry of the same `client_request_id` with another
-    `time_limit_seconds` is `request_conflict`.
+    A step reads `working` until its agent is done, for at most the owner's
+    limit (7 days by default). `time_limit_seconds`, a whole number from 1 to
+    315360000 (422 otherwise), gives it a shorter one, whether the agent streams
+    or not; the wait for the answer to an agent's question does not count. At
+    the limit the step fails with `error.code` `time_limit_exceeded`, and the
+    agent is told to stop when it has given a task id. An agent that has given
+    none after 10 minutes (the owner's setting) fails the step the same way. A
+    retry of the same `client_request_id` with another `time_limit_seconds` is
+    `request_conflict`.
 
     On a 503 `step_store_unavailable`, retry with the same
     `client_request_id`: if the send was recorded, the retry returns its
@@ -270,7 +273,7 @@ async def open_session(
 
     The session reads `open` until its first message; send messages to it
     with `POST /sessions/messages` and its `session_id`. `title` names the
-    session for the owner; without it the first message does. Retrying with
+    session for you and the owner; without it the first message does. Retrying with
     the same `client_request_id` returns the same session, with the title and
     label of the first open and its current `state` and `updated_at`. An open's
     `client_request_id` and a message's are separate: the same value may name
@@ -374,6 +377,25 @@ router.add_api_route(
     },
     route_class_override=_OwnerReadRoute,
 )
+
+
+# Before "/sessions/{session_id}", which matches this path too.
+@router.get(
+    "/sessions/mine",
+    dependencies=[Depends(require_client_token)],
+    responses=_CLIENT_AUTH,
+)
+async def list_own_sessions(sessions: SessionAccessDependency) -> ClientSessionList:
+    """List your 50 most recently active sessions, newest first, closed ones included.
+
+    `has_more` is true when you have more. It always needs a client token, also
+    while this Hybro does not require one: without a token it is 401
+    `client_token_required`.
+    """
+    try:
+        return await sessions.list_sessions()
+    except AppError as exc:
+        raise _http_error(exc) from exc
 
 
 @router.get(

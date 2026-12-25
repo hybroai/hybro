@@ -76,7 +76,7 @@ from common.dto import MessageRecord, RoomInfo
 from common.dto.execution import AgentScopeInput
 from common.observability import events as E
 from common.observability import log_id
-from common.utils.context_utils import split_agent_mentions
+from common.utils.context_utils import agent_mentions, name_agent_mentions
 from common.utils.logger import get_logger
 from models.agent_network import AgentDiscoveryResponse
 
@@ -390,14 +390,13 @@ def _user_message(
     attachment_texts: list[str],
 ) -> UserMessage:
     text = extract_raw_message_text(message.content)
-    model_text, _ = split_agent_mentions(text)
     built = _run_user_message(
         message_id,
         RoomMessageEnvelope(
             message_text=text,
             mode="",
             candidate_agent_ids=[],
-            model_text=model_text if text.strip() else FILES_WITHOUT_TEXT,
+            model_text=name_agent_mentions(text).strip() or FILES_WITHOUT_TEXT,
             addressed_agents=addressed,
             attachment_texts=attachment_texts,
         ),
@@ -611,7 +610,7 @@ async def _catalog(
     )
     listed = [agent for agent in listing.agents if agent.agent_id in set(ids)]
     catalog = build_catalog(turn.turn_id, listed, created_at=host.clock.now())
-    _, mentions = split_agent_mentions(extract_raw_message_text(message.content))
+    mentions = agent_mentions(extract_raw_message_text(message.content))
     addressed = tuple(
         dict.fromkeys(name for agent_id, name in mentions if str(agent_id) in set(ids))
     )

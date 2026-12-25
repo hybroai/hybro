@@ -17,7 +17,7 @@ test.describe('Authenticated flows', () => {
     await expect(turns).toHaveCount(turnsBefore + 1, { timeout: 30_000 })
     const newTurn = turns.last()
     await expect(newTurn.getByText('Finished')).toBeVisible({ timeout: 90_000 })
-    // "Finished" also labels failed and canceled turns, so require a real answer.
+    // "Finished" also labels failed turns, so require a real answer.
     const finalSlot = newTurn.locator('[data-turn-slot="final"]')
     await expect(finalSlot).not.toBeEmpty()
     await expect(finalSlot).not.toContainText('Request failed')
@@ -29,7 +29,7 @@ test.describe('Authenticated flows', () => {
     const input = page.locator('[data-testid="chat-input"]')
     await input.waitFor({ timeout: 15_000 })
 
-    const canceledBefore = await page.getByText('Request stopped', { exact: true }).count()
+    const canceledBefore = await page.getByText('Stopped', { exact: true }).count()
 
     await input.fill('Write a long essay about quantum computing')
     await input.press('Enter')
@@ -39,7 +39,7 @@ test.describe('Authenticated flows', () => {
     await stopButton.click()
 
     await expect(stopButton).toBeHidden({ timeout: 10_000 })
-    await expect(page.getByText('Request stopped', { exact: true })).toHaveCount(canceledBefore + 1, {
+    await expect(page.getByText('Stopped', { exact: true })).toHaveCount(canceledBefore + 1, {
       timeout: 10_000,
     })
   })

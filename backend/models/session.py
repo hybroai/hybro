@@ -52,6 +52,12 @@ ClientRequestId = Annotated[
         strip_whitespace=True, min_length=1, max_length=MAX_CLIENT_REQUEST_ID_LENGTH
     ),
 ]
+# The id of a message is its Step's id, and so part of the Step's address. The
+# app refuses a path with a control character (common.middleware.request_path),
+# so such a Step could not be canceled. White space around the id is dropped first.
+StepRequestId = Annotated[
+    ClientRequestId, StringConstraints(pattern=r"^[^\x00-\x1f\x7f]+$")
+]
 ClientLabel = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
 ]
@@ -80,7 +86,13 @@ class SessionMessageRequest(BaseModel):
     agent_id: SessionIdentifier
     text: SessionText
     subnet_id: SessionIdentifier | None = None
-    client_request_id: ClientRequestId
+    client_request_id: StepRequestId = Field(
+        description=(
+            "Your id for this message, 1 to 128 characters without control "
+            "characters (U+0000 to U+001F and U+007F). It names the step, also "
+            "in the step's address."
+        )
+    )
     client_label: ClientLabel | None = Field(
         default=None,
         description=(
@@ -119,14 +131,14 @@ class SessionMessageRequest(BaseModel):
     time_limit_seconds: StepTimeLimit | None = Field(
         default=None,
         description=(
-            "Seconds the agent may hold this step's request open, from 1 to "
-            "315360000; a value above the owner's limit for a step "
-            "(`orchestrator_passthrough_deadline_seconds`, default 600) is cut "
-            "to it. Left out, the owner's limit applies. It covers the open "
-            "request, whether the agent streams or not, and not a task the "
-            "agent goes on with after it, which the step follows to its end. At "
-            "the limit the step fails with `error.code` `time_limit_exceeded`. A retry with "
-            "another value is `request_conflict`."
+            "Seconds the agent may work on this step, from 1 to 315360000, "
+            "whether it streams or not. The waits for the answers to its "
+            "questions do not count. At the limit the step fails with "
+            "`error.code` `time_limit_exceeded`, and the agent is told to stop. "
+            "Left out, the step runs until its agent is done. Either way it runs "
+            "for at most the owner's limit "
+            "(`orchestrator_call_wait_ceiling_hours`, default 7 days). A retry "
+            "with another value is `request_conflict`."
         ),
     )
 
@@ -172,8 +184,8 @@ class SessionOpenRequest(BaseModel):
     title: SessionText | None = Field(
         default=None,
         description=(
-            "The name the owner sees, cut to one short line. Without it the "
-            "first message names the session."
+            "The session's name, which you and the owner see, cut to one short "
+            "line. Without it the first message names the session."
         ),
     )
 
@@ -191,8 +203,10 @@ class SessionStepError(BaseModel):
     """Why a Step's call to its agent did not succeed.
 
     ``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``
-    are the agent's own, as it sent them (the message sanitized and cut to
-    500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example
+    are the agent's own (the message sanitized and cut to 500 characters; one
+    over 32,000 characters is dropped), or null. The message is the one under
+    ``hybro.ai/a2a/error``, else the text of the task's ``status.message``.
+    ``code`` is ``agent_<status>`` (for example
     ``agent_failed``, ``agent_rejected``, ``agent_expired``,
     ``agent_canceled``) when the agent ended the call, ``file_not_accepted``
     when the agent does not take one of the Step's files, ``file_not_found`` and
@@ -200,10 +214,12 @@ class SessionStepError(BaseModel):
     store a returned one), ``agent_file_unusable`` when Hybro could not keep a
     file the agent returned, also for a reply too large to read (about 135 MiB,
     which only files reach), ``skill_not_found``
-    when the agent's card has no skill the Step names,
+    when the agent's card has no skill the Step names, ``agent_sign_in_required``
+    when the agent answered the message, or the fetch of its card, with HTTP 401,
     ``question_limit_reached`` when the agent asked more Questions than a Step
     takes, ``agent_question_unusable`` when Hybro could not use the agent's
-    question, or another of Hybro's codes when Hybro could not complete the
+    question, ``agent_task_lost`` when the agent no longer has the Step's task, as
+    after its restart, or another of Hybro's codes when Hybro could not complete the
     call. The list may grow:
     treat an unknown ``code`` as a failure with no special meaning.
     """
@@ -359,18 +375,31 @@ class SessionQuestion(BaseModel):
     _utc_times = field_validator("asked_at", "expires_at")(_utc)
 
 
-class SessionStatus(BaseModel):
-    """The client's view of a session. It never carries the container id."""
+class ClientSessionSummary(BaseModel):
+    """One of the client's sessions."""
 
     session_id: str
+    title: str | None = None
     state: SessionState
-    reason: str | None = None
     agents: list[SessionAgent] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
-    history: list[SessionHistoryEntry] = Field(default_factory=list)
 
     _utc_times = field_validator("created_at", "updated_at")(_utc)
+
+
+class ClientSessionList(BaseModel):
+    """The client's most recently active sessions, newest first."""
+
+    sessions: list[ClientSessionSummary]
+    has_more: bool
+
+
+class SessionStatus(ClientSessionSummary):
+    """The client's view of a session. It never carries the container id."""
+
+    reason: str | None = None
+    history: list[SessionHistoryEntry] = Field(default_factory=list)
 
 
 class SessionStepStatus(BaseModel):
@@ -689,6 +718,10 @@ class SessionStep(BaseModel):
     chosen_by: Literal["named"] = "named"
     state: SessionState
     reason: str | None = None
+    agent_message: str | None = Field(
+        default=None,
+        description="The agent's own words on why it did not succeed, or null.",
+    )
     result: str | None = None
     reply_files: list[SessionFile] = Field(
         default_factory=list,
@@ -742,6 +775,8 @@ class SessionInvalidRequest(BaseModel):
 
 __all__ = [
     "RECEIPT_TIP",
+    "ClientSessionList",
+    "ClientSessionSummary",
     "FileId",
     "MAX_SESSION_FILE_BYTES",
     "MAX_STEP_FILES_BYTES",

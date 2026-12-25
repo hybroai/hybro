@@ -108,6 +108,7 @@ from session import (
     MongoStepRepository,
     SessionService,
     copy_released_sessions,
+    delete_released_sessions,
 )
 from session.protocols import AgentCallCounter, CallRules
 
@@ -889,7 +890,7 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     llm_provider, "provider_secret_values", ()
                 ),
             ),
-            time_limit_seconds=(
+            request_limit_seconds=(
                 runtime.settings.orchestrator_passthrough_deadline_seconds
             ),
             wait_ceiling_hours=(runtime.settings.orchestrator_call_wait_ceiling_hours),
@@ -970,6 +971,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
         # Nothing reads or writes the room memory any more.
         await drop_room_memory_collections(mongo_dal)
+        # Not right after the copy: a start refused above must not have deleted.
+        await delete_released_sessions(mongo_dal)
 
         # ── The bundled orchestrator (room chat's planner) ──
         # Its managed client and a new token; the token goes only into the
@@ -1221,20 +1224,21 @@ def create_step_path(
     counter: AgentCallCounter,
     file_store: FileByteStore,
     secret_values: Callable[[], Iterable[str]],
-    time_limit_seconds: float,
+    request_limit_seconds: float,
     wait_ceiling_hours: float,
     ask_deadline_hours: float | None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> StepPath:
-    """``time_limit_seconds`` is the owner's limit for the requests a Step's agent
-    holds open, ``wait_ceiling_hours`` how long a task it goes on with is read after
-    the last message, and ``ask_deadline_hours`` how long a question waits."""
+    """``request_limit_seconds`` is how long an agent may take to name its task,
+    ``wait_ceiling_hours`` how long it may work on it after the last message, and
+    ``ask_deadline_hours`` how long a question waits."""
     events = MongoEventLog(mongo)
     files = Files(MongoFileRepository(mongo), file_store)
     execution = Execution(
         MongoAgentCallRepository(mongo),
         files=files,
         secret_values=secret_values,
+        request_limit_seconds=request_limit_seconds,
         wait_ceiling_hours=wait_ceiling_hours,
         sleep=sleep,
     )
@@ -1251,7 +1255,6 @@ def create_step_path(
         rules=rules,
         clients=clients,
         counter=counter,
-        time_limit_seconds=time_limit_seconds,
     )
     execution.bind(sessions)
     approval.bind(sessions)

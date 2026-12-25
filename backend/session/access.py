@@ -6,6 +6,7 @@ from client.protocols import ClientIdentity
 from common.dto.question import Decision
 from common.protocols import AgentNetworkTargetResolver, PreparedFileStream
 from models.session import (
+    ClientSessionList,
     SessionClosed,
     SessionDeleted,
     SessionFile,
@@ -69,6 +70,9 @@ class BoundSessionAccess:
         return await self._service.read_file(
             session_id, file_id, chunk_size=chunk_size, client=self._client
         )
+
+    async def list_sessions(self) -> ClientSessionList:
+        return await self._service.list_for_client(client=self._client)
 
     async def check(self, session_id: str) -> SessionStatus:
         return await self._service.check(session_id, client=self._client)

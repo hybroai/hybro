@@ -81,10 +81,11 @@ def call_question(
     files: Sequence[SessionFile] = (),
 ) -> str:
     """The question of a rule that says ask about a call to this agent, with a
-    line for the files it gets. A name that shows nothing gives way to its id."""
+    line for the files it gets. A name that shows nothing gives way to its id, and
+    a skill named like its agent is left out."""
     label = _label(agent, agent_id)
     asked = _label(skill, skill_id)
-    if asked:
+    if asked and _one_line(skill or "") != label:
         label = f"{label} - {asked}"
     question = f"Allow this call to {label}?"
     if files:

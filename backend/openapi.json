@@ -1401,7 +1401,7 @@
           "session"
         ],
         "summary": "Send Session Message",
-        "description": "Send one text message to one agent, opening a session without `session_id`.\n\nReturns a receipt as soon as Hybro has the message: `status` is `created`\nwhen this message opened the session and `accepted` for a later message.\nEach message is a Step, named by `step_id` (its `client_request_id`); the\nsteps of one session run at once, so a client that needs them in order\nwaits for each step's state. The receipt carries the session's\n`created_at` and `updated_at`. The agents' responses come from\n`GET /sessions/{session_id}`. The owner's check rules decide on the call\nbefore it is made: `state` is `working`, `denied` (the agent is not called)\nor `waiting_on_owner` until the owner decides. When the agent asks a question,\nthe step reads `waiting_on_client` until you answer it with\n`POST /sessions/{session_id}/questions/{question_id}/answer`. Retrying with the same `client_request_id`\nreturns the same receipt. At most sixteen send requests are handled at\nonce on this Hybro (a step's run does not count); another is refused\nwith 429, nothing recorded, retry after `Retry-After` seconds.\n\nSend the client token as `Authorization: Bearer <token>`. The session\nbelongs to the client that opened it. `client_label` is required to open\na session without a token, and deprecated with one.\n\n`files` points the step at files of this session, in the order the agent\nreceives them as file parts: files added with\n`POST /sessions/{session_id}/files`, and files an earlier step's agent\nreturned. The agent gets each file itself, named by its `file_id`. At most\n10, no repeats, only with `session_id` (422 otherwise). An id that is no file\nof this session is `file_not_found`; files over 25 MiB together are\n`files_too_large`; both record nothing. A retry of the same\n`client_request_id` with other files is `request_conflict`. An agent whose\ncard does not accept the type of one of the files fails the step without a\ncall, with `error.code` `file_not_accepted`.\n\n`skill_id` names the skill of the agent the step calls, as the catalog\nidentifies it: the skill's `id` from the agent's card, or its `name` when\nthe `id` is missing, blank or not a string; compared as written. Left\nout, the step calls the agent's first skill, or the whole agent when its\ncard lists none. A skill the card does not list when the step starts\nfails the step without calling the agent, with `error.code`\n`skill_not_found`. A retry of the same `client_request_id` with another\n`skill_id` is `request_conflict`.\n\n`time_limit_seconds`, a whole number from 1 to 315360000 (422\notherwise), limits how long the agent may hold the step's request open,\nwhether the agent streams or not. A value above the owner's limit is cut to\nit; left out, the owner's limit applies. A task the agent goes on with after\nthe request does not count, and the step reads `working` until it ends; nor\ndoes the wait for the answer to an agent's question. At the limit the step fails with `error.code`\n`time_limit_exceeded`, and the agent is told to stop when it has given a\ntask id. A retry of the same `client_request_id` with another\n`time_limit_seconds` is `request_conflict`.\n\nOn a 503 `step_store_unavailable`, retry with the same\n`client_request_id`: if the send was recorded, the retry returns its\nreceipt.",
+        "description": "Send one text message to one agent, opening a session without `session_id`.\n\nReturns a receipt as soon as Hybro has the message: `status` is `created`\nwhen this message opened the session and `accepted` for a later message.\nEach message is a Step, named by `step_id` (its `client_request_id`); the\nsteps of one session run at once, so a client that needs them in order\nwaits for each step's state. The receipt carries the session's\n`created_at` and `updated_at`. The agents' responses come from\n`GET /sessions/{session_id}`. The owner's check rules decide on the call\nbefore it is made: `state` is `working`, `denied` (the agent is not called)\nor `waiting_on_owner` until the owner decides. When the agent asks a question,\nthe step reads `waiting_on_client` until you answer it with\n`POST /sessions/{session_id}/questions/{question_id}/answer`. Retrying with the same `client_request_id`\nreturns the same receipt. At most sixteen send requests are handled at\nonce on this Hybro (a step's run does not count); another is refused\nwith 429, nothing recorded, retry after `Retry-After` seconds.\n\nSend the client token as `Authorization: Bearer <token>`. The session\nbelongs to the client that opened it. `client_label` is required to open\na session without a token, and deprecated with one.\n\n`files` points the step at files of this session, in the order the agent\nreceives them as file parts: files added with\n`POST /sessions/{session_id}/files`, and files an earlier step's agent\nreturned. The agent gets each file itself, named by its `file_id`. At most\n10, no repeats, only with `session_id` (422 otherwise). An id that is no file\nof this session is `file_not_found`; files over 25 MiB together are\n`files_too_large`; both record nothing. A retry of the same\n`client_request_id` with other files is `request_conflict`. An agent whose\ncard does not accept the type of one of the files fails the step without a\ncall, with `error.code` `file_not_accepted`.\n\n`skill_id` names the skill of the agent the step calls, as the catalog\nidentifies it: the skill's `id` from the agent's card, or its `name` when\nthe `id` is missing, blank or not a string; compared as written. Left\nout, the step calls the agent's first skill, or the whole agent when its\ncard lists none. A skill the card does not list when the step starts\nfails the step without calling the agent, with `error.code`\n`skill_not_found`. A retry of the same `client_request_id` with another\n`skill_id` is `request_conflict`.\n\nA step reads `working` until its agent is done, for at most the owner's\nlimit (7 days by default). `time_limit_seconds`, a whole number from 1 to\n315360000 (422 otherwise), gives it a shorter one, whether the agent streams\nor not; the wait for the answer to an agent's question does not count. At\nthe limit the step fails with `error.code` `time_limit_exceeded`, and the\nagent is told to stop when it has given a task id. An agent that has given\nnone after 10 minutes (the owner's setting) fails the step the same way. A\nretry of the same `client_request_id` with another `time_limit_seconds` is\n`request_conflict`.\n\nOn a 503 `step_store_unavailable`, retry with the same\n`client_request_id`: if the send was recorded, the retry returns its\nreceipt.",
         "operationId": "send_session_message_api_v1_sessions_messages_post",
         "requestBody": {
           "content": {
@@ -1495,7 +1495,7 @@
           "session"
         ],
         "summary": "Open Session",
-        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. An open's\n`client_request_id` and a message's are separate: the same value may name\nboth.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.",
+        "description": "Open a session before its first message.\n\nThe session reads `open` until its first message; send messages to it\nwith `POST /sessions/messages` and its `session_id`. `title` names the\nsession for you and the owner; without it the first message does. Retrying with\nthe same `client_request_id` returns the same session, with the title and\nlabel of the first open and its current `state` and `updated_at`. An open's\n`client_request_id` and a message's are separate: the same value may name\nboth.\n\nSend the client token as `Authorization: Bearer <token>`. `client_label`\nis required without a token, and deprecated with one.",
         "operationId": "open_session_api_v1_sessions_post",
         "requestBody": {
           "required": true,
@@ -1638,6 +1638,44 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/mine": {
+      "get": {
+        "tags": [
+          "session"
+        ],
+        "summary": "List Own Sessions",
+        "description": "List your 50 most recently active sessions, newest first, closed ones included.\n\n`has_more` is true when you have more. It always needs a client token, also\nwhile this Hybro does not require one: without a token it is 401\n`client_token_required`.",
+        "operationId": "list_own_sessions_api_v1_sessions_mine_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientSessionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown, revoked or missing client token"
+          },
+          "403": {
+            "description": "Refused, or sent without a token from another website",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Clients or the owner are unavailable, or the step store is (step_store_unavailable); retry"
           }
         }
       }
@@ -7843,6 +7881,88 @@
         ],
         "title": "ClientRename"
       },
+      "ClientSessionList": {
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/ClientSessionSummary"
+            },
+            "type": "array",
+            "title": "Sessions"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sessions",
+          "has_more"
+        ],
+        "title": "ClientSessionList",
+        "description": "The client's most recently active sessions, newest first."
+      },
+      "ClientSessionSummary": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "completed",
+              "working",
+              "waiting_on_owner",
+              "waiting_on_client",
+              "rejected",
+              "denied",
+              "failed",
+              "closed"
+            ],
+            "title": "State"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/SessionAgent"
+            },
+            "type": "array",
+            "title": "Agents"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "state",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ClientSessionSummary",
+        "description": "One of the client's sessions."
+      },
       "ClientView": {
         "properties": {
           "client_id": {
@@ -10983,7 +11103,9 @@
             "type": "string",
             "maxLength": 128,
             "minLength": 1,
-            "title": "Client Request Id"
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Client Request Id",
+            "description": "Your id for this message, 1 to 128 characters without control characters (U+0000 to U+001F and U+007F). It names the step, also in the step's address."
           },
           "client_label": {
             "anyOf": [
@@ -11042,7 +11164,7 @@
               }
             ],
             "title": "Time Limit Seconds",
-            "description": "Seconds the agent may hold this step's request open, from 1 to 315360000; a value above the owner's limit for a step (`orchestrator_passthrough_deadline_seconds`, default 600) is cut to it. Left out, the owner's limit applies. It covers the open request, whether the agent streams or not, and not a task the agent goes on with after it, which the step follows to its end. At the limit the step fails with `error.code` `time_limit_exceeded`. A retry with another value is `request_conflict`."
+            "description": "Seconds the agent may work on this step, from 1 to 315360000, whether it streams or not. The waits for the answers to its questions do not count. At the limit the step fails with `error.code` `time_limit_exceeded`, and the agent is told to stop. Left out, the step runs until its agent is done. Either way it runs for at most the owner's limit (`orchestrator_call_wait_ceiling_hours`, default 7 days). A retry with another value is `request_conflict`."
           }
         },
         "additionalProperties": false,
@@ -11160,7 +11282,7 @@
               }
             ],
             "title": "Title",
-            "description": "The name the owner sees, cut to one short line. Without it the first message names the session."
+            "description": "The session's name, which you and the owner see, cut to one short line. Without it the first message names the session."
           }
         },
         "additionalProperties": false,
@@ -11542,6 +11664,17 @@
             "type": "string",
             "title": "Session Id"
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -11556,17 +11689,6 @@
               "closed"
             ],
             "title": "State"
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
           },
           "agents": {
             "items": {
@@ -11584,6 +11706,17 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "history": {
             "items": {
@@ -11696,6 +11829,18 @@
               }
             ],
             "title": "Reason"
+          },
+          "agent_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Message",
+            "description": "The agent's own words on why it did not succeed, or null."
           },
           "result": {
             "anyOf": [
@@ -11819,7 +11964,7 @@
           "code"
         ],
         "title": "SessionStepError",
-        "description": "Why a Step's call to its agent did not succeed.\n\n``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``\nare the agent's own, as it sent them (the message sanitized and cut to\n500 characters; a message over 32,000 characters is dropped), or null. ``code`` is ``agent_<status>`` (for example\n``agent_failed``, ``agent_rejected``, ``agent_expired``,\n``agent_canceled``) when the agent ended the call, ``file_not_accepted``\nwhen the agent does not take one of the Step's files, ``file_not_found`` and\n``file_store_unavailable`` when Hybro could not read one (or, the second,\nstore a returned one), ``agent_file_unusable`` when Hybro could not keep a\nfile the agent returned, also for a reply too large to read (about 135 MiB,\nwhich only files reach), ``skill_not_found``\nwhen the agent's card has no skill the Step names,\n``question_limit_reached`` when the agent asked more Questions than a Step\ntakes, ``agent_question_unusable`` when Hybro could not use the agent's\nquestion, or another of Hybro's codes when Hybro could not complete the\ncall. The list may grow:\ntreat an unknown ``code`` as a failure with no special meaning."
+        "description": "Why a Step's call to its agent did not succeed.\n\n``code`` and ``message`` are Hybro's; ``agent_code`` and ``agent_message``\nare the agent's own (the message sanitized and cut to 500 characters; one\nover 32,000 characters is dropped), or null. The message is the one under\n``hybro.ai/a2a/error``, else the text of the task's ``status.message``.\n``code`` is ``agent_<status>`` (for example\n``agent_failed``, ``agent_rejected``, ``agent_expired``,\n``agent_canceled``) when the agent ended the call, ``file_not_accepted``\nwhen the agent does not take one of the Step's files, ``file_not_found`` and\n``file_store_unavailable`` when Hybro could not read one (or, the second,\nstore a returned one), ``agent_file_unusable`` when Hybro could not keep a\nfile the agent returned, also for a reply too large to read (about 135 MiB,\nwhich only files reach), ``skill_not_found``\nwhen the agent's card has no skill the Step names, ``agent_sign_in_required``\nwhen the agent answered the message, or the fetch of its card, with HTTP 401,\n``question_limit_reached`` when the agent asked more Questions than a Step\ntakes, ``agent_question_unusable`` when Hybro could not use the agent's\nquestion, ``agent_task_lost`` when the agent no longer has the Step's task, as\nafter its restart, or another of Hybro's codes when Hybro could not complete the\ncall. The list may grow:\ntreat an unknown ``code`` as a failure with no special meaning."
       },
       "SessionStepItem": {
         "properties": {

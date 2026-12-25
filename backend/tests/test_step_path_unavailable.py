@@ -91,6 +91,7 @@ def test_the_schema_has_every_sessions_route():
     assert sessions == {
         f"{API}/sessions",
         f"{API}/sessions/messages",
+        f"{API}/sessions/mine",
         f"{API}/sessions/{{session_id}}",
         f"{API}/sessions/{{session_id}}/close",
         f"{API}/sessions/{{session_id}}/files",

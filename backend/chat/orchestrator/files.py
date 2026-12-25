@@ -16,6 +16,7 @@ from chat.orchestrator.client import PayloadTooLarge
 from chat.orchestrator.contracts.transcript import strip_history_label
 from chat.orchestrator.memory import artifact_ref
 from chat.orchestrator.turns import TurnCall, TurnFile
+from common.utils.context_utils import drop_address, name_agent_mentions
 from room_files import FileTooLargeError
 
 if TYPE_CHECKING:
@@ -61,17 +62,23 @@ FILES_TOO_LARGE = FileFailure(
 
 def step_text(task: str, person_text: str, accepts_text: bool) -> str:
     """The Step's text (D17): the task, then the person's message under
-    ``LABEL`` when the agent takes text and room is left. A history label
-    the model copied from the transcript is dropped first. Lengths in code
-    points, as the limit counts them."""
+    ``LABEL`` when the agent takes text, room is left and the task does not
+    already say the same (white space and leading mentions aside). The message's
+    mentions read ``@AgentName``. A history label the model copied from the
+    transcript is dropped first. Lengths in code points, as the limit counts
+    them."""
 
     task = strip_history_label(task)
     if not accepts_text or not person_text.strip():
         return task
+    message = name_agent_mentions(person_text)
+    unaddressed = name_agent_mentions(drop_address(person_text))
+    if task.split() in (message.split(), unaddressed.split()):
+        return task
     room = STEP_TEXT_LIMIT - len(task) - len(_SEPARATOR)
     if room <= 0:
         return task
-    return task + _SEPARATOR + person_text[:room]
+    return task + _SEPARATOR + message[:room]
 
 
 def call_file_refs(arguments: dict[str, Any]) -> list[str]:

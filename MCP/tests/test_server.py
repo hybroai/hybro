@@ -123,7 +123,7 @@ async def test_first_send_opens_a_session_with_minted_ids():
     assert json.loads(result.content[0].text) == summary
 
 
-async def test_send_with_handle_continues_the_session():
+async def test_send_with_handle_adds_a_step_to_the_session():
     sent = []
 
     def backend(request):
@@ -196,6 +196,28 @@ async def test_receipts_point_the_client_to_check_session(
     assert "do not resend" in summary["next_action"]
 
 
+@pytest.mark.parametrize(
+    ("state", "hint"),
+    [
+        ("denied", "A check rule in Hybro stopped the request."),
+        ("rejected", "The owner rejected the request."),
+        ("waiting_on_owner", "it waits for the owner's decision"),
+        ("closed", "The session is closed."),
+    ],
+)
+async def test_a_receipt_says_what_stopped_the_message(state, hint):
+    result = await call_with_transport(
+        lambda _: httpx.Response(200, json=session_reply("accepted", state)),
+        "send_message",
+        {"agent_id": "story", "text": "Go"},
+    )
+
+    summary = result.structured_content
+    assert summary["state"] == state
+    assert hint in summary["next_action"]
+    assert "Hybro has the message" not in summary["next_action"]
+
+
 async def test_a_receipt_names_its_step():
     result = await call_with_transport(
         lambda _: httpx.Response(200, json=session_reply("accepted", "working")),
@@ -230,6 +252,85 @@ async def test_send_message_says_how_far_a_request_id_is_unique():
     assert "within the session" not in text
     assert "across all of this client's sessions" in text
     assert "a different message with it is refused" in text
+
+
+async def test_send_message_says_which_request_ids_are_refused():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        async with Client(create_server(http)) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    schema = tools["send_message"].input_schema["properties"]["client_request_id"]
+    assert "control characters" in schema["description"]
+
+
+IGNORED = "send_message does not have them. "
+
+
+async def send_with(extra, reply=None, call=call_with_transport):
+    """Send a message with extra arguments; the answer and what was sent."""
+    sent = []
+
+    def backend(request):
+        sent.append(json.loads(request.content))
+        return reply or httpx.Response(200, json=session_reply())
+
+    known = {"agent_id": "story", "text": "Go", "client_request_id": "turn-1"}
+    return await call(backend, "send_message", {**known, **extra}), sent
+
+
+async def test_a_send_says_which_arguments_it_ignored():
+    plain, plain_sent = await send_with({})
+    result, sent = await send_with({"files": ["secret-value"], "toolCallId": "c-1"})
+
+    assert not result.is_error
+    assert sent == plain_sent
+    summary = result.structured_content
+    today = plain.structured_content
+    assert today["next_action"] == server.RECEIPT_NEXT_ACTION
+    assert summary == {
+        **today,
+        "next_action": f"Ignored arguments: files, toolCallId. {IGNORED}"
+        + today["next_action"],
+    }
+    assert json.loads(result.content[0].text) == summary
+    assert "secret-value" not in result.content[0].text
+
+
+@pytest.mark.parametrize("state", ["working", "denied", "failed"])
+async def test_every_receipt_over_http_names_the_ignored_arguments(state):
+    # A retry too: the backend answers it with a receipt.
+    reply = httpx.Response(200, json=session_reply(state=state))
+    plain, _ = await send_with({}, reply, call_over_http)
+    result, _ = await send_with({"ctx": 1, "files": []}, reply, call_over_http)
+    assert result["isError"] == plain["isError"] == (state == "failed")
+    assert result["structuredContent"]["next_action"] == (
+        f"Ignored arguments: ctx, files. {IGNORED}"
+        + plain["structuredContent"]["next_action"]
+    )
+
+
+async def test_the_names_of_ignored_arguments_are_cleaned_and_limited():
+    odd = {"a\nb\x00\u202e\u2028": 1, "x" * 500: 1}
+    result, _ = await send_with(odd | {f"extra{n}": n for n in range(20)})
+
+    note = result.structured_content["next_action"].split(f". {IGNORED}")[0]
+    names = note.removeprefix("Ignored arguments: ").split(", ")
+    assert names[:3] == ["a?b???", "x" * 64, "extra0"]
+    assert len(names) == 10
+    assert names[-1] == "extra7 and 12 more"
+
+
+async def test_a_refused_send_keeps_the_backends_answer():
+    error = {"detail": {"code": "session_closed", "message": "Closed."}}
+    plain, _ = await send_with({}, httpx.Response(409, json=error))
+    result, _ = await send_with({"files": []}, httpx.Response(409, json=error))
+    assert result.is_error
+    assert result.structured_content == plain.structured_content
+
+
+async def test_ignored_arguments_are_not_logged(mcp_logs):
+    await send_with({"private_name": "private-value"})
+    assert events(mcp_logs, "mcp_tool_called")
+    assert "private" not in "".join(str(vars(record)) for record in mcp_logs.records)
 
 
 async def test_instructions_say_steps_of_one_session_run_at_once():
@@ -304,7 +405,9 @@ async def test_unknown_session_hint_starts_a_new_session():
     )
 
     assert result.is_error
-    assert "Omit session_id" in result.structured_content["next_action"]
+    hint = result.structured_content["next_action"]
+    assert "Omit session_id" in hint
+    assert "list_sessions" in hint
 
 
 @pytest.mark.parametrize(
@@ -330,7 +433,8 @@ async def test_no_owner_account_points_the_user_to_setup(tool, arguments):
 async def test_check_session_reads_state_and_history():
     calls = []
     status = {
-        "session_id": "s/1",
+        "session_id": "s?1",
+        "title": "Write a story",
         "state": "completed",
         "reason": None,
         "agents": [{"agent_id": "story", "name": "Story"}],
@@ -356,16 +460,91 @@ async def test_check_session_reads_state_and_history():
         calls.append(request)
         return httpx.Response(200, json=status)
 
-    result = await call_with_transport(backend, "check_session", {"session_id": "s/1"})
+    result = await call_with_transport(backend, "check_session", {"session_id": "s?1"})
 
     assert not result.is_error
     assert calls[0].method == "GET"
-    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1"
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%3F1"
     summary = result.structured_content
+    assert summary["title"] == "Write a story"
     assert summary["history"][0]["reply"] == "Once upon a time"
     assert summary["history"][0]["step_id"] == "turn-1"
     assert summary["updated_at"] == "2026-10-14T00:01:00Z"
     assert "history" in summary["next_action"]
+
+
+@pytest.mark.parametrize("has_more", [False, True])
+async def test_list_sessions_reads_the_clients_own_sessions(has_more):
+    calls = []
+    row = {
+        "session_id": "s1",
+        "title": "Write a story",
+        "state": "completed",
+        "agents": [{"agent_id": "story", "name": "Story"}],
+        "created_at": "2026-10-14T00:00:00Z",
+        "updated_at": "2026-10-14T00:01:00Z",
+    }
+
+    def backend(request):
+        calls.append((request.method, request.url.path))
+        return httpx.Response(200, json={"sessions": [row], "has_more": has_more})
+
+    result = await call_with_transport(backend, "list_sessions", {})
+
+    assert not result.is_error
+    assert calls == [("GET", "/api/v1/sessions/mine")]
+    listed = result.structured_content
+    assert (listed["sessions"], listed["has_more"]) == ([row], has_more)
+    assert "check_session" in listed["next_action"]
+    assert ("Older sessions are not shown." in listed["next_action"]) is has_more
+
+
+async def test_list_sessions_without_a_session_says_how_to_open_one():
+    result = await call_with_transport(
+        lambda _: httpx.Response(200, json={"sessions": [], "has_more": False}),
+        "list_sessions",
+        {},
+    )
+    assert result.structured_content["next_action"] == (
+        "You have no sessions. Call send_message without session_id to open one."
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "hint"),
+    [
+        ("client_token_required", "Listing sessions needs a client token."),
+        ("unknown_client_token", "Hybro refused the client token."),
+    ],
+)
+async def test_list_sessions_without_a_current_token_names_the_fix(code, hint):
+    error = {"detail": {"code": code, "message": "m"}}
+    result = await call_with_transport(
+        lambda _: httpx.Response(401, json=error), "list_sessions", {}
+    )
+    assert result.is_error
+    assert result.structured_content["next_action"].startswith(hint)
+
+
+async def test_the_texts_say_that_an_agent_sees_only_its_own_step():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        mcp_server = create_server(http)
+        async with Client(mcp_server) as client:
+            tools = (await client.list_tools()).tools
+    send = next(tool for tool in tools if tool.name == "send_message")
+    for text in (
+        mcp_server.instructions,
+        send.input_schema["properties"]["text"]["description"],
+        server.NEXT_ACTIONS["completed"],
+    ):
+        assert server.STEP_TEXT_RULE in text
+    texts = [
+        mcp_server.instructions,
+        *(json.dumps(tool.input_schema) + tool.description for tool in tools),
+        *server.NEXT_ACTIONS.values(),
+        *server.HTTP_NEXT_ACTIONS.values(),
+    ]
+    assert not [text for text in texts if "to continue" in text]
 
 
 @pytest.mark.parametrize(
@@ -418,14 +597,14 @@ async def test_delete_session_sends_delete():
 
     def backend(request):
         calls.append(request)
-        return httpx.Response(200, json={"session_id": "s/1", "status": "deleted"})
+        return httpx.Response(200, json={"session_id": "s?1", "status": "deleted"})
 
-    result = await call_with_transport(backend, "delete_session", {"session_id": "s/1"})
+    result = await call_with_transport(backend, "delete_session", {"session_id": "s?1"})
 
     assert not result.is_error
     assert calls[0].method == "DELETE"
-    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1"
-    assert result.structured_content == {"session_id": "s/1", "status": "deleted"}
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%3F1"
+    assert result.structured_content == {"session_id": "s?1", "status": "deleted"}
 
 
 async def test_a_delete_the_store_refused_gets_the_general_hint():
@@ -505,12 +684,12 @@ async def test_cancel_step_posts_the_steps_cancel():
         return httpx.Response(200, json=step_status())
 
     result = await call_with_transport(
-        backend, "cancel_step", {"session_id": "s/1", "step_id": "cr/1"}
+        backend, "cancel_step", {"session_id": "s?1", "step_id": "cr/1"}
     )
 
     assert not result.is_error
     assert calls[0].method == "POST"
-    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1/steps/cr%2F1/cancel"
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%3F1/steps/cr%2F1/cancel"
     summary = result.structured_content
     assert summary["step_id"] == "cr/1"
     assert summary["state"] == "failed"
@@ -702,7 +881,7 @@ async def test_find_agents_scopes_search_and_renames_groups():
 async def test_get_agent_escapes_the_agent_id_path_segment():
     calls = []
     profile = {
-        "agent_id": "a/b",
+        "agent_id": "a?b",
         "status": "active",
         "name": "Odd",
         "streaming": False,
@@ -716,10 +895,83 @@ async def test_get_agent_escapes_the_agent_id_path_segment():
         calls.append(request)
         return httpx.Response(200, json=profile)
 
-    result = await call_with_transport(backend, "get_agent", {"agent_id": "a/b"})
+    result = await call_with_transport(backend, "get_agent", {"agent_id": "a?b"})
     assert not result.is_error
     assert result.structured_content["subnets"] == []
-    assert calls[0].url.raw_path == b"/api/v1/agents/a%2Fb/profile"
+    assert calls[0].url.raw_path == b"/api/v1/agents/a%3Fb/profile"
+
+
+# Each tool that puts an id in a path: the argument, and where its value is from.
+PATH_IDS = [
+    ("get_agent", {"agent_id": "story"}, "agent_id", "find_agents"),
+    ("check_session", {"session_id": "s"}, "session_id", "list_sessions"),
+    ("close_session", {"session_id": "s"}, "session_id", "list_sessions"),
+    ("delete_session", {"session_id": "s"}, "session_id", "list_sessions"),
+    ("cancel_step", {"session_id": "s", "step_id": "t"}, "session_id", "list_sessions"),
+    ("cancel_step", {"session_id": "s", "step_id": "t"}, "step_id", "check_session"),
+    (
+        "answer_question",
+        {"session_id": "s", "question_id": "q", "text": "Paris"},
+        "session_id",
+        "list_sessions",
+    ),
+    (
+        "answer_question",
+        {"session_id": "s", "question_id": "q", "text": "Paris"},
+        "question_id",
+        "check_session",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "name", "source", "bad"),
+    [
+        (*case, bad)
+        for case in PATH_IDS
+        for bad in ("", "  ", ".", "..", "a/record", "../agents", "abc\n", "a\x7f")
+        # A client chooses its step ids, so only a blank one is refused.
+        if case[2] != "step_id" or not bad.strip()
+    ]
+    # GET sessions/mine is the client's own list, not a session.
+    + [(*case, "mine") for case in PATH_IDS if case[2] == "session_id"],
+)
+async def test_an_id_that_cannot_be_one_never_reaches_the_backend(
+    tool, arguments, name, source, bad
+):
+    sent = []
+
+    def backend(request):
+        sent.append(request)
+        return httpx.Response(200, json={})
+
+    result = await call_with_transport(backend, tool, {**arguments, name: bad})
+
+    assert result.is_error
+    assert sent == []
+    assert result.structured_content["detail"]["code"] == "INVALID_ID"
+    assert name in result.structured_content["detail"]["message"]
+    assert name in result.structured_content["next_action"]
+    assert source in result.structured_content["next_action"]
+
+
+@pytest.mark.parametrize(
+    ("step_id", "segment"),
+    [(".", b"%2E"), ("..", b"%2E%2E"), ("a/../b", b"a%2F%2E%2E%2Fb")],
+)
+async def test_a_step_id_of_dots_keeps_its_place_in_the_path(step_id, segment):
+    sent = []
+
+    def backend(request):
+        sent.append(request.url.raw_path)
+        return httpx.Response(200, json=step_status(step_id=step_id))
+
+    result = await call_with_transport(
+        backend, "cancel_step", {"session_id": "s", "step_id": step_id}
+    )
+
+    assert not result.is_error
+    assert sent == [b"/api/v1/sessions/s/steps/" + segment + b"/cancel"]
 
 
 @pytest.mark.parametrize(
@@ -753,6 +1005,7 @@ async def test_tools_publish_output_schemas():
         "get_agent",
         "discover_agents",
         "send_message",
+        "list_sessions",
         "check_session",
         "close_session",
         "delete_session",
@@ -763,7 +1016,9 @@ async def test_tools_publish_output_schemas():
         assert tool.output_schema is not None
     assert tools["send_message"].annotations.destructive_hint is True
     assert tools["find_agents"].annotations.read_only_hint is True
+    assert tools["list_sessions"].annotations.read_only_hint is True
     assert tools["check_session"].annotations.read_only_hint is True
+    assert "title" in tools["check_session"].output_schema["properties"]
     assert tools["close_session"].annotations.destructive_hint is True
     delete = tools["delete_session"].annotations
     assert delete.read_only_hint is False
@@ -1458,11 +1713,13 @@ TOOL_CALLS = [
     ),
     ("discover_agents", {}, {"agents": []}),
     ("send_message", {"agent_id": "story", "text": "Go"}, session_reply()),
+    ("list_sessions", {}, {"sessions": [], "has_more": False}),
     (
         "check_session",
         {"session_id": "sess-1"},
         {
             "session_id": "sess-1",
+            "title": "Plan a trip",
             "state": "working",
             "agents": [],
             "created_at": "2026-10-15T21:52:37Z",
@@ -1722,7 +1979,7 @@ async def test_check_session_denied_names_the_rule_reason():
 
 
 QUESTION = {
-    "question_id": "q/1",
+    "question_id": "q?1",
     "kind": "information",
     "text": "Plan the trip",
     "items": [
@@ -1848,7 +2105,7 @@ async def test_check_session_leaves_a_check_rule_to_the_owner():
 )
 async def test_answer_question_posts_each_form(form):
     calls = []
-    reply = {"session_id": "s/1", "question_id": "q/1", "status": "accepted"}
+    reply = {"session_id": "s?1", "question_id": "q?1", "status": "accepted"}
     if "answer" in form:
         reply["answer"] = form["answer"]
 
@@ -1857,12 +2114,12 @@ async def test_answer_question_posts_each_form(form):
         return httpx.Response(200, json=reply)
 
     result = await call_with_transport(
-        backend, "answer_question", {"session_id": "s/1", "question_id": "q/1", **form}
+        backend, "answer_question", {"session_id": "s?1", "question_id": "q?1", **form}
     )
 
     assert not result.is_error, result
     assert calls[0].method == "POST"
-    assert calls[0].url.raw_path == b"/api/v1/sessions/s%2F1/questions/q%2F1/answer"
+    assert calls[0].url.raw_path == b"/api/v1/sessions/s%3F1/questions/q%3F1/answer"
     assert json.loads(calls[0].content) == form
     assert result.structured_content["status"] == "accepted"
     assert "check_session" in result.structured_content["next_action"]

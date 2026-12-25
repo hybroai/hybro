@@ -1,4 +1,5 @@
-"""The Sessions of Hybro 0.2.19 to 0.4.10, copied to the records of today at start.
+"""The Sessions of Hybro 0.2.19 to 0.4.10, copied to the records of today at start;
+then the old records are deleted.
 
 ``copy_released_sessions`` reads the old ``sessions``, ``rooms``,
 ``room_user_messages`` and ``orchestrator_runs`` and writes none of them. Each
@@ -14,6 +15,9 @@ back, and one that 0.4.10 opened later is still copied.
 A request that cannot be read becomes a failed Step, and a Session record that cannot
 be read is not copied; both are logged, and neither stops the start. A failed read or
 commit does. The next start then goes on.
+
+``delete_released_sessions`` runs later in every start. An install that has a Session
+of a Clerk user, which is not copied, keeps all old records.
 """
 
 from __future__ import annotations
@@ -73,6 +77,34 @@ _CANCELED = "The request was canceled."
 _ENDED = ("completed", "failed", "budget_exhausted", "canceled")
 # How a Run's tool result says that its question was not answered.
 _REJECTED = ("hitl_canceled", "canonical_hitl_canceled")
+
+# Used only by the releases. ``sessions`` is last: until it goes, a start finds there
+# what the log must name and whether a Clerk user has a Session.
+_OLD_COLLECTIONS = (
+    "session_steps",
+    "orchestrator_runs",
+    "orchestrator_run_events",
+    "orchestrator_recovery_leases",
+    "orchestrator_agent_tool_bindings",
+    "orchestrator_agent_calls",
+    "orchestrator_a2a_observations",
+    "orchestrator_a2a_observation_conflicts",
+    "orchestrator_hitl_interactions",
+    "hitl_interactions",
+    "hitl_resume_commands",
+    "sessions",
+)
+# Room chat's too: only the rows of the Sessions' rooms go. The field names the room.
+_ROOM_ROWS = {
+    "room_user_messages": "room_id",
+    "room_agent_messages": "room_id",
+    "room_events": "room_id",
+    "room_event_seq": "_id",
+    "hitl_requests": "room_id",
+    "orchestrator_room_epochs": "room_id",
+    "runs": "room_id",
+    "run_events": "room_id",
+}
 
 Time = Annotated[datetime, AfterValidator(ensure_utc)]
 Text = Annotated[str, StringConstraints(max_length=TEXT_LIMIT)]
@@ -318,6 +350,18 @@ def _step(
         return step, exc
 
 
+async def _uncopied(
+    records: MongoSessionRepository, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The old Sessions among ``rows`` that have no record of today."""
+    ids = [row.get("session_id") for row in rows]
+    copied = await records.by_ids(
+        [given for given in ids if isinstance(given, str)], client_ids=None
+    )
+    done = [record.session_id for record in copied]
+    return [row for row, given in zip(rows, ids, strict=True) if given not in done]
+
+
 class _Copy:
     """One start's copy, with the counts it logs."""
 
@@ -342,14 +386,8 @@ class _Copy:
                 sort=[("_id", 1)],
                 limit=SESSION_PAGE,
             )
-            ids = [row.get("session_id") for row in rows]
-            copied = await self._sessions.by_ids(
-                [given for given in ids if isinstance(given, str)], client_ids=None
-            )
-            done = [record.session_id for record in copied]
-            for row, session_id in zip(rows, ids, strict=True):
-                if session_id not in done:
-                    await self._session(row["_id"])
+            for row in await _uncopied(self._sessions, rows):
+                await self._session(row["_id"])
             if rows:
                 last_id = rows[-1]["_id"]
                 await markers.update_one(
@@ -494,4 +532,54 @@ async def copy_released_sessions(mongo: MongoDAL, events: EventLog) -> None:
     )
 
 
-__all__ = ["MARKER_ID", "copy_released_sessions"]
+async def _name_uncopied(mongo: MongoDAL) -> int:
+    """Log each old Session without a record of today; how many old ones there are."""
+    records = MongoSessionRepository(mongo)
+    query: dict[str, Any] = {}
+    count = 0
+    while rows := await mongo.collection("sessions").find(
+        query, projection={"session_id": 1}, sort=[("_id", 1)], limit=SESSION_PAGE
+    ):
+        for row in await _uncopied(records, rows):
+            logger.emit(
+                E.RELEASED_SESSION_NOT_COPIED,
+                session_id=log_id(row.get("session_id")),
+                stored_id=log_id(str(row["_id"])),
+            )
+        count += len(rows)
+        query = {"_id": {"$gt": rows[-1]["_id"]}}
+    return count
+
+
+async def _delete_rooms(mongo: MongoDAL) -> None:
+    """Delete the Sessions' rooms, each after its rows: a room that is still there
+    tells the next start that rows may be left."""
+    rooms = mongo.collection("rooms")
+    while rows := await rooms.find(
+        {"owner_product": "session"}, projection={"room_id": 1}, limit=SESSION_PAGE
+    ):
+        # ``None`` would also match the rows that name no room.
+        room_ids = [
+            row["room_id"] for row in rows if isinstance(row.get("room_id"), str)
+        ]
+        for name, field in _ROOM_ROWS.items():
+            await mongo.collection(name).delete_many({field: {"$in": room_ids}})
+        await rooms.delete_many({"_id": {"$in": [row["_id"] for row in rows]}})
+
+
+async def delete_released_sessions(mongo: MongoDAL) -> None:
+    """Delete for good what the releases stored of their Sessions, after the copy;
+    safe to run again after any failure. An install that has a Session of a Clerk
+    user keeps all of it."""
+    clerk = {"owner_user_id": {"$type": "string", "$ne": OWNER_USER_ID}}
+    if await mongo.collection("sessions").find_one(clerk, projection={"_id": 1}):
+        return
+    count = await _name_uncopied(mongo)
+    await _delete_rooms(mongo)
+    for name in _OLD_COLLECTIONS:
+        await mongo.collection(name).raw_collection.drop()
+    if count:
+        logger.emit(E.RELEASED_SESSIONS_DELETED, sessions=count)
+
+
+__all__ = ["MARKER_ID", "copy_released_sessions", "delete_released_sessions"]

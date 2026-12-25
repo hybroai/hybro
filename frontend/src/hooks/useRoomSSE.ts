@@ -13,8 +13,40 @@ interface UseRoomSSEOptions {
 }
 
 const RESURRECT_DELAY_MS = 45_000
+/** How long a tab stays hidden before it gives up its stream. */
+export const HIDDEN_PAUSE_MS = 5_000
 
-export function useRoomSSE({ conversationId, enabled = true, getToken, onMessage, onConnectionChange }: UseRoomSSEOptions) {
+/**
+ * True while the tab is hidden, after a short delay so a quick switch away and
+ * back changes nothing. A tab opened in the background starts paused.
+ */
+function useHiddenTabPause(): boolean {
+  const [paused, setPaused] = useState(() => typeof document !== 'undefined' && document.hidden)
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const onVisibilityChange = () => {
+      clearTimeout(timer)
+      if (document.hidden) timer = setTimeout(() => setPaused(true), HIDDEN_PAUSE_MS)
+      else setPaused(false)
+    }
+    onVisibilityChange()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
+
+  return paused
+}
+
+export function useRoomSSE({ conversationId, enabled: wanted = true, getToken, onMessage, onConnectionChange }: UseRoomSSEOptions) {
+  // Over HTTP/1.1 a browser opens six connections to one site, so hidden chat
+  // tabs give theirs up. Every connect starts with a snapshot, which holds what
+  // the tab missed.
+  const paused = useHiddenTabPause()
+  const enabled = wanted && !paused
   const [connected, setConnected] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -161,6 +193,7 @@ export function useRoomSSE({ conversationId, enabled = true, getToken, onMessage
   return {
     connected,
     connecting,
+    paused,
     error,
     connect,
     disconnect,
