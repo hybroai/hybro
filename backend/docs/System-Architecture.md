@@ -4369,11 +4369,12 @@ stream's wake-ups live in that process, so two backends must not share a databas
 
 ### Deployment readiness
 
-An upgrade needs no step before it. Each start copies the Sessions of 0.2.19 to 0.4.10
-and then deletes their old records (see
+Before an upgrade from 0.4.x its room chats must finish: one that is still working or
+waiting for an answer takes no new message in the browser afterwards. Each start copies
+the Sessions of 0.2.19 to 0.4.10 and then deletes their old records (see
 [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)): the only full way back to
-0.4.x is a copy of the volume from before the upgrade. Of the other old records this
-build reads only `hitl_requests`, for the cards of old messages.
+0.4.x is a copy of the volume and of `config.json` from before the upgrade. Of the
+other old records this build reads only `hitl_requests`, for the cards of old messages.
 
 `uv run python -m scripts.check_legacy_lifecycle_readiness` still counts, read-only, what
 releases before 0.4 left behind, and
