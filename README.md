@@ -497,16 +497,17 @@ one is used by the other, and both can run at once.
 
 ### Upgrading
 
-**Before you upgrade from 0.4.x:**
+**Before you upgrade an install that has data from 0.4.x,** also if it is on 0.5.0 now:
 
-- The upgrade deletes data for good. Old chats still show your messages and the final
-  answers, but the agents' own answers behind them are deleted. If you go on in an old
-  chat, Hybro no longer knows its earlier messages.
-- Answer or reject the questions that agents asked you, then wait until every chat has
-  finished. A chat that is still working or waiting for your answer at the upgrade
-  takes no new message in the browser afterwards.
-- If you may want to go back, make a backup first: see
+- Chats from 0.4.x keep your messages and the final answers, but the agents' own
+  answers behind them are deleted for good. Only 0.4.x can show them. To keep them, or
+  to be able to go back, make a backup first: see
   [Going back to 0.4.10](#going-back-to-0410).
+- If you go on in a chat from 0.4.x, Hybro no longer knows what was said on 0.4.x.
+- If you are still on 0.4.x, answer or reject the questions that agents asked you, then
+  wait until no chat or session is working. After the upgrade, a chat that was still
+  working or waiting takes no new message in the browser, and a session's request that
+  was not finished shows as failed.
 
 ```bash
 hybro upgrade --check       # report; exits non-zero when a newer release exists
@@ -559,8 +560,8 @@ yourself, as `released_session_not_copied`.
 Files that agents returned in the old sessions were never copied either; as before,
 Hybro removes them about a day after they were made.
 
-On an install that has sessions from Clerk sign-in, the start deletes none of these
-records. They stay in the database, also those of sessions you deleted in Hybro.
+On an install where a Clerk user opened sessions with a client, the start deletes none
+of these records. They stay in the database, also those of sessions you deleted in Hybro.
 
 If you need a way back, before the upgrade run `hybro stop`,
 [back up the `hybro-data` volume](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes)
@@ -568,17 +569,18 @@ and copy `~/.hybro/config.json`. With `mongodb_url` set, back up that database t
 Then run `hybro upgrade` and `hybro start`, with your `--port` and `--listen` if you
 used them. To go back, after step 1 below remove the stopped `hybro` container and
 restore the backup into an empty `hybro-data` volume, and with `mongodb_url` set that
-database too. Then go on with step 2. Everything done after the backup is lost.
+database too. Then go on with step 2. Everything done after the backup is lost. With a
+backup made on 0.5.0, room chat has no memory of earlier turns.
 
 0.4.10 starts without a backup, but room chat then has no memory of earlier turns and
 no details of old agent calls, and a question that waited at the upgrade can no longer
 be answered. To run it:
 
 1. `hybro stop`.
-2. Put your copy of `~/.hybro/config.json` back. Without a copy, take out any setting
-   you added after the upgrade, and if you changed the model, take out `provider` and
-   `models` and set them up again in **Settings** after step 4. 0.4.10 does not start
-   with a setting or a model it does not know.
+2. If you copied `~/.hybro/config.json` while you were on 0.4.x, put the copy back.
+   Otherwise take out `provider`, `models` and any setting you added since 0.4.x, and
+   set up the provider again in **Settings** after step 4. 0.4.10 does not start with a
+   setting or a model it does not know.
 3. Install the 0.4.10 command: `npm install -g @hybroai/cli@0.4.10`, or put
    `https://github.com/hybroai/hybro/releases/download/v0.4.10/hybro` in place of
    your `hybro` file and make it executable (`chmod 755`).

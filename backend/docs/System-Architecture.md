@@ -4369,9 +4369,12 @@ stream's wake-ups live in that process, so two backends must not share a databas
 
 ### Deployment readiness
 
-Before an upgrade from 0.4.x its room chats must finish: one that is still working or
-waiting for an answer takes no new message in the browser afterwards. Each start copies
-the Sessions of 0.2.19 to 0.4.10 and then deletes their old records (see
+Before an upgrade from 0.4.x its room chats and Sessions must finish: a chat that is
+still working or waiting for an answer takes no new message in the browser afterwards,
+and such a request of a Session is copied as `failed` (`interrupted`), without its
+question. Each start copies the Sessions of 0.2.19 to 0.4.10 and then, unless a Clerk
+user has one, deletes their old records and those of room chat's old Agent calls, also
+on an install that ran 0.5.0, which kept them (see
 [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)): the only full way back to
 0.4.x is a copy of the volume and of `config.json` from before the upgrade. Of the
 other old records this build reads only `hitl_requests`, for the cards of old messages.
