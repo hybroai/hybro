@@ -321,11 +321,12 @@ async def test_a_task_that_cannot_be_parsed_is_read_once(
     [
         HTMLResponse("<html>busy</html>"),
         HTMLResponse("<html>busy</html>", 502),
+        JSONResponse({"error": "Unauthorized"}, 401),
         Response(b"{", media_type="application/json"),
         Response(b""),
         JSONResponse({"detail": "busy"}),
     ],
-    ids=["html", "502", "cut", "empty", "not-an-answer"],
+    ids=["html", "502", "401", "cut", "empty", "not-an-answer"],
 )
 async def test_what_is_no_answer_of_the_agent_is_read_again(make_rig, answer):
     """A proxy in front of the agent, for example, while the agent starts."""

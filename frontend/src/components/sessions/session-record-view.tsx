@@ -291,6 +291,7 @@ const FAILURE_TEXT: Record<string, string> = {
   record_unreadable: 'Hybro could not read this request.',
   agent_card_transport_unavailable: 'The agent’s card could not be fetched.',
   agent_card_invalid: 'The agent’s card is not valid.',
+  agent_sign_in_required: 'The agent requires a sign-in, which Hybro does not support yet.',
   agent_address_refused: 'The agent’s card points to an address that Hybro does not allow.',
   skill_not_found: 'The agent does not have this skill.',
   agent_failed: 'The agent failed the task.',

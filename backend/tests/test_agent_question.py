@@ -958,6 +958,19 @@ async def _answered(rig, client) -> tuple[str, dict]:
     return session_id, await rig.step(client, session_id, "req-1")
 
 
+@pytest.mark.parametrize("mode", MODES)
+async def test_an_answer_that_gets_a_401_is_not_followed(make_rig, mode):
+    request = httpx.Request("POST", AGENT_URL)
+    response = httpx.Response(401, request=request)
+    refusal = httpx.HTTPStatusError("401", request=request, response=response)
+    rig = await make_rig(stub=_asking(_question(), refusal, _question(), mode=mode))
+    async with rig.client() as client:
+        _session_id, step = await _answered(rig, client)
+    assert _reads(step) == ("failed", "agent_sign_in_required")
+    assert rig.stub.reads == []
+    assert (rig.stub.send_count, rig.stub.canceled_task_ids) == (2, ["task-1"])
+
+
 REFUSED = {"error": {"code": -32004, "message": "the task has ended"}}
 BROKE = httpx.ReadError("reset")
 

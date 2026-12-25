@@ -341,7 +341,9 @@ agent does not take one of the step's files, `file_not_found` or
 store a returned one), `agent_file_unusable` when Hybro could not keep a file
 the agent returned or the reply was too large to read (about 135 MiB),
 `skill_not_found` when the
-agent's card has no skill the step names, `question_limit_reached` when the
+agent's card has no skill the step names, `agent_sign_in_required` when the agent
+answered the message, or the fetch of its card, with HTTP 401 (Hybro cannot sign in to
+an agent yet), `question_limit_reached` when the
 agent asked more than 20 questions in the step, `agent_question_unusable`
 when Hybro could not use the agent's question, `agent_task_lost` when the
 agent no longer has the step's task, as after its restart, or another of Hybro's codes.

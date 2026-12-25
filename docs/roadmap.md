@@ -1083,6 +1083,8 @@ its client sets a limit. It can be canceled at any time.
   In 0.5.0 it needed the metadata key `hybro.ai/a2a/error`.
 - A step whose agent no longer has its task fails `agent_task_lost`. In 0.5.0 it failed
   with one of several codes, as `interrupted` or `delivery_uncertain`.
+- A step whose agent answers with HTTP 401 fails `agent_sign_in_required`. In 0.5.0 it
+  failed with `delivery_uncertain`, or `agent_card_invalid` when the card answered so.
 
 ## Between phases 5 and 6: A client finds its sessions again
 

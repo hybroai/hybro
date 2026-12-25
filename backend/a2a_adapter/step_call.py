@@ -44,6 +44,7 @@ from .task_text import (
     ReplyFilesOverLimit,
     StreamText,
     exception_chain,
+    exception_status_code,
     is_retryable_agent_card_fetch_error,
     reply_files,
     reply_text,
@@ -63,6 +64,10 @@ REPLY_OVER_LIMIT = (ReplyFilesOverLimit, A2AResponseTooLargeError)
 
 class CardUnavailable(Exception):
     """The card fetch failed in a way a later attempt may not repeat."""
+
+
+class CardSignInRequired(Exception):
+    """The agent's card answered 401."""
 
 
 class CardInvalid(Exception):
@@ -115,8 +120,8 @@ class AgentReply:
 async def fetch_card(agent_url: str) -> StepCard:
     """The live card, checked against the agent's registered address.
 
-    Raises ``CardUnavailable``, ``CardInvalid`` or ``AddressRefusedError``;
-    nothing has been sent in any of them.
+    Raises ``CardUnavailable``, ``CardSignInRequired``, ``CardInvalid`` or
+    ``AddressRefusedError``; nothing has been sent in any of them.
     """
     policy = DestinationPolicy(agent_url)
     try:
@@ -128,6 +133,8 @@ async def fetch_card(agent_url: str) -> StepCard:
                 raise cause from None
         if is_retryable_agent_card_fetch_error(exc):
             raise CardUnavailable from None
+        if exception_status_code(exc) == 401:
+            raise CardSignInRequired from None
         raise CardInvalid from None
     try:
         card = agent_card_dict(raw_card)
@@ -330,6 +337,7 @@ __all__ = [
     "AgentReply",
     "CallProgress",
     "CardInvalid",
+    "CardSignInRequired",
     "CardUnavailable",
     "REPLY_OVER_LIMIT",
     "StepCard",

@@ -202,7 +202,8 @@ class SessionStepError(BaseModel):
     store a returned one), ``agent_file_unusable`` when Hybro could not keep a
     file the agent returned, also for a reply too large to read (about 135 MiB,
     which only files reach), ``skill_not_found``
-    when the agent's card has no skill the Step names,
+    when the agent's card has no skill the Step names, ``agent_sign_in_required``
+    when the agent answered the message, or the fetch of its card, with HTTP 401,
     ``question_limit_reached`` when the agent asked more Questions than a Step
     takes, ``agent_question_unusable`` when Hybro could not use the agent's
     question, ``agent_task_lost`` when the agent no longer has the Step's task, as

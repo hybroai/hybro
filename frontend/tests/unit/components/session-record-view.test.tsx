@@ -735,6 +735,7 @@ describe('SessionRecordView', () => {
     ['agent_canceled', 'The agent canceled the task.'],
     ['agent_expired', 'The agent’s task expired.'],
     ['agent_task_lost', 'The agent no longer has this task. Send the request again.'],
+    ['agent_sign_in_required', 'The agent requires a sign-in, which Hybro does not support yet.'],
     ['agent_task_unfinished', 'Hybro did not get the end of the agent’s task.'],
     ['delivery_uncertain', 'The connection failed during the send. The agent may have received the request.'],
     ['agent_error_response', 'The agent answered with an error.'],

@@ -221,7 +221,7 @@ def exception_chain(exc: BaseException) -> list[BaseException]:
     return chain
 
 
-def _exception_status_code(exc: BaseException) -> int | None:
+def exception_status_code(exc: BaseException) -> int | None:
     for current in exception_chain(exc):
         value = getattr(current, "status_code", None)
         if type(value) is int:
@@ -235,7 +235,7 @@ def _exception_status_code(exc: BaseException) -> int | None:
 
 def is_retryable_agent_card_fetch_error(exc: BaseException) -> bool:
     """A card fetch failure that a later attempt may not repeat."""
-    status_code = _exception_status_code(exc)
+    status_code = exception_status_code(exc)
     if status_code is not None:
         return status_code in _RETRYABLE_AGENT_CARD_STATUS_CODES or status_code >= 500
     for current in exception_chain(exc):
@@ -257,6 +257,7 @@ __all__ = [
     "StreamText",
     "agent_error",
     "exception_chain",
+    "exception_status_code",
     "is_retryable_agent_card_fetch_error",
     "reply_files",
     "reply_text",

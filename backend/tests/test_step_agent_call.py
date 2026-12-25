@@ -7,6 +7,7 @@ import logging
 
 import httpx
 import pytest
+from google.protobuf.json_format import MessageToDict
 
 from a2a_adapter import bounded_http
 from common.a2a_constants import (
@@ -15,11 +16,13 @@ from common.a2a_constants import (
 )
 from tests._step_rig import (
     AGENT_ID,
+    AGENT_URL,
     RefusedAtConnect,
     blocking_stub,
     card,
     streaming_stub,
 )
+from tests.fakes.a2a_v1 import make_v03_card_json
 from tests.fakes.a2a_v1_agent import (
     completed_task_payload,
     text_artifact_update,
@@ -384,6 +387,71 @@ async def test_a_drop_during_the_send_is_uncertain(make_rig):
     )
     assert (await _run(rig))["error"]["code"] == "delivery_uncertain"
     assert stub.send_count == 1
+
+
+SIGN_IN_TEXT = "The agent requires a sign-in, which Hybro does not support yet."
+
+
+class _AnswersSends(httpx.AsyncBaseTransport):
+    """An agent that serves ``card`` and answers every POST with ``status``."""
+
+    def __init__(self, card_json: dict, status: int, body: object = None) -> None:
+        self.card = card_json
+        self.status = status
+        self.body = body
+        self.posts = 0
+
+    async def handle_async_request(self, request):
+        if request.method == "GET":
+            return httpx.Response(200, json=self.card)
+        self.posts += 1
+        return httpx.Response(self.status, json=self.body, request=request)
+
+
+def _card_json(version: str, streaming: bool, binding: str = "JSONRPC") -> dict:
+    capabilities = {"streaming": streaming}
+    if version == "0.3":
+        return make_v03_card_json(
+            url=AGENT_URL, capabilities=capabilities, preferred_transport=binding
+        )
+    return MessageToDict(card(capabilities=capabilities, protocol_binding=binding))
+
+
+@pytest.mark.parametrize("version", ["1.0", "0.3"])
+@pytest.mark.parametrize("streaming", [True, False], ids=["stream", "send"])
+@pytest.mark.parametrize("binding", ["JSONRPC", "HTTP+JSON"])
+@pytest.mark.parametrize("body", [{"error": "Unauthorized"}, "Unauthorized"])
+async def test_a_401_to_the_message_requires_a_sign_in(
+    make_rig, version, streaming, binding, body
+):
+    # Two bodies on which an SDK transport raises an error of its own.
+    agent = _AnswersSends(_card_json(version, streaming, binding), 401, body)
+    rig = await make_rig(transport=lambda: agent)
+    error = (await _run(rig))["error"]
+    assert (error["code"], error["message"]) == ("agent_sign_in_required", SIGN_IN_TEXT)
+    assert agent.posts == 1
+    assert rig.sleeps == []
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["stream", "send"])
+async def test_a_403_to_the_message_stays_uncertain(make_rig, streaming):
+    agent = _AnswersSends(_card_json("1.0", streaming), 403)
+    rig = await make_rig(transport=lambda: agent)
+    assert (await _run(rig))["error"]["code"] == "delivery_uncertain"
+    assert agent.posts == 1
+
+
+@pytest.mark.parametrize("first", [401, 404])
+async def test_a_card_401_requires_a_sign_in(make_rig, first):
+    status = {
+        "/.well-known/agent-card.json": first,
+        "/.well-known/agent.json": 401,
+    }
+    rig = await make_rig(stub=streaming_stub(card_path_status=status))
+    error = (await _run(rig))["error"]
+    assert (error["code"], error["message"]) == ("agent_sign_in_required", SIGN_IN_TEXT)
+    assert rig.sleeps == []
+    assert rig.stub.send_count == 0
 
 
 async def test_a_card_5xx_is_retried_then_transport_unavailable(make_rig):

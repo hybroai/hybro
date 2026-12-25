@@ -23,7 +23,12 @@ from pydantic import ValidationError
 
 from a2a_adapter import step_call
 from a2a_adapter.address_policy import AddressRefusedError
-from a2a_adapter.task_text import QUESTION_STATES, TERMINAL_STATES, agent_error
+from a2a_adapter.task_text import (
+    QUESTION_STATES,
+    TERMINAL_STATES,
+    agent_error,
+    exception_status_code,
+)
 from common.dto.question import AgentQuestion
 from common.public_text import public_agent_error_text, sanitize_public_text
 from common.utils.a2a_file_modes import agent_input_modes, mime_type_is_accepted
@@ -47,6 +52,9 @@ FAILED_READS = 20
 MESSAGES = {
     "agent_card_transport_unavailable": "The agent's card could not be fetched.",
     "agent_card_invalid": "The agent's card is not a valid A2A card.",
+    "agent_sign_in_required": (
+        "The agent requires a sign-in, which Hybro does not support yet."
+    ),
     "agent_address_refused": (
         "The agent's card points to an address its registered address does not allow."
     ),
@@ -177,6 +185,8 @@ async def _card(agent_url: str, sleep: Sleep) -> step_call.StepCard:
             if attempt + 1 == CARD_ATTEMPTS:
                 raise CallFailed("agent_card_transport_unavailable") from None
             await sleep(CARD_RETRY_SECONDS[attempt])
+        except step_call.CardSignInRequired:
+            raise CallFailed("agent_sign_in_required") from None
         except step_call.CardInvalid:
             raise CallFailed("agent_card_invalid") from None
         except AddressRefusedError:
@@ -408,12 +418,17 @@ async def run_call(
         return CallEnd(failed("agent_file_unusable", progress, task_open=True), exc)
     except AddressRefusedError:
         return CallEnd(failed("agent_address_refused", progress))
-    except UNCERTAIN as exc:
-        return CallEnd(failed("delivery_uncertain", progress), exc, left_open=True)
     except Exception as exc:
+        # Read from the chain: on some bodies the SDK raises an error of its own.
+        if exception_status_code(exc) == 401:
+            # The agent did not take the message, so its task is not followed.
+            outcome = failed("agent_sign_in_required", progress, task_open=True)
+            return CallEnd(outcome, exc)
+        uncertain = isinstance(exc, UNCERTAIN)
+        code = "delivery_uncertain" if uncertain else "agent_call_error"
         # The mode is chosen last before the send.
-        sent = progress.mode is not None
-        return CallEnd(failed("agent_call_error", progress), exc, left_open=sent)
+        sent = uncertain or progress.mode is not None
+        return CallEnd(failed(code, progress), exc, left_open=sent)
     timeout.reschedule(None)
     return await _replied(reply, progress, secret_values)
 

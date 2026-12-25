@@ -384,7 +384,8 @@ null unless the call to the agent failed: `code` and `message` are Hybro's
 (`agent_failed` and the other `agent_<status>` codes when the agent ended the
 call, `file_not_accepted`, `agent_file_unusable` when Hybro cannot keep a file
 the agent returned or the reply is too large to read (about 135 MiB),
-`skill_not_found`, `agent_question_unusable`
+`skill_not_found`, `agent_sign_in_required` when the agent answers with HTTP 401
+(Hybro cannot sign in to an agent yet), `agent_question_unusable`
 when Hybro cannot use the agent's question, `question_limit_reached` when the
 agent asked more than 20 questions in the step, `question_expired` when a
 question was not answered in time, or another code that may be added later), and

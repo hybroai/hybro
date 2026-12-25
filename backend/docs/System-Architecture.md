@@ -3959,7 +3959,7 @@ may finish after the end time, at most 30 seconds when the agent is silent.
 | How the exchange ended | The code when following gives up |
 |---|---|
 | A reply, or a stream's end, with the task still at work | `agent_task_unfinished` |
-| The connection broke, or an HTTP error | `delivery_uncertain` |
+| The connection broke, or an HTTP error other than 401 | `delivery_uncertain` |
 | The agent answered with an error, or with no task | `agent_error_response` |
 | Any other exception, as a frame that cannot be parsed | `agent_call_error` |
 | Hybro stopped | `interrupted` |
@@ -3967,7 +3967,10 @@ may finish after the end time, at most 30 seconds when the agent is silent.
 With no task id the Step fails at once with that code. Once a read has shown the
 task at work, the code is `agent_task_unfinished` in every row. An agent that answers
 that it does not know the task (`TaskNotFoundError`) ends the Step as
-`agent_task_lost` in every row, also after such a read.
+`agent_task_lost` in every row, also after such a read. An agent that answers the
+message, or the card fetch before it, with HTTP 401 did not take the message: the Step
+fails at once with `agent_sign_in_required`, with no retry and no read of a task. A 401
+to a read of a followed task is one failed read.
 
 - Schedule. The first read is after half a second, and each wait is a tenth longer
   than the one before, up to 30 seconds, so an end is seen late by about a tenth of the
@@ -3999,7 +4002,7 @@ that it does not know the task (`TaskNotFoundError`) ends the Step as
   that Hybro follows, which the task's own end then replaces.
 - Telling the agent. When Hybro ends a call whose task may still run (a give-up
   except for an unknown task, the time limit, a reply over a limit, a question it
-  cannot use), `session` asks the agent to cancel it, once, after the commit that
+  cannot use, a 401 to an answer), `session` asks the agent to cancel it, once, after the commit that
   ends the call. When that commit fails, nothing follows the call and the agent is
   not told: the Step reads `working` until the next start, which reads the task
   again, or until a cancel, a close or a delete, which then tells no agent.
