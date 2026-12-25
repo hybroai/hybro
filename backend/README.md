@@ -377,6 +377,8 @@ refused at a check rule's ask reads `rejected`. Text is limited to 10,000
 characters. A step's `files` name files of its session: one added with
 `POST /sessions/{session_id}/files`, or one an agent returned. Retrying with the same `client_request_id`, including an
 earlier request's, returns that request's receipt without sending it again.
+A send's `client_request_id` has 1 to 128 characters and no control character
+(422 `invalid_request` otherwise), because it is part of the step's address.
 
 The owner-only routes (`GET /sessions`, `GET /sessions/{session_id}/record`,
 `POST /sessions/{session_id}/record/close`,
@@ -514,7 +516,8 @@ agent's question waits for the client, `rejected`,
 entry's `reply`. A `failed` receipt sets `isError`. The client view never
 contains the owner's answer. `include_raw: true` adds the backend response as
 `raw`. A missing `client_request_id` is generated; a retried call must pass the
-same value to get the same receipt instead of a new send.
+same value to get the same receipt instead of a new send. One with a control
+character is refused with `invalid_request`, which names the field.
 A missing `client_label` defaults to "MCP client" when a session is opened
 without a token; with a token the backend uses the client's name.
 

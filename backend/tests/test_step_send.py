@@ -400,6 +400,50 @@ async def test_bad_skill_or_time_limit_is_422_without_echo(make_rig, body, field
     await _nothing_stored(rig)
 
 
+@pytest.mark.parametrize("char", ["\n", "\t", "\x00", "\x1f", "\x7f"])
+async def test_a_request_id_with_a_control_character_is_refused(make_rig, char):
+    # It would be the step's id, and no path may hold a control character: the
+    # step could be neither read alone nor canceled.
+    rig = await make_rig()
+    async with rig.client() as client:
+        response = await rig.send(client, f"private{char}id")
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "invalid_request"
+    assert detail["fields"] == ["client_request_id"]
+    assert "client_request_id" in detail["message"]
+    assert "control character" in detail["message"]
+    assert "private" not in response.text
+    await _nothing_stored(rig)
+
+
+@pytest.mark.parametrize("request_id", ["a b/c?d#e%0A", "Schritt-ä-一", "..", "a\x85b"])
+async def test_every_other_character_of_a_request_id_is_taken(make_rig, request_id):
+    rig = await make_rig()
+    async with rig.client() as client:
+        response = await rig.send(client, request_id)
+        assert response.status_code == 200, response.text
+        assert response.json()["step_id"] == request_id
+
+
+async def test_an_open_takes_a_request_id_with_a_control_character(make_rig):
+    # An open's id is never part of an address.
+    rig = await make_rig()
+    async with rig.client() as client:
+        response = await client.post(
+            "/sessions", json={"client_request_id": "a\nb", "client_label": "tester"}
+        )
+    assert response.status_code == 200, response.text
+
+
+async def test_white_space_around_a_request_id_is_still_dropped(make_rig):
+    rig = await make_rig()
+    async with rig.client() as client:
+        response = await rig.send(client, " req-1\n")
+        assert response.status_code == 200, response.text
+        assert response.json()["step_id"] == "req-1"
+
+
 async def test_a_body_that_is_not_json_is_422_naming_the_body(make_rig):
     rig = await make_rig()
     async with rig.client() as client:

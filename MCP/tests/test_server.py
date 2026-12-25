@@ -254,6 +254,14 @@ async def test_send_message_says_how_far_a_request_id_is_unique():
     assert "a different message with it is refused" in text
 
 
+async def test_send_message_says_which_request_ids_are_refused():
+    async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
+        async with Client(create_server(http)) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    schema = tools["send_message"].input_schema["properties"]["client_request_id"]
+    assert "control characters" in schema["description"]
+
+
 async def test_instructions_say_steps_of_one_session_run_at_once():
     async with httpx.AsyncClient(base_url=server.BACKEND_API_URL) as http:
         instructions = create_server(http).instructions

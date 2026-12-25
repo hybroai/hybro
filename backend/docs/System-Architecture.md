@@ -3115,7 +3115,8 @@ Every backend call of a tool also sends `X-Hybro-Via: mcp`, so the backend
 records on the client that its last request came through MCP.
 
 `send_message` takes plain `text` (at most 10,000 characters), `agent_id`, and
-optionally `session_id`, `subnet_id`, `client_request_id` (minted when absent),
+optionally `session_id`, `subnet_id`, `client_request_id` (minted when absent; the
+backend refuses one with a control character),
 and `client_label` ("MCP client" when opening a session without one and
 without an `Authorization` header; with one the backend uses the client's
 name). It returns
@@ -3783,7 +3784,10 @@ a failed commit is 503 `step_store_unavailable` and logs `step_write_dropped`. W
 the change asks of the outside (start or stop a call, tell an agent, delete bytes)
 follows the commit. The rules a client can rely on:
 
-- `client_request_id` is required (at most 128 characters, normalized). It is the
+- `client_request_id` is required (at most 128 characters, normalized). A message's
+  must not contain a control character (U+0000 to U+001F or U+007F), else 422
+  `invalid_request` with `fields: ["client_request_id"]`: it becomes part of the
+  Step's address, and the path check refuses such a path. It is the
   Step's id, unique per client (`core_step_client_request`), and the request's
   fingerprint is on the Step. A retry returns the stored Step's receipt and asks the
   rules and the agent nothing; a different body under the same id is

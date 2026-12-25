@@ -11103,7 +11103,9 @@
             "type": "string",
             "maxLength": 128,
             "minLength": 1,
-            "title": "Client Request Id"
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Client Request Id",
+            "description": "Your id for this message, 1 to 128 characters without control characters (U+0000 to U+001F and U+007F). It names the step, also in the step's address."
           },
           "client_label": {
             "anyOf": [

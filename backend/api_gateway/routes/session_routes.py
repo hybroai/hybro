@@ -173,6 +173,8 @@ class _BodyRoute(APIRoute):
 
 _BODY_FIELD_HINTS = {
     "body": "the request body",
+    "client_request_id": "client_request_id, 1 to 128 characters; for a message, "
+    "no control characters",
     "file": "file, one part of multipart/form-data with a filename",
     "session_id": "session_id, 1 to 256 characters",
 }

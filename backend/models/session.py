@@ -52,6 +52,12 @@ ClientRequestId = Annotated[
         strip_whitespace=True, min_length=1, max_length=MAX_CLIENT_REQUEST_ID_LENGTH
     ),
 ]
+# The id of a message is its Step's id, and so part of the Step's address. The
+# app refuses a path with a control character (common.middleware.request_path),
+# so such a Step could not be canceled. White space around the id is dropped first.
+StepRequestId = Annotated[
+    ClientRequestId, StringConstraints(pattern=r"^[^\x00-\x1f\x7f]+$")
+]
 ClientLabel = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
 ]
@@ -80,7 +86,13 @@ class SessionMessageRequest(BaseModel):
     agent_id: SessionIdentifier
     text: SessionText
     subnet_id: SessionIdentifier | None = None
-    client_request_id: ClientRequestId
+    client_request_id: StepRequestId = Field(
+        description=(
+            "Your id for this message, 1 to 128 characters without control "
+            "characters (U+0000 to U+001F and U+007F). It names the step, also "
+            "in the step's address."
+        )
+    )
     client_label: ClientLabel | None = Field(
         default=None,
         description=(
