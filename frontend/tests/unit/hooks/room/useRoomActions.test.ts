@@ -4,6 +4,7 @@ import { useRoomActions } from '@/hooks/room/useRoomActions'
 import { useMessageStore } from '@/stores/message-store'
 import { useRoomUiStore } from '@/stores/room-ui-store'
 import type { ProcessingLifecycle } from '@/hooks/room/processing-lifecycle'
+import { setTabHidden } from '../../../utils/tab-visibility'
 
 const mocks = vi.hoisted(() => ({
   cancelMessage: vi.fn(),
@@ -142,5 +143,22 @@ describe('useRoomActions cancellation', () => {
     expect(setCancelling).not.toHaveBeenCalledWith(false)
     expect(lifecycle.stopProcessing).not.toHaveBeenCalled()
     expect(lifecycle.getMessageId()).toBe('user-1')
+  })
+
+  it('holds the slow Stop warning back while the tab is hidden, which cannot know that the turn ended', async () => {
+    mocks.cancelMessage.mockResolvedValue({ success: true, message_id: 'user-1', message: 'Stopping', status: 'canceled', outcome: 'canceled' })
+    const { hook, lifecycle } = setup()
+    await hook.result.current.cancelProcessing()
+    const timeoutFires = () => vi.mocked(lifecycle.armCancelTimeout).mock.lastCall![0]()
+
+    setTabHidden(true)
+    timeoutFires()
+    setTabHidden(false)
+    expect(mocks.warning).not.toHaveBeenCalled()
+    expect(lifecycle.armCancelTimeout).toHaveBeenCalledTimes(2)
+
+    timeoutFires()
+    expect(mocks.warning).toHaveBeenCalledOnce()
+    expect(lifecycle.armCancelTimeout).toHaveBeenCalledTimes(2)
   })
 })

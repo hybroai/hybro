@@ -50,6 +50,7 @@ export function useRoomSSEConnection(
   const {
     connected: sseConnected,
     connecting: sseConnecting,
+    paused: ssePaused,
     error: sseError,
     reconnectWithSnapshot,
   } = useRoomSSE({
@@ -83,7 +84,9 @@ export function useRoomSSEConnection(
   // to reconcile with DB after processing completes.
   // On reconnect, restore any pending HITL requests and reconcile messages.
   const prevSseConnectedRef = useRef(false)
-  const hasBeenConnectedRef = useRef(false)
+  // The next connection follows a gap: the stream was open before, or the tab
+  // was hidden since it loaded its messages.
+  const gapBeforeConnectRef = useRef(false)
   useEffect(() => {
     const backendHasActiveLifecycle = async (): Promise<boolean | null> => {
       if (!conversationId) return null
@@ -101,10 +104,10 @@ export function useRoomSSEConnection(
     }
 
     const justReconnected = sseConnected && !prevSseConnectedRef.current && conversationId
-    const isReconnection = justReconnected && hasBeenConnectedRef.current
+    const isReconnection = justReconnected && gapBeforeConnectRef.current
 
-    if (sseConnected) {
-      hasBeenConnectedRef.current = true
+    if (sseConnected || ssePaused) {
+      gapBeforeConnectRef.current = true
     }
 
     // HITL reconnect catch-up: restore pending HITL requests after SSE reconnects
@@ -150,7 +153,7 @@ export function useRoomSSEConnection(
     // (snapshot re-request) — the only recovery path.
 
     prevSseConnectedRef.current = sseConnected
-  }, [sseConnected, processing, conversationId, getToken, getAgentName, getAgentSource, hitlRequestIndex, lifecycle, reconcileWithDb])
+  }, [sseConnected, ssePaused, processing, conversationId, getToken, getAgentName, getAgentSource, hitlRequestIndex, lifecycle, reconcileWithDb])
 
   return { sseConnected, sseConnecting, sseError }
 }

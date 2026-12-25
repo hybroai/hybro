@@ -846,6 +846,19 @@ Room DB synchronization lives under `src/lib/room-sync/`:
   DB shows the turn terminal (`turnTerminalStatus` or all Agent tasks terminal).
   There is no periodic poll: missed events are recovered by the reducer's gap
   detection and snapshot re-request.
+- Treats the first connection of a tab that was hidden since it loaded its messages
+  as a reconnect, so it reconciles too.
+
+**Hidden tabs.** Over HTTP/1.1 a browser opens six connections to one site, and
+every open chat tab holds one for its stream. `useRoomSSE` therefore closes the
+stream of a tab that has been hidden for `HIDDEN_PAUSE_MS` (5 s), and does not
+connect a tab opened in the background until it is shown. A pause is the same as
+`enabled: false`: it clears the error and the reconnect timers, and a late
+`reconnectWithSnapshot` waits until the tab is shown. When the tab is shown it
+connects at once. The snapshot restores the Turns and questions, live deltas after
+its `room_seq` go on from there, and the DB reconcile loads User messages sent
+elsewhere, whose text no snapshot holds. The "taking longer than expected" warning
+of a Stop waits while the tab is hidden, because the Turn may have ended.
 
 ## 11. Timeline And View Models
 
