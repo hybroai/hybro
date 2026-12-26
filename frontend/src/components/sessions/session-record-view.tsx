@@ -1,9 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Bot, Check, Copy, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -26,18 +26,14 @@ import {
   answerSessionQuestion,
   closeSession,
   deleteSession,
-  getSessionRecord,
-  getSessionSteps,
   type SessionFile,
   type SessionRecord,
-  type SessionState,
   type SessionStep,
   type SessionStepItem,
   type SessionStepQuestion,
-  type SessionSteps,
-  type SessionStepsQuery,
   type SessionWaitingQuestion,
 } from '@/lib/api/session'
+import { recordKey, stepsKey, useSessionConversation } from '@/hooks/useSessionConversation'
 import { useRoomFile } from '@/hooks/useRoomFile'
 import { ApiError } from '@/lib/api-client'
 import { useAuth } from '@/lib/auth'
@@ -50,66 +46,8 @@ import { SESSION_LIST_QUERY_STORAGE_KEY, sessionName } from '@/lib/session-list-
 import { SESSION_STATUS, sessionStatus } from '@/lib/status'
 import { cn } from '@/lib/utils'
 
-const ACTIVE_POLL_MS = 4_000
-const IDLE_POLL_MS = 20_000
 const LONG_REPLY_CHARS = 600
 const LONG_REPLY_LINES = 8
-
-// The ticket opens on the newest Steps and loads earlier ones on request; past
-// the backend's largest page it reads every Step.
-const STEPS_PAGE = 50
-const STEPS_MAX_PAGE = 200
-
-// What the next steps read asks for: the newest page; every Step from the
-// oldest loaded one (anchor), so loaded Steps never slide out; a bigger newest
-// page (earlier); or every Step (all).
-type StepsRequest =
-  | { mode: 'newest' }
-  | { mode: 'anchored'; since: string }
-  | { mode: 'earlier'; limit: number }
-  | { mode: 'all' }
-type LoadedSteps = SessionSteps & { mode: StepsRequest['mode'] }
-
-const NEWEST: StepsRequest = { mode: 'newest' }
-
-function stepsQuery(request: StepsRequest): SessionStepsQuery | undefined {
-  switch (request.mode) {
-    case 'newest': return { limit: STEPS_PAGE }
-    case 'anchored': return { since: request.since }
-    case 'earlier': return { limit: request.limit }
-    case 'all': return undefined
-  }
-}
-
-// In the order the backend picks a session's state from its Steps.
-const ACTIVE_STATES: SessionState[] = ['waiting_on_owner', 'waiting_on_client', 'working']
-const isActive = (state: SessionState) => ACTIVE_STATES.includes(state)
-
-// The status to show: an open session with a Step that still reads active is
-// not over, whatever the record of another moment says.
-function shownState(record: SessionRecord, steps: SessionStep[]): SessionState {
-  if (record.state === 'closed' || isActive(record.state)) return record.state
-  return ACTIVE_STATES.find(state => steps.some(step => step.state === state)) ?? record.state
-}
-
-// How soon to read again. The record and its Steps are two reads, so one can
-// miss a change that the other has: until they agree, both poll as for an
-// active session. An idle session reads as its newest Step, or open with none.
-function pollMs(record: SessionRecord | undefined, steps: SessionStep[] | undefined): number {
-  if (!record) return IDLE_POLL_MS
-  if (isActive(record.state) || steps?.some(step => isActive(step.state))) return ACTIVE_POLL_MS
-  if (!steps || record.state === 'closed') return IDLE_POLL_MS
-  return record.state === (steps.at(-1)?.state ?? 'open') ? IDLE_POLL_MS : ACTIVE_POLL_MS
-}
-
-function isStepNotFound(error: unknown): boolean {
-  if (!(error instanceof ApiError) || error.status !== 404) return false
-  const detail = (error.details as { detail?: { code?: unknown } } | undefined)?.detail
-  return detail?.code === 'step_not_found'
-}
-
-const recordKey = (sessionId: string) => ['session-record', sessionId] as const
-const stepsKey = (sessionId: string) => ['session-steps', sessionId] as const
 
 // The remembered list view only changes on the list page, so there is
 // nothing to subscribe to here.
@@ -562,93 +500,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
   // show the error state before the page leaves, and a 404 that leaves must
   // not offer the buttons again while the page navigates.
   const [removing, setRemoving] = useState(false)
-
-  const refetchInterval = () => pollMs(
-    queryClient.getQueryData<SessionRecord>(recordKey(sessionId)),
-    queryClient.getQueryData<LoadedSteps>(stepsKey(sessionId))?.steps,
-  )
-  const record = useQuery({
-    queryKey: recordKey(sessionId),
-    queryFn: ({ signal }) => getSessionRecord(sessionId, getToken, signal),
-    refetchInterval,
-    retry: false,
-    enabled: !removing,
-  })
-
-  // The key never changes: what to ask for lives in refs the read reads, so
-  // the loaded Steps stay in the query's data across every change.
-  const requestRef = useRef<StepsRequest>(NEWEST)
-  const anchorRef = useRef<string | null>(null)
-  const mountedRef = useRef(true)
-  const [loadingEarlier, setLoadingEarlier] = useState(false)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
-
-  const steps = useQuery({
-    queryKey: stepsKey(sessionId),
-    queryFn: async ({ signal }): Promise<LoadedSteps> => {
-      const request = requestRef.current
-      // A read a refetch or an invalidation canceled writes nothing.
-      const forget = (error: unknown) => {
-        if (!signal.aborted && isStepNotFound(error)) {
-          anchorRef.current = null
-          requestRef.current = NEWEST
-        }
-      }
-      let mode = request.mode
-      let response: SessionSteps
-      try {
-        response = await getSessionSteps(sessionId, getToken, signal, stepsQuery(request))
-      } catch (error) {
-        if (request.mode === 'anchored') forget(error)
-        throw error
-      }
-      const anchor = anchorRef.current
-      if (request.mode === 'earlier' && anchor !== null && !response.steps.some(step => step.step_id === anchor)) {
-        // More Steps were recorded since the last poll than the click asked
-        // for: read from the anchor instead, so nothing loaded drops out.
-        try {
-          response = await getSessionSteps(sessionId, getToken, signal, { since: anchor })
-        } catch (error) {
-          forget(error)
-          throw error
-        }
-        mode = 'anchored'
-      }
-      if (!signal.aborted && mode !== 'all' && response.steps.length > 0) {
-        anchorRef.current = response.steps[0].step_id
-        requestRef.current = { mode: 'anchored', since: response.steps[0].step_id }
-      }
-      return { ...response, mode }
-    },
-    enabled: record.data !== undefined && !removing,
-    refetchInterval,
-    // Leaving the ticket drops its Steps: a new mount starts from the newest.
-    gcTime: 0,
-  })
-
-  const sessionSteps = steps.data?.steps ?? []
-  const canLoadEarlier = steps.data !== undefined && steps.data.mode !== 'all'
-    && steps.data.total_steps > steps.data.steps.length
-
-  const loadEarlier = async () => {
-    const limit = sessionSteps.length + STEPS_PAGE
-    const request: StepsRequest = limit > STEPS_MAX_PAGE ? { mode: 'all' } : { mode: 'earlier', limit }
-    const errorsBefore = steps.errorUpdateCount
-    setLoadingEarlier(true)
-    requestRef.current = request
-    const result = await steps.refetch()
-    if (!mountedRef.current) return
-    setLoadingEarlier(false)
-    // Retries ask for the same read; only its final failure is reported, and
-    // not when a not-found anchor already sent the next read to the newest.
-    if (result.status === 'error' && result.errorUpdateCount > errorsBefore && requestRef.current === request) {
-      requestRef.current = anchorRef.current !== null ? { mode: 'anchored', since: anchorRef.current } : NEWEST
-      toast.error("Earlier steps couldn't load. Try again.")
-    }
-  }
+  const { record, steps, sessionSteps, state, canLoadEarlier, loadingEarlier, loadEarlier, refresh } = useSessionConversation(sessionId, { removing })
 
   // Keep the reader's place when earlier Steps are added above: find the Step
   // that was first, and scroll by how far it moved. Steps are found through a
@@ -700,15 +552,6 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
     if (waitingId !== null) cardRef.current?.scrollIntoView?.({ block: 'center' })
     else stepElements.current.get(question.step_id)?.focus({ preventScroll: true })
   }, [waitingId])
-
-  // Stable: the bar refreshes again whenever this changes.
-  const refresh = useCallback(async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: recordKey(sessionId) }),
-      queryClient.invalidateQueries({ queryKey: stepsKey(sessionId) }),
-      queryClient.invalidateQueries({ queryKey: ['sessions'] }),
-    ])
-  }, [queryClient, sessionId])
 
   const answer = async (questionId: string, [{ answer: decision }]: HitlBatchAnswer[]) => {
     answered.current = waiting ?? null
@@ -860,7 +703,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
           ) : null}
         </section>
         <DetailsPanel
-          record={{ ...data, state: shownState(data, sessionSteps) }}
+          record={{ ...data, state: state ?? data.state }}
           requests={steps.data?.total_steps ?? 0}
           closing={close.isPending}
           onClose={() => close.mutate()}
