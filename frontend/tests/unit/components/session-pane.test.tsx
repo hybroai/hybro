@@ -38,6 +38,7 @@ vi.mock('@/lib/api/session', () => ({
 
 import { ApiError } from '@/lib/api-client'
 import { SessionsPage } from '@/components/sessions/sessions-page'
+import { useNotificationsStore } from '@/stores/notifications-store'
 
 const CLIENT = { client_id: 'client_ci', name: 'CI bot', has_token: true }
 const summary = (id: string, title: string, state = 'completed') => ({
@@ -119,6 +120,17 @@ describe('The side pane', () => {
     expect(await pane('Second')).toBe(dialog)
     await open('Third')
     expect(await within(await pane('Third')).findByText('Result c')).toBeTruthy()
+  })
+
+  it('closes Notifications, which would cover it, also with the arrows', async () => {
+    const { setOpen } = useNotificationsStore.getState()
+    show()
+    act(() => setOpen(true))
+    const dialog = await open('First')
+    expect(useNotificationsStore.getState().open).toBe(false)
+    act(() => setOpen(true))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
+    expect(useNotificationsStore.getState().open).toBe(false)
   })
 
   it('opens with Space on the name of a row, and with nothing focused on the row under the pointer', async () => {

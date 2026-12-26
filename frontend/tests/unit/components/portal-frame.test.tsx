@@ -17,6 +17,7 @@ vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'owner', fullName: 
 vi.mock('@/hooks/useRoomHistory', () => ({ useRoomHistory: () => ({ data: { items: [] } }) }))
 vi.mock('@/hooks/useSessions', () => ({ useSessions: () => ({ data: { sessions: [] } }), waitingOnOwnerCount: () => 0 }))
 vi.mock('@/components/nav-user', () => ({ NavUser: () => null }))
+vi.mock('@/components/notifications/notifications-bell', () => ({ NotificationsBell: () => <button type="button">Notifications</button> }))
 
 beforeEach(() => { mocks.phone = true })
 afterEach(cleanup)
@@ -30,6 +31,10 @@ describe('PortalFrame', () => {
     const logo = within(screen.getByRole('banner')).getByRole('link', { name: 'Hybro, go to Overview' })
     expect(logo).toHaveAttribute('href', '/')
     expect(logo).toHaveTextContent('HYBRO')
+    // After the logo and before the menu, also for the keyboard.
+    const bell = within(screen.getByRole('banner')).getByRole('button', { name: 'Notifications' })
+    expect(logo.compareDocumentPosition(bell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(bell.compareDocumentPosition(screen.getByRole('navigation', { name: 'Console' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(logo).getByText('HY')).toHaveClass('text-hybro-hy')
     expect(within(logo).getByText('BRO')).toHaveClass('text-hybro-bro')
     expect(screen.getAllByRole('navigation', { name: 'Console' })).toHaveLength(1)

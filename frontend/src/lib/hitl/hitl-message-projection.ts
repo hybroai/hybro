@@ -85,7 +85,7 @@ const KNOWN_PROMPT_TYPES = new Set([
   'date',
 ])
 
-function normalizePromptType(
+export function normalizePromptType(
   promptType: PendingHitlProjectionInput['promptType'],
 ): HITLPromptType {
   if (!promptType) return 'text'

@@ -35,6 +35,7 @@ import {
 } from '@/lib/session-list-state'
 import { SESSION_STATUS, type SessionStatus } from '@/lib/status'
 import { cn } from '@/lib/utils'
+import { useNotificationsStore } from '@/stores/notifications-store'
 import { MessageDots, messageCount } from './message-dots'
 import { SessionPane } from './session-pane'
 
@@ -162,7 +163,12 @@ export function SessionsPage() {
   const [pane, setPane] = useState<{ id: string; title: string } | null>(null)
   const at = pane ? rows.findIndex(session => session.session_id === pane.id) : -1
   const sidePane = useRef<HTMLDivElement>(null)
-  const quickview = (session: SessionSummary) => setPane({ id: session.session_id, title: sessionName(session) })
+  const setNotificationsOpen = useNotificationsStore(state => state.setOpen)
+  const quickview = (session: SessionSummary) => {
+    // It would lie under or over this pane.
+    setNotificationsOpen(false)
+    setPane({ id: session.session_id, title: sessionName(session) })
+  }
 
   const filteredHere = hasLocalFilters(state)
   const more = list.hasNextPage ? Math.min(PAGE, list.total - loaded.length) : 0
