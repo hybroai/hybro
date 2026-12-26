@@ -1,10 +1,10 @@
 'use client'
 
 import { useCallback, useMemo } from 'react'
-import { queryOptions, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '@/lib/auth'
 import { getAgentsByProviderId, getAllAgents } from '@/lib/api/agent'
-import { mergeAgentDirectory, mergeAgents } from '@/lib/agent-inventory'
+import { mergeAgentDirectory } from '@/lib/agent-inventory'
 import { createAgentGroup, deleteAgentGroup, listAgentGroups, updateAgentGroup } from '@/lib/api/agent-group'
 import { isBuiltinGroup } from '@/lib/types/agent-group'
 import type {
@@ -14,8 +14,13 @@ import type {
   AgentGroupUpdateRequest
 } from '@/lib/types/agent-group'
 import type { Agent } from '@/lib/types/response'
-import { placeholderAgent, projectAgent } from '@/lib/network-agent'
-import type { NetworkFormValues } from '@/components/networks/types'
+import { projectAgent } from '@/lib/network-agent'
+
+interface NetworkFormValues {
+  name: string
+  description: string
+  agentIds: string[]
+}
 
 const EMPTY_NETWORKS: AgentGroup[] = []
 const EMPTY_AGENTS: Agent[] = []
@@ -65,8 +70,6 @@ export function useNetworks() {
   const { userId, getToken, isLoaded, isSignedIn } = useAuth()
   const queryClient = useQueryClient()
   const enabled = isLoaded && isSignedIn && Boolean(userId)
-  const mutationKey = ['networks', userId, 'mutation'] as const
-  const pending = useIsMutating({ mutationKey }) > 0
 
   const groupsRead = (ownerId: string | undefined) => queryOptions({
     ...ALWAYS,
@@ -138,7 +141,6 @@ export function useNetworks() {
 
   const saveMutation = useMutation({
     ...ALWAYS,
-    mutationKey,
     scope: { id: `networks:${userId}` },
     retry: false,
     onMutate: ({ ownerId }: SaveVariables) => stopReading(ownerId),
@@ -167,7 +169,6 @@ export function useNetworks() {
 
   const removeMutation = useMutation({
     ...ALWAYS,
-    mutationKey,
     scope: { id: `networks:${userId}` },
     retry: false,
     onMutate: ({ ownerId }: { ownerId: string; id: string }) => stopReading(ownerId),
@@ -187,31 +188,8 @@ export function useNetworks() {
   })
 
   const networks = groupsQuery.data ?? EMPTY_NETWORKS
-  const catalogConfirmed = discoveredQuery.isSuccess && registeredQuery.isSuccess
-  const agents = useMemo(() => {
-    const projected = mergeAgents(discoveredQuery.data ?? EMPTY_AGENTS, registeredQuery.data ?? EMPTY_AGENTS).map(
-      projectAgent
-    )
-    const knownIds = new Set(projected.map((agent) => agent.id))
-    for (const network of networks) {
-      for (const id of network.agents) {
-        if (knownIds.has(id)) continue
-        knownIds.add(id)
-        projected.push(
-          placeholderAgent(
-            id,
-            catalogConfirmed
-              ? 'This agent is not in the currently visible directory.'
-              : 'This agent’s details could not be verified.',
-            catalogConfirmed ? 'unavailable' : 'unknown'
-          )
-        )
-      }
-    }
-    return projected
-  }, [discoveredQuery.data, registeredQuery.data, catalogConfirmed, networks])
 
-  // Every agent that is not deleted, running or not; no network placeholders.
+  // Every agent that is not deleted, running or not.
   const directory = useMemo(
     () => mergeAgentDirectory(discoveredQuery.data ?? EMPTY_AGENTS, registeredQuery.data ?? EMPTY_AGENTS).map(projectAgent),
     [discoveredQuery.data, registeredQuery.data]
@@ -251,16 +229,6 @@ export function useNetworks() {
     [requireOwner, save]
   )
 
-  const setMembers = useCallback(
-    async (id: string, ids: string[]): Promise<AgentGroup> =>
-      save({
-        ownerId: requireOwner(),
-        kind: 'update',
-        request: { group_id: id, agents: ids }
-      }),
-    [requireOwner, save]
-  )
-
   const remove = useCallback(
     async (id: string): Promise<void> => {
       await deleteNetwork({ ownerId: requireOwner(), id })
@@ -282,26 +250,20 @@ export function useNetworks() {
 
   return {
     networks,
-    agents,
     groupsLoaded: groupsQuery.data !== undefined,
     groupsReading: groupsQuery.isFetching,
     groupsFailed: groupsQuery.isError,
     directory,
     records,
-    loading: !isLoaded || groupsQuery.isLoading,
-    error: groupsQuery.error?.message ?? (isLoaded && !enabled ? 'Sign in to view groups.' : null),
     agentsLoading: !isLoaded || discoveredQuery.isLoading || registeredQuery.isLoading,
     agentsError:
       discoveredQuery.error?.message ??
       registeredQuery.error?.message ??
       (isLoaded && !enabled ? 'Sign in to view agents.' : null),
-    refreshing: groupsQuery.isRefetching || discoveredQuery.isFetching || registeredQuery.isFetching,
-    pending,
     refresh,
     refreshAgents,
     create,
     update,
-    setMembers,
     remove
   }
 }

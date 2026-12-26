@@ -19,11 +19,10 @@ export const routes = {
   agents: '/agents',
   agent: (id: string) => withId('/agents', id),
   groups: '/groups',
+  groupsMap: '/groups?view=map',
   group: (id: string) => withId('/groups', id),
   /** The agents list with the window "Add agent". */
   addAgent: '/agents?add=1',
-  network: '/network',
-  networkWith: (query: string) => (query ? `/network?${query}` : '/network'),
   clients: '/clients',
   client: (id: string) => withId('/clients', id),
   connect: '/connect',

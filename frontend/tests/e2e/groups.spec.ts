@@ -173,3 +173,128 @@ for (const width of [1440, 900, 640, 390]) {
     expect(await fits(page)).toBe(true)
   })
 }
+
+const ball = (page: Page, name: string) => page.getByRole('button', { name: new RegExp(`^${name}, (group|agent)`) })
+const middle = async (page: Page, name: string) => {
+  const box = (await ball(page, name).locator('.dot').boundingBox())!
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
+/** The balls and their names, and the map around them. */
+const drawn = (page: Page) => page.locator('.groups-map').evaluate(map => {
+  const box = (element: Element) => { const { left, right, top, bottom } = element.getBoundingClientRect(); return { left, right, top, bottom } }
+  return { map: box(map), balls: [...map.querySelectorAll('.ball')].map(item => ({ id: item.id, dot: box(item.querySelector('.dot')!), name: box(item.querySelector('text')!) })) }
+})
+/** The view moves with an animation. */
+const settled = async (page: Page) => {
+  let before = ''
+  await expect.poll(async () => { const was = before; before = JSON.stringify(await drawn(page)); return was === before }, { intervals: [120] }).toBe(true)
+}
+
+for (const width of [1440, 900, 390]) for (const colorScheme of ['dark', 'light'] as const) {
+  test(`the map shows every ball and name at ${width}px, ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme })
+    await page.setViewportSize({ width, height: 844 })
+    await open(page, '/groups?view=map')
+    await expect(page.locator('.ball')).toHaveCount(9)
+    await settled(page)
+    const { map, balls } = await drawn(page)
+    const over = (a: typeof map, b: typeof map) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5
+    for (const { id, dot, name } of balls) {
+      for (const box of [dot, name]) expect(box.left >= map.left && box.right <= map.right && box.top >= map.top && box.bottom <= map.bottom, id).toBe(true)
+      for (const other of balls) if (other.id !== id) expect(over(name, other.name) || over(name, other.dot), `${id} over ${other.id}`).toBe(false)
+    }
+    // Nothing scrolls, and the buttons and the legend are free of names.
+    expect(await page.evaluate(() => [document.documentElement.scrollHeight - innerHeight, document.documentElement.scrollWidth - innerWidth])).toEqual([0, 0])
+    for (const part of [page.locator('.groups-map .legend:visible'), page.locator('div:has(> [aria-label="Zoom in"])')]) {
+      const box = await part.evaluate(element => { const { left, right, top, bottom } = element.getBoundingClientRect(); return { left, right, top, bottom } })
+      for (const { id, name, dot } of balls) expect(over(name, box) || over(dot, box), id).toBe(false)
+    }
+  })
+}
+
+test('a ball dragged pulls its neighbors and is let go', async ({ page }) => {
+  await open(page, '/groups?view=map')
+  await settled(page)
+  const start = await middle(page, 'Test Agent')
+  const hub = await middle(page, 'Engineering')
+  await page.mouse.move(start.x, start.y)
+  await page.mouse.down()
+  await page.mouse.move(start.x + 150, start.y + 60, { steps: 8 })
+  await expect.poll(async () => { const now = await middle(page, 'Engineering'); return Math.hypot(now.x - hub.x, now.y - hub.y) }).toBeGreaterThan(5)
+  // It is under the pointer with the next step of the movement.
+  await expect.poll(async () => { const now = await middle(page, 'Test Agent'); return Math.hypot(now.x - start.x - 150, now.y - start.y - 60) }).toBeLessThan(1)
+  const held = await middle(page, 'Test Agent')
+  await page.mouse.up()
+  await expect.poll(async () => { const now = await middle(page, 'Test Agent'); return Math.hypot(now.x - held.x, now.y - held.y) }).toBeGreaterThan(3)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+for (const width of [1440, 900, 390]) {
+  test(`the map and the pane at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await open(page, '/groups?view=map')
+    await settled(page)
+    const before = await drawn(page)
+    const at = await middle(page, 'Engineering')
+    await page.mouse.click(at.x, at.y)
+    const pane = page.getByRole('dialog', { name: 'Group Engineering' })
+    await expect(pane).toBeVisible()
+    await settled(page)
+    const { left } = (await pane.evaluate(element => ({ left: (element as HTMLElement).offsetLeft })))
+    if (width === 1440) {
+      const { balls } = await drawn(page)
+      for (const id of ['ball-group:g1', 'ball-agent:a1', 'ball-agent:a2', 'ball-agent:a3']) expect(balls.find(ball => ball.id === id)!.name.right).toBeLessThan(left)
+    } else expect(await drawn(page)).toEqual(before)
+    // Only the chosen ball and its neighbors are bright.
+    await expect(page.locator('.ball.dim')).toHaveCount(5)
+    // With the mouse: after a key the focused ball stays bright.
+    await pane.getByRole('button', { name: 'Close' }).click()
+    await expect(pane).toHaveCount(0)
+    await expect(ball(page, 'Engineering')).toBeFocused()
+    await page.mouse.move(2, 2)
+    await expect(page.locator('.ball.dim')).toHaveCount(0)
+    await settled(page)
+    expect(await drawn(page)).toEqual(before)
+  })
+}
+
+test.describe('with touch', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('a tap on a ball does not press the pane that opens over it', async ({ page }) => {
+    await open(page, '/groups?view=map')
+    await settled(page)
+    await page.evaluate(() => document.addEventListener('click', event => {
+      if ((event.target as Element).closest('[role="dialog"]')) document.body.dataset.pressed = 'pane'
+    }, true))
+    const at = await middle(page, 'Engineering')
+    await page.touchscreen.tap(at.x, at.y)
+    const pane = page.getByRole('dialog', { name: 'Group Engineering' })
+    await expect(pane).toBeVisible()
+    // The browser sends the click of a tap after it.
+    await page.waitForTimeout(300)
+    await expect(page.locator('body')).not.toHaveAttribute('data-pressed')
+    await expect(pane).toBeVisible()
+  })
+})
+
+test('the map opens agents too, and closes with the list', async ({ page }) => {
+  await open(page, '/groups')
+  await page.getByRole('radio', { name: 'Map' }).click()
+  await expect(page).toHaveURL('/groups?view=map')
+  await settled(page)
+  await ball(page, 'Travel').focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Group Travel' })).toBeFocused()
+  await ball(page, 'Billing Agent').focus()
+  await page.keyboard.press('Enter')
+  const pane = page.getByRole('dialog', { name: 'Agent Billing Agent' })
+  await expect(pane).toBeFocused()
+  // The pane covers the switch, so only the keyboard gets there.
+  await page.getByRole('radio', { name: 'Map' }).focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(pane).toHaveCount(0)
+  await expect(page.getByRole('radio', { name: 'List' })).toBeFocused()
+  await expect(page).toHaveURL('/groups')
+  await expect(row(page, 'Engineering')).toBeVisible()
+})

@@ -34,8 +34,8 @@ test.describe('Room for the signed-in owner', () => {
 })
 
 test.describe('Agent Selection', () => {
-  test('should display the network page with title', async ({ page }) => {
-    await page.goto('/network')
+  test('should display the groups page with title', async ({ page }) => {
+    await page.goto('/groups')
     await expect(page).toHaveTitle(/Hybro/i)
     await expect(page.locator('body')).toBeVisible()
   })

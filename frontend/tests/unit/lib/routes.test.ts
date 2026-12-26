@@ -27,9 +27,9 @@ describe('canonical portal routes', () => {
 
   it('exposes the new information architecture', () => {
     expect(routes.overview).toBe('/')
-    expect(routes.network).toBe('/network')
     expect(routes.agents).toBe('/agents')
     expect(routes.groups).toBe('/groups')
+    expect(routes.groupsMap).toBe('/groups?view=map')
     expect(routes.group('group/1')).toBe('/groups/group%2F1')
     expect(routes.addAgent).toBe('/agents?add=1')
     expect(routes.clients).toBe('/clients')
@@ -37,10 +37,5 @@ describe('canonical portal routes', () => {
     expect(routes.connect).toBe('/connect')
     expect(routes.connectWith('http')).toBe('/connect?with=http')
     expect(routes.rules).toBe('/rules')
-  })
-
-  it('builds workspace links with and without a query', () => {
-    expect(routes.networkWith('')).toBe('/network')
-    expect(routes.networkWith('select=agent%3Aa')).toBe('/network?select=agent%3Aa')
   })
 })

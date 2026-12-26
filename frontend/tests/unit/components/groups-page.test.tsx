@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor, within } from '../../utils/test-utils'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '../../utils/test-utils'
+import { useQueryClient } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { stubFetchWithoutSignal } from '../../utils/fetch-without-signal'
 import { arrive, navigate } from '../../utils/navigation'
@@ -142,6 +143,148 @@ describe('the list of groups', () => {
     await screen.findByRole('dialog', { name: 'Create group' })
     await userEvent.keyboard('{Escape}')
     expect(screen.getByRole('button', { name: 'Create group' })).toHaveFocus()
+  })
+})
+
+describe('the map', () => {
+  const view = (name: string) => screen.getByRole('radio', { name })
+  /** Radix gives the focus back a moment later. */
+  const later = () => act(() => new Promise<void>(done => setTimeout(done, 20)))
+  const ball = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name}, (group|agent)`) })
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
+    Object.assign(SVGElement.prototype, { getComputedTextLength: () => 60 })
+    nav.query = 'view=map&q=billing'
+    nav.replace.mockImplementation((url: string) => {
+      nav.query = url.split('?')[1] ?? ''
+      navigate()
+    })
+  })
+
+  it('is the second view, kept in the address, with every group and agent', async () => {
+    nav.query = 'q=billing'
+    serveGroups()
+    render(<GroupsPage />)
+    await loaded()
+    expect(view('List')).toBeChecked()
+    await userEvent.click(view('Map'))
+    expect(nav.replace.mock.lastCall?.[0]).toBe('/groups?q=billing&view=map')
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    for (const name of ['Finance', 'Travel', 'Empty', 'Billing Agent', 'Docs Agent', 'Weather Agent']) expect(ball(name)).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('3 groups')
+    await userEvent.click(view('List'))
+    expect(nav.replace.mock.lastCall?.[0]).toBe('/groups?q=billing')
+    expect(names()).toEqual(['Finance'])
+  })
+
+  it('opens a group or an agent beside it, and gives the focus back', async () => {
+    serveGroups()
+    render(<GroupsPage />)
+    await waitFor(() => expect(ball('Finance')).toBeInTheDocument())
+    useNotificationsStore.getState().setOpen(true)
+    ball('Travel').focus()
+    await userEvent.keyboard('{Enter}')
+    expect(await screen.findByRole('dialog', { name: 'Group Travel' })).toHaveFocus()
+    expect(useNotificationsStore.getState().open).toBe(false)
+    // Through all groups, whatever the list searches.
+    expect(screen.getByText('2 of 3')).toBeInTheDocument()
+    // From a group straight to an agent: another pane, which keeps the focus.
+    ball('Docs Agent').focus()
+    await userEvent.keyboard('{Enter}')
+    const pane = await screen.findByRole('dialog', { name: 'Agent Docs Agent' })
+    expect(screen.queryByRole('dialog', { name: 'Group Travel' })).toBeNull()
+    await later()
+    expect(pane).toHaveFocus()
+    expect(screen.getByText('2 of 3')).toBeInTheDocument()
+    // The arrow keeps the focus, so the next press goes on.
+    screen.getByRole('button', { name: 'Previous' }).focus()
+    await userEvent.keyboard('{Enter}')
+    await screen.findByRole('dialog', { name: 'Agent Billing Agent' })
+    screen.getByRole('button', { name: 'Next' }).focus()
+    await userEvent.keyboard('{Enter}{Enter}')
+    await screen.findByRole('dialog', { name: 'Agent Weather Agent' })
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(ball('Weather Agent')).toHaveFocus())
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each([['map', 'List'], ['list', 'Map']])('closes the pane when the %s goes, and leaves the focus on the switch', async (from, to) => {
+    nav.query = from === 'map' ? 'view=map' : ''
+    serveGroups()
+    render(<GroupsPage />)
+    const item = await screen.findByRole(from === 'map' ? 'button' : 'link', { name: /^Finance/ })
+    item.focus()
+    await userEvent.keyboard(from === 'map' ? '{Enter}' : ' ')
+    await screen.findByRole('dialog', { name: 'Group Finance' })
+    await userEvent.click(view(to))
+    expect(view(to)).toBeChecked()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await arrive()
+    await later()
+    expect(view(to)).toHaveFocus()
+  })
+
+  it('closes the pane also when a link or Back changes the view', async () => {
+    serveGroups()
+    const page = render(<><button>Elsewhere</button><GroupsPage /></>)
+    await waitFor(() => expect(ball('Docs Agent')).toBeInTheDocument())
+    ball('Docs Agent').focus()
+    await userEvent.keyboard('{Enter}')
+    await screen.findByRole('dialog', { name: 'Agent Docs Agent' })
+    const link = screen.getByRole('button', { name: 'Elsewhere' })
+    link.focus()
+    for (const query of ['', 'view=map']) {
+      nav.query = query
+      page.rerender(<><button>Elsewhere</button><GroupsPage /></>)
+      expect(screen.queryByRole('dialog')).toBeNull()
+      await later()
+      expect(link).toHaveFocus()
+    }
+  })
+
+  it('gives the focus to the switch when the ball is gone too', async () => {
+    const state = serveGroups()
+    const Read = () => { const queries = useQueryClient(); return <button onClick={() => { void queries.invalidateQueries() }}>Read again</button> }
+    render(<><Read /><GroupsPage /></>)
+    await waitFor(() => expect(ball('Finance')).toBeInTheDocument())
+    ball('Finance').focus()
+    await userEvent.keyboard('{Enter}')
+    await screen.findByRole('dialog', { name: 'Group Finance' })
+    state.groups.splice(0, 1)
+    fireEvent.click(screen.getByRole('button', { name: 'Read again' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await later()
+    expect(view('Map')).toHaveFocus()
+  })
+
+  it('gives the focus to the switch when Back brings the map', async () => {
+    nav.query = ''
+    serveGroups()
+    const page = render(<GroupsPage />)
+    await loaded()
+    within(table()).getByRole('link', { name: 'Finance' }).focus()
+    await userEvent.keyboard(' ')
+    expect(await screen.findByRole('dialog', { name: 'Group Finance' })).toHaveFocus()
+    nav.query = 'view=map'
+    page.rerender(<GroupsPage />)
+    await later()
+    expect(view('Map')).toHaveFocus()
+  })
+
+  it('has its own loading, and says when it could not', async () => {
+    const state = serveGroups([])
+    state.failing.add('agents')
+    render(<GroupsPage />)
+    expect(screen.getByRole('status', { name: 'Loading the map' })).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent("Groups couldn't load.")
+    expect(document.querySelector('.groups-map')).toBeNull()
+    state.failing.clear()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    // Without a group the map still shows the agents.
+    await waitFor(() => expect(ball('Billing Agent')).toBeInTheDocument())
+    expect(screen.getByText('No groups yet.')).toBeInTheDocument()
   })
 })
 

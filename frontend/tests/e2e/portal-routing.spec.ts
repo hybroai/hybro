@@ -9,7 +9,8 @@ test.describe('Unified portal routing', () => {
       '/about',
       '/pricing',
       '/chat',
-      '/network',
+      '/groups',
+      '/groups/group-1',
       '/clients',
       '/connect',
       '/agents',
@@ -27,6 +28,10 @@ test.describe('Unified portal routing', () => {
     ['/manage/agents', '/agents'],
     ['/agents/new', '/agents?add=1'],
     ['/manage/agents/new', '/agents?add=1'],
+    ['/network', '/groups?view=map'],
+    ['/network?view=structure&scope=subnet%3Ag1&q=x', '/groups?view=map'],
+    ['/network?select=subnet%3Ag%2F1&view=structure', '/groups/g%2F1'],
+    ['/network?select=agent%3Aa%3Ab', '/agents/a%3Ab'],
     ['/network/agents/new', '/agents?add=1'],
     ['/network/agents/a%3Ab', '/agents/a%3Ab'],
     ['/manage/agents/a%3Ab', '/agents/a%3Ab'],
@@ -44,7 +49,8 @@ test.describe('Unified portal routing', () => {
       await page.goto('/about')
       await page.goto(from)
       await expect(page).toHaveURL(to)
-      await expect(page.getByRole('link', { name: 'Agents' }).first()).toBeVisible()
+      // An open window hides the menu from the roles.
+      await expect(page.getByRole('link', { name: 'Agents', includeHidden: true }).first()).toBeVisible()
       expect(visited).toEqual(['/about', from, to])
       await page.goBack()
       await expect(page).toHaveURL('/about')
@@ -158,16 +164,21 @@ test.describe('Unified portal routing', () => {
       await expect(page.getByRole('button', { name: /sidebar/i })).toHaveCount(0)
 
       for (const [name, url] of [
-        ['Overview', '/'], ['Sessions', '/sessions'], ['Agents', '/agents'], ['Network', '/network'], ['Clients', '/clients'], ['Connect', '/connect'], ['Rules', '/rules'],
+        ['Overview', '/'], ['Sessions', '/sessions'], ['Agents', '/agents'], ['Groups', '/groups'], ['Clients', '/clients'], ['Connect', '/connect'], ['Rules', '/rules'],
       ] as const) {
         await openMenu()
-        await entry(name).click()
+        // The page below an open entry can have its name.
+        await entry(name).first().click()
         await expect(page).toHaveURL(url)
-        // On a phone the menu stays open for the pages below Clients.
-        if (phone && name === 'Clients') continue
+        // On a phone the menu stays open for the pages below Agents and Clients.
+        if (phone && (name === 'Agents' || name === 'Clients')) continue
         if (phone) await expect(page.getByRole('dialog')).toHaveCount(0)
         await expectFrame()
-        if (name === 'Network') expect(await fitsWindow()).toBe(true)
+        if (name !== 'Groups') continue
+        await page.getByRole('radio', { name: 'Map' }).click()
+        await expect(page).toHaveURL('/groups?view=map')
+        await expectFrame()
+        expect(await fitsWindow()).toBe(true)
       }
 
       // Settings opens its pages below it, and folds them without leaving.
