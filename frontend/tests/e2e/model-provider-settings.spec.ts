@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
+import { mockApi } from './fixtures/mock-api'
 
 // Every setup route is mocked in the browser; nothing reaches a backend or a
 // model provider.
@@ -11,6 +12,7 @@ async function mockSetup(page: Page, initial: Status) {
   const posted: { path: string; url: string; body: unknown }[] = []
   const json = (route: Route, body: unknown, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) })
 
+  await mockApi(page, {})
   await page.route('**/setup/**', async route => {
     const request = route.request()
     const url = new URL(request.url())
@@ -70,7 +72,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await banner.getByRole('link', { name: 'Set up provider' }).click()
     await expect(page).toHaveURL(/\/settings\/model-provider$/)
 
-    const dialog = page.getByRole('region', { name: 'Model provider' })
+    const dialog = page.getByRole('main')
     if (viewport.width >= 768) {
       await expect(page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'Model provider' })).toHaveAttribute('aria-current', 'page')
     }
@@ -100,7 +102,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 test('ChatGPT sign-in offers the paste fallback even with a listener, then saves models', async ({ page }) => {
   const posted = await mockSetup(page, UNCONFIGURED)
   await page.goto('/settings/model-provider')
-  const dialog = page.getByRole('region', { name: 'Model provider' })
+  const dialog = page.getByRole('main')
 
   await dialog.getByRole('radio', { name: 'OpenAI' }).click()
   await dialog.getByRole('radio', { name: 'ChatGPT account' }).click()
@@ -132,5 +134,5 @@ test('Room Chat keeps a permanent banner and a disabled composer while unconfigu
   await expect(page.locator('[contenteditable="false"]').first()).toBeVisible()
   await banner.getByRole('link', { name: 'Set up provider' }).click()
   await expect(page).toHaveURL(/\/settings\/model-provider$/)
-  await expect(page.getByRole('region', { name: 'Model provider' })).toBeVisible()
+  await expect(page.getByRole('main')).toBeVisible()
 })

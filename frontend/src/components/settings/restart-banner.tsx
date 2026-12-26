@@ -1,92 +1,95 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
+import { RefreshCw } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
-import { SettingsNotice } from '@/components/settings/settings-notice'
 import { isRestarting, useInstanceSettings, useRestartServices, useRestartStarting } from '@/hooks/useInstanceSettings'
+import type { SettingsField } from '@/lib/api/settings'
+import { publicConfig } from '@/lib/config'
+import type { PublicConfig } from '@/lib/config-schema'
+import { cn } from '@/lib/utils'
 
-function joinLabels(labels: string[]): string {
-  if (labels.length <= 1) return labels.join('')
-  return `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`
+const names = (fields: SettingsField[]) => fields.map(field => field.label).join(', ')
+
+/** A browser reads these once per page load, so a page can still hold the value from before a restart. */
+function isStale({ key, value, restart_pending: waits }: SettingsField): boolean {
+  const [section, name] = key.split('.')
+  return section === 'frontend' && !waits && publicConfig()[name as keyof PublicConfig] !== value
 }
 
-/** Restart state on every Settings page: pending changes, a running restart, and its result. */
+function Note({ tone, role = 'status', action, children }: {
+  tone: 'waiting' | 'running' | 'failed'
+  role?: 'status' | 'alert'
+  action?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <div
+      role={role}
+      className={cn(
+        'flex max-w-[880px] flex-wrap items-center gap-3 rounded-[10px] py-2.5 pr-2.5 pl-4 text-[13.5px]',
+        tone === 'waiting' && 'bg-status-warning-soft text-status-warning',
+        tone === 'running' && 'bg-status-running-soft text-status-running',
+        tone === 'failed' && 'bg-status-error/10 text-status-error',
+      )}
+    >
+      <RefreshCw aria-hidden="true" className={cn('size-4 shrink-0', tone === 'running' && 'motion-safe:animate-spin')} />
+      <span className="min-w-0 flex-[1_1_200px]">{children}</span>
+      {action}
+    </div>
+  )
+}
+
+/** The restart note of every Settings page: saved settings that wait, a running restart, and one that failed. */
 export function RestartBanner() {
   const { data: view } = useInstanceSettings()
   const restart = useRestartServices()
   const starting = useRestartStarting()
-  // A completed restart is announced only when this page saw it run; each new run shows it again.
   const running = isRestarting(view)
-  const [wasRunning, setWasRunning] = useState(false)
-  const [sawRestart, setSawRestart] = useState(false)
-  const [dismissed, setDismissed] = useState(false)
-  // Browser settings are read once per page load, so a restart that applied them needs a reload here.
-  const [reloadLabels, setReloadLabels] = useState<string[]>([])
-  if (running !== wasRunning) {
-    setWasRunning(running)
-    if (running) {
-      setSawRestart(true)
-      setDismissed(false)
-      setReloadLabels((view?.fields ?? []).filter(field => field.restart_pending && field.key.startsWith('frontend.')).map(field => field.label))
+  const state = view?.restart.state
+
+  // Only a restart that this page saw is announced.
+  const sawRestart = useRef(false)
+  useEffect(() => {
+    if (running) sawRestart.current = true
+    else if (sawRestart.current) {
+      sawRestart.current = false
+      if (state === 'completed') toast.success('Hybro restarted.')
     }
-  }
+  }, [running, state])
+
   if (!view) return null
+  if (running || starting) return <Note tone="running">Restarting Hybro. This page connects again by itself.</Note>
 
-  if (running || starting) {
+  const restartNow = view.restart.available && view.restart_pending
+    ? <Button variant="secondary" size="console" onClick={() => restart.mutate()}>Restart now</Button>
+    : null
+
+  if (state === 'failed') {
     return (
-      <SettingsNotice tone="progress" title="Restarting Hybro…">
-        The backend, web app, MCP and agents are restarting. Stay on this tab; it reconnects by itself when they are back.
-      </SettingsNotice>
-    )
-  }
-
-  const restartNow = view.restart.available ? (
-    <Button onClick={() => restart.mutate()}>Restart now</Button>
-  ) : null
-
-  if (view.restart.state === 'failed') {
-    return (
-      <SettingsNotice tone="error" role="alert" title="Restart failed" action={view.restart_pending ? restartNow : null}>
+      <Note tone="failed" role="alert" action={restartNow}>
         The last restart failed: {view.restart.error ?? 'no reason was reported.'} Check the logs with <code className="font-mono">hybro logs</code>.
-      </SettingsNotice>
+      </Note>
     )
   }
 
   if (view.restart_pending) {
-    const labels = view.fields.filter(field => field.restart_pending).map(field => field.label)
-    const count = labels.length
+    const waiting = names(view.fields.filter(field => field.restart_pending))
     return (
-      <SettingsNotice
-        tone="warning"
-        title={count ? `Restart to apply ${count} saved ${count === 1 ? 'change' : 'changes'}` : 'Restart to apply saved changes'}
-        action={restartNow}
-      >
-        {count ? `${joinLabels(labels)} ${count === 1 ? 'is' : 'are'} saved. ` : ''}
-        Hybro keeps using the old values until it restarts.
-        {view.restart.available ? null : ' Restart Hybro from the terminal to apply them.'}
-      </SettingsNotice>
+      <Note tone="waiting" action={restartNow}>
+        {`Saved, but not in use yet${waiting ? `: ${waiting}` : ''}.`}
+        {view.restart.available ? '' : ' Restart Hybro from the terminal to use it.'}
+      </Note>
     )
   }
 
-  if (sawRestart && !dismissed && view.restart.state === 'completed') {
-    if (reloadLabels.length) {
-      return (
-        <SettingsNotice
-          tone="success"
-          title="Hybro restarted."
-          action={<Button onClick={() => window.location.reload()}>Reload page</Button>}
-        >
-          Reload this page to use the new {joinLabels(reloadLabels)}.
-        </SettingsNotice>
-      )
-    }
-    return (
-      <SettingsNotice
-        tone="success"
-        title="Hybro restarted. All saved settings are in effect."
-        action={<Button variant="ghost" size="sm" onClick={() => setDismissed(true)}>Dismiss</Button>}
-      />
-    )
-  }
-  return null
+  // In a source checkout a reload does not bring the new values.
+  const stale = view.restart.available ? names(view.fields.filter(isStale)) : ''
+  if (!stale) return null
+  return (
+    <Note tone="waiting" action={<Button variant="secondary" size="console" onClick={() => window.location.reload()}>Reload page</Button>}>
+      {`Reload this page to use the new ${stale}.`}
+    </Note>
+  )
 }

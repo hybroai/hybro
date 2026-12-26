@@ -176,7 +176,7 @@ test.describe('Unified portal routing', () => {
       expect(await page.evaluate(() => window.scrollY)).toBe(place)
       await openMenu()
       await entry('System').click()
-      await expect(page.getByRole('region', { name: 'System', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1, name: 'System' })).toBeVisible()
       expect(await page.evaluate(() => window.scrollY)).toBe(0)
       await page.goBack()
       await expect(page).toHaveURL('/settings/configuration')

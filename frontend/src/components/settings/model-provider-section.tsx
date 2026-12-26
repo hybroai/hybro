@@ -8,6 +8,7 @@ import { toast } from "sonner"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { SELECT_CLASS } from "@/components/ui/native-select"
 import { SegmentedControl } from "@/components/ui/segmented-control"
 import { LoadingButton } from "@/components/settings/loading-button"
 import { FormGroup } from "@/components/settings/form-group"
@@ -51,11 +52,6 @@ const IMAGE_SIZE_LABELS: Record<ImageSize, string> = {
   auto: "Auto",
 }
 const LOGIN_POLL_MS = 2000
-
-export const SELECT_CLASS = cn(
-  "border-input flex h-9 w-full min-w-0 rounded-md border bg-muted px-3 py-1 text-base md:text-sm",
-  "disabled:cursor-not-allowed disabled:opacity-50",
-)
 
 /** What the status card says, from the saved status and any sign-in in progress here. */
 type ProviderPhase = "not_set_up" | "signing_in" | "connected" | "expired"
@@ -298,17 +294,12 @@ export function ModelProviderSection() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authenticatedId, models.data])
 
-  const header = (
-    <h2 className="text-lg font-semibold">Model provider</h2>
-  )
-
   if (status.isPending) {
-    return <div className="flex flex-col gap-4">{header}<p className="text-sm text-muted-foreground">Loading model provider…</p></div>
+    return <div className="flex flex-col gap-4"><p className="text-sm text-muted-foreground">Loading model provider…</p></div>
   }
   if (status.isError || !current || !phase) {
     return (
       <div className="flex flex-col gap-4">
-        {header}
         <Alert variant="destructive"><AlertDescription>{setupErrorMessage(status.error)}</AlertDescription></Alert>
       </div>
     )
@@ -419,8 +410,6 @@ export function ModelProviderSection() {
 
   return (
     <div className="flex flex-col gap-4">
-      {header}
-
       <div role="status" data-testid="model-provider-status" data-phase={phase} className={cn("flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3.5", PHASE_FRAME[phase])}>
         <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full bg-current", PHASE_TEXT[phase])} />
         <span className="flex flex-[1_1_240px] flex-col gap-0.5">
