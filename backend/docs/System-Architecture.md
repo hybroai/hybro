@@ -1058,15 +1058,18 @@ registered on `events.CATALOG`. Code logs through
 - An unknown event, a missing required field, or a renamed key still emits the
   line, annotated with `catalog_violation`. The test suite sets
   `CATALOG.strict = True`, which raises instead.
-- `system=True` marks lifecycle events, and `emit` sets `_hybro_system` on
-  their records; the diagnostics store keeps them at INFO and above (subject to `backend.log_level`): `startup_completed`,
+- `system=True` marks the events the diagnostics store keeps at INFO and above
+  (subject to `backend.log_level`), and `emit` sets `_hybro_system` on their
+  records. They are the lifecycle events and the end of each step's work, which
+  holds ids, the state, the error code, the duration and the class of an
+  exception, and no text or address: `startup_completed`,
   `shutdown_started`, `provider_config_reloaded`,
   `provider_config_reload_failed`, `agent_registered`,
   `bundled_agent_registered`, `agent_deactivated`, `agent_reactivated`,
   `local_agents_deactivated`, `job_run_completed`, `job_iteration_failed`,
   `sse_subscription_refused`,
-  `client_token_not_required_on_public_listener`, `released_sessions_copied` and
-  `released_sessions_deleted`.
+  `client_token_not_required_on_public_listener`, `released_sessions_copied`,
+  `released_sessions_deleted` and `step_call_ended`.
   The per-call transport events (`http_request_completed`,
   `llm_call_completed`, `a2a_call_completed`) are not system events.
 - `common.middleware.request_logging` emits one `http_request_completed` per
@@ -1404,7 +1407,7 @@ handler (`common.observability.sinks`) once its collections exist.
   documents by size, so there is no TTL and no secondary index; history
   survives a restart on the data volume. The store only sees records that
   pass `backend.log_level`: at `WARNING`, INFO system events such as
-  `startup_completed` are not stored.
+  `startup_completed` and `step_call_ended` are not stored.
 - `ensure_indexes` creates both collections capped (converting one that exists
   uncapped) and never raises: a failure emits `diagnostics_store_unavailable`
   and the store is not started.
@@ -4320,7 +4323,7 @@ produced inside the request, found with `trace_id=<request id>`. An unhandled
 exception's `uvicorn.error` record is logged after the request context ends
 and carries no id.
 
-**System events.** The 14 system events and their marker are listed under
+**System events.** The system events and their marker are listed under
 "Logging events". For the jobs the store holds transitions, not one record per tick
 (see "Background Jobs"); `job_iteration_failed` is logged on every occurrence.
 `startup_completed` carries an allowlisted configuration summary
