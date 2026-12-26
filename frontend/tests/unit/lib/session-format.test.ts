@@ -47,6 +47,18 @@ describe('session formatting', () => {
     expect(formatMessageTime(new Date(2026, 11, 25, 18, 26).toISOString(), today)).toBe('6:26 PM')
     expect(formatMessageTime(new Date(2026, 11, 24, 18, 26).toISOString(), today)).toBe('Dec 24, 6:26 PM')
     expect(formatMessageTime(null, today)).toBe('')
+
+    // Safari puts "at" and no comma between the day and the time.
+    const chrome = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'format')!
+    Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', {
+      configurable: true,
+      get() { return (date: Date) => (chrome.get!.call(this)(date) as string).replace(', ', ' at ') },
+    })
+    try {
+      expect(formatMessageTime(new Date(2026, 11, 25, 18, 26).toISOString(), today)).toBe('6:26 PM')
+    } finally {
+      Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', chrome)
+    }
   })
 
   it.each([

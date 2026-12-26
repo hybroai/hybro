@@ -24,26 +24,21 @@ export function sessionClientLabel(session: { client_label: string | null, clien
 
 // Session times are always shown in English, whatever the browser locale.
 const LOCALE = 'en-US'
+const TIME = { hour: 'numeric', minute: '2-digit' } as const
+const clean = (text: string) => text.replace(/ /g, ' ')
 
 export function formatSessionTime(value: string | null | undefined, timeZone?: string): string {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
-  return new Intl.DateTimeFormat(LOCALE, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZone,
-  })
-    .format(date)
-    .replace(/ /g, ' ')
+  return clean(new Intl.DateTimeFormat(LOCALE, { month: 'short', day: 'numeric', ...TIME, timeZone }).format(date))
 }
 
 /** The time of a message, with its day unless that is `today` (a `toDateString`). */
 export function formatMessageTime(value: string | null | undefined, today: string): string {
-  const text = formatSessionTime(value)
-  return text && new Date(value!).toDateString() === today ? text.slice(text.indexOf(', ') + 2) : text
+  const date = new Date(value ?? NaN)
+  // Not cut out of the longer text: Safari writes "Dec 26 at 6:26 PM".
+  return date.toDateString() === today ? clean(new Intl.DateTimeFormat(LOCALE, TIME).format(date)) : formatSessionTime(value)
 }
 
 /** How long ago, as "5 min ago". */
