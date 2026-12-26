@@ -41,6 +41,16 @@ export function formatMessageTime(value: string | null | undefined, today: strin
   return date.toDateString() === today ? clean(new Intl.DateTimeFormat(LOCALE, TIME).format(date)) : formatSessionTime(value)
 }
 
+/** A day, as "Today" or "Nov 28", with the year when that is another one. */
+export function formatDay(value: string, now: number): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const today = new Date(now)
+  if (date.toDateString() === today.toDateString()) return 'Today'
+  const year = date.getFullYear() === today.getFullYear() ? undefined : 'numeric'
+  return new Intl.DateTimeFormat(LOCALE, { month: 'short', day: 'numeric', year }).format(date)
+}
+
 /** How long ago, as "5 min ago". */
 export function formatAgo(value: string, now: number): string {
   const minutes = Math.floor((now - Date.parse(value)) / 60_000)

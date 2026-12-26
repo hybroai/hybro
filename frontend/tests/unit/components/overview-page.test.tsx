@@ -113,7 +113,7 @@ describe('OverviewPage', () => {
     expect(card('Error rate').queryByRole('link')).toBeNull()
     expect(screen.getByText('No sessions yet')).toBeInTheDocument()
     expect(screen.getByText('Connect a client, such as Claude Code, and its work shows up here.')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Connect a client' })).toHaveAttribute('href', '/connect/mcp')
+    expect(screen.getByRole('link', { name: 'Connect a client' })).toHaveAttribute('href', '/connect')
     expect(rows()).toHaveLength(4)
   })
 

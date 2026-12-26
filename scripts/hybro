@@ -882,7 +882,7 @@ print_open_listener_warning() {
     docker exec "$CONTAINER" test -f "$CLIENT_HELPER" >/dev/null 2>&1 || return 0
     requirement=$(docker exec "$CONTAINER" "$DIAG_PYTHON" "$CLIENT_HELPER" requirement 2>/dev/null) || return 0
     [ "$requirement" = off ] || return 0
-    say "WARNING: Hybro listens on an address other machines can reach, and its Client API takes requests without a client token. Anyone who can reach this port can send work to your agents. Turn the requirement on in Access, Clients."
+    say "WARNING: Hybro listens on an address other machines can reach, and its Client API takes requests without a client token. Anyone who can reach this port can send work to your agents. Turn on \"Require a client token\" on the Clients page."
 }
 
 # A usage error of hybro owner or hybro client: exit 2 before Docker is used.

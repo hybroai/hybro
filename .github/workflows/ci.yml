@@ -491,7 +491,7 @@ jobs:
         env:
           NEXT_PUBLIC_API_BASE_URL: http://localhost:3100/api/v1
           PLAYWRIGHT_BASE_URL: http://localhost:3100
-        run: npx playwright test tests/e2e/functional-hitl-workflow.spec.ts tests/e2e/sessions.spec.ts tests/e2e/clients-table.spec.ts tests/e2e/sessions-table.spec.ts tests/e2e/agents.spec.ts tests/e2e/session-page.spec.ts tests/e2e/notifications.spec.ts tests/e2e/use-case-cards.spec.ts tests/e2e/keyboard-focus.spec.ts tests/e2e/portal-routing.spec.ts tests/e2e/chat-composer.spec.ts tests/e2e/hidden-chat-tabs.spec.ts tests/e2e/model-provider-settings.spec.ts tests/e2e/account.spec.ts tests/e2e/instance-settings.spec.ts
+        run: npx playwright test tests/e2e/functional-hitl-workflow.spec.ts tests/e2e/sessions.spec.ts tests/e2e/clients-table.spec.ts tests/e2e/sessions-table.spec.ts tests/e2e/agents.spec.ts tests/e2e/session-page.spec.ts tests/e2e/notifications.spec.ts tests/e2e/use-case-cards.spec.ts tests/e2e/keyboard-focus.spec.ts tests/e2e/portal-routing.spec.ts tests/e2e/chat-composer.spec.ts tests/e2e/hidden-chat-tabs.spec.ts tests/e2e/model-provider-settings.spec.ts tests/e2e/account.spec.ts tests/e2e/instance-settings.spec.ts tests/e2e/mcp-connection.spec.ts
 
       - name: Dump Container and Mock LLM Logs on Failure
         if: failure()

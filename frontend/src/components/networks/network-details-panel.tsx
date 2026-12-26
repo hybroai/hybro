@@ -167,7 +167,7 @@ export function NetworkDetailsPanel({
               <Pencil data-icon="inline-start" aria-hidden="true" />Manage members
             </Button>
             <Button variant="secondary" size="sm" asChild>
-              <Link href={routes.connectMcp}><Plug data-icon="inline-start" aria-hidden="true" />Access</Link>
+              <Link href={routes.connect}><Plug data-icon="inline-start" aria-hidden="true" />Connect</Link>
             </Button>
             <Button variant="destructive" size="sm" onClick={onDelete} disabled={pending}>
               <Trash2 data-icon="inline-start" aria-hidden="true" />Delete subnet

@@ -30,8 +30,10 @@ describe('canonical portal routes', () => {
     expect(routes.network).toBe('/network')
     expect(routes.agents).toBe('/agents')
     expect(routes.addAgent).toBe('/agents?add=1')
-    expect(routes.connectMcp).toBe('/connect/mcp')
-    expect(routes.connectApi).toBe('/connect/api')
+    expect(routes.clients).toBe('/clients')
+    expect(routes.client('client/1')).toBe('/clients/client%2F1')
+    expect(routes.connect).toBe('/connect')
+    expect(routes.connectWith('http')).toBe('/connect?with=http')
     expect(routes.rules).toBe('/rules')
   })
 

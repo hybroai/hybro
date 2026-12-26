@@ -10,14 +10,15 @@ const CLIENT = {
   last_used_at: null, last_used_via: null, revoked_at: null, managed: false,
 }
 
-async function openClients(page: Page) {
+async function openClients(page: Page, path = '/clients') {
   await mockApi(page, {
     // The list and the create share this path; each reads its own fields.
     clients: { ...CLIENT, client_id: 'client-2', name: 'Nightly job', token: 'hybro_client_fake-token', clients: [CLIENT] },
     'clients/token-requirement': { required: true, started_off: false, updated_at: '2026-12-23T22:48:00Z' },
   })
-  await page.goto('/connect/clients')
-  await expect(page.getByRole('button', { name: 'Actions for CI bot' })).toBeVisible()
+  await page.goto(path)
+  // Its row, or its page.
+  await expect(page.getByRole('main').getByText('CI bot').first()).toBeVisible()
 }
 
 async function openCreateDialog(page: Page) {
@@ -50,7 +51,7 @@ test('creating a client returns the focus to the button too', async ({ page }) =
 
 for (const action of ['Rename', 'Rotate token', 'Revoke']) {
   test(`closing the ${action} dialog returns the focus to the client's Actions button`, async ({ page }) => {
-    await openClients(page)
+    await openClients(page, '/clients/client-1')
     const actions = page.getByRole('button', { name: 'Actions for CI bot' })
     await actions.focus()
     await page.keyboard.press('Enter')
@@ -233,7 +234,7 @@ test('Tab goes through the bar, then the menu from top to bottom, then the page'
     }))
   }
   expect(order).toEqual([
-    'Hybro, go to Overview', 'Notifications', 'Overview', 'Sessions', 'Chat', 'Agents', 'Network', 'Access', 'Rules', 'Settings', 'Model provider', 'General', 'System',
+    'Hybro, go to Overview', 'Notifications', 'Overview', 'Sessions', 'Chat', 'Agents', 'Network', 'Clients', 'Rules', 'Settings', 'Model provider', 'General', 'System',
     ...['Documentation', 'Discord', 'X', 'LinkedIn', 'GitHub'].map(name => `${name}, opens in a new tab`),
     expect.stringMatching(/Owner Account menu$/), 'page',
   ])

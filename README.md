@@ -147,7 +147,7 @@ API. From a checkout, use the checkout address in the table above.
 
 ### Client token
 
-MCP and the API need a client token. Create one under **Access**, **Clients**,
+MCP and the API need a client token. Create one on the **Clients** page,
 or:
 
 ```bash
@@ -203,11 +203,11 @@ token:
 
 The client can then find agents, send a message, and read the session. If a
 check rule holds a step, approve it in **Notifications**. Setup snippets for common
-assistants are under **Access**. Tool list:
+programs are on the **Connect** page, under **Clients**. Tool list:
 [MCP details](backend/README.md#local-mcp-access).
 
 <p align="center">
-  <img src="assets/screenshots/connect.png" alt="The Access page with the MCP address and client setup commands" width="800">
+  <img src="assets/screenshots/connect.png" alt="The Connect page with the MCP address and the setup of a program" width="800">
 </p>
 
 ### Over the API

@@ -8,8 +8,9 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSessionConversation } from '@/hooks/useSessionConversation'
 import { ApiError } from '@/lib/api-client'
-import { formatAgo, sessionClientName } from '@/lib/session-format'
+import { formatAgo } from '@/lib/session-format'
 import { SESSION_STATUS, sessionStatus } from '@/lib/status'
+import { ClientLink } from './client-link'
 import { Conversation } from './conversation'
 
 const DETAILS = 'grid-cols-[128px_minmax(0,1fr)] max-md:grid-cols-[112px_minmax(0,1fr)]'
@@ -32,7 +33,7 @@ export function SessionPane({ sessionId }: { sessionId: string }) {
       <DetailList
         className={DETAILS}
         rows={[
-          ['Client', sessionClientName(record.data)],
+          ['Client', <ClientLink key="client" session={record.data} />],
           ['Last activity', <time key="activity" dateTime={lastActivity}>{formatAgo(lastActivity, now)}</time>],
         ]}
       />

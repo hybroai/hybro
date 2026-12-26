@@ -6,7 +6,7 @@
 
 ## 1. Overview
 
-Hybro Frontend is a Next.js App Router application for the Hybro multi-agent platform. A single unified portal provides an Overview, the Network workspace (agents, subnets, and their relationships), the list and pages of the agents, Rooms (chat, room timelines, HITL replies, file attachments), the Sessions of all clients, Access pages for MCP and HTTP API access, pricing, and public information pages.
+Hybro Frontend is a Next.js App Router application for the Hybro multi-agent platform. A single unified portal provides an Overview, the Network workspace (agents, subnets, and their relationships), the list and pages of the agents, Rooms (chat, room timelines, HITL replies, file attachments), the Sessions of all clients, the Clients that send work and how to Connect one over MCP or the HTTP API, pricing, and public information pages.
 
 The app talks to the backend through REST APIs and room-scoped Server-Sent Events (SSE). The room UI uses normalized message state, transient streaming buffers, selector-driven view models, and a conversation renderer built around turns rather than raw message rows.
 
@@ -92,7 +92,7 @@ image serves every install:
 carries only the traced server and static files. When `HYBRO_FRONTEND_CONFIG`
 is present at build time (`npm run dev`) it compiles server-side rewrites: its
 `api_prefix` to the backend on 8000, and `/mcp` and `/mcp/*` to the native MCP
-server on `127.0.0.1:8001`, so the Access page's `{origin}/mcp` answers in
+server on `127.0.0.1:8001`, so the Connect page's `{origin}/mcp` answers in
 development too. The image builds without a projection and compiles no
 rewrites, because Caddy routes the API and MCP on the same port. `src/app/layout.tsx` sets `dynamic = "force-dynamic"`, so
 no page is prerendered with one deployment's settings and server code always
@@ -109,9 +109,9 @@ about it. The standalone server listens on `127.0.0.1:3000` behind Caddy.
 An empty `api_base_url` means same origin: `getApiUrl` then returns a relative
 `{api_prefix}/...` path, which the browser sends to the address it loaded the
 page from (Caddy in the image; the Next rewrite in `npm run dev`). API modules therefore never pass these URLs to `new URL()`; query
-strings are appended with `URLSearchParams`. In this mode the Access page shows
-the page origin as the API base URL; otherwise it shows the projection's
-`api_base_url`. The MCP address is always `{origin}/mcp`.
+strings are appended with `URLSearchParams`. In this mode the Connect page shows
+the page origin with `api_prefix` as the API address; otherwise it shows the
+projection's `api_base_url` with `api_prefix`. The MCP address is always `{origin}/mcp`.
 
 Neither dotenv files nor `auth.json` are browser configuration inputs. Server
 credentials are runtime-only and never build arguments. A browser gets a new
@@ -164,8 +164,12 @@ src/app/
     |-- network/agents/[id]/page.tsx  # deprecated redirect -> /agents/[id]
     |-- network/agents/new/page.tsx   # deprecated redirect -> /agents?add=1
     |-- rules/page.tsx           # Rules: the owner's check rules
-    |-- connect/mcp/page.tsx
-    |-- connect/api/page.tsx
+    |-- clients/page.tsx         # Clients: the list, with a side pane
+    |-- clients/[id]/page.tsx    # one client
+    |-- connect/page.tsx         # how a program connects
+    |-- connect/clients/page.tsx # deprecated redirect -> /clients
+    |-- connect/mcp/page.tsx     # deprecated redirect -> /connect
+    |-- connect/api/page.tsx     # deprecated redirect -> /connect?with=http
     |-- settings/layout.tsx      # page content, restart banner, Settings sections
     |-- settings/page.tsx        # redirect -> /settings/model-provider
     |-- settings/model-provider/page.tsx
@@ -197,19 +201,24 @@ The application exposes one unprefixed route tree with these destinations:
 - `/agents` and `/agents/[id]`: the agents list and the page of one agent.
   `/agents?add=1` opens the window "Add agent".
 - `/chat` and `/room/[id]`: Chat (chat home and room workspace).
-- `/connect/mcp` and `/connect/api`: Access pages (MCP and API tabs).
+- `/clients` and `/clients/[id]`: the owner's clients, and one of them
+  (`?tab=sessions` opens its sessions).
+- `/connect`: how a program connects; `?with=` names the program (`cursor`,
+  `codex`, `vscode`, `other`, `http`), Claude Code without it.
 - `/settings/model-provider`, `/settings/configuration`, and
   `/settings/system`: instance Settings; `/settings` redirects to Model
   provider.
 - `/account`: the owner's name, email, password and signed-in browsers, reached
   from the user menu.
 
-There is no host-based route rewrite. `/manage`, `/manage/agents*`, `/agents/new`
-and `/network/agents/*` are page-level `redirect()` routes that go to their
-canonical equivalents in one step. They are
+There is no host-based route rewrite. `/manage`, `/manage/agents*`, `/agents/new`,
+`/network/agents/*`, `/connect/clients`, `/connect/mcp` and `/connect/api` are
+page-level `redirect()` routes that go to their canonical equivalents in one
+step. They are
 deprecated and will be removed in a later release. `src/lib/routes.ts` is the canonical route vocabulary
 (`overview`, `network`, `networkWith(query)`, `agents`, `agent(id)`,
-`addAgent`, `sessionsWith(filters)`, `connectMcp`, `connectApi`, `account`, `settings`,
+`addAgent`, `sessionsWith(filters)`, `clients`, `client(id)`, `connect`,
+`connectWith(program)`, `account`, `settings`,
 `settingsModelProvider`, `settingsConfiguration`, `settingsSystem`, `chat`,
 `room(id)`).
 
@@ -285,7 +294,8 @@ src/components/
 |-- notifications/            # NotificationsBell in the top bar, and its pane
 |-- networks/                 # Network workspace: toolbar, SVG graph, structure view, details panel, add-to-subnet menu, Agent picker
 |-- subnets/                  # one subnet dialog (create/edit), delete confirmation, room/chat dialog host
-|-- connect/                  # Access pages, per-assistant setups, copyable access materials
+|-- clients/                  # Clients list, its side pane, the page of a client, and their windows
+|-- connect/                  # Connect page, the setup of each program, token requirement switch and notice
 |-- rules/                    # Rules page: ordered check rules, add/edit/delete/reorder
 |-- providers/                # React Query provider
 |-- settings/                 # Settings page sections and form rows, restart banner
@@ -1237,7 +1247,7 @@ segment.
   Chat history excludes session containers because
   the backend history filters them out.
 - `/network`: the Network workspace (see below).
-- `/connect/mcp`, `/connect/api`: Access pages (MCP and API tabs, no scope control).
+- `/clients`, `/clients/[id]`, `/connect`: see Clients and Connect.
 - `/about`, `/pricing`: public pages.
 
 Agent API responses use the backend `AgentRouteResponse` shape (flat
@@ -1327,19 +1337,19 @@ The menu is `PortalSidebar`. It draws the entries of `CONSUMER_NAV`
 - **Overview** opens `/`.
 - Work: **Sessions** opens `/sessions`. **Chat** opens `/chat` and is current on
   Room routes too. The menu has no numbers; the bell has (see Notifications).
-- Manage: **Agents**, **Network**, **Access** (`/connect/clients`, current on `/connect/*`),
+- Manage: **Agents**, **Network**, **Clients** (`/clients`, current on `/connect` too),
   **Rules**, and **Settings**.
 
-Two entries open more of the menu:
+Three entries open more of the menu:
 
-- **Settings** (`pages`) shows Model provider, General and System below it
-  while one of them is the open page.
+- **Clients** and **Settings** (`pages`) show their pages below them while one of
+  them is open: Clients and Connect; Model provider, General and System.
 - **Chat** (`ownMenu`) replaces the main menu on `/chat` and Room routes with a
   back arrow, **New chat**, and the chat history. The arrow shows the main menu
   without leaving the chat. The focus moves to the arrow, or to **Chat** on the
   way back.
 
-A click on either entry inside its own section folds or opens that part again
+A click on such an entry inside its own section folds or opens that part again
 without leaving the page. The next page opens it again; nothing is stored.
 
 Below the scrolling part are the documentation link, the community links and the
@@ -1431,8 +1441,8 @@ without changing `scope`. Below 900px the scope list becomes a select, rows
 stack, and the details panel becomes a bottom sheet.
 
 Details panel: a subnet shows name, description, copyable ID (monospace),
-members with status indicators, and **Manage members**, **Access** (opens
-`/connect/mcp`), and **Delete subnet** (red,
+members with status indicators, and **Manage members**, **Connect** (opens
+`/connect`), and **Delete subnet** (red,
 confirmed in `SubnetDeleteDialog`). An agent shows avatar, name, version and
 provider, description, status, origin, room calls, skills, subnet chips, **Open
 details**, and the **Add to subnet** menu (`add-to-subnet-menu.tsx`): each
@@ -1461,75 +1471,66 @@ catalog read with saved data shows an inline alert with Retry. Writes apply the
 server's canonical result and cancel in-flight reads. Dragging a node fixes only
 that node's `fx/fy` until release. Node positions are transient and not persisted.
 
-### Access workspace
+### Clients and Connect
 
-`/connect/clients`, `/connect/mcp` and `/connect/api` render one `ConnectPage`
-(`src/components/connect/connect-page.tsx`) titled "Access" with a top-level
-Clients / MCP / API tab that navigates between the three routes; the nav's
-Access entry opens Clients. The page is deliberately minimal and written for a
-non-technical reader. Opened over plain HTTP from another machine, it shows
-`PlainHttpWarning` with text about client tokens crossing the network in the
-clear.
+`/clients` renders `ClientsPage` (`src/components/clients/clients-page.tsx`):
+the owner's clients from `useClients` (`GET {api_prefix}/clients`, read again
+every 15 s) with their status (`clientStatus`: Active, Not connected yet,
+Revoked), the way they connected last (`last_used_via`, "Built in" for Hybro
+Chat, a dash read as "Not known"), their sessions of the last 30 days
+(`useSessionUsage`), last use and creation. Search, status and order are state
+of the page, not of the address. Quickview and Space open `ClientPane`. When
+only the usage read fails, the counts stay empty and a line says so; a missing
+count is never shown as 0.
 
-The Clients tab (`ClientsPanel`, `clients-panel.tsx`) lists the owner's
-clients through `useClients` (`GET {api_prefix}/clients`): name, the token's
-last four characters or "Revoked", last use ("Never"), how it last connected
-(**Connects through**: "API" or "MCP" from `last_used_via`, a dash labelled
-"Not known" before a recorded use), creation date, and a
-**Sessions** link to `/sessions?client={client_id}`. Each row's menu renames
+`/clients/[id]` renders `ClientPage`. There is no read for one client: it is
+found in the list. The Overview tab shows the figures, the agents it uses
+(names from `useNetworks`, because the usage holds ids only), "Connect this
+client" and the technical details; the Sessions tab (`?tab=sessions`) shows the
+shared `SessionsTable` with `useClientSessions`, which asks from the same
+moment as the usage read, so the figure and the list agree. The menu renames
 (`PATCH /clients/{id}`), rotates (`POST /clients/{id}/rotate`) or revokes
-(`POST /clients/{id}/revoke`) after a confirmation. **Create client**
-(`POST /clients`) and a rotation show the new token once in `ShowOnceToken`
-(`show-once-token.tsx`, built on `useCopy`) with a Claude Code command and an API request that contain it. The token lives
-only in the dialog's component state: closing the dialog drops it, and it is
-never written to browser storage, a URL or a log.
+(`POST /clients/{id}/revoke`). A revoked client can only be renamed. A client
+Hybro manages (`managed: true`, Hybro Chat) has no menu; the backend refuses
+those changes with 409 `client_managed`.
 
-A client Hybro manages (`managed: true`, such as the bundled orchestrator) is
-listed like any other and marked "Managed by Hybro" under its name at every
-width. Its menu keeps Rename, Rotate token and Revoke (the last two only while
-it has a token), rendered disabled; its **Sessions** link stays.
-The backend refuses those changes with 409 `client_managed`.
+All windows are in `client-windows.tsx`. **Create client** (`POST /clients`)
+and a rotation show the new token once. It is only in the result of that
+request, held by the open window: `useClientRequest` sets `gcTime: 0` and the
+window is mounted only while it is open, so closing it drops the token. It is
+never written to browser storage, a URL, the query cache or a log. The page
+holds a masked text until **Show token**; Copy copies the real token and the
+real setup all the same. The windows stand outside the loading, error and "not
+found" states, so a failed read of the list cannot close one. Nothing closes a
+window while its request runs, and a click beside it closes neither a question
+nor the token step. All these requests use `networkMode: 'always'`, so none
+waits and runs later unseen; without an answer each window says what may be true
+(`clientErrorMessage`), and the clients are read again.
 
-The same tab holds the token requirement switch (`RequirementSwitch`,
-`token-requirement.tsx`): `useTokenRequirement` reads
+Clients also holds the token requirement switch (`RequirementSwitch`,
+`src/components/connect/token-requirement.tsx`): `useTokenRequirement` reads
 `GET {api_prefix}/clients/token-requirement` (key
-`['clients', 'token-requirement']`), and a change asks for confirmation that
-states its consequence before `PUT` sends it. While the requirement is off,
-`TokenRequirementBanner` (a `NoticeBanner` from `setup-banner.tsx`) shows on
-every Access tab with a **Learn more** dialog that explains it and holds the
-switch; dismissing it stores the requirement's `updated_at` under
-`hybro.token-requirement.banner-dismissed` (`createDismissalStore`,
-`src/lib/dismissal.ts`), so turning it off again shows the banner again. The
-Overview shows `TokenRequirementNotice` once, for an install whose
-requirement started off (`started_off`), until dismissed
-(`hybro.token-requirement.notice-dismissed`).
+`['clients', 'token-requirement']`), and both directions ask first
+(`RequirementWindow`) before `PUT` sends the change. While it is off, a note
+above the list says so. The Overview shows `TokenRequirementNotice` once, for
+an install whose requirement started off (`started_off`), until dismissed
+(`hybro.token-requirement.notice-dismissed`, `createDismissalStore`).
 
-The MCP tab shows the MCP address (`mcpUrl(pageOrigin)`: `{origin}/mcp`) on
-every listener, with one primary
-**Copy address** button, then "Add Hybro to your assistant" with tabs for
-Claude Code, Cursor, Codex, VS Code, and Other. Each assistant tab holds only
-one snippet with a hint of where it goes and a copy button (a `claude mcp add`
-command for Claude Code, `mcpServers` or `servers` JSON, or Codex's
-`config.toml` lines), built by `client-setups.ts`. Each snippet carries an
-`Authorization: Bearer <client token>` header, a placeholder the reader
-replaces with a token from the Clients tab. A **Features** section lists
-the two capabilities in plain language: discover agents and send tasks. There
-is no scope control, no status probe, and no step-by-step prose.
-
-The API tab shows the public runtime `api_base_url` (the page origin when it is
-empty) with a copy button, the
-request examples built by `access-material.ts` (discovery via
-`GET {api_prefix}/agents/discovery`, and sending a message in a session via
-`POST {api_prefix}/sessions/messages` followed by the check
-`GET {api_prefix}/sessions/{session_id}`, each with a copy button and the
-same `<client token>` header placeholder), and the same Features section
-phrased for HTTP. The page reads no query parameters, and its examples carry
-no `group_id`.
-
-The MCP and API tabs never execute discovery, register clients, send messages,
-or invoke a model. Copy failures expose manual-copy instructions and select the
-text; outside the show-once dialog, copied text never includes a real token.
-The System page probes `/hybro-mcp`, through `useMcpStatus`.
+`/connect` renders `ConnectPage` (`src/components/connect/connect-page.tsx`)
+with a tab for each program: Claude Code, Cursor, Codex, VS Code, Other, and
+HTTP API. An MCP program shows the address `{origin}/mcp` (`mcpUrl`), one
+setup text from `client-setups.ts` and four of the MCP tools. HTTP API shows the
+API base with its prefix and the requests of `http-examples.ts`: find an agent
+(`GET /agents/search`), send a message (`POST /sessions/messages`), check a
+session (`GET /sessions/{session_id}`) and follow it
+(`GET /sessions/{session_id}/events`). Each carries
+`Authorization: Bearer <client token>`, a placeholder the reader replaces. The
+page sends no request of its own. `program-setup.tsx` holds the program tabs and
+the text box that Connect, the client page and the token step share. `useCopy`
+says beside the text what happened; when the browser has no clipboard, as over
+plain HTTP, it shows the real text and selects it. Opened over plain HTTP from
+another machine, Connect, the create window and the rotate question show
+`PlainHttpWarning` with text about client tokens.
 
 ### Rules page
 
@@ -1891,7 +1892,7 @@ component test that lets MSW answer real API-client requests calls
 `stubFetchWithoutSignal()` in `beforeEach` and `vi.unstubAllGlobals()` in
 `afterEach`.
 
-Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including the Network URL state, search, graph label rules, structure grouping, status mapping, the agents list, the Overview, and access materials. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Network workspace, and the Access pages.
+Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including the Network URL state, search, graph label rules, structure grouping, status mapping, the agents list, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Network workspace, and the Clients and Connect pages.
 
 ## 15. Current Directory Inventory
 

@@ -115,6 +115,7 @@ describe('The side pane', () => {
     expect(within(dialog).getByRole('heading', { name: 'Second' })).toBeTruthy()
     expect(dialog.textContent).toContain('2 of 3')
     expect(within(dialog).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/sessions/s%202')
+    expect(within(dialog).getByRole('link', { name: 'CI bot' })).toHaveAttribute('href', '/clients/client_ci')
     // Neither a click nor a focus beside it closes it.
     await user.click(screen.getByRole('searchbox'))
     expect(await pane('Second')).toBe(dialog)

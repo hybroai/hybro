@@ -106,10 +106,11 @@ does not change.
 **Carried forward.** Each item is done at the point named.
 
 - After the next release, in one removal change:
-  - the seven deprecated redirect pages: `/manage`, `/manage/agents`,
+  - the ten deprecated redirect pages: `/manage`, `/manage/agents`,
     `/manage/agents/[id]`, `/manage/agents/new`, `/agents/new`,
-    `/network/agents/[id]` and `/network/agents/new`. `/agents` and
-    `/agents/[id]` are pages again and stay
+    `/network/agents/[id]`, `/network/agents/new`, and the three of the old
+    Access page, `/connect/clients`, `/connect/mcp` and `/connect/api`.
+    `/agents` and `/agents/[id]` are pages again and stay
   - the room SSE status route, `GET /sse/room/{conversation_id}/status`
   - the three agent capability-issue routes, with their service code and the
     `capability_issue_threshold` setting; nothing records a capability issue
@@ -179,7 +180,7 @@ Nothing depends on an authentication mode or on how the instance was started.
      requests that carry a token.
    - Sessions from before this phase keep their stored label, shown as not
      verified. No stored data is rewritten.
-2. **The Clients tab.** The Connect page (named Access in today's UI) gains a
+2. **The Clients tab.** The Connect page (then named Access) gains a
    Clients tab before MCP and API.
    - It lists each client: name, how it connects, last use, creation date and
      the last four characters of its token. Hybro stores those four

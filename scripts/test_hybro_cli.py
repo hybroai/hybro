@@ -1937,7 +1937,7 @@ DEPRECATED_INSECURE = (
 OPEN_WARNING = (
     "WARNING: Hybro listens on an address other machines can reach, and its "
     "Client API takes requests without a client token. Anyone who can reach this "
-    "port can send work to your agents. Turn the requirement on in Access, Clients."
+    "port can send work to your agents. Turn on \"Require a client token\" on the Clients page."
 )
 
 

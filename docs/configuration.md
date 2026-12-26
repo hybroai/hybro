@@ -70,7 +70,7 @@ source.
 
 Whether the Client API requires a client token is product state, not
 configuration: the backend stores it in its database, the owner changes it
-under Access, Clients without a restart, and no file or variable sets it.
+on the Clients page without a restart, and no file or variable sets it.
 
 ## Edit configuration
 

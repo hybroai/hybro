@@ -116,7 +116,7 @@ function NoSessions({ userId }: { userId: string }) {
       <>
         No sessions yet
         <p className="text-muted-foreground">Connect a client, such as Claude Code, and its work shows up here.</p>
-        <Button asChild variant="secondary" size="console" className="mt-1.5"><Link href={routes.connectMcp}>Connect a client</Link></Button>
+        <Button asChild variant="secondary" size="console" className="mt-1.5"><Link href={routes.connect}>Connect a client</Link></Button>
       </>
     )
   }

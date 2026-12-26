@@ -2155,8 +2155,8 @@ boots into `credential_invalid`), generates missing internal credentials, and
 reads the transport variables `HYBRO_LISTEN` (`loopback` or `public`; missing
 means `public`), `HYBRO_PUBLIC_PORT`, and `HYBRO_INSECURE_NO_AUTH`. A public listener needs no
 flag; the entrypoint prints one routine line for it, saying that the Panel
-needs the owner's sign-in and that the client-token requirement is set under
-Access, Clients (the backend, which reads it, warns when it is off). With
+needs the owner's sign-in and that the client-token requirement is set on
+the Clients page (the backend, which reads it, warns when it is off). With
 `backend.proxy_hops` above 0 on a public listener it also prints a `WARNING`
 line: anything that reaches the port around the proxy can forge the forwarded
 headers.

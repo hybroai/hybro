@@ -10,9 +10,8 @@ test.describe('Unified portal routing', () => {
       '/pricing',
       '/chat',
       '/network',
-      '/connect/clients',
-      '/connect/mcp',
-      '/connect/api',
+      '/clients',
+      '/connect',
       '/agents',
       '/agents/agent-1',
     ]) {
@@ -31,6 +30,9 @@ test.describe('Unified portal routing', () => {
     ['/network/agents/new', '/agents?add=1'],
     ['/network/agents/a%3Ab', '/agents/a%3Ab'],
     ['/manage/agents/a%3Ab', '/agents/a%3Ab'],
+    ['/connect/clients', '/clients'],
+    ['/connect/mcp', '/connect'],
+    ['/connect/api', '/connect?with=http'],
   ]) {
     test(`redirects ${from}`, async ({ page }) => {
       const visited: string[] = []
@@ -156,11 +158,13 @@ test.describe('Unified portal routing', () => {
       await expect(page.getByRole('button', { name: /sidebar/i })).toHaveCount(0)
 
       for (const [name, url] of [
-        ['Overview', '/'], ['Sessions', '/sessions'], ['Agents', '/agents'], ['Network', '/network'], ['Access', '/connect/clients'], ['Rules', '/rules'],
+        ['Overview', '/'], ['Sessions', '/sessions'], ['Agents', '/agents'], ['Network', '/network'], ['Clients', '/clients'], ['Connect', '/connect'], ['Rules', '/rules'],
       ] as const) {
         await openMenu()
         await entry(name).click()
         await expect(page).toHaveURL(url)
+        // On a phone the menu stays open for the pages below Clients.
+        if (phone && name === 'Clients') continue
         if (phone) await expect(page.getByRole('dialog')).toHaveCount(0)
         await expectFrame()
         if (name === 'Network') expect(await fitsWindow()).toBe(true)

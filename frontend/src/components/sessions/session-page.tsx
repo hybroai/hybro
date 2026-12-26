@@ -26,10 +26,11 @@ import { getFileIcon } from '@/lib/file-icon-utils'
 import { routes } from '@/lib/routes'
 import { boxHolds, messageEntries, NO_TOKEN_CLIENT_ID, sessionFiles, type FileEntry } from '@/lib/session-conversation'
 import {
-  formatAgo, formatFileSize, formatMessageTime, formatSessionDuration, formatSessionTime, sessionClientLabel, sessionClientName,
+  formatAgo, formatFileSize, formatMessageTime, formatSessionDuration, formatSessionTime, sessionClientLabel,
 } from '@/lib/session-format'
 import { SESSION_LIST_QUERY_STORAGE_KEY, sessionName } from '@/lib/session-list-state'
 import { SESSION_STATUS, sessionStatus } from '@/lib/status'
+import { ClientLink } from './client-link'
 import { Conversation, type ShownMessage } from './conversation'
 import { FileWindow } from './file-window'
 import { laneAgents, Lanes } from './lanes'
@@ -282,7 +283,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
             <StatusIndicator view={SESSION_STATUS[sessionStatus({ state: state ?? data.state, reason: data.reason, clientId: data.client.client_id })]} className="text-[13px]" />
           </div>
           <ul className="flex flex-wrap gap-x-[18px] gap-y-1 text-[13px] text-muted-foreground [&_li]:inline-flex [&_li]:min-w-0 [&_li]:items-center [&_li]:gap-1.5 [&_svg]:size-[15px] [&_svg]:shrink-0">
-            <li><Plug aria-hidden="true" /><span className="min-w-0 wrap-anywhere">{sessionClientName(data)}</span></li>
+            <li><Plug aria-hidden="true" /><span className="min-w-0 wrap-anywhere"><ClientLink session={data} /></span></li>
             <li><Bot aria-hidden="true" />{count(data.agents.length, 'agent')}</li>
             {steps.data ? <li><MessageCircle aria-hidden="true" />{`${count(total, 'message')} sent`}</li> : null}
             <li><Clock aria-hidden="true" /><time dateTime={data.last_activity_at} title={formatSessionTime(data.last_activity_at)}>{ago}</time></li>
@@ -367,7 +368,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
             </TabsList>
             <TabsContent value="session" className="flex flex-col gap-4">
               <DetailList rows={[
-                ['Client', sessionClientName(data)],
+                ['Client', <ClientLink key="client" session={data} />],
                 ...(label ? [['Name it gave itself', `“${label}”`] as [string, ReactNode]] : []),
                 ['Agents', data.agents.length ? (
                   <span key="agents" className="flex flex-wrap gap-x-3 gap-y-0.5">
