@@ -565,6 +565,22 @@ describe('a question from a chat', () => {
     expect(api.cancelHitl.mock.calls[0][2]).toBe(7)
   })
 
+  it('is rejected with the client request id of any of its questions', async () => {
+    const asked = { id: 'c1-q', prompt: 'Which city?' }
+    chats = [chat('c1', 'Draft', 9, [{ ...asked, more: { client_request_id: null } }, { ...asked, index: 1 }])]
+    await open()
+    await reject('Draft')
+    expect(api.cancelHitl.mock.calls[0][3]).toBe('client-request-of-c1-q')
+  })
+
+  it('is rejected with an id of its own when none of its questions has one', async () => {
+    chats = [chat('c1', 'Draft', 9)]
+    chats[0].asked[0].more = { client_request_id: null }
+    await open()
+    await reject('Draft')
+    expect(api.cancelHitl.mock.calls[0][3]).toMatch(/^[0-9a-f]{32}$/)
+  })
+
   it('cannot be used while its rejection is on its way', async () => {
     chats = [chat('c1', 'Draft', 9)]
     await open()

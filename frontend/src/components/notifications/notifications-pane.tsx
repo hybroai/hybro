@@ -23,6 +23,7 @@ import type { RoomHistoryItem } from '@/lib/api/room'
 import { getSessionRecord, getSessionSteps, type SessionStep, type SessionSummary } from '@/lib/api/session'
 import { useAuth } from '@/lib/auth'
 import { pendingQuestions, type PendingQuestion } from '@/lib/hitl/pending-questions'
+import { newRequestId } from '@/lib/log'
 import { ROOM_HISTORY_QUERY_KEY, roomHistoryQueryKey } from '@/lib/room-history-query'
 import { routes } from '@/lib/routes'
 import { messageEntries } from '@/lib/session-conversation'
@@ -357,12 +358,13 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
   }
   const reject = async () => {
     const { version } = latest?.find(item => item.id === id) ?? question
+    const clientRequestId = question.hitls.find(hitl => hitl.clientRequestId)?.clientRequestId ?? newRequestId()
     setRejecting(true)
     try {
       await send(async () => {
         // The backend refuses a cancel without it. The read that follows can bring it.
         if (version === null) throw new Error('The question has no version.')
-        await cancelHitl(chatId, id, version, question.hitls[0].clientRequestId ?? '', getToken)
+        await cancelHitl(chatId, id, version, clientRequestId, getToken)
       }, 'rejected')
     } catch {
       toast.error("Hybro couldn't confirm the rejection. Try again.")
