@@ -98,6 +98,14 @@ for (const width of [1440, 900, 375]) {
     expect(box.x + box.width).toBeLessThanOrEqual(width)
     expect(await pane(page).evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0)
+    // What scrolls stays under the bar with the title, also the dots of a session.
+    const dots = card(page, 'Session 2').locator('[data-dot]').first()
+    const close = (await pane(page).getByRole('button', { name: 'Close' }).boundingBox())!
+    const middle = close.y + close.height / 2
+    await dots.evaluate((dot, y) => { dot.closest('[role=dialog]')!.scrollTop += dot.getBoundingClientRect().y - y }, middle)
+    const dot = (await dots.boundingBox())!
+    expect(Math.abs(dot.y - middle)).toBeLessThanOrEqual(1)
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('a'), { x: dot.x + 4, y: dot.y + 4 })).toBeNull()
     if (width === 375) {
       for (const button of [bell(page), card(page, 'Session 1').getByRole('button', { name: 'Approve' })]) {
         const size = (await button.boundingBox())!

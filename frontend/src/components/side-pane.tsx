@@ -69,7 +69,7 @@ export function SidePane({ ref: pane, kind, id, title, badge, openHref, position
           }}
           className={cn(kind ? 'scroll-pt-[50px]' : 'scroll-pt-[58px]', footer && 'scroll-pb-16', 'animate-side-pane-in fixed top-[calc(var(--topbar-height)+8px)] right-2 bottom-[calc(var(--cookie-banner-height,0px)+8px)] z-30 flex w-[40%] min-w-[430px] flex-col overflow-y-auto overscroll-contain rounded-xl bg-popover shadow-2xl outline-none max-[999px]:w-[56%] max-md:left-2 max-md:w-auto max-md:min-w-0')}
         >
-          <div className={cn('sticky top-0 z-1 flex shrink-0 items-center gap-2 bg-popover pr-2.5 pl-5 text-[13px] text-muted-foreground max-md:gap-0.5 max-md:pr-1 max-md:pl-4', kind ? 'h-[50px]' : 'h-[58px] pt-3')}>
+          <div className={cn('sticky top-0 z-10 flex shrink-0 items-center gap-2 bg-popover pr-2.5 pl-5 text-[13px] text-muted-foreground max-md:gap-0.5 max-md:pr-1 max-md:pl-4', kind ? 'h-[50px]' : 'h-[58px] pt-3')}>
             {kind ? <span>{kind}</span> : heading}
             {id ? <span className="min-w-0 truncate font-mono max-md:hidden">{id.slice(0, 12)}</span> : null}
             <span className="flex-1" />
@@ -94,7 +94,7 @@ export function SidePane({ ref: pane, kind, id, title, badge, openHref, position
             {kind ? heading : null}
             {children}
           </div>
-          {footer ? <div className="sticky bottom-0 z-1 flex shrink-0 justify-center border-t bg-popover p-2.5">{footer}</div> : null}
+          {footer ? <div className="sticky bottom-0 z-10 flex shrink-0 justify-center border-t bg-popover p-2.5">{footer}</div> : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
