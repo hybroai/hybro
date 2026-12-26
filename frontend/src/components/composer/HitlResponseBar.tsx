@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import { ApiError } from '@/lib/api-client'
 import { useHitlInteractionController } from '@/hooks/useHitlInteractionController'
-import type { HitlDraftValue } from '@/lib/hitl/interaction-controller'
+import { forgetHitlDrafts, type HitlDraftValue } from '@/lib/hitl/interaction-controller'
 import type { HITLPromptType } from '@/lib/types/sse'
 import type { HitlLifecycleState } from '@/lib/selectors/conversation-types'
 import type { HitlQuestionPresentation } from '@/lib/hitl/presentation'
@@ -479,6 +479,8 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
         ordered.find(hitl => hitl.clientRequestId)?.clientRequestId,
       )
       dispatch({ type: 'submit_succeeded' })
+      // Here too: the card can be gone before the controller does it.
+      forgetHitlDrafts(draftKey)
     } catch (error) {
       const apiDetail = error instanceof ApiError && error.details && typeof error.details === 'object'
         ? (error.details as { detail?: unknown }).detail
@@ -525,7 +527,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
         })
       }
     }
-  }, [allAnswered, dispatch, drafts, interactionId, onSubmit, ordered, submitting])
+  }, [allAnswered, dispatch, draftKey, drafts, interactionId, onSubmit, ordered, submitting])
 
   const lifecycleState = errorState ?? current?.lifecycleState
   const invalidPrompt = !current?.prompt.trim()
@@ -555,10 +557,11 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
         )
         : null
       const target = activeControl ?? headingRef.current
-      target?.focus()
+      // Among others: the owner can be at another card by now.
+      target?.focus({ preventScroll: whole })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [answerSurfaceReady, currentId, currentPromptType, submissionError, interactionKey])
+  }, [answerSurfaceReady, currentId, currentPromptType, submissionError, interactionKey, whole])
 
   useEffect(() => {
     if (!showApplying || !onRefresh) return

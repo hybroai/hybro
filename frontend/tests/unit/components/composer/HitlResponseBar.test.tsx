@@ -744,4 +744,25 @@ describe('HitlResponseBar beside others', () => {
     expect(shown.className).not.toMatch(/max-h|overflow-y/)
     expect(shown).not.toHaveAttribute('tabindex')
   })
+
+  it('takes the focus back there after a failed answer without a scroll', async () => {
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    render(<HitlResponseBar whole hitls={[baseHitl]} onSubmit={vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await screen.findByRole('alert')
+    await nextFrame()
+    await nextFrame()
+    expect(focus).toHaveBeenCalled()
+    for (const [options] of focus.mock.calls) expect(options).toEqual({ preventScroll: true })
+    focus.mockRestore()
+  })
+
+  it('forgets the draft of a saved answer, also when it goes at once', async () => {
+    const view = renderBar([question], vi.fn(async () => { view.unmount() }))
+    fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'Rome' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Send' })).toBeNull())
+    renderBar([question])
+    expect(screen.getByPlaceholderText('Type your answer…')).toHaveValue('')
+  })
 })

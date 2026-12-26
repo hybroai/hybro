@@ -1,6 +1,6 @@
 import type React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const nav = vi.hoisted(() => ({ pathname: '/' }))
@@ -459,6 +459,26 @@ describe('a question from a chat', () => {
     expect(within(card('Draft')).getByRole('status')).toHaveTextContent('Answer sent.')
   })
 
+  it('says after a 409 that it is gone, also while the chats list hangs', async () => {
+    chats = [chat('c1', 'Draft', 9)]
+    await open()
+    answerElsewhere('c1-q')
+    api.listRoomHistory.mockImplementation(never)
+    type('Draft', 'Customers')
+    await pass(0)
+    expect(within(card('Draft')).getByRole('status')).toHaveTextContent('This question no longer waits for you.')
+    expect(within(card('Draft')).queryByText('Sending…')).toBeNull()
+  })
+
+  it('gives the focus to the pane when the form that had it ends elsewhere', async () => {
+    chats = [chat('c1', 'Draft', 9)]
+    await open()
+    within(card('Draft')).getByRole('textbox').focus()
+    answerElsewhere('c1-q')
+    await pass(10_500)
+    expect(pane()).toHaveFocus()
+  })
+
   it('is not sent while its chat in this tab sends an answer', async () => {
     chats = [chat('c1', 'Draft', 9)]
     await open()
@@ -524,13 +544,13 @@ describe('a question from a chat', () => {
     expect(within(card('Draft')).getByRole('status')).toHaveTextContent('You rejected this request.')
   })
 
-  it('says when it could not be rejected, reads again, and then uses the new version', async () => {
+  it('does not claim to know that a rejection failed, reads again, and then uses the new version', async () => {
     chats = [chat('c1', 'Draft', 9)]
     await open()
     api.cancelHitl.mockRejectedValueOnce(new ApiError(409, 'Conflict', { detail: 'changed' }))
     chats[0].asked[0].more = { interaction_version: 8 }
     await reject('Draft')
-    expect(toast.error).toHaveBeenCalledWith("The request couldn't be rejected. Try again.")
+    expect(toast.error).toHaveBeenCalledWith("Hybro couldn't confirm the rejection. Try again.")
     expect(within(card('Draft')).queryByRole('status')).toBeNull()
     await reject('Draft')
     expect(api.cancelHitl.mock.calls[1][2]).toBe(8)
@@ -618,6 +638,32 @@ describe('what the pane opened with', () => {
     await poll()
     expect(cards()).toEqual(['One'])
     expect(more()).toBeNull()
+  })
+
+  it('has nothing left to say when a list that had failed comes and nothing waits', async () => {
+    api.listSessions.mockRejectedValue(new Error('down'))
+    await open()
+    expect(within(pane()).getByRole('alert')).toHaveTextContent("Approvals couldn't load.")
+    api.listSessions.mockImplementation(async () => ({ sessions: [] }))
+    await poll()
+    expect(within(pane()).queryByRole('alert')).toBeNull()
+    expect(pane()).toHaveTextContent('Nothing is waiting for you.')
+  })
+
+  it('reads its list again when the first read of a card is empty', async () => {
+    chats = [chat('c1', 'Draft', 9)]
+    chatList = [...chats]
+    render(app())
+    await pass(0)
+    answerElsewhere('c1-q')
+    api.fetchPendingHitlRequests.mockImplementationOnce(async () => {
+      chatList = null
+      return { requests: [] }
+    })
+    fireEvent.click(bell())
+    await pass(0)
+    expect(cards()).toEqual([])
+    expect(bell()).toHaveAccessibleName('Notifications')
   })
 
   it('leaves out what the list still names but nobody waits for any more', async () => {
@@ -772,6 +818,25 @@ describe('the first read of a card', () => {
     fireEvent.click(within(card('One')).getByRole('button', { name: 'Retry' }))
     await pass(0)
     expect(approve('One')).toBeInTheDocument()
+  })
+
+  it('takes with Retry only a read that starts after the click', async () => {
+    chats = [chat('c1', 'Draft', 9)]
+    const works = api.fetchPendingHitlRequests.getMockImplementation()!
+    api.fetchPendingHitlRequests.mockRejectedValue(new Error('down'))
+    await open()
+    let arrive: (rows: unknown) => void = () => {}
+    api.fetchPendingHitlRequests.mockImplementation(() => new Promise(resolve => { arrive = resolve }))
+    await pass(10_000)
+    const old = arrive
+    const before = await works('c1')
+    answerElsewhere('c1-q')
+    api.fetchPendingHitlRequests.mockImplementation(works)
+    fireEvent.click(within(card('Draft')).getByRole('button', { name: 'Retry' }))
+    old(before)
+    await pass(0)
+    expect(within(card('Draft')).queryByRole('textbox')).toBeNull()
+    expect(within(card('Draft')).getByRole('status')).toHaveTextContent('This question no longer waits for you.')
   })
 
   it('says after Retry when it no longer waits', async () => {

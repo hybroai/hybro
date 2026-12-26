@@ -196,6 +196,47 @@ test('the next Approve stays at the same place when a card before it ends', asyn
   expect(await card(page, 'Chat login').boundingBox()).toEqual(login)
 })
 
+for (const width of [1440, 375]) {
+  test(`an answer that fails moves nothing at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const api = backend()
+    await api.use(page)
+    await openPane(page)
+    let fail = () => {}
+    await page.route(/\/(questions\/question-\d\/answer|hitl\/respond-batch)$/, async route => {
+      await new Promise<void>(resolve => { fail = resolve })
+      await route.fulfill({ status: 500, json: { detail: 'down' } })
+    })
+    for (const [title, next, text] of [
+      ['Session 1', 'Session 2', "Hybro couldn't confirm your answer. Try again."],
+      ['Chat push', 'Chat login', "Hybro couldn't confirm your answers. Send them again."],
+    ]) {
+      const failed = card(page, title)
+      const asked = page.waitForRequest(request => /answer$|respond-batch$/.test(request.url()))
+      await failed.getByRole('button', { name: /^(Approve|Allow)/ }).click()
+      await asked
+      // The owner goes on to another card while it is on its way.
+      await card(page, title === 'Session 1' ? 'Chat login' : 'Session 1').scrollIntoViewIfNeeded()
+      const before = await card(page, next).boundingBox()
+      fail()
+      await expect(failed.getByRole('alert')).toHaveText(text)
+      await page.waitForTimeout(200)
+      expect(await card(page, next).boundingBox()).toEqual(before)
+      // The text stands in the free space at the end of its own card, and covers nothing.
+      const alert = (await failed.getByRole('alert').boundingBox())!
+      const own = (await failed.boundingBox())!
+      const link = (await failed.getByRole('link', { name: /^(View session|Open chat)$/ }).boundingBox())!
+      expect(alert.y + alert.height).toBeLessThanOrEqual(own.y + own.height)
+      if (title === 'Chat push') expect(alert.x).toBeGreaterThanOrEqual(link.x + link.width)
+      else expect(alert.y).toBeGreaterThanOrEqual((await failed.getByRole('button', { name: 'Approve' }).boundingBox())!.y + 34)
+    }
+    // The other answer counted: nothing asks the owner to send this one again.
+    api.asked[2].open = false
+    await expect(card(page, 'Chat push').getByText('This question no longer waits for you.')).toBeVisible({ timeout: 15_000 })
+    await expect(card(page, 'Chat push').getByText('Send them again')).toBeHidden()
+  })
+}
+
 for (const path of ['/', '/sessions/s3', '/room/format']) {
   test(`opens over ${path}, which can still be used`, async ({ page }) => {
     const api = backend()

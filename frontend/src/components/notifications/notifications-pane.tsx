@@ -339,11 +339,10 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
   // As high as the form was when it was sent, so that nothing below it moves.
   const [height, setHeight] = useState<number>()
 
+  // The card waits only for its own read.
   const refresh = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['hitl-pending', chatId] }),
-      queryClient.invalidateQueries({ queryKey: ROOM_HISTORY_QUERY_KEY }),
-    ])
+    void queryClient.invalidateQueries({ queryKey: ROOM_HISTORY_QUERY_KEY })
+    await queryClient.invalidateQueries({ queryKey: ['hitl-pending', chatId] })
   }
   const send = async (action: () => Promise<unknown>, result: Result) => {
     setHeight(box.current?.getBoundingClientRect().height)
@@ -375,7 +374,7 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
     try {
       await send(() => cancelHitl(chatId, id, version, question.hitls[0].clientRequestId ?? '', getToken), 'rejected')
     } catch {
-      toast.error("The request couldn't be rejected. Try again.")
+      toast.error("Hybro couldn't confirm the rejection. Try again.")
     }
   }
 
@@ -391,7 +390,11 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
         {result && result !== 'gone' ? (
           <p role="status" className="flex grow items-center justify-center rounded-xl border bg-card p-4">{RESULT[result]}</p>
         ) : (
-          <div inert={result === 'gone'} className={cn(result && DIMMED)}>
+          // Its failure text stands in the space beside "Open chat", so that it moves nothing.
+          <div
+            inert={result === 'gone'}
+            className={cn('relative [&_p[role=alert]]:absolute [&_p[role=alert]]:top-full [&_p[role=alert]]:right-0 [&_p[role=alert]]:left-24 [&_p[role=alert]]:mt-1.5 [&_p[role=alert]]:text-right [&_p[role=alert]]:text-[13px] [&_p[role=alert]]:leading-snug', result && [DIMMED, '[&_p[role=alert]]:hidden'])}
+          >
             <HitlResponseBar whole hitls={question.hitls} onSubmit={submit} onCancel={reject} onRefresh={refresh} />
           </div>
         )}
@@ -409,7 +412,7 @@ function GroupSection({ title, failed, onRetry, children }: { title: string; fai
   if (!failed && !children.length) return null
   return (
     <section aria-label={title}>
-      <h3 className="mb-2.5 text-xs text-muted-foreground">{title}</h3>
+      <h3 className="mb-2.5 text-xs/[1.5] text-muted-foreground">{title}</h3>
       {failed ? <div className="mb-2.5 flex items-center gap-3"><p role="alert">{`${title} couldn't load.`}</p><Retry onRetry={onRetry} /></div> : null}
       <ul>{children}</ul>
     </section>
@@ -543,7 +546,7 @@ export function NotificationsPane({ userId, approvals, questions, count, bell }:
       ) : null}
     >
       <div
-        className="flex flex-col gap-6 text-sm"
+        className="flex flex-col gap-6 text-sm/[1.5]"
         onFocus={event => { focused.current = event.target }}
         onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = null }}
         onClick={(event: MouseEvent<HTMLElement>) => {
