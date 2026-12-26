@@ -50,15 +50,10 @@ test.describe('Unified portal routing', () => {
   }
 
   test('opens the Overview at the root', async ({ page }) => {
-    await page.route('**/agent/getAllAgents**', route => route.fulfill({ json: { success: true, agents: [] } }))
-    await page.route('**/agent/getAgent/me', route => route.fulfill({ json: { success: true, agents: [] } }))
-    await page.route('**/agentGroups**', route => route.fulfill({ json: { success: true, groups: [] } }))
-    await page.route('**/api/v1/rooms', route => route.request().method() === 'GET' ? route.fulfill({ json: { items: [] } }) : route.fallback())
+    await mockApi(page, {})
     await page.goto('/')
     await expect(page).toHaveURL(/\/$/)
-    await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeAttached()
-    await expect(page.getByRole('heading', { name: 'Sessions' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'Recent chats' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()
   })
 
   test('signing in comes back to the window "Add agent"', async ({ page }) => {

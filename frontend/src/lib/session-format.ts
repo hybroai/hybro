@@ -1,4 +1,4 @@
-import type { SessionAgent, SessionClient } from '@/lib/api/session'
+import type { SessionClient } from '@/lib/api/session'
 
 /** The client that Hybro's own chat is; the backend gives it this fixed id. */
 export const HYBRO_CHAT_CLIENT_ID = 'hybro_orchestrator'
@@ -70,8 +70,4 @@ export function formatFileSize(bytes: number): string {
     units.shift()
   }
   return `${size < 10 ? Math.round(size * 10) / 10 : Math.round(size)} ${units[0]}`
-}
-
-export function sessionAgentNames(agents: readonly SessionAgent[]): string {
-  return agents.map(agent => agent.name || agent.agent_id).join(', ')
 }

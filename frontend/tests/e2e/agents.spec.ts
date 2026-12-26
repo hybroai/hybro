@@ -232,3 +232,47 @@ for (const width of [1440, 900, 390]) {
     expect(box.x).toBeGreaterThanOrEqual(12)
   })
 }
+
+test('the Overview counts what its links list', async ({ page }) => {
+  const queries = await open(page, '/')
+  await expect(page.getByRole('region', { name: 'Sessions', exact: true })).toContainText('50')
+  await expect(page.getByRole('region', { name: 'Agents' })).toContainText('1With sessions in the last 30 days')
+  expect(await names(page)).toEqual(['Test Agent', AGENTS[3].name, 'Docs Agent', 'Weather Agent'])
+  await page.getByRole('link', { name: '3 of 46 finished sessions' }).click()
+  await expect(page).toHaveURL('/sessions?updated=30d&failed=1')
+  await expect(page.getByRole('button', { name: 'Remove filter: Failed' })).toBeVisible()
+  // The list starts where the figure does.
+  expect([queries.at(-1)!.get('failed'), queries.at(-1)!.get('active_since')]).toEqual(['true', await start(page)])
+  await page.goBack()
+  await page.getByRole('combobox', { name: 'Agent' }).selectOption({ label: 'Test Agent' })
+  await expect(page.getByRole('img', { name: '46 sessions in the last 30 days, per day' })).toBeVisible()
+  await page.getByRole('link', { name: 'View sessions' }).click()
+  await expect(page).toHaveURL('/sessions?agent=agent%3A1&updated=30d')
+})
+
+for (const width of [1440, 900, 640, 390]) {
+  test(`the Overview fits at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await open(page, '/')
+    await stopAnimations(page)
+    const chart = page.getByRole('img', { name: '50 sessions in the last 30 days, per day' })
+    await expect(chart).toBeVisible()
+    await expect(row(page, 'Test Agent')).toContainText('2 h ago')
+    const at = await chart.evaluate(element => {
+      const box = element.getBoundingClientRect()
+      const labels = [...element.querySelectorAll('[data-day-label]')].map(label => label.getBoundingClientRect()).filter(label => label.width)
+      const bars = [...element.querySelectorAll('[data-day]')].at(-1)!.firstElementChild!.getBoundingClientRect()
+      return {
+        overflow: document.documentElement.scrollWidth - innerWidth,
+        apart: labels.every((label, index) => !index || label.left > labels[index - 1].right + 4),
+        inside: labels.every(label => label.right <= innerWidth),
+        // 50 of the highest line, 60.
+        height: Math.abs(bars.height / box.height - 50 / 60) < 0.01,
+      }
+    })
+    expect(at).toEqual({ overflow: 0, apart: true, inside: true, height: true })
+    const today = chart.locator('[data-day]').last()
+    await today.hover()
+    await expect(page.getByRole('tooltip')).toContainText('Today50 sessions, 3 failed')
+  })
+}
