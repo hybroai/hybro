@@ -223,7 +223,7 @@ for (const size of ['phone', 'wide'] as const) {
 
 test('Tab goes through the bar, then the menu from top to bottom, then the page', async ({ page }) => {
   await openFrame(page, '/settings/system', 'wide')
-  await expect(page.getByRole('region', { name: 'System', exact: true }).getByRole('button').first()).toBeVisible()
+  await expect(page.getByRole('main').getByRole('button').first()).toBeVisible()
   const order: string[] = []
   for (let presses = 0; presses < 19; presses++) {
     await page.keyboard.press('Tab')
@@ -283,7 +283,8 @@ test.describe('with touch', () => {
 
     await page.getByRole('menuitem', { name: 'Account' }).click()
     await expect(menu).toHaveCount(0)
-    const name = page.getByRole('dialog').getByLabel('Name')
+    await expect(page).toHaveURL(/\/account$/)
+    const name = page.getByRole('main').getByLabel('Name')
     await name.click()
     await page.keyboard.type(' the owner')
     await expect(name).toHaveValue(/ the owner$/)

@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { FIELDS, settingsView } from '../fixtures/instance-settings'
+import { mockApi } from './fixtures/mock-api'
 import type { SettingsView } from '../../src/lib/api/settings'
 
 // The settings and setup routes are mocked in the browser; nothing reaches a backend.
@@ -9,6 +10,7 @@ async function mockSettings(page: Page) {
   const puts: unknown[] = []
   const json = (route: Route, body: unknown, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) })
 
+  await mockApi(page, {})
   await page.route(url => url.pathname.endsWith('/setup/status'), route => json(route, { state: 'configured', provider: 'deepseek', auth: 'api_key', text_model: 'deepseek-flash', image_model: null, image_size: '1024x1024', last_error: null }))
   await page.route(url => /\/api\/v1\/settings(\/restart)?$/.test(url.pathname), async route => {
     const request = route.request()
@@ -61,9 +63,9 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await page.screenshot({ path: testInfo.outputPath(`configuration-dialog-${viewport.width}.png`) })
     await dialog.getByRole('button', { name: 'Save & restart' }).click()
 
-    await expect(page.getByText('Restarting Hybro…')).toBeVisible()
+    await expect(page.getByText('Restarting Hybro. This page connects again by itself.')).toBeVisible()
     await expect(interval).toBeDisabled()
-    await expect(page.getByText('Hybro restarted. All saved settings are in effect.')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText('Hybro restarted.')).toBeVisible({ timeout: 15_000 })
     await expect(interval).toBeEnabled()
     await expect(interval).toHaveValue('600')
     expect(puts).toEqual([{ revision: 'rev-1', values: { 'backend.agent_health_check_interval': 600 } }])
@@ -82,5 +84,5 @@ test('settings opens on the model provider', async ({ page }) => {
   await mockSettings(page)
   await page.goto('/settings')
   await expect(page).toHaveURL(/\/settings\/model-provider$/)
-  await expect(page.getByRole('region', { name: 'Model provider' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Model provider' })).toBeVisible()
 })

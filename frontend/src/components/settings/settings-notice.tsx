@@ -1,14 +1,11 @@
 import type React from 'react'
 import { cn } from '@/lib/utils'
 
-export type NoticeTone = 'warning' | 'error' | 'progress' | 'neutral' | 'success'
+export type NoticeTone = 'error' | 'neutral'
 
 const FRAMES: Record<NoticeTone, { frame: string; title: string; dot: string }> = {
-  warning: { frame: 'border-status-warning/35 bg-status-warning/[0.07]', title: 'text-status-warning', dot: 'bg-status-warning' },
   error: { frame: 'border-status-error/40 bg-status-error/[0.07]', title: 'text-status-error', dot: 'bg-status-error' },
-  progress: { frame: 'border-status-running/35 bg-status-running/[0.06]', title: 'text-status-running', dot: 'bg-status-running animate-pulse' },
   neutral: { frame: 'bg-card', title: 'text-foreground', dot: 'bg-muted-foreground' },
-  success: { frame: 'bg-card', title: 'text-foreground', dot: 'bg-status-online' },
 }
 
 /** A one-line status card on the Settings pages: title, explanation and an optional action. */

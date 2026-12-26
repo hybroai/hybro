@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { server } from '../../setup/msw-server'
 import { getApiUrl } from '@/lib/utils'
-import { cancelOAuth, getSetupModels, saveApiKey, setupError, setupErrorMessage, startOAuth } from '@/lib/api/setup'
+import { cancelOAuth, confirmSave, getSetupModels, saveApiKey, saveOAuthModels, setupError, setupErrorMessage, startOAuth } from '@/lib/api/setup'
 import { setupNotice } from '@/lib/setup-notice'
 import fixture from '../../fixtures/public-config.json'
 
@@ -88,5 +88,34 @@ describe('MCP address', () => {
     vi.resetModules()
     const { mcpUrl } = await import('@/lib/mcp')
     expect(mcpUrl('http://localhost:8080')).toBe('http://localhost:8080/mcp')
+  })
+})
+
+it('waits longer for a save than the backend checks the provider', async () => {
+  const timer = vi.spyOn(globalThis, 'setTimeout')
+  const saved = () => HttpResponse.json({ changed: true, status: { state: 'configured', image_size: 'auto' } })
+  server.use(http.post(getApiUrl('setup/api-key'), saved), http.post(getApiUrl('setup/oauth/models'), saved))
+  await saveApiKey({ provider: 'deepseek', api_key: null, text_model: 'deepseek-flash', image_model: null })
+  await saveOAuthModels({ login_id: null, text_model: 'gpt-6.1-sol', image_model: null })
+  expect(timer.mock.calls.filter(([, ms]) => ms === 90_000)).toHaveLength(2)
+  timer.mockRestore()
+})
+
+describe('confirmSave', () => {
+  const lost = () => Promise.reject(new Error('network'))
+  const configured = (provider: string) => server.use(http.get(getApiUrl('setup/status'), () => HttpResponse.json({ state: 'configured', provider, image_size: 'auto' })))
+
+  it('believes the status when the answer got lost', async () => {
+    configured('deepseek')
+    await expect(confirmSave(lost, now => now.provider === 'deepseek')).resolves.toMatchObject({ provider: 'deepseek' })
+    await expect(confirmSave(lost, now => now.provider === 'openai')).rejects.toThrow('network')
+  })
+
+  it('keeps the refusal of the backend, whatever the status says', async () => {
+    configured('deepseek')
+    server.use(http.post(getApiUrl('setup/api-key'), () => HttpResponse.json({ detail: 'The key was refused.', code: 'verification_failed' }, { status: 400 })))
+    const save = async () => (await saveApiKey({ provider: 'deepseek', api_key: 'sk-fixture', text_model: 'deepseek-flash', image_model: null })).status
+    const failure = await confirmSave(save, () => true).catch((error: unknown) => error)
+    expect(setupErrorMessage(failure)).toBe('The key was refused.')
   })
 })

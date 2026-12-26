@@ -699,8 +699,8 @@ answers a check rule's asks and the questions from Room chat.
 | Connect | The owner's clients and their tokens, and how a client connects, over the API or MCP. | Exists under the name Access, without clients |
 | Settings | Model provider, configuration and system. | Exists |
 
-The owner's account is not a page. It sits in the user menu: profile, password,
-signed-in browsers, and sign out.
+The owner's account is a page of its own, reached from the user menu: profile,
+password and signed-in browsers. Sign out is in the user menu.
 
 ## Community and enterprise
 
