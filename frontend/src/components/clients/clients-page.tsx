@@ -37,7 +37,6 @@ const SORTS: { value: SortField; label: string }[] = [
   { value: 'used', label: 'Last used' }, { value: 'name', label: 'Name' }, { value: 'status', label: 'Status' },
   { value: 'sessions', label: 'Sessions' }, { value: 'created', label: 'Created' },
 ]
-const RANK: Record<ClientStatus, number> = { active: 0, unused: 1, revoked: 2 }
 
 // As in the sessions table: columns go by the table's width, and one without
 // room is in the line below the name.
@@ -55,11 +54,12 @@ const COLUMNS: { label: string; field?: SortField; className?: string }[] = [
 ]
 
 const naturalDir = (field: SortField) => (field === 'name' || field === 'status' ? 'asc' : 'desc')
+const rank = (client: Row) => STATUSES.findIndex(({ value }) => value === clientStatus(client))
 const byName = (a: Row, b: Row) => clientName(a).localeCompare(clientName(b), 'en')
 const time = (value: string | null) => (value ? new Date(value).getTime() : 0)
 const ORDER: Record<SortField, (a: Row, b: Row) => number> = {
   name: byName,
-  status: (a, b) => RANK[clientStatus(a)] - RANK[clientStatus(b)],
+  status: (a, b) => rank(a) - rank(b),
   sessions: (a, b) => (a.sessions ?? 0) - (b.sessions ?? 0),
   used: (a, b) => time(a.last_used_at) - time(b.last_used_at),
   created: (a, b) => time(a.created_at) - time(b.created_at),

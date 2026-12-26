@@ -78,6 +78,12 @@ const cells = (name: string) => [...row(name).querySelectorAll('td')].slice(1).m
 const box = (name: string) => screen.getByRole<HTMLSelectElement>('combobox', { name })
 
 describe('the clients list', () => {
+  it('reads the clients every 15 seconds, so that a first use shows', async () => {
+    const timer = vi.spyOn(globalThis, 'setInterval')
+    await open()
+    expect(timer).toHaveBeenCalledWith(expect.any(Function), 15_000)
+  })
+
   it('shows each client with its state, way, sessions and times, the last used first', async () => {
     await open()
     expect(screen.getByRole('heading', { level: 1, name: 'Clients' })).toBeInTheDocument()
