@@ -27,7 +27,7 @@ from common.config.runtime_config import (
 from common.config.runtime_store import RuntimeConfigStore
 from instance_settings import InstanceSettings, SettingsRequestError
 from instance_settings import restart as restart_module
-from instance_settings.registry import FIELDS
+from instance_settings.registry import FIELDS, field_default
 from instance_settings.restart import RestartControl
 
 BASE = "http://fixture/api/v1"
@@ -178,6 +178,25 @@ async def test_put_saves_each_kind_normalized(harness, key, submitted, stored):
     )
 
 
+async def test_put_takes_every_setting_also_one_that_is_not_shown(harness):
+    shown = {f["key"] for f in (await harness.http.get("/settings")).json()["fields"]}
+    assert {spec.key for spec in FIELDS if spec.unused}.isdisjoint(shown)
+    values = {spec.key: field_default(spec, image=False) for spec in FIELDS}
+
+    response = await put(harness, values)
+
+    assert response.status_code == 200, response.text
+    assert {f["key"] for f in response.json()["settings"]["fields"]} == shown
+
+
+async def test_a_dependent_setting_names_its_switch_in_the_answer(harness):
+    body = (await harness.http.get("/settings")).json()
+    interval = field(body, "backend.agent_health_check_interval")
+    assert interval["depends_on"] == "backend.agent_health_check_enabled"
+    assert field(body, "backend.log_level")["depends_on"] is None
+    assert "unused" not in interval
+
+
 async def test_null_resets_a_key_to_its_default(harness):
     assert (await put(harness, {"backend.approval_deadline_hours": 24})).is_success
     response = await put(harness, {"backend.approval_deadline_hours": None})
@@ -298,6 +317,9 @@ async def test_port_end_is_checked_against_the_files_start(harness):
     assert field_errors(response) == [
         ("backend.local_agent_discovery_port_end", "value_error")
     ]
+    assert response.json()["errors"][0]["message"] == (
+        "The last port cannot be below the first port."
+    )
 
 
 async def test_unknown_keys_are_rejected_without_echoing_them(harness):

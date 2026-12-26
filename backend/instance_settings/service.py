@@ -264,6 +264,9 @@ class InstanceSettings:
         for spec in FIELDS:
             running = self._running(spec)
             value = values.value(spec) if config is not None else running
+            default = field_default(spec, image=self.image)
+            if spec.unused and value == default == running:
+                continue
             fields.append(
                 SettingsField(
                     key=spec.key,
@@ -278,7 +281,8 @@ class InstanceSettings:
                     minimum=spec.minimum,
                     maximum=spec.maximum,
                     exclusive_minimum=spec.exclusive_minimum,
-                    default=field_default(spec, image=self.image),
+                    depends_on=spec.depends_on,
+                    default=default,
                     value=value,
                     source="config" if values.present(spec) else "default",
                     restart_pending=value != running,
@@ -379,7 +383,8 @@ def _normalize(
                 SettingsFieldError(
                     field=f"{section}.{error['loc'][0]}" if error["loc"] else None,
                     code=error["type"],
-                    message=error["msg"],
+                    # Pydantic puts this in front of the loader's own messages.
+                    message=error["msg"].removeprefix("Value error, "),
                 )
                 for error in exc.errors(
                     include_input=False, include_url=False, include_context=False

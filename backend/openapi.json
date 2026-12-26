@@ -12896,6 +12896,17 @@
             ],
             "title": "Exclusive Minimum"
           },
+          "depends_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depends On"
+          },
           "default": {
             "anyOf": [
               {
@@ -12964,6 +12975,7 @@
           "minimum",
           "maximum",
           "exclusive_minimum",
+          "depends_on",
           "default",
           "value",
           "source",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 import time
 from pathlib import Path
@@ -186,6 +187,70 @@ def test_defaults_with_and_without_image_mode():
     assert field_default(field_spec("frontend.max_message_length"), image=True) == (
         10000
     )
+
+
+UNUSED = {
+    "backend.a2a_push_callback_base_url": "https://hybro.example.com",
+    "backend.orchestrator_passthrough_max_transport_retries_per_call": 5,
+    "backend.session_run_start_grace_seconds": 20,
+}
+
+
+def test_a_dependent_setting_names_a_switch():
+    assert {spec.key: spec.depends_on for spec in FIELDS if spec.depends_on} == {
+        "backend.agent_health_check_interval": "backend.agent_health_check_enabled",
+        "backend.local_agent_discovery_port_start": (
+            "backend.local_agent_discovery_enabled"
+        ),
+        "backend.local_agent_discovery_port_end": (
+            "backend.local_agent_discovery_enabled"
+        ),
+    }
+    for spec in FIELDS:
+        if spec.depends_on:
+            assert field_spec(spec.depends_on).kind == "boolean"
+
+
+def test_the_words_of_the_page_are_plain():
+    assert [group.label for group in GROUPS] == [
+        "Approvals and agents",
+        "Local agents",
+        "Chat",
+        "Logs",
+        "Advanced",
+    ]
+    assert {spec.key for spec in FIELDS if spec.unused} == set(UNUSED)
+    for spec in FIELDS:
+        assert spec.label, spec.key
+        text = f"{spec.label} {spec.description}"
+        assert not re.search(r"\b([Rr]uns?|[Ss]teps?|passthrough)\b", text), spec.key
+
+
+@pytest.mark.parametrize(("key", "value"), UNUSED.items())
+async def test_an_unused_setting_shows_only_with_a_value_of_its_own(
+    tmp_path, key, value
+):
+    name = key.removeprefix("backend.")
+    home = tmp_path / "home"
+    default = field_default(field_spec(key), image=False)
+
+    def shown(view) -> bool:
+        return key in fields_by_key(view)
+
+    assert not UNUSED.keys() & fields_by_key(await service(home).view()).keys()
+    write_config(home, {"version": 1, "backend": {name: default}})
+    assert not shown(await service(home).view())
+
+    write_config(home, {"version": 1, "backend": {name: value}})
+    view = await service(home).view()
+    assert fields_by_key(view)[key].value == value
+    assert not (UNUSED.keys() - {key}) & fields_by_key(view).keys()
+
+    # Reset, but the running Hybro still has the value: the restart note names it.
+    write_config(home, {"version": 1})
+    running = service(home, startup=RuntimeConfig(backend={name: value}))
+    reset = fields_by_key(await running.view())[key]
+    assert (reset.value, reset.restart_pending) == (default, True)
 
 
 # -- revisions ----------------------------------------------------------------
