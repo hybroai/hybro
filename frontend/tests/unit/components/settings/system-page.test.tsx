@@ -133,6 +133,33 @@ describe('the services', () => {
     await waitFor(async () => expect(await states()).toEqual(['Not ready', 'Not ready', 'Not ready']))
   })
 
+  it('gives up on services that take longer than the limit', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const answers = globalThis.fetch
+    vi.stubGlobal('fetch', (input: string, init: RequestInit) => input === getApiUrl('settings') ? answers(input, init)
+      : new Promise((_, reject) => { init.signal?.addEventListener('abort', () => reject(new DOMException('Stopped', 'AbortError'))) }))
+    open()
+    await waitFor(async () => expect(await states()).toEqual(['Checking', 'Checking', 'Checking']))
+    await vi.advanceTimersByTimeAsync(6000)
+    await waitFor(async () => expect(await states()).toEqual(['Not ready', 'Not ready', 'Not ready']))
+  })
+
+  it('stops the checks that still run when the page closes', async () => {
+    const signals = new Map<string, AbortSignal>()
+    const answers = globalThis.fetch
+    vi.stubGlobal('fetch', (input: string, init: RequestInit) => {
+      if (input === getApiUrl('settings')) return answers(input, init)
+      signals.set(input, init.signal as AbortSignal)
+      return new Promise(() => {})
+    })
+    open()
+    await waitFor(() => expect([...signals.keys()].sort()).toEqual([MCP, HEALTH, getApiUrl('auth/status')].sort()))
+    const stopped = () => [...signals.values()].map(signal => signal.aborted)
+    expect(stopped()).toEqual([false, false, false])
+    cleanup()
+    expect(stopped()).toEqual([true, true, true])
+  })
+
   it('does not count MCP in a checkout, where it is started apart', async () => {
     view = settingsView(CHECKOUT)
     server.use(http.get(`*${MCP}`, () => HttpResponse.json({ service: 'hybro-mcp', status: 'unavailable' })))
@@ -152,18 +179,25 @@ describe('the services', () => {
     expect(screen.queryByText('Checking…')).not.toBeInTheDocument()
     expect(restarts).toBe(1)
 
-    // MCP takes its time, and does not come back.
+    // The backend and MCP take their time, and MCP does not come back.
     let answer = () => {}
-    server.use(http.get(`*${MCP}`, async () => {
-      await new Promise<void>(resolve => { answer = resolve })
-      return HttpResponse.json({ service: 'hybro-mcp', status: 'unavailable' })
-    }))
+    const answered = new Promise<void>(resolve => { answer = resolve })
+    server.use(
+      http.get(HEALTH, async () => {
+        await answered
+        return HttpResponse.json({ status: 'healthy' })
+      }),
+      http.get(`*${MCP}`, async () => {
+        await answered
+        return HttpResponse.json({ service: 'hybro-mcp', status: 'unavailable' })
+      }),
+    )
     view = settingsView({ restart: { available: true, state: 'completed', error: null, updated_at: 2 } })
     await vi.advanceTimersByTimeAsync(RESTART_POLL_MS)
-    await waitFor(async () => expect(await states()).toEqual(['Ready', 'Checking', 'Ready']))
+    await waitFor(async () => expect(await states()).toEqual(['Checking', 'Checking', 'Ready']))
     answer()
     expect(await screen.findByText('Something is not working')).toBeInTheDocument()
-    expect(await states()).toEqual(['Ready', 'Not ready', 'Ready'])
+    await waitFor(async () => expect(await states()).toEqual(['Ready', 'Not ready', 'Ready']))
   })
 })
 

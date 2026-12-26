@@ -1732,7 +1732,7 @@ when a fetch fails, because the backend is down during the restart.
 #### Service checks
 
 `useServiceChecks` asks when the page opens, when the window gets the focus and
-when a restart ends, each with a limit of 6 s:
+when a restart ends, each with a limit of 6 s. Closing the page stops them:
 
 - Backend: `GET /health` answers with JSON, whatever its status. The proxy
   answers for a backend that is gone, but not with JSON.
@@ -1742,7 +1742,7 @@ when a restart ends, each with a limit of 6 s:
   the line "Everything is working" does not count it.
 
 During a restart the backend and MCP show "Restarting", and the restart note says
-the rest. The services also show when the settings themselves cannot load.
+the rest. After it they show "Checking" until they answer. The services also show when the settings themselves cannot load.
 
 #### Logs
 
