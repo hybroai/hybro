@@ -101,6 +101,7 @@ describe('SessionsPage', () => {
     render(<SessionsPage />)
     // Escape that ends the choice of a Chinese word is no such Escape.
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape', isComposing: true })
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape', keyCode: 229 })
     expect(nav.replace).not.toHaveBeenCalled()
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' })
     expect(wentTo()).toBe('/sessions')

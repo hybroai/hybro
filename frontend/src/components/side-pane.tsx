@@ -31,7 +31,9 @@ export function SidePane({ ref: pane, kind, id, title, openHref, position, onPre
   returnFocus: () => void
   children: ReactNode
 }) {
-  useLayoutEffect(() => { pane.current?.scrollTo?.(0, 0) }, [pane, id])
+  useLayoutEffect(() => {
+    if (pane.current) pane.current.scrollTop = 0
+  }, [pane, id])
 
   return (
     <DialogPrimitive.Root open modal={false} onOpenChange={onClose}>

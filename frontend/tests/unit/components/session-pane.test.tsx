@@ -163,8 +163,10 @@ describe('The side pane', () => {
     const { user } = show()
     const dialog = await open('Second')
     const next = within(dialog).getByRole('button', { name: 'Next' })
+    dialog.scrollTop = 200
     await user.click(next)
     expect(await pane('Third')).toBe(dialog)
+    expect(dialog.scrollTop).toBe(0)
     expect(dialog.textContent).toContain('3 of 3')
     expect(next).toHaveFocus()
     expect(next).toHaveAttribute('aria-disabled', 'true')

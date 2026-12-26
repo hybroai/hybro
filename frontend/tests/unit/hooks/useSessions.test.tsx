@@ -101,13 +101,16 @@ describe('useSessionList', () => {
     order = ['d', 'a', 'b', 'c']
     await act(async () => { await result.current.showMore() })
     await waitFor(() => expect(ids(result.current.sessions)).toEqual(['d', 'a', 'b', 'c']))
+  })
 
-    // Nothing to read again when the older page fails.
-    api.listSessions.mockClear()
-    api.listSessions.mockRejectedValue(new Error('down'))
-    order = [...order, 'e', 'f']
+  it('keeps the error of an older page, which another read would clear', async () => {
+    const { hook } = setUp()
+    api.listSessions.mockResolvedValueOnce(page(['a'], 'after-a')).mockRejectedValueOnce(new Error('down')).mockResolvedValue(page(['a'], 'after-a'))
+    const { result } = hook()
+    await waitFor(() => expect(result.current.sessions).toHaveLength(1))
     await act(async () => { await result.current.showMore() })
-    expect(api.listSessions.mock.calls.length).toBeLessThanOrEqual(1)
+    await waitFor(() => expect(result.current.isFetchNextPageError).toBe(true))
+    expect(api.listSessions).toHaveBeenCalledTimes(2)
   })
 
   it('polls every 15 seconds for each open page', async () => {

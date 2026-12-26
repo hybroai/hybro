@@ -111,7 +111,7 @@ for (const [width, left, paneWidth] of [[1440, 856, 576], [900, 388, 504], [375,
     await expect(pane.getByText('Prompt session-0/12')).toBeAttached()
     const box = (await pane.boundingBox())!
     expect([box.x, box.width].map(Math.round)).toEqual([left, paneWidth])
-    expect(await pane.evaluate(element => [...element.querySelectorAll('*')].some(child => child.scrollWidth > child.clientWidth + 1 && getComputedStyle(child).overflowX === 'auto'))).toBe(false)
+    expect(await pane.evaluate(element => [element, ...element.querySelectorAll('*')].some(child => child.scrollWidth > child.clientWidth + 1 && getComputedStyle(child).overflowX === 'auto'))).toBe(false)
 
     await pane.getByRole('button', { name: 'Next' }).click()
     await expect(page.getByRole('dialog', { name: `Session ${NAMES[1]}` })).toContainText('2 of 2')
@@ -120,3 +120,11 @@ for (const [width, left, paneWidth] of [[1440, 856, 576], [900, 388, 504], [375,
     await expect(page.getByRole('link', { name: NAMES[1] })).toBeFocused()
   })
 }
+
+test('fast typing in the search loses no letter', async ({ page }) => {
+  await openSessions(page)
+  await page.getByRole('searchbox', { name: 'Search sessions' }).click()
+  await page.keyboard.type('kyoto plan 2026')
+  await expect(page).toHaveURL('/sessions?q=kyoto+plan+2026')
+  await expect(page.getByRole('searchbox', { name: 'Search sessions' })).toHaveValue('kyoto plan 2026')
+})

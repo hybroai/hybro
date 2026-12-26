@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useOptimistic, useRef } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
   parseSessionListState,
@@ -13,7 +13,10 @@ export function useSessionListUrlState(): [SessionListState, (patch: Partial<Ses
   const router = useRouter()
   const pathname = usePathname()
   const query = searchParams.toString()
-  const state = useMemo(() => parseSessionListState(new URLSearchParams(query)), [query])
+  // What was asked for shows at once, until the router has it: a box that waited
+  // for the URL would lose letters of someone who types fast.
+  const [shown, show] = useOptimistic(query)
+  const state = useMemo(() => parseSessionListState(new URLSearchParams(shown)), [shown])
 
   // The router applies a replace asynchronously. Two quick changes (a filter,
   // then typing) must build on the last requested URL, not on the URL of the
@@ -29,8 +32,11 @@ export function useSessionListUrlState(): [SessionListState, (patch: Partial<Ses
     requested.current = next
     // Filters replace the history entry, so Back leaves the list instead of
     // stepping through every filter change.
-    router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false })
-  }, [pathname, query, router])
+    startTransition(() => {
+      show(next)
+      router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false })
+    })
+  }, [pathname, query, router, show])
 
   return [state, update, query]
 }
