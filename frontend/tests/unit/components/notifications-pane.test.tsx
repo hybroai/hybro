@@ -39,7 +39,7 @@ const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString()
 
 interface Held { id: string; prompt: string; open: boolean; agent?: string; files?: unknown[] }
 interface FakeSession { id: string; title: string; at: string; messages: Held[] }
-interface Asked { id: string; prompt: string; type?: string; choices?: string[]; more?: Record<string, unknown> }
+interface Asked { id: string; prompt: string; index?: number; type?: string; choices?: string[]; more?: Record<string, unknown> }
 interface FakeChat { id: string; title: string; at: string; status: string; asked: Asked[] }
 
 /** What the backend holds. The lists follow it, unless a test sets one that is behind. */
@@ -127,7 +127,7 @@ beforeEach(() => {
     message.open = false
     return { status: 'accepted' }
   })
-  api.fetchPendingHitlRequests.mockImplementation(async (id: string) => ({ requests: find(chats, id, 'Room').asked.map(asked => row(asked)) }))
+  api.fetchPendingHitlRequests.mockImplementation(async (id: string) => ({ requests: find(chats, id, 'Room').asked.map(asked => row(asked, asked.index)) }))
   const end = async (id: string, interaction: string) => {
     if (!find(chats, id, 'Room').asked.some(asked => asked.id === interaction)) throw new ApiError(409, 'Conflict', { detail: 'changed' })
     answerElsewhere(interaction)
@@ -551,6 +551,18 @@ describe('a question from a chat', () => {
     await reject('Draft')
     expect(api.cancelHitl.mock.calls[0].slice(0, 4)).toEqual(['c1', 'c1-q', 7, 'client-request-of-c1-q'])
     expect(within(card('Draft')).getByRole('status')).toHaveTextContent('You rejected this request.')
+  })
+
+  it('sends no rejection without a version, and reads again for it', async () => {
+    chats = [chat('c1', 'Draft', 9)]
+    chats[0].asked[0].more = { interaction_version: null }
+    await open()
+    chats[0].asked[0].more = {}
+    await reject('Draft')
+    expect(api.cancelHitl).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith("Hybro couldn't confirm the rejection. Try again.")
+    await reject('Draft')
+    expect(api.cancelHitl.mock.calls[0][2]).toBe(7)
   })
 
   it('cannot be used while its rejection is on its way', async () => {

@@ -359,7 +359,11 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
     const { version } = latest?.find(item => item.id === id) ?? question
     setRejecting(true)
     try {
-      await send(() => cancelHitl(chatId, id, version, question.hitls[0].clientRequestId ?? '', getToken), 'rejected')
+      await send(async () => {
+        // The backend refuses a cancel without it. The read that follows can bring it.
+        if (version === null) throw new Error('The question has no version.')
+        await cancelHitl(chatId, id, version, question.hitls[0].clientRequestId ?? '', getToken)
+      }, 'rejected')
     } catch {
       toast.error("Hybro couldn't confirm the rejection. Try again.")
     } finally {
