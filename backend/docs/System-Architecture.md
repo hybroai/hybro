@@ -4148,8 +4148,9 @@ A session reads `closed` when it is closed, else `waiting_on_owner` or
 Step's state and reason, and `open` with no Step. `updated_at` and `last_activity_at`
 are the time of the last commit that changed the session or a Step.
 
-Reads. The client's session read lists its Steps as `history`, in send order. The owner's
-list and record read a summary of each Step; `paused_agent_id` is the agent of the
+Reads. The client's session read lists its Steps as `history`, in send order. The
+client's list, the owner's list and the owner's record read a summary of each Step
+without its prompt and reply, all Sessions in one query; `paused_agent_id` is the agent of the
 oldest Step that waits for the owner, and `conversation_id` is null. The owner's Steps
 (`steps_for_owner`) are read in `seq` order, with `started_at` and the call's end from
 `core_agent_calls`; `duration_ms` leaves out the time a Step waited for answers, and is

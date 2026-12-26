@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -21,12 +22,13 @@ STEPS_COLLECTION = "core_steps"
 # A Step's fields that a Session's state and agents read.
 SUMMARY_PROJECTION = {
     "_id": 0,
+    "session_id": 1,
+    "step_id": 1,
     "agent_id": 1,
     "agent_name": 1,
     "state": 1,
     "error.code": 1,
     "rule_id": 1,
-    "seq": 1,
 }
 
 
@@ -302,16 +304,19 @@ class MongoStepRepository:
         return [StepRecord.from_doc(document) for document in documents]
 
     async def summaries(
-        self, session_id: str, *, after_seq: int, limit: int
-    ) -> list[StepSummary]:
-        """``page`` without the prompt and the reply."""
+        self, session_ids: Sequence[str]
+    ) -> dict[str, list[StepSummary]]:
+        """Every Step of each of these Sessions, in creation order, without the
+        prompt and the reply."""
         documents = await self._mongo.collection(STEPS_COLLECTION).find(
-            {"session_id": session_id, "seq": {"$gt": after_seq}},
+            {"session_id": {"$in": list(session_ids)}},
             projection=SUMMARY_PROJECTION,
-            sort=[("seq", 1)],
-            limit=limit,
+            sort=[("session_id", 1), ("seq", 1)],
         )
-        return [StepSummary.from_doc(document) for document in documents]
+        found: dict[str, list[StepSummary]] = {given: [] for given in session_ids}
+        for document in documents:
+            found[document["session_id"]].append(StepSummary.from_doc(document))
+        return found
 
     async def newest(self, session_id: str, *, limit: int) -> list[StepRecord]:
         """The ``limit`` newest Steps, oldest first."""

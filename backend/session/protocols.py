@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol
@@ -234,8 +234,8 @@ class StepRepository(Protocol):
     ) -> list[StepRecord]: ...
 
     async def summaries(
-        self, session_id: str, *, after_seq: int, limit: int
-    ) -> list[StepSummary]: ...
+        self, session_ids: Sequence[str]
+    ) -> dict[str, list[StepSummary]]: ...
 
     async def newest(self, session_id: str, *, limit: int) -> list[StepRecord]: ...
 

@@ -641,9 +641,11 @@ class SessionService:
             page = await self._sessions.newest(
                 limit=CLIENT_LIST_LIMIT + 1, client_ids=[client.client_id]
             )
+            listed = page[:CLIENT_LIST_LIMIT]
+            found = await self._steps.summaries([r.session_id for r in listed])
             sessions = []
-            for record in page[:CLIENT_LIST_LIMIT]:
-                steps = await self._summaries(record.session_id)
+            for record in listed:
+                steps = found[record.session_id]
                 state, _reason = _state(record, steps)
                 sessions.append(
                     ClientSessionSummary(
@@ -871,9 +873,10 @@ class SessionService:
         listed = {record.session_id for record in newest}
         records = [*await self._waiting_for_owner(listed, client_ids), *newest]
         clients = await self._client_names(records)
+        found = await self._steps.summaries([r.session_id for r in records])
         sessions = []
         for record in records:
-            steps = await self._summaries(record.session_id)
+            steps = found[record.session_id]
             state, _reason = _state(record, steps)
             sessions.append(
                 SessionSummary(
@@ -911,7 +914,7 @@ class SessionService:
 
     async def _record_for_owner(self, session_id: str) -> SessionOwnerRecord:
         record = await self._any(session_id)
-        steps = await self._summaries(session_id)
+        steps = (await self._steps.summaries([session_id]))[session_id]
         state, reason = _state(record, steps)
         clients = await self._client_names([record])
         question = await self._waiting_question(session_id)
@@ -1572,19 +1575,6 @@ class SessionService:
             steps.extend(page)
             if len(page) < READ_PAGE:
                 return steps
-            after_seq = page[-1].seq
-
-    async def _summaries(self, session_id: str) -> list[StepSummary]:
-        """Every Step's summary, oldest first, read in pages."""
-        summaries: list[StepSummary] = []
-        after_seq = 0
-        while True:
-            page = await self._steps.summaries(
-                session_id, after_seq=after_seq, limit=READ_PAGE
-            )
-            summaries.extend(page)
-            if len(page) < READ_PAGE:
-                return summaries
             after_seq = page[-1].seq
 
     async def _prior(

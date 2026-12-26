@@ -163,22 +163,22 @@ class StepRecord:
 class StepSummary:
     """What a Session's state and agents need of a Step: no prompt or reply."""
 
+    step_id: str
     agent_id: str | None
     agent_name: str | None
     state: StepState
     error_code: str | None
     rule_id: str | None
-    seq: int
 
     @classmethod
     def from_doc(cls, document: dict[str, Any]) -> StepSummary:
         return cls(
+            step_id=document["step_id"],
             agent_id=document["agent_id"],
             agent_name=document.get("agent_name"),
             state=document["state"],
             error_code=(document.get("error") or {}).get("code"),
             rule_id=document.get("rule_id"),
-            seq=int(document["seq"]),
         )
 
 
