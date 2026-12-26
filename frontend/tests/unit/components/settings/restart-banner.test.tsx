@@ -4,9 +4,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type React from 'react'
 import { toast } from 'sonner'
-import { server } from '../../setup/msw-server'
-import { stubFetchWithoutSignal } from '../../utils/fetch-without-signal'
-import { FIELDS, settingsView } from '../../fixtures/instance-settings'
+import { server } from '../../../setup/msw-server'
+import { stubFetchWithoutSignal } from '../../../utils/fetch-without-signal'
+import { FIELDS, settingsView } from '../../../fixtures/instance-settings'
 import { getApiUrl } from '@/lib/utils'
 import { publicConfig } from '@/lib/config'
 import { RESTART_POLL_MS, instanceSettingsQueryKey } from '@/hooks/useInstanceSettings'
@@ -53,7 +53,7 @@ describe('RestartBanner', () => {
   it('names the saved settings that wait, and restarts', async () => {
     view = settingsView({ restart_pending: true }, waiting('backend.approval_deadline_hours', 'backend.agent_health_check_interval'))
     renderWith(<RestartBanner />)
-    expect(await screen.findByText('Saved, but not in use yet: Approval deadline (hours), Health check interval (seconds).')).toBeInTheDocument()
+    expect(await screen.findByText('Saved, but not in use yet: Approval deadline (hours), Time between checks (seconds).')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Restart now' }))
     await waitFor(() => expect(restarts).toBe(1))
     expect(await screen.findByText(RESTARTING)).toBeInTheDocument()
@@ -169,7 +169,7 @@ describe('RestartBanner', () => {
 
   describe('a setting that a browser reads once per page load', () => {
     const field: SettingsField = {
-      ...FIELDS[4], key: 'frontend.max_message_length', label: 'Maximum message length',
+      ...FIELDS[0], key: 'frontend.max_message_length', label: 'Maximum message length',
       value: publicConfig().max_message_length, restart_pending: false,
     }
     const RELOAD = 'Reload this page to use the new Maximum message length.'

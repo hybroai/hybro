@@ -161,17 +161,18 @@ test.describe('Unified portal routing', () => {
       await expect(entry('Settings')).toHaveAttribute('aria-current', 'page')
       await expect(page).toHaveURL('/settings/model-provider')
       await entry('Settings').click()
-      await entry('Configuration').click()
+      await entry('General').click()
       await expect(page).toHaveURL('/settings/configuration')
 
       // A new page starts at its top, and Back finds the old place.
-      await expect(page.getByRole('textbox', { name: 'Health check interval (seconds)' })).toBeVisible()
+      await expect(page.getByRole('textbox', { name: 'Time between checks (seconds)' })).toBeVisible()
       await page.setViewportSize({ width, height: 400 })
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
       const place = await page.evaluate(() => window.scrollY)
       expect(place).toBeGreaterThan(100)
       expect((await page.getByRole('banner').boundingBox())!.y).toBe(0)
-      if (!phone) expect((await menu.boundingBox())!.y).toBeCloseTo(54, 0)
+      // A page whose height is not a whole number moves the menu by a part of a pixel.
+      if (!phone) expect(Math.abs((await menu.boundingBox())!.y - 54)).toBeLessThan(1)
       await page.getByRole('link', { name: 'Hybro, go to Overview' }).focus()
       expect(await page.evaluate(() => window.scrollY)).toBe(place)
       await openMenu()

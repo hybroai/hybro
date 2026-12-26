@@ -7,7 +7,7 @@ export const FIELD_CLASS = 'rounded-lg border-0 px-[11px] aria-invalid:border md
 export const WINDOW_CLASS = 'max-h-[calc(100dvh-24px)] overflow-y-auto px-5 pt-[18px] pb-5 sm:max-w-[520px]'
 
 /** A row of a settings page: its name and help at the left, the fields at the right, one below the other on a phone. With `headingRef` code can move the focus to its name. */
-export function FormGroup2({ title, help, headingRef, children }: { title: string; help?: string; headingRef?: Ref<HTMLHeadingElement>; children: ReactNode }) {
+export function FormGroup2({ title, help, headingRef, children }: { title: ReactNode; help?: string; headingRef?: Ref<HTMLHeadingElement>; children: ReactNode }) {
   return (
     <section className="grid max-w-[880px] gap-x-7 gap-y-3 border-b py-6 first:pt-1 last:border-b-0 md:grid-cols-[minmax(0,3fr)_minmax(0,7fr)]">
       <div>

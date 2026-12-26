@@ -40,7 +40,7 @@ export const CONSUMER_NAV: NavGroup[] = [
         icon: Settings,
         pages: [
           { name: 'Model provider', url: routes.settingsModelProvider, icon: Cpu },
-          { name: 'Configuration', url: routes.settingsConfiguration, icon: SlidersHorizontal },
+          { name: 'General', url: routes.settingsConfiguration, icon: SlidersHorizontal },
           { name: 'System', url: routes.settingsSystem, icon: Server },
         ],
       },

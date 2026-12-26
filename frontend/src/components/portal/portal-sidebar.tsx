@@ -29,11 +29,13 @@ function isIn(pathname: string, entry: NavEntry) {
   return [entry.url, ...(entry.paths ?? [])].some(path => pathname === path || pathname.startsWith(`${path}/`))
 }
 
-function EntryLink({ entry, current, open, onClick, ref }: {
+function EntryLink({ entry, current, open, stays, onClick, ref }: {
   entry: NavEntry
   current: boolean
   /** Its pages show below it. */
   open?: boolean
+  /** A click only folds its pages, so a page with unsaved changes does not ask (`useLeaveGuard`). */
+  stays?: boolean
   onClick: (event: MouseEvent) => void
   ref?: Ref<HTMLAnchorElement>
 }) {
@@ -46,6 +48,7 @@ function EntryLink({ entry, current, open, onClick, ref }: {
       aria-current={current ? 'page' : undefined}
       aria-expanded={entry.pages ? open : undefined}
       onClick={onClick}
+      data-stays={stays || undefined}
       className={cn(ROW, open && 'text-foreground', current && 'bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent')}
     >
       <entry.icon className="size-[17px]" strokeWidth={1.6} />
@@ -130,6 +133,7 @@ export function PortalSidebar({ onClose }: { onClose: () => void }) {
                       entry={entry}
                       current={inSection && !open}
                       open={open}
+                      stays={Boolean(entry.pages) && inSection}
                       onClick={event => onEntryClick(event, entry)}
                     />
                     {open ? (

@@ -3,7 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { server } from '../../setup/msw-server'
 import { getApiUrl } from '@/lib/utils'
 import { getSettings, restartServices, saveSettings, settingsError, type SettingsField } from '@/lib/api/settings'
-import { formatValue, parseDraft, pendingChanges, toDraft } from '@/lib/instance-settings'
+import { formatValue, parseDraft, pendingChanges, shownFields, toDraft } from '@/lib/instance-settings'
 
 function field(overrides: Partial<SettingsField>): SettingsField {
   return {
@@ -11,8 +11,8 @@ function field(overrides: Partial<SettingsField>): SettingsField {
     group: 'runs_agents',
     level: 'basic',
     apply: 'restart',
-    label: 'Health check interval (seconds)',
-    description: 'Time between agent health checks.',
+    label: 'Time between checks (seconds)',
+    description: '',
     kind: 'integer',
     options: null,
     nullable: false,
@@ -23,6 +23,7 @@ function field(overrides: Partial<SettingsField>): SettingsField {
     value: 3600,
     source: 'default',
     restart_pending: false,
+    depends_on: null,
     ...overrides,
   }
 }
@@ -60,14 +61,14 @@ describe('settings API client', () => {
     server.use(http.put(getApiUrl('settings'), () => HttpResponse.json({
       detail: 'Some settings are invalid.',
       code: 'invalid_settings',
-      errors: [{ field: 'backend.local_agent_discovery_port_end', code: 'value_error', message: 'Must not be below the first port.' }],
+      errors: [{ field: 'backend.local_agent_discovery_port_end', code: 'value_error', message: 'The last port cannot be below the first port.' }],
     }, { status: 422 })))
     const failure = await saveSettings('r1', {}).catch((error: unknown) => error)
     expect(settingsError(failure)).toEqual({
       status: 422,
       detail: 'Some settings are invalid.',
       code: 'invalid_settings',
-      errors: [{ field: 'backend.local_agent_discovery_port_end', code: 'value_error', message: 'Must not be below the first port.' }],
+      errors: [{ field: 'backend.local_agent_discovery_port_end', code: 'value_error', message: 'The last port cannot be below the first port.' }],
     })
     expect(settingsError(new Error('network'))).toBeNull()
   })
@@ -126,6 +127,20 @@ describe('settings drafts', () => {
     expect(changes.errors).toEqual({ 'backend.local_agent_discovery_port_start': 'Must be at least 1.' })
     expect(changes.keys).toEqual(['backend.log_level', 'backend.local_agent_discovery_port_start'])
     expect(changes.restartKeys).toEqual(['backend.local_agent_discovery_port_start'])
+  })
+
+  it('shows a setting that depends on a switch only while it matters', () => {
+    const on = field({ key: 'backend.agent_health_check_enabled', kind: 'boolean', value: true })
+    const off = { ...on, value: false }
+    const interval = field({ depends_on: on.key })
+    const keys = (...args: Parameters<typeof shownFields>) => shownFields(...args).map(shown => shown.key)
+    expect(keys([on, interval], {}, [])).toEqual([on.key, interval.key])
+    expect(keys([off, interval], {}, [])).toEqual([off.key])
+    // The switch as it stands on the page counts, saved or not.
+    expect(keys([on, interval], { [on.key]: false }, [])).toEqual([on.key])
+    expect(keys([off, interval], { [off.key]: true }, [])).toEqual([off.key, interval.key])
+    // An unsaved change or an error is never hidden.
+    expect(keys([off, interval], {}, [interval.key])).toEqual([off.key, interval.key])
   })
 
   it('formats values for people', () => {

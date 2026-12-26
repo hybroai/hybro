@@ -71,7 +71,7 @@ describe('PortalSidebar', () => {
     ['/network/agents/agent-1', 'Network'],
     ['/connect/mcp', 'Access'],
     ['/rules', 'Rules'],
-    ['/settings/configuration', 'Configuration'],
+    ['/settings/configuration', 'General'],
   ])('at %s marks only %s', (pathname, name) => {
     openAt(pathname)
     expect(current()).toEqual([name])
@@ -104,8 +104,8 @@ describe('Settings in the menu', () => {
     expect(click(link('Settings'))).toBe(false)
     goTo('/settings/model-provider')
     expect(link('Settings')).toHaveAttribute('aria-expanded', 'true')
-    expect(names(screen.getByRole('list', { name: 'Manage' })).slice(-3)).toEqual(['Model provider', 'Configuration', 'System'])
-    expect(['Model provider', 'Configuration', 'System'].map(name => link(name).getAttribute('href')))
+    expect(names(screen.getByRole('list', { name: 'Manage' })).slice(-3)).toEqual(['Model provider', 'General', 'System'])
+    expect(['Model provider', 'General', 'System'].map(name => link(name).getAttribute('href')))
       .toEqual(['/settings/model-provider', '/settings/configuration', '/settings/system'])
   })
 
@@ -120,7 +120,17 @@ describe('Settings in the menu', () => {
 
     click(link('Settings'))
     goTo('/settings/configuration')
-    expect(current()).toEqual(['Configuration'])
+    expect(current()).toEqual(['General'])
+  })
+
+  it('marks the link that only folds here, so a page with unsaved changes does not ask', () => {
+    const goTo = openAt('/rules')
+    expect(link('Settings')).not.toHaveAttribute('data-stays')
+    goTo('/settings/configuration')
+    expect(link('Settings')).toHaveAttribute('data-stays')
+    for (const name of ['General', 'System', 'Rules', 'Chat']) expect(link(name)).not.toHaveAttribute('data-stays')
+    click(link('Settings'))
+    expect(link('Settings')).toHaveAttribute('data-stays')
   })
 
   it('leaves a click with a modifier key to the browser', () => {
@@ -174,7 +184,7 @@ describe('closing the phone menu', () => {
     click(link('An older chat'))
     expect(onClose).toHaveBeenCalledTimes(3)
     goTo('/settings/system')
-    click(link('Configuration'))
+    click(link('General'))
     expect(onClose).toHaveBeenCalledTimes(4)
   })
 
