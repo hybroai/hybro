@@ -581,6 +581,24 @@ describe('a question from a chat', () => {
     expect(api.cancelHitl.mock.calls[0][3]).toMatch(/^[0-9a-f]{32}$/)
   })
 
+  it.each([
+    ['answered elsewhere', () => answerElsewhere('c1-q')],
+    ['deleted with its chat', () => { chats = [] }],
+  ])('asks for no second try of a rejection when it was %s', async (_name, end) => {
+    chats = [chat('c1', 'Draft', 9)]
+    await open()
+    end()
+    const works = api.fetchPendingHitlRequests.getMockImplementation()!
+    api.fetchPendingHitlRequests.mockImplementation(async (id: string) => {
+      await new Promise(resolve => setTimeout(resolve, 1_000))
+      return works(id)
+    })
+    await reject('Draft')
+    await pass(1_000)
+    expect(within(card('Draft')).getByRole('status')).toHaveTextContent('This question no longer waits for you.')
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
   it('cannot be used while its rejection is on its way', async () => {
     chats = [chat('c1', 'Draft', 9)]
     await open()

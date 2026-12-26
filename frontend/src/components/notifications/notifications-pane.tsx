@@ -341,7 +341,7 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
     } catch (error) {
       const read = refresh()
       // Something changed: the read says whether the question still waits.
-      if (error instanceof ApiError && error.status === 409) await read
+      if (error instanceof ApiError && [404, 409].includes(error.status)) await read
       throw error
     } finally {
       onSending(id, false)
@@ -367,6 +367,9 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
         await cancelHitl(chatId, id, version, clientRequestId, getToken)
       }, 'rejected')
     } catch {
+      // From the reads and not from `latest`, which is as old as the click.
+      const reads = queryClient.getQueriesData<PendingQuestion[]>({ queryKey: ['hitl-pending', chatId] })
+      if (reads.some(([, items]) => items && !has(items, id))) return
       toast.error("Hybro couldn't confirm the rejection. Try again.")
     } finally {
       setRejecting(false)
