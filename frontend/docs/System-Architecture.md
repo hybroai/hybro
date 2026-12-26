@@ -280,7 +280,7 @@ src/components/
 |-- room-chat-input.tsx       # composer input, mentions, uploads
 |-- file-attachment-button.tsx
 |-- group-selector.tsx
-|-- status-indicator.tsx      # shared status dot and label (src/lib/status.ts mapping)
+|-- status-indicator.tsx      # shared state icon and label (src/lib/status.ts mapping)
 |-- page-header.tsx           # shared page title and one-line description
 |-- agent-source-badge.tsx
 |-- artifact-list.tsx
@@ -316,7 +316,7 @@ The current room UI is centered on `src/components/conversation/`:
 - `AgentCard.tsx`, `AgentIndex.tsx`: canonical Agent Card presentation.
 - `AgentResponseDetailPane.tsx`: right-side detail pane for a selected agent response.
 - `ScrollToBottomButton.tsx`, `scroll-state.ts`: scroll affordances and state.
-- `conversation-tokens.css`, `shimmer.css`: conversation-specific CSS tokens and loading effects. Reading typography uses 16px / 1.75 line-height, system UI sans, 400 weight (light and dark), neutral letter-spacing, 1em paragraph gaps, 2.75rem turn spacing, an 800px content column, and 14px table cell text.
+- `conversation-tokens.css`, `shimmer.css`: conversation-specific CSS tokens and loading effects. Reading typography uses 16px / 1.75 line-height, Geist, 400 weight (light and dark), neutral letter-spacing, 1em paragraph gaps, 2.75rem turn spacing, an 800px content column, and 14px table cell text.
 
 `src/components/room-page-shell.tsx` owns the room workspace. It renders the conversation list, the composer dock, desktop resizable detail panes, and mobile detail sheets. It also wires selected message state from `room-ui-store`, streaming buffers from `useStreamBuffer`, and detail view models from `selectAgentResponseDetail`.
 
@@ -1081,9 +1081,7 @@ segment.
   need input), Inbox (open sessions, and how many need you; opens `/sessions`
   filtered to Needs you when any do), Agents (offline count when any), and MCP
   gateway (its status, plus "Check the connection" only when it is not ready).
-  Each tile's number takes its side-menu icon color: Chats and Inbox green
-  (`text-icon-create`), Agents blue (`text-icon-network`), and MCP gateway
-  purple (`text-hybro-bro`, also the Access icon); Recent chats and Inbox
+  Recent chats and Inbox
   (five each, anything waiting on the owner first, then the latest) in one
   shared row design of title, a grey line of who and when, and status; the static mini topology linking to `/network`; and
   Most-called agents with their avatar and call count, last. A model provider
@@ -1259,7 +1257,7 @@ navigation do not occur until the user sends the message. A failed create re-rea
 
 The shared side menu is `PortalSidebar`, a 14.5rem Sidebar with a 4rem
 icon-only collapsed state. `NavAgent` renders the seven flat `CONSUMER_NAV`
-destinations; the active item's icon uses the primary color:
+destinations; icons take the text color, and the active item is filled:
 
 - **Overview** opens `/` (exact match only).
 - **Network** opens `/network` and stays active on `/network/*`.
@@ -1305,7 +1303,7 @@ Chat history uses the lightweight authenticated `GET /rooms`
 resource through the shared `useRoomHistory` TanStack Query hook (also used by
 the Chats badge and the Overview). Each row shows the shared status indicator:
 `queued` is **Queued**, `processing` is **Running** (spinner only without
-reduced motion), `awaiting_input` is **Needs input** with the warning color,
+reduced motion), `awaiting_input` is **Needs input** in the warning color,
 and `idle` shows nothing.
 Pinned rooms render above Recent rooms; desktop drag handles persist pinned order
 through the reorder mutation while Recent is derived from descending
@@ -1388,7 +1386,7 @@ stack, and the details panel becomes a bottom sheet.
 
 Details panel: a subnet shows name, description, copyable ID (monospace),
 members with status indicators, and **Manage members**, **Access** (opens
-`/connect/mcp`), and **Delete subnet** (danger,
+`/connect/mcp`), and **Delete subnet** (red,
 confirmed in `SubnetDeleteDialog`). An agent shows avatar, name, version and
 provider, description, status, origin, room calls, skills, subnet chips, **Open
 details**, and the **Add to subnet** menu (`add-to-subnet-menu.tsx`): each
@@ -1592,7 +1590,7 @@ Every banner links to `/settings/model-provider`.
 `ModelProviderSection` (`src/components/settings/model-provider-section.tsx`)
 shows a status card and three numbered cards. `providerPhase` maps the status
 and the local login to the card: **Not set up** (amber), **Waiting for
-sign-in** (cyan, a login is pending here), **Connected** (green), or **ChatGPT
+sign-in** (blue, a login is pending here), **Connected** (green), or **ChatGPT
 sign-in expired** (red, with **Sign in again**).
 
 1. Provider: radio cards for OpenAI, Anthropic, and DeepSeek.
@@ -1717,22 +1715,33 @@ this machine. There is no sign-up page.
 
 ### Visual system
 
-Colors are HSL triplets in `src/app/globals.css` registered through
-`@theme inline`. Both themes use a neutral gray scale with one teal accent
-(`--color-primary`), used only for the primary button, the active navigation
-icon, selection, subnet nodes, and focus rings. Status tokens
-(`--color-status-online`, `-offline`, `-unverified`, `-warning`, `-error`) and
-graph tokens (`--graph-subnet`, `-agent`, `-agent-offline`, `-edge`,
-`-highlight`, `-label`) exist for light and dark. `src/lib/status.ts` maps
-agent, gateway, and room states to a `StatusView` (label, tone, dot style)
-rendered by `StatusIndicator`; offline is never the error color, and only
-**Needs input** colors its label. `Button` variants are `default` (primary),
-`secondary`, `ghost`, `danger` (ghost with destructive text), `dangerSolid`
-(confirmation dialogs), `outline` (same look as secondary), `link`, and
-`brandTint`; sizes include `icon` (36px) and `iconSm` (32px). `--radius` is 8px
-for controls; cards use 12px. `SegmentedControl` is a `radiogroup` with roving
-focus, and `PageHeader` renders the page title and one-line description.
-Marketing pages keep their gradient CTAs.
+Colors are HSL triplets in `src/app/globals.css`, registered through
+`@theme inline`, each with a light and a dark value. Surfaces are a warm
+charcoal gray (light: warm paper), text is `foreground` or `muted-foreground`,
+and the primary button is the text color itself. Color is only for state
+(`--color-status-online`, `-running`, `-warning`, `-client`, `-error`,
+`-offline`), links (`--color-link`), the focus outline (`--color-ring`), the
+fill of a button that removes or refuses (`--color-destructive`), and the
+network map (`--graph-subnet`, `-agent`, `-edge`, `-label`). Red text uses
+`status-error`, not `destructive`. A component holds no color of its own;
+`tests/unit/lib/theme.test.ts` checks this and the text contrast in both themes.
+
+Text is Geist and code is Geist Mono (`next/font`, set in `src/app/layout.tsx`).
+Page titles, window titles and the wordmark use Georgia through the
+`font-title` class.
+
+`src/lib/status.ts` maps agent, gateway, room and session states to a
+`StatusView` (label and tone). Its `STATUS_LOOK` table gives each tone one icon
+and one color, and `StatusIndicator` draws them; offline is never the error
+color. `Button` variants are `default` (primary), `secondary` (gray fill),
+`outline`, `ghost`, `destructive` (red fill) and `link`; sizes include `icon`
+(36px) and `iconSm` (32px). Buttons have 7px corners, cards and windows 12px.
+Keyboard focus is one rule in `globals.css`, a 2px outline. Components
+do not add their own, except where the focused element is invisible (a
+questionnaire choice) or is the network map; menu rows show a fill and the
+Chat box a stronger border instead. `SegmentedControl` is a `radiogroup` with roving focus, and
+`PageHeader` renders the page title and one-line description.
+`/about` and `/pricing` keep a look of their own, with the two brand colors.
 
 ## 14. Testing Layout
 
