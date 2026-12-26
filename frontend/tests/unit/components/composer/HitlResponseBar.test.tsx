@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { HitlResponseBar, type HitlPromptView } from '@/components/composer/HitlResponseBar'
 import { ApiError } from '@/lib/api-client'
 import { resetUnsentHitlDrafts } from '@/lib/hitl/interaction-controller'
+import { parseHitlPresentation } from '@/lib/hitl/presentation'
 
 const baseHitl: HitlPromptView = {
   hitlId: 'hitl-1',
@@ -274,7 +275,6 @@ describe('HitlResponseBar structured questions', () => {
     groupIndex: 0,
     presentation: {
       header: 'Destination',
-      required: true,
       allowOther: true,
       choiceOptions: [
         { value: 'Kyoto', description: 'Temples and food' },
@@ -288,7 +288,7 @@ describe('HitlResponseBar structured questions', () => {
     prompt: 'Any budget?',
     promptType: 'text',
     groupIndex: 1,
-    presentation: { header: 'Budget', required: false, allowOther: false },
+    presentation: { header: 'Budget', allowOther: false },
   }
 
   it('labels each question by its header and lets the owner jump between them', () => {
@@ -339,7 +339,7 @@ describe('HitlResponseBar structured questions', () => {
       ...destination,
       promptType: 'multi_choice',
       choices: ['Food', 'Temples'],
-      presentation: { header: 'Interests', required: true, allowOther: true },
+      presentation: { header: 'Interests', allowOther: true },
     }], onSubmit)
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Food' }))
@@ -354,18 +354,24 @@ describe('HitlResponseBar structured questions', () => {
     ))
   })
 
-  it('lets the owner skip an optional question and leaves it out of the answers', async () => {
+  it('wants an answer to a question that the agent marks optional, and offers no Skip', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
-    renderBar([{ ...budget, groupIndex: 0 }, { ...destination, groupIndex: 1 }], onSubmit)
+    const optional = { ...baseHitl, promptType: 'text' as const, presentation: parseHitlPresentation({ required: false }) }
+    renderBar([
+      { ...optional, hitlId: 'name', prompt: 'Name?', groupIndex: 0 },
+      { ...optional, hitlId: 'notes', prompt: 'Notes?', groupIndex: 1 },
+    ], onSubmit)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
-    fireEvent.click(screen.getByRole('radio', { name: /Kyoto/ }))
-    expect(screen.queryByRole('button', { name: /Skip/ })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    for (const [button, answer] of [['Next', 'Acme'], ['Send', 'No preference']]) {
+      expect(screen.queryByRole('button', { name: /Skip/ })).toBeNull()
+      expect(screen.getByRole('button', { name: button })).toBeDisabled()
+      fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: answer } })
+      fireEvent.click(screen.getByRole('button', { name: button }))
+    }
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(
       'interaction-1',
-      [{ requestId: 'destination', answer: 'Kyoto' }],
+      [{ requestId: 'name', answer: 'Acme' }, { requestId: 'notes', answer: 'No preference' }],
       undefined,
     ))
   })
@@ -467,35 +473,6 @@ describe('HitlResponseBar decisions', () => {
     fireEvent.click(reject)
     fireEvent.click(await screen.findByRole('button', { name: 'Reject request' }))
     await waitFor(() => expect(onCancel).toHaveBeenCalledWith('hitl-1', 'interaction-1'))
-  })
-})
-
-
-describe('HitlResponseBar optional last question', () => {
-
-  it('sends the earlier answers when the last optional question is skipped', async () => {
-    const onSubmit = vi.fn().mockResolvedValue(undefined)
-    renderBar([
-      { ...baseHitl, hitlId: 'name', prompt: 'Name?', promptType: 'text', groupIndex: 0 },
-      {
-        ...baseHitl,
-        hitlId: 'notes',
-        prompt: 'Notes?',
-        promptType: 'text',
-        groupIndex: 1,
-        presentation: { required: false, allowOther: false },
-      },
-    ], onSubmit)
-
-    fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'Acme' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Skip and send' }))
-
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(
-      'interaction-1',
-      [{ requestId: 'name', answer: 'Acme' }],
-      undefined,
-    ))
   })
 })
 

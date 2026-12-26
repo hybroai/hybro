@@ -1,6 +1,6 @@
-// How an agent wants one question shown: a short header, whether it may be
-// skipped, whether a choice question also takes a typed "Other" answer, and
-// labels or descriptions for its choices. Choice values stay in `choices`.
+// How an agent wants one question shown: a short header, whether a choice
+// question also takes a typed "Other" answer, and labels or descriptions for
+// its choices. Choice values stay in `choices`.
 
 export interface HitlChoiceOption {
   value: string
@@ -10,7 +10,6 @@ export interface HitlChoiceOption {
 
 export interface HitlQuestionPresentation {
   header?: string
-  required: boolean
   allowOther: boolean
   choiceOptions?: HitlChoiceOption[]
 }
@@ -42,7 +41,6 @@ export function parseHitlPresentation(payload: object): HitlQuestionPresentation
     : []
   return {
     ...(header ? { header } : {}),
-    required: raw.required !== false,
     allowOther: raw.allow_other === true,
     ...(options.length ? { choiceOptions: options } : {}),
   }

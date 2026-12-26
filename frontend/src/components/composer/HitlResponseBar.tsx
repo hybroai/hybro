@@ -43,7 +43,6 @@ import {
   QuestionnaireItem,
   QuestionnaireNext,
   QuestionnairePrevious,
-  QuestionnaireSkip,
   QuestionnaireSubmit,
   QuestionnaireTextarea,
   QuestionnaireTitle,
@@ -112,10 +111,6 @@ const OTHER_CHOICE = '__other__'
 
 function otherDraftKey(requestId: string): string {
   return `${requestId}:other`
-}
-
-function isRequired(hitl: HitlPromptView): boolean {
-  return hitl.presentation?.required !== false
 }
 
 function answerText(hitl: HitlPromptView, drafts: Record<string, DraftValue>): string {
@@ -431,8 +426,8 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
 
   const currentIndex = Math.max(0, ordered.findIndex(hitl => hitl.hitlId === currentId))
   const current = ordered[currentIndex] ?? ordered[0]
-  // Optional questions may be left blank; they are left out of the answers.
-  const allAnswered = ordered.every(hitl => !isRequired(hitl) || hasAnswer(hitl, drafts))
+  // The backend takes only a full set of answers, also when the agent marks a question optional.
+  const allAnswered = ordered.every(hitl => hasAnswer(hitl, drafts))
 
   // Authoritative lifecycle reconciliation: local submit/recovery state must
   // never override a fresher store lifecycle (e.g. SSE/refresh reporting
@@ -465,9 +460,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
     try {
       await onSubmit(
         interactionId,
-        decided ?? ordered
-          .filter(hitl => hasAnswer(hitl, drafts))
-          .map(hitl => ({ requestId: hitl.hitlId, answer: answerText(hitl, drafts) })),
+        decided ?? ordered.map(hitl => ({ requestId: hitl.hitlId, answer: answerText(hitl, drafts) })),
         ordered.find(hitl => hitl.clientRequestId)?.clientRequestId,
       )
       dispatch({ type: 'submit_succeeded' })
@@ -655,7 +648,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
 
   const items = ordered.map(hitl => ({
     name: hitl.hitlId,
-    required: isRequired(hitl),
+    required: true,
     choices: [
       ...choiceOptions(hitl),
       ...(hitl.presentation?.allowOther ? [OTHER_CHOICE] : []),
@@ -663,7 +656,6 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
   }))
   const isLast = currentIndex === ordered.length - 1
   const currentAnswered = hasAnswer(current, drafts)
-  const currentOptional = !isRequired(current)
   const singleHeader = ordered.length === 1 ? current.presentation?.header : undefined
 
   const handleFormSubmit = (event: React.FormEvent<HTMLFormElement>) => {
@@ -672,7 +664,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
       if (allAnswered) void handleSubmit()
       return
     }
-    if (currentAnswered || currentOptional) goTo(currentIndex + 1)
+    if (currentAnswered) goTo(currentIndex + 1)
   }
 
   return (
@@ -726,7 +718,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
             <QuestionnaireItem
               key={hitl.hitlId}
               name={hitl.hitlId}
-              required={isRequired(hitl)}
+              required
               multiple={hitl.promptType === 'multi_choice'}
               className="gap-3"
             >
@@ -779,18 +771,8 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
                   Back
                 </QuestionnairePrevious>
               ) : null}
-              {/* The primitive only counts an optional question as done once skipped. */}
-              {currentOptional && !currentAnswered ? (
-                <QuestionnaireSkip
-                  variant="ghost"
-                  disabled={submitting}
-                  onClick={() => setDraft(current.hitlId, '')}
-                >
-                  {isLast ? 'Skip and send' : 'Skip'}
-                </QuestionnaireSkip>
-              ) : null}
               {isLast ? (
-                <QuestionnaireSubmit disabled={submitting || !allAnswered || (currentOptional && !currentAnswered)}>
+                <QuestionnaireSubmit disabled={submitting || !allAnswered}>
                   {submitting ? (
                     <LoaderCircle
                       data-icon="inline-start"
@@ -801,7 +783,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
                   {submitting ? 'Sending…' : 'Send'}
                 </QuestionnaireSubmit>
               ) : (
-                <QuestionnaireNext disabled={submitting || !(currentAnswered || currentOptional)}>
+                <QuestionnaireNext disabled={submitting || !currentAnswered}>
                   Next
                   <ArrowRight data-icon="inline-end" aria-hidden="true" />
                 </QuestionnaireNext>
