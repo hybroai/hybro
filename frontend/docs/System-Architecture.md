@@ -278,7 +278,7 @@ src/components/
 |-- composer/                 # chat composer shell and HITL response bar
 |-- portal/                   # frame (top bar and menu), footer, ChatHistory
 |-- overview/                 # Overview page and static mini topology
-|-- sessions/                 # Inbox list (SessionsTablePage) and ticket (SessionRecordView)
+|-- sessions/                 # Inbox list (SessionsTablePage) and session page (SessionPage)
 |-- networks/                 # Network workspace: toolbar, SVG graph, structure view, details panel, add-to-subnet menu, Agent picker
 |-- subnets/                  # one subnet dialog (create/edit), delete confirmation, room/chat dialog host
 |-- connect/                  # Access pages, per-assistant setups, copyable access materials
@@ -1099,7 +1099,7 @@ segment.
   part of this app; `/core` has no route and returns 404.
 - `/chat` and `/room/[id]`: chat creation and real-time room workspace.
 - `/sessions` and `/sessions/[id]`: client sessions opened through MCP,
-  `POST /sessions` or `POST /sessions/messages`, shown as a work-ticket system on two pages. The
+  `POST /sessions` or `POST /sessions/messages`, shown on two pages. The
   list (`SessionsTablePage`) is a table of Name (the session title, or
   "Untitled session" for sessions opened before titles existed or opened
   without a title and not yet sent a message), Status,
@@ -1109,22 +1109,12 @@ segment.
   and Updated). The view lives in the URL (`src/lib/session-list-state.ts`,
   `useSessionListUrlState`), which builds each change on the last requested
   URL so quick successive changes are not lost; the query is also kept in
-  `sessionStorage` so a ticket's back link returns to the same view. On narrow
-  screens the client and update time move under the name. The ticket page
-  (`SessionRecordView`) shows the title, a chronological record, and a
-  Details panel (status, client, agents, created, updated, closed, request
-  count, copyable session ID, Close session with confirmation, which calls the
-  owner route `POST /sessions/{id}/record/close`, and Delete session with a
-  confirmation that the data can't be recovered, which calls the owner route
-  `DELETE /sessions/{id}/record` (`deleteSession`)). After a delete the page
-  returns to the list with a toast; a 404 says that it was already deleted and
-  returns to the list too. Any other error keeps the page with an error toast.
-  While the delete runs the page stops polling the record and Steps, and Close
-  and Delete are disabled while the other runs. The client column
+  `sessionStorage` so the session page's breadcrumb returns to the same view. On narrow
+  screens the client and update time move under the name. The client column
   names the session's client (`sessionClientName`; "No token" for a session
   opened without a token). Its `client_label`, when it differs, shows beside
   it in quotes as text the client gave, marked not verified (`ClientLabel`,
-  `sessionClientLabel`), in the list and as a "Client label" detail row. Sort
+  `sessionClientLabel`). Sort
   and the client filter use the client (`client` in the URL, by
   `client_id`); search also matches the client label. The list is the
   backend's page (`useSessions`, `GET /sessions`): the 100 most recently
@@ -1141,78 +1131,61 @@ segment.
   filter and no rows the list says no session matches. When the backend says
   `has_more`, the footer adds "Showing the 100 most recently active sessions,
   plus those waiting on you." and, without a client filter, "Filter by client
-  to narrow the list." The record is
-  the session's Steps from the backend (`getSessionSteps`,
-  `GET /sessions/{id}/steps`; the browser does not read the room event log).
-  A Step's entries list the files the client sent and the files the agent
-  returned by name; a click downloads one through the released
-  `GET /files/{id}/content` (`useRoomFile`), and nothing is fetched before it.
-  The ticket opens on the newest 50 Steps (`limit=50`); after a read with
-  Steps, each poll asks from the oldest loaded Step (`since`), so new Steps
-  join the end and the loaded ones never slide out. "Show earlier steps",
-  shown while `total_steps` exceeds the loaded Steps, asks for the newest
-  loaded count plus 50 (falling back to a second read from the oldest loaded
-  Step when the answer misses it), and past 200 reads every Step, which it
-  then keeps doing. The query key never changes: what to ask for lives in refs
-  the read reads, a canceled read writes nothing, and `gcTime: 0` drops the
-  Steps when the ticket is left, so it reopens on the newest. A failed read
-  with Steps loaded keeps them and shows "Couldn't refresh. Retrying." under
-  the title, out of flow so it never moves the Steps; a failed earlier read also shows a toast and keeps the button; a
-  `step_not_found` on the oldest loaded Step makes the next read the newest
-  50. Earlier Steps load above the reader without moving the page: the ticket
-  measures the Step that was first and scrolls by how far it moved, with the
-  browser's own scroll anchoring off. A question waiting on the owner from a
-  Step older than the loaded ones still shows its card below the record; its
-  Step's sentences appear once the earlier Steps are loaded. The Details
-  "Requests" count is `total_steps`. The record reads as plain sentences with
-  an avatar per actor (a registered agent's own `getAgentAvatarUri` avatar,
-  by the Step's `agent_id`; a generic agent avatar for the
-  external client or a Step without an agent; "You" for the owner): the client asked an agent (the prompt, and the
-  skill when the Step has one whose name is not the agent's), the agent, or your check rules for a rule's
-  Question, asked you (each
-  question under its header), and who answered, from the Question's
-  `answered_by`: you answered (your answer text), the client answered
-  (named as the session's client when `answered_by_client_id` matches
-  the Step's `client_id`, otherwise "A client"), or "Someone" with "Who
-  answered was not recorded." for an answer recorded before the field;
-  a Question that ended without an answer says so (`canceled` or
-  `expired`), and the answer to an agent's sign-in reads "Not stored",
-  the agent replied after its duration (long replies fold behind Show full
-  reply), or couldn't finish (a known failure code as a sentence, the run's
-  own summary as it is, and "The request failed." for an unknown code; then the
-  agent's own `agent_message`, when there is one, as "<agent> said: …"), or
-  never started. A session opened without a Step reads Open (`open`) and
-  shows "No requests yet."; a `denied` Step reads as the
-  owner's check rules denying the agent call, with the backend's sentence
-  naming the rule, and a `rejected` Step (the owner rejected a check rule's
-  question) reads as rejected by the owner. A Step its
-  client canceled (`failed`, `canceled:client_canceled`) reads as the client
-  canceling the request; another canceled Step reads as the agent stopping
-  because the request was canceled. In a closed
-  session, a Step the close ended reads as the agent stopped because the
-  session was closed; it has no reply. A Step that settled before the close
-  keeps its reply or outcome. An agent's question reads as the agent asking
-  the client, with its items; while it is pending it reads "Waiting for the
-  client", with no control, since only the client answers it, and once
-  answered it shows the client's answer. An agent's question that expired
-  fails its Step with "The client did not answer in time." The record's `waiting_question`, the oldest check rule's question
-  that waits for the owner, appears at the end of the record in the same
-  `HitlResponseBar` card the chat composer uses: the question and the Step's
-  whole prompt, which scrolls inside the card when long. Approve and Reject call
-  `answerSessionQuestion`. A 409 (decided elsewhere, or over) reads the session
-  again; after any other error the card stays and says to try again. The page opens
-  scrolled to the card. After an answer given on the page, the focus moves to the next
-  question, which is scrolled into view, or to the answered Step when none is left. A later question
-  that appears by itself does not scroll the page, and no question takes the focus from
-  another element.
-  The record and Steps poll every 4 s while the session is working or waiting
-  (on the owner or on its client) and every 20 s otherwise. They are two reads, so while
-  their states disagree (an idle record with a loaded Step still active, or an open
-  session's newest Step in another state than the record) both poll every 4 s, and
-  while an open session's record reads idle but a loaded Step is still active, the
-  status shown is that Step's. Times are formatted in English
-  (`src/lib/session-format.ts`)
-  whatever the browser locale. The menu's **Inbox** entry carries its own
+  to narrow the list."
+
+  The session page (`SessionPage`) shows one session as a conversation. On
+  screen a Step is a "message".
+  - *Reading* (`useSessionConversation`): the record (`getSessionRecord`) and
+    the Steps (`getSessionSteps`, `GET /sessions/{id}/steps`; the browser does
+    not read the room event log) are two reads. The page opens on the newest 50
+    Steps (`limit=50`); each later poll asks from the oldest loaded Step
+    (`since`), so loaded Steps never slide out. "Show earlier messages" asks
+    for the loaded count plus 50, and past 200 for every Step. The query key
+    never changes: what to ask for lives in refs, a canceled read writes
+    nothing, and `gcTime: 0` drops the Steps when the page is left. A message
+    named by `?message=` and the Step of the record's `waiting_question` are
+    asked for with a second `since` when the read does not hold them; a wrong
+    id is ignored. "Find in session" and the Files tab read every Step. Both
+    reads poll every 4 s while the session works or waits, or while their
+    states disagree, and every 20 s otherwise; the status shown is that of a
+    Step still active when an open session's record reads idle. A failed read
+    keeps what is loaded and says "Couldn't refresh. Retrying."
+  - *Conversation* (`Conversation`, over `messageEntries` in
+    `src/lib/session-conversation.ts`): each Step becomes boxes (what the
+    client sent, an agent's question, its answer, the reply or the failure) and
+    lines (approved, refused, denied, canceled, closed), in order of time. Find
+    and the Files tab use the same result. A client's text is shown as it was
+    sent, a reply as markdown. A failure code becomes a sentence
+    (`FAILURE_TEXT`), then the agent's own `agent_message`. The answerer comes
+    from the Question's `answered_by`. An agent's question has no control here:
+    its client answers it.
+  - *Decisions*: every Step with an open check rule question shows Refuse and
+    Approve in its own box (`answerSessionQuestion`), with the rule's question
+    and the whole text. `visibleText` shows hidden characters in that text and
+    its names as "?", the same way as `backend/approval/text.py`; change both
+    together. The buttons stay off until a read shows the result; a 409 only
+    reads again. The focus then goes to the message, unless something else took
+    it.
+  - *Strip*: the find box and one lane for each agent (`Lanes`), from two
+    messages on, stick under the top bar from 768 px. A lane's block runs from
+    `sent_at` to `finished_at`, cut at the Questions; a stretch without an event
+    counts as at most 5 minutes. The strip's height follows from the number of
+    lanes (`--strip-height`) and is the scroll margin of the messages, so a jump
+    or the keyboard never leaves the focus under it. Earlier Steps load above the
+    reader without moving the page: it scrolls by how far the first Step moved,
+    with the browser's own scroll anchoring off.
+  - *Details*: a side column from 1000 px, else below, with the session's data
+    and its files, each once. A file opens in `FileWindow`: pictures, sound and
+    film as in Chat, text kinds up to 1 MB as plain text, never as a page, and
+    otherwise a download. Nothing is fetched before that. Working time and the
+    number of files show only when every Step is loaded.
+  - Close session calls `POST /sessions/{id}/record/close`, Delete calls
+    `DELETE /sessions/{id}/record`, each after a `ConfirmDialog`. While a delete
+    runs the reads stop. A deleted session, also one that was already gone (404),
+    returns to the list; any other error keeps the page.
+
+  Times are formatted in English (`src/lib/session-format.ts`) whatever the
+  browser locale. The menu's **Inbox** entry carries its own
   badge with the number of sessions in `waiting_on_owner`; `useSessions` polls
   unconditionally every 15 s because sessions are created outside the app.
   Chat history and the Overview Chats tile exclude session containers because
@@ -1854,8 +1827,7 @@ reconnect or snapshot refresh, per `interaction_id` until submitted), presents
 one question at a time, and submits directly from the
 last answer step (no separate review screen). When the open answer surface mounts —
 including after "Applying…" is replaced by a follow-up interaction — the bar
-autofocuses the text/date control (or the prompt heading for choice prompts). On the
-session page (`keepOutsideFocus`) it does so only when no element has the focus. While
+autofocuses the text/date control (or the prompt heading for choice prompts). While
 answers are applying, the bar
 auto-refreshes pending HITL so a follow-up open prompt replaces the recovery UI
 without a manual "Check status" click; that button remains only for
