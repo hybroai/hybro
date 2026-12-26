@@ -86,23 +86,22 @@ async function approveOnTheSessionPage(page: Page, request: APIRequestContext, s
   await expect(table.getByRole('cell', { name: `CI “${label}”` })).toBeVisible()
   await table.getByRole('link', { name: 'Generate a travel plan' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Generate a travel plan' })).toBeVisible()
-  await expect(page.getByRole('complementary', { name: 'Details' }).getByText(label)).toBeVisible()
+  await expect(page.getByRole('complementary', { name: 'Details' }).getByText('CI', { exact: true })).toBeVisible()
   // The session record is not a chat: no message composer.
   await expect(page.getByPlaceholder(/message/i)).toHaveCount(0)
 
-  const decision = page.getByRole('region', { name: /needs your approval/ })
-  await expect(decision).toBeVisible({ timeout: 30_000 })
-  await decision.getByRole('button', { name: 'Approve' }).click()
   const thread = page.getByRole('list', { name: 'Session record' })
-  await expect(thread.getByText('answered').first()).toBeVisible({ timeout: 30_000 })
-  await expect(decision).toHaveCount(0)
+  await expect(thread.getByText('Your rules hold this message.')).toBeVisible({ timeout: 30_000 })
+  await expect(thread.getByText(/^Allow this call to Travel Planner Agent/)).toBeVisible()
+  await thread.getByRole('button', { name: 'Approve' }).click()
+  await expect(thread.getByText('You approved this message')).toBeVisible({ timeout: 30_000 })
+  await expect(thread.getByRole('button', { name: 'Approve' })).toHaveCount(0)
   // The call went to the agent, which now asks the client and not the owner.
   await expect.poll(async () => (await sessionState(request, sessionId)).state, { timeout: 60_000 })
     .toBe('waiting_on_client')
 
-  // Back returns to the same filtered list. Scope to the page: the sidebar
-  // link is also named "Inbox" once no session waits on the owner.
-  await page.getByRole('main').getByRole('link', { name: 'Inbox', exact: true }).click()
+  // The breadcrumb returns to the same filtered list.
+  await page.getByRole('main').getByRole('link', { name: 'Sessions', exact: true }).click()
   await expect(page.getByRole('searchbox', { name: 'Search sessions' })).toHaveValue(label)
   await expect(page).toHaveURL(/status=waiting_on_owner/)
 
@@ -147,9 +146,9 @@ test.describe('Inbox', () => {
 
     await page.goto(`/sessions/${sessionId}`)
     const thread = page.getByRole('list', { name: 'Session record' })
-    await expect(thread.getByText('Waiting for the client')).toBeVisible({ timeout: 30_000 })
+    await expect(thread.getByText('Waiting for CI to answer')).toBeVisible({ timeout: 30_000 })
     // The owner sees the question and cannot answer it.
-    await expect(page.getByRole('region', { name: /needs your/ })).toHaveCount(0)
+    await expect(thread.getByRole('button')).toHaveCount(0)
 
     // The agent may ask again before it replies.
     for (let round = 0; round < 4; round += 1) {
@@ -168,10 +167,10 @@ test.describe('Inbox', () => {
     const client = await sessionState(request, sessionId)
     expect(client.state).toBe('completed')
     expect(client.history.at(-1)?.reply).toBeTruthy()
-    await expect(thread.getByText('asked the client').first()).toBeVisible({ timeout: 30_000 })
+    await expect(thread.getByText('asked a question').first()).toBeVisible({ timeout: 30_000 })
     await expect(thread.getByText('answered').first()).toBeVisible({ timeout: 30_000 })
     await expect(thread.getByText(ANSWER).first()).toBeVisible()
-    await expect(thread.getByText(/^replied/)).toBeVisible({ timeout: 30_000 })
-    await expect(thread.getByText('Waiting for the client')).toHaveCount(0)
+    await expect(thread.getByText(/^took \d/)).toBeVisible({ timeout: 30_000 })
+    await expect(thread.getByText('Waiting for CI to answer')).toHaveCount(0)
   })
 })

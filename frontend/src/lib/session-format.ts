@@ -40,17 +40,42 @@ export function formatSessionTime(value: string | null | undefined, timeZone?: s
     .replace(/ /g, ' ')
 }
 
+/** The time of a message, with its day unless that is `today` (a `toDateString`). */
+export function formatMessageTime(value: string | null | undefined, today: string): string {
+  const text = formatSessionTime(value)
+  return text && new Date(value!).toDateString() === today ? text.slice(text.indexOf(', ') + 2) : text
+}
+
+/** How long ago, as "5 min ago". */
+export function formatAgo(value: string, now: number): string {
+  const minutes = Math.floor((now - Date.parse(value)) / 60_000)
+  if (Number.isNaN(minutes)) return ''
+  if (minutes < 1) return 'Just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} h ago`
+  return hours < 48 ? 'Yesterday' : `${Math.floor(hours / 24)} days ago`
+}
+
 export function formatSessionDuration(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return ''
   const seconds = Math.round(ms / 1000)
-  if (seconds < 60) return `${seconds}s`
+  if (seconds < 60) return `${seconds} s`
+  const two = (big: string, rest: number, unit: string) => rest ? `${big} ${rest} ${unit}` : big
   const minutes = Math.floor(seconds / 60)
-  const rest = seconds % 60
-  if (minutes < 60) return rest ? `${minutes}m ${rest}s` : `${minutes}m`
-  const hours = Math.floor(minutes / 60)
-  return `${hours}h ${minutes % 60}m`
+  if (minutes < 60) return two(`${minutes} min`, seconds % 60, 's')
+  return two(`${Math.floor(minutes / 60)} h`, minutes % 60, 'min')
 }
 
+export function formatFileSize(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB']
+  let size = bytes
+  while (Math.round(size) >= 1024 && units.length > 1) {
+    size /= 1024
+    units.shift()
+  }
+  return `${size < 10 ? Math.round(size * 10) / 10 : Math.round(size)} ${units[0]}`
+}
 
 export function sessionAgentNames(agents: readonly SessionAgent[]): string {
   return agents.map(agent => agent.name || agent.agent_id).join(', ')

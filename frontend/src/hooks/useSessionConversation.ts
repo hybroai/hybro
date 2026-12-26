@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -18,8 +18,8 @@ import { useAuth } from '@/lib/auth'
 const ACTIVE_POLL_MS = 4_000
 const IDLE_POLL_MS = 20_000
 
-// The ticket opens on the newest Steps and loads earlier ones on request; past
-// the backend's largest page it reads every Step.
+// A session opens on its newest messages (the API calls them Steps) and loads
+// earlier ones on request; past the backend's largest page it reads all of them.
 const STEPS_PAGE = 50
 const STEPS_MAX_PAGE = 200
 
@@ -74,8 +74,17 @@ function isStepNotFound(error: unknown): boolean {
 export const recordKey = (sessionId: string) => ['session-record', sessionId] as const
 export const stepsKey = (sessionId: string) => ['session-steps', sessionId] as const
 
-/** Reads a session: its record and its messages, the newest first and older ones on request. `removing` stops the reads. */
-export function useSessionConversation(sessionId: string, { removing }: { removing: boolean }) {
+interface Options {
+  /** Stops the reads while the session is deleted. */
+  removing?: boolean
+  /** Reads every message. */
+  all?: boolean
+  /** A message to load, however old; a wrong id is ignored. */
+  message?: string | null
+}
+
+/** Reads a session: its record and its messages, the newest first and older ones on request. */
+export function useSessionConversation(sessionId: string, { removing = false, all = false, message = null }: Options = {}) {
   const { getToken } = useAuth()
   const queryClient = useQueryClient()
 
@@ -96,6 +105,7 @@ export function useSessionConversation(sessionId: string, { removing }: { removi
   const requestRef = useRef<StepsRequest>(NEWEST)
   const anchorRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
+  const missingRef = useRef(new Set<string>())
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   useEffect(() => {
     mountedRef.current = true
@@ -133,6 +143,24 @@ export function useSessionConversation(sessionId: string, { removing }: { removi
         }
         mode = 'anchored'
       }
+      // The linked message and the oldest held one are shown even when they are
+      // older than what the read above brought.
+      const held = queryClient.getQueryData<SessionRecord>(recordKey(sessionId))?.waiting_question?.step_id
+      for (const wanted of [message, held]) {
+        const first = response.steps[0]?.step_id
+        if (!wanted || !first || missingRef.current.has(wanted) || response.steps.some(step => step.step_id === wanted)) continue
+        try {
+          const older = await getSessionSteps(sessionId, getToken, signal, { since: wanted })
+          // The record can name a message newer than the ones just read; that
+          // answer would throw them away, and the next read brings the message.
+          if (!older.steps.some(step => step.step_id === first)) continue
+          response = older
+          mode = 'anchored'
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500) throw error
+          missingRef.current.add(wanted)
+        }
+      }
       if (!signal.aborted && mode !== 'all' && response.steps.length > 0) {
         anchorRef.current = response.steps[0].step_id
         requestRef.current = { mode: 'anchored', since: response.steps[0].step_id }
@@ -141,7 +169,9 @@ export function useSessionConversation(sessionId: string, { removing }: { removi
     },
     enabled: record.data !== undefined && !removing,
     refetchInterval,
-    // Leaving the ticket drops its Steps: a new mount starts from the newest.
+    // Another view's messages may be there already; they never replace a read.
+    staleTime: 0,
+    // Leaving the page drops its messages: a new mount starts from the newest.
     gcTime: 0,
   })
 
@@ -149,24 +179,39 @@ export function useSessionConversation(sessionId: string, { removing }: { removi
   const canLoadEarlier = steps.data !== undefined && steps.data.mode !== 'all'
     && steps.data.total_steps > steps.data.steps.length
 
-  const loadEarlier = async () => {
-    const limit = sessionSteps.length + STEPS_PAGE
-    const request: StepsRequest = limit > STEPS_MAX_PAGE ? { mode: 'all' } : { mode: 'earlier', limit }
+  /** Reads `request`; true when it failed. */
+  const readOlder = async (request: StepsRequest): Promise<boolean> => {
     const errorsBefore = steps.errorUpdateCount
     setLoadingEarlier(true)
     requestRef.current = request
     const result = await steps.refetch()
-    if (!mountedRef.current) return
+    if (!mountedRef.current) return false
     setLoadingEarlier(false)
     // Retries ask for the same read; only its final failure is reported, and
     // not when a not-found anchor already sent the next read to the newest.
-    if (result.status === 'error' && result.errorUpdateCount > errorsBefore && requestRef.current === request) {
-      requestRef.current = anchorRef.current !== null ? { mode: 'anchored', since: anchorRef.current } : NEWEST
-      toast.error("Earlier steps couldn't load. Try again.")
+    if (result.status !== 'error' || result.errorUpdateCount <= errorsBefore || requestRef.current !== request) return false
+    requestRef.current = anchorRef.current !== null ? { mode: 'anchored', since: anchorRef.current } : NEWEST
+    return true
+  }
+
+  const loadEarlier = async () => {
+    const limit = sessionSteps.length + STEPS_PAGE
+    if (await readOlder(limit > STEPS_MAX_PAGE ? { mode: 'all' } : { mode: 'earlier', limit })) {
+      toast.error("Earlier messages couldn't load. Try again.")
     }
   }
 
-  // Stable: the bar refreshes again whenever this changes.
+  // By state, not by the click that asks for all: a call from the click would
+  // be lost while the first read still runs.
+  const [allFailed, setAllFailed] = useState(false)
+  const readAll = all && canLoadEarlier && !loadingEarlier && !removing && !allFailed
+  const readAllMessages = useEffectEvent(async () => {
+    if (await readOlder({ mode: 'all' })) setAllFailed(true)
+  })
+  useEffect(() => {
+    if (readAll) void readAllMessages()
+  }, [readAll])
+
   const refresh = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: recordKey(sessionId) }),
@@ -184,6 +229,9 @@ export function useSessionConversation(sessionId: string, { removing }: { removi
     canLoadEarlier,
     loadingEarlier,
     loadEarlier,
+    allLoaded: steps.data !== undefined && !canLoadEarlier,
+    allFailed,
+    retryAll: () => setAllFailed(false),
     refresh,
   }
 }

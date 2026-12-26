@@ -47,6 +47,9 @@
   --color-status-running: hsl(var(--color-status-running));
   --color-status-client: hsl(var(--color-status-client));
   --color-status-warning-soft: hsl(var(--color-status-warning-soft));
+  --color-status-running-soft: hsl(var(--color-status-running-soft));
+  --color-client-badge: hsl(var(--color-client-badge));
+  --color-client-badge-soft: hsl(var(--color-client-badge-soft));
   --color-link: hsl(var(--color-link));
   /* Behind windows. It holds its own alpha, so it is not a triplet. */
   --color-veil: var(--veil);
@@ -93,9 +96,14 @@
   --color-status-running: 215.2 70.8% 41.6%;
   --color-status-warning: 36.9 84.7% 28.2%;
   --color-status-warning-soft: 37.4 72.6% 85.7%;
+  --color-status-running-soft: 216 75% 92.2%;
   --color-status-client: 246.6 36% 50.4%;
   --color-status-error: 1.4 58.2% 44.1%;
   --color-status-offline: 40 3.4% 34.5%;
+
+  /* The badge of a client, beside the blue one of an agent */
+  --color-client-badge: 331.6 57.9% 37.3%;
+  --color-client-badge-soft: 335.6 65.9% 92%;
 
   /* Network map */
   --graph-subnet: 187.6 77% 34.1%;
@@ -149,9 +157,14 @@
   --color-status-running: 215.2 91.6% 76.7%;
   --color-status-warning: 35 84.1% 70.4%;
   --color-status-warning-soft: 31.4 40.4% 20.4%;
+  --color-status-running-soft: 214.1 46.8% 21.4%;
   --color-status-client: 247.2 55.6% 82.4%;
   --color-status-error: 0 100% 78.6%;
   --color-status-offline: 40 1.6% 62.2%;
+
+  /* The badge of a client, beside the blue one of an agent */
+  --color-client-badge: 334.3 74.8% 79.8%;
+  --color-client-badge-soft: 333.3 34% 20.8%;
 
   /* Network map */
   --graph-subnet: 186 60% 52%;
