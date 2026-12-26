@@ -231,3 +231,107 @@ test('the focus stays with an owner who moved on while the answer was saved', as
   await expect(page.getByTestId('hitl-response-bar')).toHaveCount(0)
   await expect(copy).toBeFocused()
 })
+
+const pinnedChat = (number: number) => ({
+  conversation_id: `room-${number}`, title: `Chat ${number}`, last_activity_at: '2026-12-23T22:48:00Z',
+  is_pinned: true, pin_order: number, status: 'idle',
+})
+
+/** The frame at `path`, with the menu of this window size on screen. */
+async function openFrame(page: Page, path: string, size: 'phone' | 'wide') {
+  if (size === 'phone') await page.setViewportSize({ width: 390, height: 844 })
+  await mockApi(page, {
+    rooms: { items: [1, 2, 3].map(pinnedChat) }, 'rooms/pinned-order': { success: true },
+  })
+  await page.goto(path)
+  const menu = page.getByRole('navigation', { name: 'Console' })
+  const button = page.getByRole('button', { name: 'Menu', exact: true })
+  if (size === 'phone') {
+    await button.focus()
+    await page.keyboard.press('Enter')
+  }
+  await expect(menu).toBeVisible()
+  return { menu, button }
+}
+
+test('the phone menu starts at its first entry and gives the focus back', async ({ page }) => {
+  const { menu, button } = await openFrame(page, '/rules', 'phone')
+  await expect(page.getByRole('dialog', { name: 'Menu' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(menu.getByRole('link', { name: 'Overview' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(button).toBeFocused()
+})
+
+for (const size of ['phone', 'wide'] as const) {
+  test(`the focus stays in the menu between Chat and the main menu (${size})`, async ({ page }) => {
+    const { menu } = await openFrame(page, '/rules', size)
+    const back = menu.getByRole('button', { name: 'Back to the main menu' })
+    const chat = menu.getByRole('link', { name: 'Chat', exact: true })
+    await chat.focus()
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL('/chat')
+    await expect(back).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(chat).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(back).toBeFocused()
+  })
+}
+
+test('Tab goes through the bar, then the menu from top to bottom, then the page', async ({ page }) => {
+  await openFrame(page, '/rules', 'wide')
+  await expect(page.getByRole('main').getByRole('link').first()).toBeVisible()
+  const order: string[] = []
+  for (let presses = 0; presses < 15; presses++) {
+    await page.keyboard.press('Tab')
+    order.push(await page.evaluate(() => {
+      const element = document.activeElement!
+      return element.closest('main') ? 'page' : element.getAttribute('aria-label') ?? element.textContent!
+    }))
+  }
+  expect(order).toEqual([
+    'Hybro, go to Overview', 'Overview', 'Inbox', 'Chat', 'Network', 'Access', 'Rules', 'Settings',
+    ...['Documentation', 'Discord', 'X', 'LinkedIn', 'GitHub'].map(name => `${name}, opens in a new tab`),
+    expect.stringMatching(/Owner Account menu$/), 'page',
+  ])
+})
+
+test('a pinned chat moves with the keyboard', async ({ page }) => {
+  const { menu } = await openFrame(page, '/chat', 'wide')
+  await menu.getByRole('button', { name: 'Reorder Chat 1' }).focus()
+  await page.keyboard.press('Space')
+  await expect(page.getByText('Draggable item room-1 was moved over droppable area room-1.')).toBeAttached()
+  // dnd-kit measures the picked row before it can move it.
+  await nextFrames(page)
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByText('Draggable item room-1 was moved over droppable area room-2.')).toBeAttached()
+  const saved = page.waitForRequest(request => request.method() !== 'GET' && request.url().includes('/rooms'))
+  await page.keyboard.press('Space')
+  expect((await saved).postDataJSON()).toEqual({ conversation_ids: ['room-2', 'room-1', 'room-3'] })
+})
+
+test.describe('with touch', () => {
+  test.use({ hasTouch: true })
+
+  test('the user menu works inside the phone menu', async ({ page }) => {
+    const { menu } = await openFrame(page, '/rules', 'phone')
+    await menu.getByRole('button', { name: /Account menu/ }).click()
+    const theme = page.getByRole('menuitem', { name: 'Theme' })
+    await theme.tap()
+    await page.getByRole('menuitemradio', { name: 'Dark' }).tap()
+    await expect(page.locator('html')).toHaveClass(/dark/)
+    await theme.tap()
+    await page.getByRole('menuitemradio', { name: 'Light' }).tap()
+    await expect(page.locator('html')).not.toHaveClass(/dark/)
+
+    await page.getByRole('menuitem', { name: 'Account' }).click()
+    await expect(menu).toHaveCount(0)
+    const name = page.getByRole('dialog').getByLabel('Name')
+    await name.click()
+    await page.keyboard.type(' the owner')
+    await expect(name).toHaveValue(/ the owner$/)
+    await expect(name).toBeFocused()
+  })
+})

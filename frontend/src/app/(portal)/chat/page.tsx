@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo, useCallback } from "react"
 import { useUser, useAuth } from "@/lib/auth"
+import { Logo } from "@/components/logo"
 import { RoomChatInput } from "@/components/room-chat-input"
 import { SubnetDialogHost } from "@/components/subnets/subnet-dialog-host"
 import { toast } from "sonner"
@@ -209,7 +210,7 @@ function ChatPageContent() {
 
     if (!isLoaded) {
         return (
-            <div className="flex items-center justify-center h-full">
+            <div className="flex flex-1 items-center justify-center">
                 <Loader2 className="h-8 w-8 animate-spin text-status-running" />
             </div>
         )
@@ -217,7 +218,7 @@ function ChatPageContent() {
 
     if (hasError) {
         return (
-            <div className="flex items-center justify-center h-full p-4">
+            <div className="flex flex-1 items-center justify-center p-4">
                 <Card className="w-full max-w-md">
                     <CardHeader className="text-center">
                         <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10">
@@ -260,12 +261,12 @@ function ChatPageContent() {
     }
 
     return (
-        <div className="flex flex-col h-full bg-background">
+        <div className="flex flex-1 flex-col bg-background">
             <div className="flex-1 flex items-center justify-center p-4">
                 <div className="w-full flex flex-col items-center">
                     {/* Header */}
                     <div className="w-full max-w-3xl text-center mb-6 md:mb-8">
-                        <h1 className="font-title text-[40px] leading-tight mb-2">Hybro!</h1>
+                        <h1 className="font-title text-[40px] leading-tight mb-2"><Logo />!</h1>
                         <p className="text-muted-foreground">
                             What would you like to work on today?
                         </p>

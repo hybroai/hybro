@@ -1,13 +1,44 @@
-import { Globe, Inbox, LayoutDashboard, MessagesSquare, Plug, Settings, ShieldCheck } from 'lucide-react'
-import type { NavAgentItem } from '@/lib/nav-items'
+import { Globe, House, Inbox, MessageCircle, Plug, Settings, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { routes } from '@/lib/routes'
 
-export const CONSUMER_NAV: NavAgentItem[] = [
-  { name: 'Overview', url: routes.overview, icon: LayoutDashboard, exact: true },
-  { name: 'Network', url: routes.network, icon: Globe },
-  { name: 'Chats', url: routes.chat, activePaths: ['/room'], icon: MessagesSquare },
-  { name: 'Inbox', url: routes.sessions, activePaths: ['/sessions'], icon: Inbox },
-  { name: 'Rules', url: routes.rules, icon: ShieldCheck },
-  { name: 'Access', url: routes.connectClients, activePaths: ['/connect'], icon: Plug },
-  { name: 'Settings', url: routes.settingsModelProvider, activePaths: [routes.settings], icon: Settings },
+export interface NavEntry {
+  name: string
+  url: string
+  icon: LucideIcon
+  /** More paths that belong to this entry. */
+  paths?: string[]
+  /** Its pages, listed below it while it is open. */
+  pages?: NavEntry[]
+  /** It has a menu of its own, which takes the place of the main menu. */
+  ownMenu?: boolean
+}
+
+export interface NavGroup {
+  label?: string
+  entries: NavEntry[]
+}
+
+export const CONSUMER_NAV: NavGroup[] = [
+  { entries: [{ name: 'Overview', url: routes.overview, icon: House }] },
+  {
+    label: 'Work',
+    entries: [
+      { name: 'Inbox', url: routes.sessions, icon: Inbox },
+      { name: 'Chat', url: routes.chat, paths: ['/room'], icon: MessageCircle, ownMenu: true },
+    ],
+  },
+  {
+    label: 'Manage',
+    entries: [
+      { name: 'Network', url: routes.network, icon: Globe },
+      { name: 'Access', url: routes.connectClients, paths: ['/connect'], icon: Plug },
+      { name: 'Rules', url: routes.rules, icon: ShieldCheck },
+      {
+        name: 'Settings',
+        url: routes.settingsModelProvider,
+        paths: [routes.settings],
+        icon: Settings,
+      },
+    ],
+  },
 ]

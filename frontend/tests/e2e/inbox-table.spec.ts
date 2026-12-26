@@ -37,25 +37,22 @@ function measure(page: Page) {
   })
 }
 
-for (const sidebar of ['open', 'closed'] as const) {
-  test(`the inbox table shows every name with the sidebar ${sidebar}`, async ({ page }, testInfo) => {
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await openInbox(page)
-    if (sidebar === 'closed') await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
-    await stopAnimations(page)
+test('the inbox table shows every name', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openInbox(page)
+  await stopAnimations(page)
 
-    const measured = []
-    for (const width of WIDTHS) {
-      await page.setViewportSize({ width, height: 900 })
-      // Below 768 px the sidebar leaves the page and becomes a sheet; wait for that switch.
-      await expect(page.locator('[data-slot="sidebar"][data-state]')).toHaveCount(width < 768 ? 0 : 1)
-      measured.push({ width, ...await measure(page) })
-    }
-    await testInfo.attach('widths', { body: JSON.stringify(measured, null, 1), contentType: 'application/json' })
+  const measured = []
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 900 })
+    // Below 768 px the menu leaves the page and becomes a sheet; wait for that switch.
+    await expect(page.getByRole('navigation', { name: 'Console' })).toHaveCount(width < 768 ? 0 : 1)
+    measured.push({ width, ...await measure(page) })
+  }
+  await testInfo.attach('widths', { body: JSON.stringify(measured, null, 1), contentType: 'application/json' })
 
-    const broken = measured.filter(at => at.name < MIN_NAME_WIDTH || at.overflow > 0 || at.pageOverflow > 0 || !at.clientShown || !at.timeShown)
-    expect(broken).toEqual([])
-    // A wide window shows every column.
-    expect(measured.at(-1)!.columns).toEqual(['Name', 'Status', 'Client', 'Created', 'Updated'])
-  })
-}
+  const broken = measured.filter(at => at.name < MIN_NAME_WIDTH || at.overflow > 0 || at.pageOverflow > 0 || !at.clientShown || !at.timeShown)
+  expect(broken).toEqual([])
+  // A wide window shows every column.
+  expect(measured.at(-1)!.columns).toEqual(['Name', 'Status', 'Client', 'Created', 'Updated'])
+})

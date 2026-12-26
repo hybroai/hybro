@@ -48,11 +48,6 @@ import { roomStatusView } from '@/lib/status'
 import { roomHistoryQueryKey } from '@/lib/room-history-query'
 import { routes } from '@/lib/routes'
 import { cn } from '@/lib/utils'
-import {
-  SidebarGroup,
-  SidebarMenu,
-  SidebarMenuItem,
-} from '@/components/ui/sidebar'
 import { Input } from '@/components/ui/input'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
@@ -102,6 +97,7 @@ interface HistoryRowProps {
   onRename: (title: string) => void
   onTogglePin: () => void
   onDelete: () => void
+  onClose?: () => void
   dragEnabled?: boolean
 }
 
@@ -113,6 +109,7 @@ function HistoryRow({
   onRename,
   onTogglePin,
   onDelete,
+  onClose,
   dragEnabled = false,
 }: HistoryRowProps) {
   const [title, setTitle] = React.useState(room.title)
@@ -145,7 +142,7 @@ function HistoryRow({
         transition: sortable.transition,
       }}
       className={cn(
-        'group/history-row flex h-9 items-center rounded-md text-[0.9rem] transition-colors',
+        'group/history-row flex h-11 items-center rounded-lg text-sm md:h-9 transition-colors',
         active
           ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
           : 'hover:bg-accent',
@@ -191,7 +188,7 @@ function HistoryRow({
         <Link
           href={routes.room(room.conversation_id)}
           prefetch={false}
-          scroll={false}
+          onClick={onClose}
           aria-current={active ? 'page' : undefined}
           className="flex min-w-0 flex-1 items-center self-stretch pl-2 focus-visible:-outline-offset-2"
           title={room.title}
@@ -207,7 +204,7 @@ function HistoryRow({
           <DropdownMenuTrigger asChild>
             <button
               type="button"
-              className="mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground focus-visible:opacity-100 data-[state=open]:opacity-100 group-hover/history-row:opacity-100"
+              className="mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground focus-visible:opacity-100 data-[state=open]:opacity-100 group-hover/history-row:opacity-100 [@media(hover:none)]:opacity-100"
               aria-label={`Actions for ${room.title}`}
             >
               <CircleEllipsis className="h-4 w-4" />
@@ -233,7 +230,12 @@ function HistoryRow({
   )
 }
 
-export function ChatHistory({ enabled, userId }: { enabled: boolean; userId: string }) {
+export function ChatHistory({ enabled, userId, onClose }: {
+  enabled: boolean
+  userId: string
+  /** Called by a click on a chat: closes the phone menu. */
+  onClose?: () => void
+}) {
   const pathname = usePathname()
   const router = useRouter()
   const queryClient = useQueryClient()
@@ -291,7 +293,12 @@ export function ChatHistory({ enabled, userId }: { enabled: boolean; userId: str
   )
 
   const deleteMutation = useOptimisticMutation(
-    (conversationId: string) => deleteRoomHistoryItem(conversationId),
+    // Here and not in a callback of `mutate`, which is skipped when the menu has closed in the meantime.
+    async (conversationId: string) => {
+      await deleteRoomHistoryItem(conversationId)
+      toast.success('Conversation deleted')
+      if (window.location.pathname === routes.room(conversationId)) router.push(routes.chat)
+    },
     (data, conversationId) => ({ items: data.items.filter((item) => item.conversation_id !== conversationId) }),
     'Could not delete the conversation',
   )
@@ -329,6 +336,7 @@ export function ChatHistory({ enabled, userId }: { enabled: boolean; userId: str
       }}
       onTogglePin={() => pinMutation.mutate({ conversationId: room.conversation_id, pinned: !room.is_pinned })}
       onDelete={() => setDeleteTarget(room)}
+      onClose={onClose}
     />
   )
 
@@ -342,15 +350,11 @@ export function ChatHistory({ enabled, userId }: { enabled: boolean; userId: str
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
-      <SidebarGroup
-        className={cn('min-h-0 overflow-hidden px-2 pt-0', open ? 'flex-1' : 'flex-none')}
-        role="region"
-        aria-label="History"
-      >
+      <div role="region" aria-label="History">
         <CollapsibleTrigger asChild>
           <button
             type="button"
-            className="flex h-9 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-sm font-medium hover:bg-accent focus-visible:-outline-offset-2"
+            className="flex h-11 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-foreground hover:bg-accent focus-visible:-outline-offset-2 md:h-9"
           >
             <span>History</span>
             <span className="ml-auto flex items-center gap-1.5">
@@ -366,8 +370,7 @@ export function ChatHistory({ enabled, userId }: { enabled: boolean; userId: str
             </span>
           </button>
         </CollapsibleTrigger>
-        <CollapsibleContent className="min-h-0 flex-1 overflow-hidden">
-          <div className="h-full overflow-y-auto pb-2">
+        <CollapsibleContent>
         {query.isPending ? (
           <div className="space-y-2 px-2 py-2" role="status" aria-label="Loading chat history">
             {[0, 1, 2, 3].map((value) => <div key={value} className="h-7 animate-pulse rounded bg-sidebar-accent/60" />)}
@@ -384,26 +387,25 @@ export function ChatHistory({ enabled, userId }: { enabled: boolean; userId: str
         ) : items.length === 0 ? (
           <p className="px-4 py-3 text-xs text-muted-foreground">No conversations yet</p>
         ) : (
-          <SidebarMenu className="gap-0.5">
+          <ul className="flex flex-col gap-0.5">
             {pinned.length > 0 ? (
-              <SidebarMenuItem>
-                <div className="px-3 pb-1 pt-2 text-[0.68rem] font-medium uppercase tracking-wider text-muted-foreground">Pinned</div>
+              <li>
+                <div className="px-2.5 pt-2.5 pb-1.5 text-xs text-muted-foreground">Pinned</div>
                 <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
                   <SortableContext items={pinned.map((item) => item.conversation_id)} strategy={verticalListSortingStrategy}>
                     <div className="space-y-0.5">{pinned.map((room) => renderRow(room, true))}</div>
                   </SortableContext>
                 </DndContext>
-              </SidebarMenuItem>
+              </li>
             ) : null}
             {recent.length > 0 ? (
-              <SidebarMenuItem>
-                {pinned.length > 0 ? <div className="px-3 pb-1 pt-3 text-[0.68rem] font-medium uppercase tracking-wider text-muted-foreground">Recent</div> : null}
+              <li>
+                {pinned.length > 0 ? <div className="px-2.5 pt-4 pb-1.5 text-xs text-muted-foreground">Recent</div> : null}
                 <div className="space-y-0.5">{recent.map((room) => renderRow(room))}</div>
-              </SidebarMenuItem>
+              </li>
             ) : null}
-          </SidebarMenu>
+          </ul>
         )}
-          </div>
         </CollapsibleContent>
 
       <AlertDialog open={deleteTarget !== null} onOpenChange={(next) => { if (!next) setDeleteTarget(null) }}>
@@ -423,12 +425,7 @@ export function ChatHistory({ enabled, userId }: { enabled: boolean; userId: str
                 if (!deleteTarget) return
                 const conversationId = deleteTarget.conversation_id
                 setDeleteTarget(null)
-                deleteMutation.mutate(conversationId, {
-                  onSuccess: () => {
-                    toast.success('Conversation deleted')
-                    if (pathname === routes.room(conversationId)) router.push(routes.chat)
-                  },
-                })
+                deleteMutation.mutate(conversationId)
               }}
             >
               {deleteMutation.isPending ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : null}
@@ -437,7 +434,7 @@ export function ChatHistory({ enabled, userId }: { enabled: boolean; userId: str
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      </SidebarGroup>
+      </div>
     </Collapsible>
   )
 }

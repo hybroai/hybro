@@ -2,6 +2,7 @@ import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RoomHistoryResponse } from '@/lib/api/room'
@@ -208,17 +209,26 @@ describe('ChatHistory', () => {
     expect(mocks.update).toHaveBeenCalledWith('recent-old', { is_pinned: true })
   })
 
-  it('confirms deletion and navigates away when the active room is deleted', async () => {
+  it.each([
+    { where: 'the deleted room, even if the menu closed before the answer', path: '/room/active-room', leaves: true },
+    { where: 'no page that the owner opened before the answer', path: '/room/other', leaves: false },
+  ])('confirms deletion and leaves $where', async ({ path, leaves }) => {
     const user = userEvent.setup()
-    renderHistory()
+    let answer = () => {}
+    mocks.remove.mockReturnValueOnce(new Promise<void>(resolve => { answer = resolve }))
+    const { unmount } = renderHistory()
     const row = await screen.findByTestId('history-room-active-room')
 
     await user.click(within(row).getByRole('button', { name: 'Actions for Recent new' }))
     await user.click(await screen.findByRole('menuitem', { name: /delete/i }))
     expect(await screen.findByText('Delete conversation?')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Delete' }))
-
     await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith('active-room'))
-    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/chat'))
+
+    unmount()
+    window.history.replaceState(null, '', path)
+    answer()
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Conversation deleted'))
+    expect(mocks.push.mock.calls).toEqual(leaves ? [['/chat']] : [])
   })
 })

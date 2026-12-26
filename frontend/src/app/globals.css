@@ -114,7 +114,7 @@
   --color-sidebar-accent: var(--color-secondary);
   --color-sidebar-accent-foreground: var(--color-foreground);
 
-  /* Only for /about and /pricing */
+  /* Only for the logo, /about and /pricing */
   --color-hybro-hy: 192 85% 38%;
   --color-hybro-bro: 270 55% 50%;
 }
@@ -161,7 +161,7 @@
 
   --veil: hsl(0 0% 3.9% / .5);
 
-  /* Only for /about and /pricing */
+  /* Only for the logo, /about and /pricing */
   --color-hybro-hy: 186 62% 52%;
   --color-hybro-bro: 270 80% 70%;
 }
@@ -314,6 +314,12 @@
 @layer base {
   * {
     border-color: hsl(var(--color-border));
+  }
+
+  /* What the browser scrolls to stays below the top bar of the portal pages. */
+  html {
+    --topbar-height: 54px;
+    scroll-padding-top: var(--topbar-height);
   }
 
   body {

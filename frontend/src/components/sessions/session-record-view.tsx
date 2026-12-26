@@ -485,7 +485,7 @@ function DetailsPanel({ record, requests, closing, onClose, deleting, onDelete }
   onDelete: () => void
 }) {
   return (
-    <aside aria-labelledby="session-details" className="flex h-fit min-w-0 flex-col gap-4 rounded-lg border p-4 lg:sticky lg:top-6">
+    <aside aria-labelledby="session-details" className="flex h-fit min-w-0 flex-col gap-4 rounded-lg border p-4 lg:sticky lg:top-[calc(var(--topbar-height)+1.5rem)]">
       <h2 id="session-details" className="text-sm font-medium">Details</h2>
       <dl className="flex flex-col gap-3.5">
         <Detail label="Status"><StatusIndicator view={sessionStateView(record.state)} /></Detail>

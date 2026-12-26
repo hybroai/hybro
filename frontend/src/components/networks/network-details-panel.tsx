@@ -12,13 +12,11 @@ import { StatusIndicator } from '@/components/status-indicator'
 import { agentStatusView, inactiveReasonText } from '@/lib/status'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { routes } from '@/lib/routes'
-import { cn } from '@/lib/utils'
+import { cn, initials } from '@/lib/utils'
 import { AddToSubnetMenu } from './add-to-subnet-menu'
 import type { NetworkDetailsPanelProps } from './types'
 
 const SOURCE_LABEL = { cloud: 'Remote', local: 'Local', hub: 'Hub', bundled: 'Sample' } as const
-const initials = (name: string) =>
-  name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join('')
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (

@@ -7,7 +7,7 @@
   display: flex;
   flex-direction: column;
   flex: 0 0 auto;
-  height: calc(100dvh - var(--cookie-banner-height, 0px));
+  height: calc(100dvh - var(--topbar-height) - var(--cookie-banner-height, 0px));
   width: 100%;
   min-width: 0;
   min-height: 0;
@@ -174,7 +174,7 @@
   display: flex;
   flex-direction: column;
   width: 320px;
-  max-height: calc(100dvh - 160px);
+  max-height: calc(100dvh - var(--topbar-height) - 160px);
   min-height: 0;
   overflow: hidden;
 }
@@ -213,7 +213,7 @@
 .structure-scope-select { display: none; }
 .structure-main { min-width: 0; overflow-x: auto; container-type: inline-size; }
 
-/* A narrow table (a small window or an open sidebar) drops the Subnets and
+/* A narrow table (a small window, or the menu beside it) drops the Subnets and
    Origin columns, so the fixed columns cannot squeeze agent names to a letter. */
 @container (max-width: 40rem) {
   :is(.structure-head, .structure-row) { grid-template-columns: minmax(0, 1fr) 6rem 5rem; }
@@ -259,12 +259,6 @@
   .structure-head { display: none; }
   .structure-row { grid-template-columns: minmax(0, 1fr) auto; min-height: 44px; }
   .structure-row > :nth-child(n + 3) { display: none; }
-}
-
-@media (max-width: 767px) {
-  .networks-page {
-    height: calc(100dvh - 3.5rem - var(--cookie-banner-height, 0px));
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -6,6 +6,11 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+/** Up to two letters for an avatar without a picture. */
+export function initials(name: string): string {
+  return name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join('')
+}
+
 export function getApiUrl(endpoint: string): string {
   const config = publicConfig();
   const baseUrl = config.api_base_url;

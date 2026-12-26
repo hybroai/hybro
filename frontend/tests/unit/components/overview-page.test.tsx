@@ -31,7 +31,7 @@ describe('OverviewPage', () => {
     expect(screen.getByRole('link', { name: 'Add agent' })).toHaveAttribute('href', '/network/agents/new')
   })
 
-  it('shows clickable tiles in the side-menu order, Chats before Inbox', () => {
+  it('shows clickable tiles, Chats before Inbox', () => {
     render(<OverviewPage />)
     const tiles = screen.getAllByRole('link', { name: /^(Chats|Inbox|Agents|MCP gateway),/ })
     expect(tiles.map(tile => tile.getAttribute('aria-label')?.split(',')[0])).toEqual(['Chats', 'Inbox', 'Agents', 'MCP gateway'])

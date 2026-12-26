@@ -19,7 +19,7 @@ export function useSettingsDialog() {
 
 /**
  * Provides the account dialog state and renders the <SettingsDialog /> as a
- * sibling of its children — outside the Sidebar / Sheet tree — so that
+ * sibling of its children — outside the phone menu's Sheet — so that
  * nested Radix Dialog conflicts are avoided on mobile.
  */
 export function SettingsDialogProvider({ children }: { children: React.ReactNode }) {

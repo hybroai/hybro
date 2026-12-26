@@ -120,11 +120,12 @@ const FIXED: [what: string, pattern: RegExp, allowed: string[]][] = [
     // Code moves the focus here, or a parent shows it.
     'components/composer/HitlResponseBar.tsx', 'components/rules/rules-page.tsx', 'components/sessions/session-record-view.tsx',
     'components/ui/questionnaire.tsx', 'components/ui/dropdown-menu.tsx', 'components/room-chat-input.tsx', 'components/networks/networks.css',
+    'components/portal/portal-frame.tsx',
   ]],
   ['its own focus ring', /\bfocus(?:-visible)?:(?:ring|border)\b/, []],
   ['a hover that a card hides', /\bhover:bg-muted(?!-)/, []],
   ['a removed token', new RegExp(String.raw`\b(?:color-)?(?:${REMOVED.join('|')})|\b(?:color|text|bg|border)-(?:chart-\d|icon-\w+)`), []],
-  ['the old brand', /\bhybro-(?:hy|bro)\b/, ['app/globals.css']],
+  ['the old brand', /\bhybro-(?:hy|bro)\b/, ['app/globals.css', 'components/logo.tsx']],
 ]
 
 function styleSources(): [file: string, text: string][] {

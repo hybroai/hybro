@@ -222,7 +222,7 @@ export default function RoomChatPage() {
 
   if (!isLoaded || loading) {
     return (
-      <div className="flex items-center justify-center h-full">
+      <div className="flex flex-1 items-center justify-center">
         <div className="text-muted-foreground">Loading room...</div>
       </div>
     )
@@ -230,14 +230,14 @@ export default function RoomChatPage() {
 
   if (!room) {
     return (
-      <div className="flex items-center justify-center h-full">
+      <div className="flex flex-1 items-center justify-center">
         <div className="text-status-error">Room not found</div>
       </div>
     )
   }
 
   return (
-    <div className="flex h-[calc(100dvh-3.5rem)] flex-col bg-background md:h-screen">
+    <div className="flex h-[calc(100dvh-var(--topbar-height))] flex-col bg-background">
       <div className="flex-1 overflow-hidden">
         <div className="w-full h-full flex flex-col">
           <RoomPageShell

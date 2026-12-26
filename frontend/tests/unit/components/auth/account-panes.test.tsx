@@ -28,7 +28,6 @@ const USER = {
   firstName: 'Ada',
   username: null,
   primaryEmailAddress: { emailAddress: 'ada@example.com' },
-  imageUrl: '',
   deleteSelfEnabled: false as const,
   delete: async () => undefined,
 }
