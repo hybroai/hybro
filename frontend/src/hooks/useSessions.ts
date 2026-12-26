@@ -9,43 +9,23 @@ import { listSessions, type SessionListFilters, type SessionListResponse, type S
 // without a remount.
 export const SESSIONS_POLL_MS = 15_000
 
-// Without client ids the key is the one the sidebar badge, the Overview and
-// the unfiltered table share, so they make one request.
-export function sessionsQueryKey(userId: string, clientIds: readonly string[] = []) {
-  return clientIds.length
-    ? ['sessions', userId, { clients: [...clientIds].sort() }] as const
-    : ['sessions', userId] as const
+// The menu badge and the Overview share it, so they make one request.
+export function sessionsQueryKey(userId: string) {
+  return ['sessions', userId] as const
 }
 
-export function sessionsQueryOptions(userId: string, clientIds: readonly string[] = []) {
-  const clients = [...clientIds].sort()
+export function sessionsQueryOptions(userId: string) {
   return {
-    queryKey: sessionsQueryKey(userId, clients),
-    queryFn: ({ signal }: { signal: AbortSignal }) => listSessions(
-      undefined,
-      signal,
-      clients.length ? { clientIds: clients } : undefined,
-    ),
+    queryKey: sessionsQueryKey(userId),
+    queryFn: ({ signal }: { signal: AbortSignal }) => listSessions(undefined, signal),
     staleTime: 10_000,
     refetchInterval: SESSIONS_POLL_MS,
     refetchOnWindowFocus: true,
   }
 }
 
-export function useSessions({ userId, enabled, clientIds }: {
-  userId: string
-  enabled: boolean
-  /** Only these clients' sessions, asked of the server. */
-  clientIds?: readonly string[]
-}) {
-  return useQuery<SessionListResponse>({
-    ...sessionsQueryOptions(userId, clientIds),
-    enabled,
-    // A filter change keeps the previous rows on screen while it loads; the
-    // rows of another user, or of a signed-out reader, are never kept.
-    placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[1] === userId ? previous : undefined,
-  })
+export function useSessions({ userId, enabled }: { userId: string; enabled: boolean }) {
+  return useQuery<SessionListResponse>({ ...sessionsQueryOptions(userId), enabled })
 }
 
 /** The sessions that fit `filters`, in pages: 100, then the next 100 older ones. */

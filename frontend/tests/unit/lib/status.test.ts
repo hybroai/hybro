@@ -30,6 +30,16 @@ describe('status mapping (spec 7.2)', () => {
     expect(STATUS_LOOK.offline.text).not.toBe(STATUS_LOOK.failed.text)
   })
 
+  it('gives a message that waits, runs or failed a shape of its own', () => {
+    const shape = (status: SessionStatus) => STATUS_LOOK[SESSION_STATUS[status].tone].shape
+    expect(shape('waiting_on_owner')).toBe('ring')
+    expect(shape('needs_answer')).toBe('ring')
+    expect(shape('waiting_on_client')).toBe('ring')
+    expect(shape('working')).toBe('arc')
+    expect(shape('failed')).toBe('cross')
+    for (const status of ['completed', 'denied', 'rejected', 'canceled', 'open'] as const) expect(shape(status)).toBe('dot')
+  })
+
   it('maps gateway states', () => {
     expect(gatewayStatusView('ready')).toEqual({ label: 'Ready', tone: 'done' })
     expect(gatewayStatusView('unsupported_auth')).toEqual({ label: 'Unavailable', tone: 'offline' })

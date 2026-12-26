@@ -30,7 +30,6 @@ import {
 } from '@/lib/session-format'
 import { SESSION_LIST_QUERY_STORAGE_KEY, sessionName } from '@/lib/session-list-state'
 import { SESSION_STATUS, sessionStatus } from '@/lib/status'
-import { ClientLabel } from './client-label'
 import { Conversation, type ShownMessage } from './conversation'
 import { FileWindow } from './file-window'
 import { laneAgents, Lanes } from './lanes'
@@ -369,7 +368,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
             <TabsContent value="session" className="flex flex-col gap-4">
               <DetailList rows={[
                 ['Client', sessionClientName(data)],
-                ...(label ? [['Name it gave itself', <ClientLabel key="label" label={label} className="block text-[13px]" />] as [string, ReactNode]] : []),
+                ...(label ? [['Name it gave itself', `“${label}”`] as [string, ReactNode]] : []),
                 ['Agents', data.agents.length ? (
                   <span key="agents" className="flex flex-wrap gap-x-3 gap-y-0.5">
                     {data.agents.map(({ agent_id: id, name }) => (

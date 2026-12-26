@@ -8,18 +8,21 @@ import type { NetworkAgent } from '@/components/networks/types'
 import { HYBRO_CHAT_CLIENT_ID, isCanceled } from '@/lib/session-format'
 import type { AgentInactiveReason } from '@/lib/types/agent'
 
-/** How each kind of state looks, everywhere: one icon and one color for the icon and its label. */
+/** A message in the row of dots: a ring waits, an arc runs, a cross failed. */
+export type DotShape = 'ring' | 'arc' | 'cross' | 'dot'
+
+/** How each kind of state looks, everywhere: one icon, one color for the icon and its label, and the shape of its dot. */
 export const STATUS_LOOK = {
-  done: { icon: CircleCheck, text: 'text-status-online' },
-  running: { icon: LoaderCircle, text: 'text-status-running' },
-  waiting: { icon: Clock, text: 'text-status-warning' },
-  question: { icon: MessageCircleQuestionMark, text: 'text-status-warning' },
-  client: { icon: MessageCircleQuestionMark, text: 'text-status-client' },
-  failed: { icon: CircleX, text: 'text-status-error' },
-  stopped: { icon: CircleSlash, text: 'text-status-offline' },
-  offline: { icon: CircleMinus, text: 'text-status-offline' },
-  idle: { icon: Circle, text: 'text-status-offline' },
-} satisfies Record<string, { icon: LucideIcon; text: string }>
+  done: { icon: CircleCheck, text: 'text-status-online', shape: 'dot' },
+  running: { icon: LoaderCircle, text: 'text-status-running', shape: 'arc' },
+  waiting: { icon: Clock, text: 'text-status-warning', shape: 'ring' },
+  question: { icon: MessageCircleQuestionMark, text: 'text-status-warning', shape: 'ring' },
+  client: { icon: MessageCircleQuestionMark, text: 'text-status-client', shape: 'ring' },
+  failed: { icon: CircleX, text: 'text-status-error', shape: 'cross' },
+  stopped: { icon: CircleSlash, text: 'text-status-offline', shape: 'dot' },
+  offline: { icon: CircleMinus, text: 'text-status-offline', shape: 'dot' },
+  idle: { icon: Circle, text: 'text-status-offline', shape: 'dot' },
+} satisfies Record<string, { icon: LucideIcon; text: string; shape: DotShape }>
 
 export type StatusTone = keyof typeof STATUS_LOOK
 
