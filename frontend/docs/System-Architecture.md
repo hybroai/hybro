@@ -243,7 +243,7 @@ Every portal route, `/about` and `/pricing` included, is drawn inside
 `PortalFrame` (`src/components/portal/portal-frame.tsx`):
 
 - A fixed top bar, `--topbar-height` (54px) high, with the logo, which opens the
-  Overview. It is fixed and not sticky because `html` has a `scroll-padding-top`
+  Overview, and the Notifications bell. It is fixed and not sticky because `html` has a `scroll-padding-top`
   of the same height: the browser would scroll the page to reach a focused
   element of a sticky bar.
 - The menu, `PortalSidebar`, below the bar at the left: 248px wide from 1024px,
@@ -279,6 +279,7 @@ src/components/
 |-- portal/                   # frame (top bar and menu), footer, ChatHistory
 |-- overview/                 # Overview page and static mini topology
 |-- sessions/                 # Sessions list (SessionsPage, MessageDots), its side pane (SessionPane) and session page (SessionPage)
+|-- notifications/            # NotificationsBell in the top bar, and its pane
 |-- networks/                 # Network workspace: toolbar, SVG graph, structure view, details panel, add-to-subnet menu, Agent picker
 |-- subnets/                  # one subnet dialog (create/edit), delete confirmation, room/chat dialog host
 |-- connect/                  # Access pages, per-assistant setups, copyable access materials
@@ -339,9 +340,10 @@ src/hooks/
 |-- useNetworks.ts             # owner-scoped subnet queries, agent inventory and directory, and confirmed CRUD writes
 |-- useNetworkUrlState.ts      # Network workspace URL state bound to the router
 |-- useGraphDisplayPrefs.ts    # graph label switches persisted in localStorage
-|-- useRoomHistory.ts          # shared room history query (menu, Chat badge, Overview)
+|-- useRoomHistory.ts          # shared room history query (chat history, Notifications, Overview)
 |-- useRoomFile.ts             # authenticated room-file blob and preview lifecycle
-|-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (menu badge, Overview), useSessionList (/sessions, in pages)
+|-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (Notifications, Overview), useSessionList (/sessions, in pages)
+|-- useNotifications.ts        # what waits for the owner in both lists, and its number
 |-- useSessionListUrlState.ts  # Sessions list view state bound to the URL
 |-- useRules.ts               # the owner's check rules in order (/rules)
 |-- useHitlInteractionController.ts # HITL questionnaire state reducer (lib/hitl/interaction-controller)
@@ -588,8 +590,8 @@ Agent names. Both surfaces expose the same `data-call-id` and normalized
 `data-status`, including cancellation.
 A call that waits for a check rule's answer arrives as a
 `tool_execution_update` with status `suspended`. It has no card in the chat:
-both surfaces show "Waiting for your decision", and the Trace row links
-to Sessions (`src/lib/turn-lifecycle/owner-wait.ts`).
+both surfaces show "Waiting for your decision", and the Trace row has a button
+that opens Notifications (`src/lib/turn-lifecycle/owner-wait.ts`).
 
 Canonical `model_decision` events fold into `TurnProjection.activity` entries of
 `kind:"decision"` (validated in `contract.ts`, folded in `fold.ts`, rendered by
@@ -1107,7 +1109,7 @@ segment.
     A poll reads every open page again in order, from the new cursors, so a
     session that moved to the top shows once; it runs every 15 s times the number
     of open pages, and after "Show more" (`showMore`), whose cursor can be old. The first page also holds older sessions
-    that wait for the owner, so rows are made unique by id. The menu badge and
+    that wait for the owner, so rows are made unique by id. Notifications and
     the Overview read their own unfiltered first page (`useSessions`).
   - *Filters* live in the URL (`src/lib/session-list-state.ts`,
     `useSessionListUrlState`), which builds each change on the last requested
@@ -1193,8 +1195,7 @@ segment.
     returns to the list; any other error keeps the page.
 
   Times are formatted in English (`src/lib/session-format.ts`) whatever the
-  browser locale. The menu's **Sessions** entry carries its own
-  badge with the number of sessions in `waiting_on_owner`; `useSessions` polls
+  browser locale. `useSessions` polls
   unconditionally every 15 s because sessions are created outside the app.
   Chat history and the Overview Chats tile exclude session containers because
   the backend history filters them out.
@@ -1242,15 +1243,59 @@ is reconciled to the template's current Agent IDs before selection. The card the
 selects the saved subnet in the group selector and prefills the composer; room creation and
 navigation do not occur until the user sends the message. A failed create re-reads the saved groups once and selects a subnet a concurrent tab created.
 
+### Notifications
+
+`NotificationsBell` stands at the right end of the top bar. Its number is the
+sessions in `waiting_on_owner` plus the chats in `awaiting_input`
+(`useNotifications`), one for each card of the pane. Nothing counts twice: the
+session of a chat's question is `needs_answer`, and a chat whose message a rule
+holds is `processing`. A list that fails leaves the number of the other one.
+
+The pane (`NotificationsPane` in `SidePane`; open or not is in
+`notifications-store`) answers held messages with `RuleDecision` and chat
+questions with `HitlResponseBar`, each interaction with its `client_request_id`.
+It keeps what it opened with, so that no button moves or changes under the
+owner's hand:
+
+- It waits up to 5 s for both lists and the first read of each card, 10 of each
+  group. A card whose first read is empty is left out; one whose read fails shows
+  a line with Retry.
+- Later reads only end a card: it stays, dimmed, with its result, until the pane
+  closes. New content comes with **Show more**, and by itself only while the pane
+  has no card.
+- It closes with a link in it, a new page, Escape, or a session's Quickview.
+
+| Read | Key | When |
+|---|---|---|
+| Sessions list | `['sessions', userId]` | every 15 s |
+| Chat list | `['room-history', userId]` | every 10 s while a chat is active, else every 30 s |
+| Held messages of a session | `[...recordKey(id), 'held', build]` | for its card, every 10 s |
+| Questions of a chat | `['hitl-pending', id, build]` | for its card, every 10 s |
+
+`build` is a number for each new content, so a read from before a click is never
+used for it. When a card's read loses something, its list is read again.
+
+An answer can also come from another window, the session page or the chat. The
+backend takes only the first one, and the pane never claims a result it does not
+know:
+
+| Case | Held message | Chat question |
+|---|---|---|
+| Answered here | "You approved this message." or "You refused this message." | "Answer sent." or "You rejected this request." |
+| Answered elsewhere, or its run or session ended | "This message no longer waits for you." with the next read | "This question no longer waits for you." The form stays and is `inert` |
+| 409 | The same at once | A read decides: gone, or it can be sent again |
+| Lost connection or 5xx | "Hybro couldn't confirm your answer. Try again." and a read | "Hybro couldn't confirm your answers. Send them again." and a read; a 503 keeps its own text |
+| The chat in the same tab sends an answer | | `acquireHitlSubmissionFence` stops the second one |
+
+### The menu
+
 The menu is `PortalSidebar`. It draws the entries of `CONSUMER_NAV`
 (`src/lib/consumer-nav.ts`) in three groups; the entry of the open page has
 `aria-current` and a filled row:
 
 - **Overview** opens `/`.
-- Work: **Sessions** opens `/sessions` and shows how many sessions are in
-  `waiting_on_owner`. **Chat** opens `/chat`, is current on Room routes too, and
-  shows how many rooms are in `awaiting_input`, from the shared `useRoomHistory`
-  query. The count is part of the accessible name ("Chat, N need input").
+- Work: **Sessions** opens `/sessions`. **Chat** opens `/chat` and is current on
+  Room routes too. The menu has no numbers; the bell has (see Notifications).
 - Manage: **Network**, **Access** (`/connect/clients`, current on `/connect/*`),
   **Rules**, and **Settings**.
 
@@ -1272,7 +1317,7 @@ details use a side pane from 1024px and a bottom Sheet below that.
 
 Chat history uses the lightweight authenticated `GET /rooms`
 resource through the shared `useRoomHistory` TanStack Query hook (also used by
-the Chat badge and the Overview). Each row shows the shared status indicator:
+Notifications and the Overview). Each row shows the shared status indicator:
 `queued` is **Queued**, `processing` is **Running** (spinner only without
 reduced motion), `awaiting_input` is **Needs input** in the warning color,
 and `idle` shows nothing.
@@ -1285,7 +1330,8 @@ optimistically and roll back on failure. Active room states (`queued`,
 `processing`, and `awaiting_input`) are returned in the list payload, so rooms
 without active work remain unbadged and the menu does not issue per-room
 requests. The query refreshes on focus and
-polls every ten seconds only while an active state is present. Room creation
+polls every ten seconds while an active state is present, else every 30 seconds,
+because a chat in another window can start and then wait for the owner. Room creation
 cancels any in-flight history read and immediately upserts the new unpinned room
 with an activity value newer than the current cache. Auto-send navigation keeps
 that optimistic order until the first message succeeds; prefill-only creation
@@ -1905,10 +1951,13 @@ question text and answer controls through the shadcn `Questionnaire` primitive c
 inside one flat bordered card (`HitlResponseBar`). Several
 questions in one interaction show as header tabs that mark answered questions; choices
 show their labels, descriptions, and number shortcuts; `allow_other` adds an Other row
-with its own text field; optional questions offer Skip (or Skip and send on the last
-one) and are left out of the submitted answers. A single approval or yes/no
+with its own text field. Every question needs an answer, also one an Agent marks
+optional: the backend refuses an interaction with one missing. A single approval or yes/no
 question is a decision card instead: the prompt with two buttons (Approve and a red
-Reject, or Confirm and Decline) that send the answer in one click. Presentation fields from the
+Reject, or Confirm and Decline) that send the answer in one click; its hidden
+characters show as "?". A question that appears takes the focus, but not from a text
+box or a dialog outside the card. After a lost connection or a 5xx other than 503 the
+card says that Hybro couldn't confirm the answers. Presentation fields from the
 `hitl_request` frame, snapshot requests, and pending rows are parsed once by
 `parseHitlPresentation` (`src/lib/hitl/presentation.ts`) into the message entity's
 `hitlPresentation`. On other cards the red Reject asks for confirmation before
