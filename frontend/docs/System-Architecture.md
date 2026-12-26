@@ -201,12 +201,14 @@ The application exposes one unprefixed route tree with these destinations:
 - `/settings/model-provider`, `/settings/configuration`, and
   `/settings/system`: instance Settings; `/settings` redirects to Model
   provider.
+- `/account`: the owner's name, email, password and signed-in browsers, reached
+  from the user menu.
 
 There is no host-based route rewrite. `/agents*` and `/manage*` paths are
 page-level `redirect()` routes to their canonical equivalents. They are
 deprecated and will be removed in a later release. `src/lib/routes.ts` is the canonical route vocabulary
 (`overview`, `network`, `networkWith(query)`, `networkAgent(id)`,
-`registerAgent`, `connectMcp`, `connectApi`, `settings`,
+`registerAgent`, `connectMcp`, `connectApi`, `account`, `settings`,
 `settingsModelProvider`, `settingsConfiguration`, `settingsSystem`, `chat`,
 `room(id)`).
 
@@ -231,8 +233,7 @@ cycle, and then refreshes the agent inventory. Directly discovered
 id, it asks for consent and loads the script only after the user accepts; the
 choice is kept in `localStorage` under `cookie_consent`.
 
-The portal layout composes `SettingsDialogProvider` and `PortalFrame`
-directly.
+The portal layout renders `PortalFrame` directly.
 
 Notifications: transient feedback, including platform and backend errors, uses
 Sonner `toast` from the root `Toaster`. Errors that must stay visible inside a
@@ -284,7 +285,7 @@ src/components/
 |-- connect/                  # Access pages, per-assistant setups, copyable access materials
 |-- rules/                    # Rules page: ordered check rules, add/edit/delete/reorder
 |-- providers/                # React Query provider
-|-- settings/                 # Settings page sections, restart banner; Account dialog sections
+|-- settings/                 # Settings page sections and form rows, restart banner
 |-- setup/                    # model provider banners
 |-- room-page-shell.tsx       # room workspace shell
 |-- room-chat-input.tsx       # composer input, mentions, uploads
@@ -1557,46 +1558,56 @@ A status that cannot be read shows no notice.
 
 Every banner links to `/settings/model-provider`.
 
-`ModelProviderSection` (`src/components/settings/model-provider-section.tsx`)
-shows a status card and three numbered cards. `providerPhase` maps the status
-and the local login to the card: **Not set up** (amber), **Waiting for
-sign-in** (blue, a login is pending here), **Connected** (green), or **ChatGPT
-sign-in expired** (red, with **Sign in again**).
+`ProviderPage` (`src/components/settings/provider-page.tsx`) shows what is in
+use: the notice above without its link, the provider with "Connected with …",
+"Sign-in expired" or "Key needed", and the models. A choice in a model select
+saves at once with `api_key: null` or `login_id: null`, and the image size with
+`PUT /setup/image-size`, which applies after a restart. One save runs at a
+time; after a failure the old value comes back with the backend's `detail`
+below. Without a provider the page offers **Connect a provider**.
 
-1. Provider: radio cards for OpenAI, Anthropic, and DeepSeek.
-2. Connect: for OpenAI, a ChatGPT account / API key switch (ChatGPT account by
-   default).
-   - ChatGPT account: **Sign in with ChatGPT** opens a tab inside the click,
-     then `POST /setup/oauth/start` (a 409 `login_pending` resumes the pending
-     login) points it at the authorization URL; a blocked tab leaves a link.
-     The waiting panel polls `GET /setup/oauth/{id}` every 2 s, has **Cancel**
-     (`DELETE`), and a disclosure with the paste fallback for the
-     `localhost:1455` address (`POST /setup/oauth/complete`), open by default
-     when the listener is not bound. Once authenticated, the section posts the
-     recommended models with the login ID at once, so the login ends
-     connected. Connected shows **Sign in again**.
-   - API key: a password field and **Check and save** (`POST /setup/api-key`
-     with the Models card's values). The key is sent only in the request body
-     and cleared after a save. Connected shows "API key saved" and **Replace
-     key**; the backend exposes no part of the key.
-3. Models: disabled until the shown choice is connected. Text model on the
-   left (the first is marked recommended); image model and image size on the
-   right, disabled when the choice offers no image model. **Save models**
-   posts the models without a credential (`oauth/models` without a login ID,
-   or `api-key` with `api_key: null`), then `PUT /setup/image-size` when the
-   size changed, which applies after a restart.
+`ProviderDialog` (`provider-dialog.tsx`) changes the provider in two steps and
+exists only while it is open:
 
-A save writes the returned status into the query cache, so banners and composer
-gating update at once. Failures show the backend's safe `detail` under the card
-that failed.
+1. The provider, for OpenAI a ChatGPT account or an API key, and the key.
+   Another provider or method empties the key field, so a key goes only to the
+   provider it was typed for.
+2. The models: those in use when provider and method stay the same, else the
+   recommended ones.
+
+Nothing is saved before the last button (**Use OpenAI**, or **Save key** in the
+one-step window of **Replace key**), so what is in use stays until the backend
+has checked the new choice with a model call. The window copies the provider,
+method and models once when it opens; the 30-second status does not change an
+open window. The key lives only in the state of the window and goes out once,
+in a request body. The saves are plain calls and not `useMutation`, whose cache
+would keep the key.
+
+The two saves wait up to 90 s, longer than the backend checks. When an answer
+gets lost, `confirmSave` reads the status and counts the save as done if the
+status now shows it; a refusal of the backend always stands. A save writes the
+returned status into the query cache, so banners and composer gating update at
+once.
+
+`useChatGptLogin` (`src/hooks/useChatGptLogin.ts`) follows the ChatGPT sign-in.
+The backend holds it; the tab keeps only its id, in `sessionStorage`
+(`hybro.chatgpt-login`), so the sign-in goes on after the window was closed or
+the page reloaded. **Sign in with ChatGPT** opens a tab inside the click, then
+`POST /setup/oauth/start` (a 409 `login_pending` goes on with that sign-in)
+gives its address; while it waits, a link opens the same page again. While the window is open it
+reads `GET /setup/oauth/{id}` every 2 s, and offers the paste fallback for the
+`localhost:1455` address (`POST /setup/oauth/complete`), open when the listener
+is not bound. A finished sign-in leads to step 2 and saves nothing by itself.
+**Cancel** ends it with `DELETE`; ×, Escape and a click outside only close the
+window. The id is forgotten when the sign-in ends, and after a save in the
+window.
 
 ### Settings page
 
-`/settings/*` shares `src/app/(portal)/settings/layout.tsx`: the route page,
-then `RestartBanner` and `SettingsPanes`. The route pages draw the "Settings"
-title and set the window title; the menu lists them. `SettingsPanes` mounts a
-section on its first visit and hides it on the other pages, so a ChatGPT sign-in in progress and unsaved
-Configuration edits survive moving between them.
+`/settings/*` shares the page container in
+`src/app/(portal)/settings/layout.tsx`. Each route page draws `SettingsPage`:
+title, `RestartBanner`, content. `FormGroup2` and `Field` (`form-rows.tsx`) are
+the rows of the Model provider and Account pages.
 
 Configuration and System read `GET {api_prefix}/settings` through
 `useInstanceSettings` (`src/hooks/useInstanceSettings.ts`, key
@@ -1626,27 +1637,27 @@ during the restart.
   Hybro** card (`POST /settings/restart`, image only), and About links. The
   view's `notices` are not shown.
 - `RestartBanner` shows a restart in progress, a failed restart with its error,
-  saved changes waiting for a restart with **Restart now**, and, after each
-  restart this page saw finish, a dismissible confirmation. When that restart
-  applied `frontend.*` fields, which the browser reads once per page load, the
-  confirmation asks for a reload with **Reload page** instead. A provider save
-  invalidates the settings view, so an image size change shows here at once.
-  Saves and restart requests cancel in-flight settings fetches before writing
+  and saved changes waiting for a restart with **Restart now**. A toast says
+  when a restart that this page saw has ended. `frontend.*` fields are read
+  once per page load, so when a value in use differs from the page's
+  `publicConfig()`, the note offers **Reload page** (only where Hybro can
+  restart itself). A provider save invalidates the settings view, so an image
+  size change shows here at once. Saves and restart requests cancel in-flight settings fetches before writing
   their result; a refused restart rereads the view, so a restart another tab
   started shows here. Every restart
   control shares one mutation key, so while the request is open (the backend
   checks the configuration first) all of them show the restart as starting.
 
-### Account dialog
+### Account page
 
-The user menu's **Account** item opens `SettingsDialog` through
-`SettingsDialogProvider`, rendered outside the phone menu. It has Profile,
-Password, and Sessions panes, all kept mounted, and each calls the `/auth`
-routes. Profile changes the name and email (`PATCH /auth/profile`), then
-refreshes the session. Password needs the current password and signs out
-every other browser. Sessions lists the signed-in browsers, marks this one
-**Current**, and revokes the others. The danger zone stays hidden: the owner
-account cannot be deleted.
+The user menu's **Account** item links to `/account` (`AccountPage`,
+`src/components/account/`). Profile changes the name and email (`PATCH
+/auth/profile`), then refreshes the session. **Change password** opens a window
+that needs the current password; it signs out every other browser. Signed-in
+browsers lists them (`GET /auth/browsers`). This browser has no button there,
+so **Sign out** in the user menu is the one way to sign it out. **Sign out all
+others** asks first, then reads the list again and sends one `DELETE /auth/browsers/{id}` for each other
+browser; a 404 counts as done, and another error stops it.
 
 ### Sign-in and setup
 
