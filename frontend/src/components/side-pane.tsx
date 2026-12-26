@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, type ReactNode, type RefObject } from 'react'
 import Link from 'next/link'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { ChevronDown, ChevronUp, Maximize2, X } from 'lucide-react'
@@ -12,7 +12,9 @@ const ICON = 'max-md:size-11 aria-disabled:cursor-not-allowed aria-disabled:opac
  * The details of one row, over the right side of its list, which can still be
  * used. `id` is what it shows now: another one starts at its top.
  */
-export function SidePane({ kind, id, title, openHref, position, onPrevious, onNext, onClose, returnFocus, children }: {
+export function SidePane({ ref: pane, kind, id, title, openHref, position, onPrevious, onNext, onClose, returnFocus, children }: {
+  /** Its element, to give an open pane the focus when another row is opened from the list. */
+  ref: RefObject<HTMLDivElement | null>
   /** What it shows, as "Session". */
   kind: string
   id: string
@@ -29,11 +31,7 @@ export function SidePane({ kind, id, title, openHref, position, onPrevious, onNe
   returnFocus: () => void
   children: ReactNode
 }) {
-  const pane = useRef<HTMLDivElement>(null)
-  // Another row was opened from the list. After an arrow, the focus stays on the arrow.
-  useEffect(() => {
-    if (pane.current && !pane.current.contains(document.activeElement)) pane.current.focus()
-  }, [id])
+  useLayoutEffect(() => { pane.current?.scrollTo?.(0, 0) }, [pane, id])
 
   return (
     <DialogPrimitive.Root open modal={false} onOpenChange={onClose}>
@@ -57,9 +55,9 @@ export function SidePane({ kind, id, title, openHref, position, onPrevious, onNe
             const target = event.target as HTMLElement
             if (!pane.current?.contains(target) && target.matches('input, select, textarea')) event.preventDefault()
           }}
-          className="animate-side-pane-in fixed top-[calc(var(--topbar-height)+8px)] right-2 bottom-[calc(var(--cookie-banner-height,0px)+8px)] z-30 flex w-[40%] min-w-[430px] flex-col overflow-hidden rounded-xl bg-popover shadow-2xl outline-none max-[999px]:w-[56%] max-md:left-2 max-md:w-auto max-md:min-w-0"
+          className="animate-side-pane-in fixed top-[calc(var(--topbar-height)+8px)] right-2 bottom-[calc(var(--cookie-banner-height,0px)+8px)] z-30 w-[40%] min-w-[430px] scroll-pt-[50px] overflow-y-auto overscroll-contain rounded-xl bg-popover shadow-2xl outline-none max-[999px]:w-[56%] max-md:left-2 max-md:w-auto max-md:min-w-0"
         >
-          <div className="flex h-[50px] shrink-0 items-center gap-2 pr-2.5 pl-5 text-[13px] text-muted-foreground max-md:gap-0.5 max-md:pr-1 max-md:pl-4">
+          <div className="sticky top-0 z-1 flex h-[50px] bg-popover items-center gap-2 pr-2.5 pl-5 text-[13px] text-muted-foreground max-md:gap-0.5 max-md:pr-1 max-md:pl-4">
             <span>{kind}</span>
             <span className="min-w-0 truncate font-mono max-md:hidden">{id.slice(0, 12)}</span>
             <span className="flex-1" />
@@ -78,7 +76,7 @@ export function SidePane({ kind, id, title, openHref, position, onPrevious, onNe
               <Button variant="ghost" size="iconSm" aria-label="Close" className={ICON}><X aria-hidden="true" /></Button>
             </DialogPrimitive.Close>
           </div>
-          <div key={id} className="flex flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-5 pt-1.5 pb-7 text-[13.5px] max-md:px-4">
+          <div key={id} className="flex flex-col gap-6 px-5 pt-1.5 pb-7 text-[13.5px] max-md:px-4">
             <DialogPrimitive.Title className="font-title text-[23px] leading-[1.28] text-pretty wrap-anywhere">{title}</DialogPrimitive.Title>
             {children}
           </div>

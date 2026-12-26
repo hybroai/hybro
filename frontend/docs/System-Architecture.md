@@ -1105,8 +1105,8 @@ segment.
   - *Reading* (`useSessionList`, `GET /sessions`): an infinite query of 100
     sessions a page, each from the `next_cursor` of the one before (`before`).
     A poll reads every open page again in order, from the new cursors, so a
-    session that moved to the top is neither lost nor twice; it runs every 15 s
-    times the number of open pages. The first page also holds older sessions
+    session that moved to the top shows once; it runs every 15 s times the number
+    of open pages, and after "Show more" (`showMore`), whose cursor can be old. The first page also holds older sessions
     that wait for the owner, so rows are made unique by id. The menu badge and
     the Overview read their own unfiltered first page (`useSessions`).
   - *Filters* live in the URL (`src/lib/session-list-state.ts`,

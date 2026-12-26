@@ -36,6 +36,7 @@ vi.mock('@/lib/api/session', () => ({
   answerSessionQuestion: api.answerSessionQuestion,
 }))
 
+import { ApiError } from '@/lib/api-client'
 import { SessionsPage } from '@/components/sessions/sessions-page'
 
 const CLIENT = { client_id: 'client_ci', name: 'CI bot', has_token: true }
@@ -122,6 +123,10 @@ describe('The side pane', () => {
 
   it('opens with Space on the name of a row, and with nothing focused on the row under the pointer', async () => {
     const { user } = show()
+    name('First').focus()
+    await user.keyboard(' ')
+    expect(await pane('First')).toHaveFocus()
+    // Also from its own row while it is open.
     name('First').focus()
     await user.keyboard(' ')
     expect(await pane('First')).toHaveFocus()
@@ -259,8 +264,16 @@ describe('The side pane', () => {
   })
 
   it('says when the session is gone', async () => {
-    api.getSessionRecord.mockRejectedValue(new Error('gone'))
+    api.getSessionRecord.mockRejectedValue(new ApiError(404, 'gone'))
     show()
     expect(await within(await open('Second')).findByText('This session was not found.')).toBeTruthy()
+  })
+
+  it('does not call a session gone that could not load', async () => {
+    api.getSessionRecord.mockRejectedValue(new Error('down'))
+    show()
+    const dialog = await open('Second')
+    expect(await within(dialog).findByText("The session couldn't load. It refreshes automatically.")).toBeTruthy()
+    expect(dialog.textContent).not.toContain('not found')
   })
 })

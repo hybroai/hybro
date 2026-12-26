@@ -18,9 +18,10 @@ const DETAILS = 'grid-cols-[128px_minmax(0,1fr)] max-md:grid-cols-[112px_minmax(
 export function SessionPane({ sessionId }: { sessionId: string }) {
   const { record, steps, sessionSteps, state, canLoadEarlier, refresh } = useSessionConversation(sessionId)
   if (record.isLoading) return <Skeleton className="h-24 shrink-0" role="status" aria-label="Loading session" />
-  if (!record.data || (record.error instanceof ApiError && record.error.status === 404)) {
+  if (record.error instanceof ApiError && record.error.status === 404) {
     return <p className="text-muted-foreground">This session was not found.</p>
   }
+  if (!record.data) return <p className="text-status-error">The session couldn&apos;t load. It refreshes automatically.</p>
 
   const { client, reason, last_activity_at: lastActivity, closed_at: closedAt } = record.data
   const now = Math.max(record.dataUpdatedAt, steps.dataUpdatedAt)

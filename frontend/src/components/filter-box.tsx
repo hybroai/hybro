@@ -13,7 +13,7 @@ export function SearchBox({ label, value, onChange }: { label: string; value: st
         value={value}
         onChange={event => onChange(event.target.value)}
         // Not every browser does this itself, and a side pane keeps the key from the one that does.
-        onKeyDown={event => { if (event.key === 'Escape') onChange('') }}
+        onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) onChange('') }}
         className="h-[34px] rounded-lg border-0 pl-[33px] pr-2.5 text-[13px] max-md:h-11 max-md:text-base md:text-[13px] [&::-webkit-search-cancel-button]:hidden"
       />
     </div>

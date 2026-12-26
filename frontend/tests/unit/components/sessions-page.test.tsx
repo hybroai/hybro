@@ -53,7 +53,7 @@ const THREE = [
 function setList(more: Record<string, unknown> = {}) {
   data.list = {
     sessions: THREE, total: 3, hasNextPage: false, isPending: false, isError: false, isFetchingNextPage: false, isFetchNextPageError: false,
-    dataUpdatedAt: NOW, data: {}, refetch: vi.fn(), fetchNextPage: vi.fn(), ...more,
+    dataUpdatedAt: NOW, data: {}, refetch: vi.fn(), showMore: vi.fn(), ...more,
   }
 }
 
@@ -99,6 +99,9 @@ describe('SessionsPage', () => {
   it('clears the search with Escape', () => {
     nav.query = 'q=kyoto'
     render(<SessionsPage />)
+    // Escape that ends the choice of a Chinese word is no such Escape.
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape', isComposing: true })
+    expect(nav.replace).not.toHaveBeenCalled()
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' })
     expect(wentTo()).toBe('/sessions')
   })
@@ -230,7 +233,7 @@ describe('SessionsPage with older sessions', () => {
     expect(screen.getByRole('status')).toHaveTextContent('70 sessions')
     expect(screen.queryByText(/loaded so far/)).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Show 67 more' }))
-    expect(data.list.fetchNextPage).toHaveBeenCalledTimes(1)
+    expect(data.list.showMore).toHaveBeenCalledTimes(1)
     cleanup()
 
     setList({ hasNextPage: true, total: 500 })
@@ -242,6 +245,11 @@ describe('SessionsPage with older sessions', () => {
     setList({ hasNextPage: true, total: 3 })
     render(<SessionsPage />)
     expect(screen.queryByRole('button', { name: /more$|older/ })).toBeNull()
+    cleanup()
+    nav.query = 'sort=name'
+    render(<SessionsPage />)
+    expect(screen.queryByRole('button', { name: /more$|older/ })).toBeNull()
+    expect(screen.queryByText(/loaded so far/)).toBeNull()
   })
 
   it.each([
@@ -258,7 +266,7 @@ describe('SessionsPage with older sessions', () => {
     expect(screen.getByRole('status')).toHaveTextContent(count)
     expect(document.body.textContent).not.toContain('500')
     await userEvent.click(screen.getByRole('button', { name: 'Load older sessions' }))
-    expect(data.list.fetchNextPage).toHaveBeenCalled()
+    expect(data.list.showMore).toHaveBeenCalled()
   })
 
   it('claims nothing about older sessions when a search finds none', async () => {
@@ -267,6 +275,7 @@ describe('SessionsPage with older sessions', () => {
     render(<SessionsPage />)
     expect(screen.getByText('No match in the 3 sessions loaded so far.')).toBeInTheDocument()
     expect(screen.queryByText('No sessions match.')).toBeNull()
+    expect(screen.getAllByText(/loaded so far/)).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Load older sessions' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Clear search and filters' }))
     expect(wentTo()).toBe('/sessions?sort=name')
@@ -279,14 +288,14 @@ describe('SessionsPage with older sessions', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("Older sessions couldn't load. Try again.")
     expect(screen.queryByText("Sessions couldn't load.")).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Show 67 more' }))
-    expect(data.list.fetchNextPage).toHaveBeenCalledTimes(1)
+    expect(data.list.showMore).toHaveBeenCalledTimes(1)
 
     setList({ hasNextPage: true, total: 70, isFetchingNextPage: true })
     rerender(<SessionsPage />)
     const button = screen.getByRole('button', { name: 'Show 67 more' })
     expect(button).toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(button)
-    expect(data.list.fetchNextPage).not.toHaveBeenCalled()
+    expect(data.list.showMore).not.toHaveBeenCalled()
   })
 })
 

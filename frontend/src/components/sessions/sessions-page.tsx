@@ -161,12 +161,13 @@ export function SessionsPage() {
   // What the side pane shows. Its title stays when the session leaves the list.
   const [pane, setPane] = useState<{ id: string; title: string } | null>(null)
   const at = pane ? rows.findIndex(session => session.session_id === pane.id) : -1
+  const sidePane = useRef<HTMLDivElement>(null)
   const quickview = (session: SessionSummary) => setPane({ id: session.session_id, title: sessionName(session) })
 
   const filteredHere = hasLocalFilters(state)
+  const more = list.hasNextPage ? Math.min(PAGE, list.total - loaded.length) : 0
   // Whether the browser's filters and order leave out what is not loaded.
-  const partial = list.hasNextPage && (filteredHere || state.sort !== 'updated' || state.dir !== 'desc')
-  const more = Math.min(PAGE, list.total - loaded.length)
+  const partial = more > 0 && (filteredHere || state.sort !== 'updated' || state.dir !== 'desc')
   const shown = filteredHere || partial
   const count = shown ? rows.length : list.total
 
@@ -207,7 +208,11 @@ export function SessionsPage() {
                   session={session}
                   now={list.dataUpdatedAt}
                   selected={session.session_id === pane?.id}
-                  onQuickview={() => quickview(session)}
+                  onQuickview={() => {
+                    quickview(session)
+                    // An open pane takes the focus; after an arrow, the arrow keeps it.
+                    sidePane.current?.focus()
+                  }}
                 />
               ))}
             </tbody>
@@ -231,17 +236,17 @@ export function SessionsPage() {
           </div>
         ) : null}
         {list.isFetchNextPageError ? <p role="alert" className="text-[13px] text-status-error">Older sessions couldn&apos;t load. Try again.</p> : null}
-        {partial ? (
+        {partial && rows.length ? (
           <p className="text-[13px] text-muted-foreground">{`Search, status, created date and order cover only the ${loaded.length} sessions loaded so far.`}</p>
         ) : null}
-        {list.hasNextPage && (partial || more > 0) ? (
+        {more > 0 ? (
           // `aria-disabled` and not `disabled`, which drops the keyboard focus.
           <Button
             variant="secondary"
             size="console"
             className="w-fit aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
             aria-disabled={list.isFetchingNextPage}
-            onClick={() => { if (!list.isFetchingNextPage) void list.fetchNextPage() }}
+            onClick={() => { if (!list.isFetchingNextPage) void list.showMore() }}
           >
             {list.isFetchingNextPage ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
             {partial ? 'Load older sessions' : `Show ${more} more`}
@@ -250,6 +255,7 @@ export function SessionsPage() {
       </div>
       {pane ? (
         <SidePane
+          ref={sidePane}
           kind="Session"
           id={pane.id}
           title={pane.title}

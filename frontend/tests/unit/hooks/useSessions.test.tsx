@@ -87,6 +87,29 @@ describe('useSessionList', () => {
     expect(api.listSessions).toHaveBeenLastCalledWith(undefined, expect.anything(), { agentId: 'agent-1', before: 'after-a' })
   })
 
+  it('finds a session that moved to the top between the first page and "Show more"', async () => {
+    const { hook } = setUp()
+    let order = ['a', 'b', 'c', 'd']
+    // As the backend: the sessions that are older than the cursor's.
+    api.listSessions.mockImplementation(async (...args: unknown[]) => {
+      const before = (args[2] as ListOptions).before
+      const from = before ? order.indexOf(before) + 1 : 0
+      return page(order.slice(from, from + 2), from + 2 < order.length ? order[from + 1] : null, 4)
+    })
+    const { result } = hook()
+    await waitFor(() => expect(ids(result.current.sessions)).toEqual(['a', 'b']))
+    order = ['d', 'a', 'b', 'c']
+    await act(async () => { await result.current.showMore() })
+    await waitFor(() => expect(ids(result.current.sessions)).toEqual(['d', 'a', 'b', 'c']))
+
+    // Nothing to read again when the older page fails.
+    api.listSessions.mockClear()
+    api.listSessions.mockRejectedValue(new Error('down'))
+    order = [...order, 'e', 'f']
+    await act(async () => { await result.current.showMore() })
+    expect(api.listSessions.mock.calls.length).toBeLessThanOrEqual(1)
+  })
+
   it('polls every 15 seconds for each open page', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
