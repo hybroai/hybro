@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { arrive, navigate } from '../../utils/navigation'
 import { render } from '../../utils/test-utils'
 import { createAgent } from '../../fixtures'
 import type { Agent } from '@/lib/types/agent'
@@ -43,8 +44,10 @@ beforeEach(() => {
   data.filters = []
   setData()
 })
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  await arrive()
+  nav.replace.mockReset()
   vi.clearAllMocks()
 })
 
@@ -71,6 +74,7 @@ describe('AgentsPage', () => {
   })
 
   it('writes filters and order to the address', async () => {
+    nav.replace.mockImplementation(navigate)
     const { unmount } = render(<AgentsPage />)
     expect(options('Status')).toEqual(['All', 'Online', 'Needs model provider', 'Needs image model', 'Offline'])
     expect(options('Origin')).toEqual(['All', 'Remote', 'Local', 'Comes with Hybro'])

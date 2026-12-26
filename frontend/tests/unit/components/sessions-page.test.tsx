@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { arrive, navigate } from '../../utils/navigation'
 import type { SessionListFilters, SessionSummary } from '@/lib/api/session'
 
 const NOW = Date.parse('2026-10-15T10:00:00Z')
@@ -67,6 +68,7 @@ beforeEach(() => {
   setList()
 })
 afterEach(cleanup)
+afterEach(arrive)
 
 const table = () => screen.getByRole('table', { name: 'Sessions' })
 const rows = () => within(table()).getAllByRole('row').slice(1).map(row => within(row).getByRole('link').textContent)
@@ -135,6 +137,7 @@ describe('SessionsPage', () => {
   })
 
   it('writes each filter to the address, on top of a change that is still on its way', async () => {
+    nav.replace.mockImplementation(navigate)
     data.agents = [{ id: 'travel', name: 'Travel Planner Agent' }]
     render(<SessionsPage />)
     await userEvent.selectOptions(box('Status'), 'Needs approval')
@@ -208,6 +211,7 @@ describe('SessionsPage', () => {
   })
 
   it('shows the rule and the last activity as chips that can be taken off', async () => {
+    nav.replace.mockImplementation(navigate)
     data.rules = [{ rule_id: 'rule_1', agent_id: 'travel' }, { rule_id: 'rule_any', agent_id: null }]
     data.agents = [{ id: 'travel', name: 'Travel Planner Agent' }]
     nav.query = 'rule=rule_1&updated=30d'
@@ -221,6 +225,7 @@ describe('SessionsPage', () => {
     // The chip goes, so the keyboard goes on from the search box.
     expect(screen.getByRole('searchbox')).toHaveFocus()
 
+    await arrive()
     nav.query = 'rule=rule_any&updated=today'
     rerender(<SessionsPage />)
     expect(screen.getByRole('button', { name: 'Remove filter: Rule for every other agent' })).toBeInTheDocument()
