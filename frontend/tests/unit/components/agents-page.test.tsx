@@ -187,7 +187,7 @@ describe('the side pane of an agent', () => {
     expect(detail(pane, 'Last used')).toHaveTextContent('6 min ago')
     expect(within(pane).getByText('Compare')).toBeInTheDocument()
     expect(within(pane).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/agents/b')
-    expect(data.filters.at(-1)).toEqual({ agentId: 'b', activeSince: expect.any(String) })
+    expect(data.filters.at(-1)).toEqual({ agentIds: ['b'], activeSince: expect.any(String) })
     expect(within(pane).queryByRole('button', { name: 'Remove' })).toBeNull()
     expect(within(pane).queryByText('Agent ID')).toBeNull()
     await userEvent.click(within(pane).getByRole('button', { name: 'Technical details' }))

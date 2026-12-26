@@ -306,6 +306,8 @@ src/components/
 |-- group-selector.tsx
 |-- status-indicator.tsx      # shared state icon and label (src/lib/status.ts mapping)
 |-- page-header.tsx           # shared page title and one-line description
+|-- page-shell.tsx            # the page of one thing: its breadcrumb and spacing
+|-- action-window.tsx         # shared window with buttons, problem and question, for clients
 |-- agent-source-badge.tsx
 |-- artifact-list.tsx
 |-- artifact-renderer.tsx
@@ -356,7 +358,8 @@ src/hooks/
 |-- useRoomHistory.ts          # shared room history query (chat history, Notifications)
 |-- useRoomFile.ts             # authenticated room-file blob and preview lifecycle
 |-- useAgentRows.ts            # every agent with its groups and its figures of the last 30 days
-|-- useAgentSessions.ts        # the sessions an agent's figure counts
+|-- useRecentSessions.ts       # the sessions of the last 30 days that the figures of agents or clients count
+|-- usePageTab.ts              # the open tab of a page with Overview and Sessions, in its URL
 |-- useAgentChat.ts            # opens a new chat with one agent
 |-- useSessionUsage.ts         # the figures of the last 30 days, one read for every page
 |-- useUrlState.ts             # the state of a page in its URL
@@ -1487,14 +1490,15 @@ count is never shown as 0.
 found in the list. The Overview tab shows the figures, the agents it uses
 (names from `useNetworks`, because the usage holds ids only), "Connect this
 client" and the technical details; the Sessions tab (`?tab=sessions`) shows the
-shared `SessionsTable` with `useClientSessions`, which asks from the same
+shared `SessionsTable` with `useRecentSessions`, which asks from the same
 moment as the usage read, so the figure and the list agree. The menu renames
 (`PATCH /clients/{id}`), rotates (`POST /clients/{id}/rotate`) or revokes
 (`POST /clients/{id}/revoke`). A revoked client can only be renamed. A client
 Hybro manages (`managed: true`, Hybro Chat) has no menu; the backend refuses
 those changes with 409 `client_managed`.
 
-All windows are in `client-windows.tsx`. **Create client** (`POST /clients`)
+All windows are in `client-windows.tsx`, on the shared parts of
+`components/action-window.tsx`. **Create client** (`POST /clients`)
 and a rotation show the new token once. It is only in the result of that
 request, held by the open window: `useClientRequest` sets `gcTime: 0` and the
 window is mounted only while it is open, so closing it drops the token. It is

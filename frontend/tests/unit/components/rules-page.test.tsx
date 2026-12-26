@@ -6,13 +6,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '../../utils
 import { server } from '../../setup/msw-server'
 import { stubFetchWithoutSignal } from '../../utils/fetch-without-signal'
 import { getApiUrl } from '@/lib/utils'
-import { placeholderAgent } from '@/lib/network-agent'
 import type { RuleView } from '@/lib/api/rules'
 
 const agents = {
   list: [
-    { ...placeholderAgent('writer', '', 'active'), name: 'Writer' },
-    { ...placeholderAgent('reviewer', '', 'inactive'), name: 'Reviewer' },
+    { id: 'writer', name: 'Writer', status: 'active' },
+    { id: 'reviewer', name: 'Reviewer', status: 'inactive' },
   ],
   loading: false,
   error: null as string | null,
@@ -44,8 +43,8 @@ beforeEach(() => {
   state.gets = 0
   state.writes = []
   agents.list = [
-    { ...placeholderAgent('writer', '', 'active'), name: 'Writer' },
-    { ...placeholderAgent('reviewer', '', 'inactive'), name: 'Reviewer' },
+    { id: 'writer', name: 'Writer', status: 'active' },
+    { id: 'reviewer', name: 'Reviewer', status: 'inactive' },
   ]
   agents.loading = false
   agents.error = null

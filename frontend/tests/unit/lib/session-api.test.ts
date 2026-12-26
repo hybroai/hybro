@@ -82,11 +82,11 @@ describe('session api', () => {
     }))
 
     await listSessions(undefined, undefined, {
-      clientIds: ['client_a'], agentId: 'agent/1 &', ruleId: 'rule_1', activeSince: '2026-12-20T08:00:00.000Z', before: 'cur+sor',
+      clientIds: ['client_a'], agentIds: ['agent/1 &', 'agent_2'], ruleId: 'rule_1', activeSince: '2026-12-20T08:00:00.000Z', before: 'cur+sor',
     })
 
     expect(seen).toEqual([[
-      ['client_id', 'client_a'], ['agent_id', 'agent/1 &'], ['rule_id', 'rule_1'], ['active_since', '2026-12-20T08:00:00.000Z'], ['before', 'cur+sor'],
+      ['client_id', 'client_a'], ['agent_id', 'agent/1 &'], ['agent_id', 'agent_2'], ['rule_id', 'rule_1'], ['active_since', '2026-12-20T08:00:00.000Z'], ['before', 'cur+sor'],
     ]])
   })
 

@@ -10,7 +10,7 @@ import { SidePane } from '@/components/side-pane'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useClientSessions } from '@/hooks/useClientSessions'
+import { useRecentSessions } from '@/hooks/useRecentSessions'
 import { useSessionUsage } from '@/hooks/useSessionUsage'
 import type { ClientView } from '@/lib/api/clients'
 import { routes } from '@/lib/routes'
@@ -56,7 +56,7 @@ export function ClientPane({ ref, client, rows, now, onOpen, focusFallback }: {
 
 function Details({ client, now }: { client: ClientView; now: number }) {
   const usage = useSessionUsage()
-  const sessions = useClientSessions(client.client_id)
+  const sessions = useRecentSessions({ clientIds: [client.client_id] })
   const agentName = useAgentNames()
   const figures = clientFigures(usage.data, client.client_id)
   const used = client.last_used_at

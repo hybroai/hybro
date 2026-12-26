@@ -112,7 +112,7 @@ describe('AgentPage', () => {
     nav.query = 'tab=sessions'
     rerender(page())
     expect(screen.getByRole('table', { name: 'Sessions' })).toBeInTheDocument()
-    expect(data.filters.at(-1)).toEqual({ agentId: 't', activeSince: new Date(rangeStart('30d')!).toISOString() })
+    expect(data.filters.at(-1)).toEqual({ agentIds: ['t'], activeSince: new Date(rangeStart('30d')!).toISOString() })
     expect(screen.getByRole('link', { name: 'All sessions with this agent' })).toHaveAttribute('href', '/sessions?agent=t')
     data.list = { ...data.list, sessions: [], total: 0 }
     rerender(page())

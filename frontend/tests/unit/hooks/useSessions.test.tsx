@@ -69,7 +69,7 @@ describe('useSessionList', () => {
   const cursors = () => (api.listSessions.mock.calls as unknown as [unknown, unknown, ListOptions][]).map(call => call[2].before)
 
   it('reads older pages, and a poll reads both again, the second from the new cursor', async () => {
-    const { hook } = setUp({ agentId: 'agent-1' })
+    const { hook } = setUp({ agentIds: ['agent-1'] })
     api.listSessions.mockResolvedValueOnce(page(['a', 'b'], 'after-b')).mockResolvedValueOnce(page(['c', 'd'], null))
     const { result } = hook()
     await waitFor(() => expect(ids(result.current.sessions)).toEqual(['a', 'b']))
@@ -84,7 +84,7 @@ describe('useSessionList', () => {
     await waitFor(() => expect(ids(result.current.sessions)).toEqual(['d', 'a', 'b', 'c']))
     expect(result.current.total).toBe(151)
     expect(cursors()).toEqual([undefined, 'after-b', undefined, 'after-a'])
-    expect(api.listSessions).toHaveBeenLastCalledWith(undefined, expect.anything(), { agentId: 'agent-1', before: 'after-a' })
+    expect(api.listSessions).toHaveBeenLastCalledWith(undefined, expect.anything(), { agentIds: ['agent-1'], before: 'after-a' })
   })
 
   it('finds a session that moved to the top between the first page and "Show more"', async () => {
@@ -173,11 +173,11 @@ describe('useSessionList', () => {
   })
 
   it('keeps a key of its own under the sessions every write refreshes', async () => {
-    const { client, hook } = setUp({ agentId: 'agent-1' })
+    const { client, hook } = setUp({ agentIds: ['agent-1'] })
     api.listSessions.mockResolvedValue(page(['a'], null))
     const { result } = hook()
     await waitFor(() => expect(result.current.sessions).toHaveLength(1))
-    expect(client.getQueryCache().getAll().map(query => query.queryKey)).toEqual([['sessions', 'user-1', 'list', { agentId: 'agent-1' }]])
+    expect(client.getQueryCache().getAll().map(query => query.queryKey)).toEqual([['sessions', 'user-1', 'list', { agentIds: ['agent-1'] }]])
     await act(async () => { await client.invalidateQueries({ queryKey: ['sessions'] }) })
     expect(api.listSessions).toHaveBeenCalledTimes(2)
   })

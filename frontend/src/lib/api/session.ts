@@ -237,7 +237,8 @@ function withQuery(url: string, params: URLSearchParams): string {
 /** What the owner's list holds; a session must fit every filter given. */
 export interface SessionListFilters {
   clientIds?: readonly string[]
-  agentId?: string
+  /** At most 100: sessions with a message to any of them. */
+  agentIds?: readonly string[]
   /** Sessions with a message that this check rule denied or asked about. */
   ruleId?: string
   /** A time with its zone: sessions last active then or later. */
@@ -254,7 +255,7 @@ export function listSessions(
 ): Promise<SessionListResponse> {
   const params = new URLSearchParams()
   for (const id of options.clientIds ?? []) params.append('client_id', id)
-  if (options.agentId) params.set('agent_id', options.agentId)
+  for (const id of options.agentIds ?? []) params.append('agent_id', id)
   if (options.ruleId) params.set('rule_id', options.ruleId)
   if (options.activeSince) params.set('active_since', options.activeSince)
   if (options.failed) params.set('failed', 'true')

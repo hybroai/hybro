@@ -124,7 +124,7 @@ describe('SessionsPage', () => {
     render(<SessionsPage />)
     const midnight = new Date()
     midnight.setHours(0, 0, 0, 0)
-    expect(lastFilters()).toEqual({ clientIds: ['client_ci', 'no_token'], agentId: 'travel', ruleId: 'rule_1', activeSince: midnight.toISOString() })
+    expect(lastFilters()).toEqual({ clientIds: ['client_ci', 'no_token'], agentIds: ['travel'], ruleId: 'rule_1', activeSince: midnight.toISOString() })
   })
 
   it('shows the failed ones of the last 30 days as one chip, taken off as one', async () => {

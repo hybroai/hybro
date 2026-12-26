@@ -9,18 +9,16 @@ import { useCopy } from '@/components/connect/use-copy'
 import { errorRate, FigureCard, finishedNote } from '@/components/figure-card'
 import { LineTabs } from '@/components/line-tabs'
 import { LoadError } from '@/components/load-error'
+import { PageShell } from '@/components/page-shell'
 import { SessionsTable } from '@/components/sessions/sessions-table'
 import { StatusIndicator } from '@/components/status-indicator'
-import {
-  Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
-} from '@/components/ui/breadcrumb'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useClients } from '@/hooks/useClients'
-import { useClientSessions } from '@/hooks/useClientSessions'
+import { usePageTab } from '@/hooks/usePageTab'
+import { useRecentSessions } from '@/hooks/useRecentSessions'
 import { useSessionUsage } from '@/hooks/useSessionUsage'
-import { useUrlState } from '@/hooks/useUrlState'
 import type { ClientView } from '@/lib/api/clients'
 import { routes } from '@/lib/routes'
 import { formatAgo } from '@/lib/session-format'
@@ -31,27 +29,7 @@ import { ClientActionWindow, type ClientAction } from './client-windows'
 const LINK = 'text-link underline-offset-[3px] hover:underline'
 const TITLE = 'mb-2 text-[15px] font-medium'
 
-const parseTab = (params: URLSearchParams) => ({ tab: params.get('tab') === 'sessions' ? 'sessions' : 'overview' })
-const serializeTab = ({ tab }: { tab: string }) => (tab === 'sessions' ? 'tab=sessions' : '')
-
-function PageShell({ title, children }: { title?: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-3.5 max-md:pt-5">
-      <Breadcrumb className="-mb-3.5">
-        <BreadcrumbList className="flex-nowrap gap-2 text-[13px] sm:gap-2">
-          <BreadcrumbItem><BreadcrumbLink asChild><Link href={routes.clients}>Clients</Link></BreadcrumbLink></BreadcrumbItem>
-          {title ? (
-            <>
-              <BreadcrumbSeparator />
-              <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate text-muted-foreground">{title}</BreadcrumbPage></BreadcrumbItem>
-            </>
-          ) : null}
-        </BreadcrumbList>
-      </Breadcrumb>
-      {children}
-    </div>
-  )
-}
+const PARENT = { name: 'Clients', href: routes.clients }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   const id = useId()
@@ -160,7 +138,7 @@ function Sessions({ clientId }: { clientId: string }) {
   return (
     <>
       <SessionsTable
-        list={useClientSessions(clientId)}
+        list={useRecentSessions({ clientIds: [clientId] })}
         empty="No sessions in the last 30 days."
         focusFallback={() => document.querySelector<HTMLElement>('[role=tab][data-state=active]')}
       />
@@ -174,7 +152,7 @@ export function ClientPage({ clientId }: { clientId: string }) {
   const { data, dataUpdatedAt: now, isError, isFetchedAfterMount, refetch } = useClients(true, 15_000)
   const client = data?.clients.find(({ client_id: id }) => id === clientId)
   const figures = clientFigures(useSessionUsage().data, clientId)
-  const [{ tab }, update] = useUrlState(parseTab, serializeTab)
+  const [tab, setTab] = usePageTab()
   const menu = useRef<HTMLButtonElement>(null)
   // The open window. It keeps its client: a list without it must not close the
   // window, which can hold a new token.
@@ -183,7 +161,7 @@ export function ClientPage({ clientId }: { clientId: string }) {
   return (
     <>
       {client ? (
-        <PageShell title={clientName(client)}>
+        <PageShell parent={PARENT} title={clientName(client)}>
           <header className="flex items-start justify-between gap-4">
             <div className="flex min-w-0 flex-col gap-1">
               <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2">
@@ -198,14 +176,14 @@ export function ClientPage({ clientId }: { clientId: string }) {
             label="Sections"
             tabs={[{ id: 'overview', label: 'Overview' }, { id: 'sessions', label: figures ? `Sessions (${figures.sessions})` : 'Sessions' }]}
             value={tab}
-            onChange={next => update({ tab: next })}
+            onChange={setTab}
             className={tab === 'overview' ? '@container flex flex-col gap-[34px] pt-6' : 'flex flex-col gap-4 pt-6'}
           >
             {tab === 'overview' ? <Overview client={client} now={now} /> : <Sessions clientId={clientId} />}
           </LineTabs>
         </PageShell>
       ) : (
-        <PageShell>
+        <PageShell parent={PARENT}>
           {isError ? <LoadError onRetry={() => { void refetch() }}>This client couldn&apos;t load.</LoadError>
             // A list read before may not know a new client.
             : isFetchedAfterMount ? <p className="text-[13.5px]">This client was not found.</p>

@@ -2,13 +2,14 @@
 
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Eye, EyeOff, Loader2, Plus, X } from 'lucide-react'
+import { Eye, EyeOff, Plus } from 'lucide-react'
 import { toast } from 'sonner'
+import { ActionWindow, Buttons, Problem, Question, type Opened } from '@/components/action-window'
 import { PlainHttpWarning } from '@/components/auth/plain-http-warning'
 import { FIRST_PROGRAM, programOf, ProgramSetup } from '@/components/connect/program-setup'
 import { useCopy } from '@/components/connect/use-copy'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { DialogDescription } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { useClientRequest, useSetTokenRequirement } from '@/hooks/useClients'
 import {
@@ -16,82 +17,6 @@ import {
 } from '@/lib/api/clients'
 
 const NAME_MAX = 120
-const WAIT = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
-
-/** Every window here. It gives the focus back when it closes; while `busy` nothing closes it. */
-interface Opened {
-  onClose: () => void
-  returnFocus: () => void
-}
-
-/** A question, or a window with something to lose (`held`), does not close with a click beside it. */
-function ClientWindow({ title, question = false, held = question, busy, onClose, returnFocus, children }: Opened & {
-  title: string
-  question?: boolean
-  held?: boolean
-  busy: boolean
-  children: ReactNode
-}) {
-  return (
-    <Dialog open onOpenChange={() => { if (!busy) onClose() }}>
-      <DialogContent
-        role={question ? 'alertdialog' : 'dialog'}
-        showCloseButton={false}
-        onInteractOutside={event => { if (held) event.preventDefault() }}
-        onCloseAutoFocus={event => {
-          event.preventDefault()
-          returnFocus()
-        }}
-        className="max-h-[calc(100dvh-24px)] max-w-[min(520px,calc(100%-24px))] grid-cols-[minmax(0,1fr)] overflow-y-auto border-0 px-5 pt-[18px] pb-5 text-[13.5px] sm:max-w-[min(520px,calc(100%-24px))]"
-      >
-        <DialogTitle className="flex min-h-8 min-w-0 items-center pr-11 wrap-anywhere">{title}</DialogTitle>
-        {children}
-        {/* Last, because the first control has the focus when the window opens: Cancel, or the name. */}
-        <Button
-          variant="ghost"
-          size="iconSm"
-          aria-label="Close"
-          aria-disabled={busy}
-          className={`absolute top-[18px] right-5 max-md:top-3 max-md:right-3.5 max-md:size-11 [&_svg]:size-[17px] ${WAIT}`}
-          onClick={() => { if (!busy) onClose() }}
-        >
-          <X aria-hidden="true" />
-        </Button>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function Problem({ children }: { children: ReactNode }) {
-  return <p role="alert" className="text-[13px] text-status-error">{children}</p>
-}
-
-/** Cancel and the button that does it. */
-function Buttons({ action, busy, off = busy, destructive, onCancel, onAction }: {
-  action: string
-  busy: boolean
-  off?: boolean
-  destructive?: boolean
-  onCancel: () => void
-  /** Without it the button sends the form. */
-  onAction?: () => void
-}) {
-  return (
-    <div className="flex justify-end gap-2">
-      <Button type="button" variant="secondary" size="console" className={WAIT} aria-disabled={busy} onClick={() => { if (!busy) onCancel() }}>Cancel</Button>
-      <Button
-        type={onAction ? 'button' : 'submit'}
-        variant={destructive ? 'destructive' : 'default'}
-        size="console"
-        className={WAIT}
-        aria-disabled={off}
-        onClick={() => { if (!off) onAction?.() }}
-      >
-        {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}{action}
-      </Button>
-    </div>
-  )
-}
 
 /** For what a token shown or used here goes through. */
 export function TokenHttpWarning() {
@@ -168,7 +93,7 @@ function CreateWindow({ onClose, returnFocus }: Opened) {
     if (!off) mutate(name.trim())
   }
   return (
-    <ClientWindow title={created ? `Connect ${created.name}` : 'Create client'} held={Boolean(created)} busy={busy} onClose={onClose} returnFocus={returnFocus}>
+    <ActionWindow title={created ? `Connect ${created.name}` : 'Create client'} held={Boolean(created)} busy={busy} onClose={onClose} returnFocus={returnFocus}>
       {created ? <TokenStep client={created} program={FIRST_PROGRAM} onDone={onClose}>Step 2 of 2. This is the only time you see the token of</TokenStep> : (
         <form onSubmit={submit} className="flex flex-col gap-[18px]">
           <TokenHttpWarning />
@@ -178,7 +103,7 @@ function CreateWindow({ onClose, returnFocus }: Opened) {
           <Buttons action="Create client" busy={busy} off={off} onCancel={onClose} />
         </form>
       )}
-    </ClientWindow>
+    </ActionWindow>
   )
 }
 
@@ -209,42 +134,21 @@ function RenameWindow({ client, onClose, returnFocus }: Opened & { client: Clien
     if (!off) mutate(name.trim())
   }
   return (
-    <ClientWindow title="Rename client" busy={busy} onClose={onClose} returnFocus={returnFocus}>
+    <ActionWindow title="Rename client" busy={busy} onClose={onClose} returnFocus={returnFocus}>
       <form onSubmit={submit} className="flex flex-col gap-[18px]">
         <DialogDescription className="text-[13px]">Its sessions show the new name. The token stays the same.</DialogDescription>
         <NameField value={name} busy={busy} onChange={setName} />
         {error ? <Problem>{clientErrorMessage(error, 'other')}</Problem> : null}
         <Buttons action="Save" busy={busy} off={off} onCancel={onClose} />
       </form>
-    </ClientWindow>
-  )
-}
-
-/** What a window asks before it does something, and the failure of it. */
-function Question({ text, action, destructive, busy, problem, onConfirm, onCancel, children }: {
-  text: string
-  action: string
-  destructive?: boolean
-  busy: boolean
-  problem: string | null
-  onConfirm: () => void
-  onCancel: () => void
-  children?: ReactNode
-}) {
-  return (
-    <>
-      <DialogDescription className="text-[13.5px] text-foreground/90">{text}</DialogDescription>
-      {children}
-      {problem ? <Problem>{problem}</Problem> : null}
-      <Buttons action={action} destructive={destructive} busy={busy} onCancel={onCancel} onAction={onConfirm} />
-    </>
+    </ActionWindow>
   )
 }
 
 function RotateWindow({ client, ...opened }: Opened & { client: ClientView }) {
   const { data: rotated, error, isPending: busy, mutate } = useClientRequest(() => rotateClient(client.client_id))
   return (
-    <ClientWindow title={rotated ? 'Copy the new token' : `Rotate the token of ${client.name}?`} question={!rotated} held busy={busy} {...opened}>
+    <ActionWindow title={rotated ? 'Copy the new token' : `Rotate the token of ${client.name}?`} question={!rotated} held busy={busy} {...opened}>
       {rotated ? (
         <TokenStep client={rotated} program={programOf(client)} onDone={opened.onClose}>The old token stopped working. This is the only time you see the new token of</TokenStep>
       ) : (
@@ -259,7 +163,7 @@ function RotateWindow({ client, ...opened }: Opened & { client: ClientView }) {
           <TokenHttpWarning />
         </Question>
       )}
-    </ClientWindow>
+    </ActionWindow>
   )
 }
 
@@ -269,7 +173,7 @@ function RevokeWindow({ client, ...opened }: Opened & { client: ClientView }) {
     opened.onClose()
   })
   return (
-    <ClientWindow title={`Revoke ${client.name}?`} question busy={busy} {...opened}>
+    <ActionWindow title={`Revoke ${client.name}?`} question busy={busy} {...opened}>
       <Question
         text="Its token stops working at once. Its sessions stay, and agents finish the messages they have. Nobody can answer a question an agent asked this client. This cannot be undone."
         action="Revoke"
@@ -279,7 +183,7 @@ function RevokeWindow({ client, ...opened }: Opened & { client: ClientView }) {
         onConfirm={() => mutate()}
         onCancel={opened.onClose}
       />
-    </ClientWindow>
+    </ActionWindow>
   )
 }
 
@@ -300,7 +204,7 @@ export function RequirementWindow({ required, ...opened }: Opened & { required: 
     opened.onClose()
   })
   return (
-    <ClientWindow title={required ? 'Require a client token?' : 'Stop requiring a client token?'} question busy={busy} {...opened}>
+    <ActionWindow title={required ? 'Require a client token?' : 'Stop requiring a client token?'} question busy={busy} {...opened}>
       <Question
         text={required
           ? 'Programs without a token are refused from their next request on. Their sessions stay under "No token".'
@@ -312,6 +216,6 @@ export function RequirementWindow({ required, ...opened }: Opened & { required: 
         onConfirm={() => mutate(required)}
         onCancel={opened.onClose}
       />
-    </ClientWindow>
+    </ActionWindow>
   )
 }

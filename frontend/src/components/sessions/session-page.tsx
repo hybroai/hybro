@@ -10,10 +10,8 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { DetailList } from '@/components/detail-list'
 import { SearchBox } from '@/components/filter-box'
+import { PageShell } from '@/components/page-shell'
 import { StatusIndicator } from '@/components/status-indicator'
-import {
-  Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
-} from '@/components/ui/breadcrumb'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -56,25 +54,6 @@ function keepClear(element: HTMLElement, strip: HTMLElement | null) {
 
 const count = (value: number, word: string) => `${value} ${word}${value === 1 ? '' : 's'}`
 
-function PageShell({ backHref, title, children }: { backHref: string; title?: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-3.5 max-md:pt-5">
-      <Breadcrumb className="-mb-3.5">
-        <BreadcrumbList className="flex-nowrap gap-2 text-[13px] sm:gap-2">
-          <BreadcrumbItem><BreadcrumbLink asChild><Link href={backHref}>Sessions</Link></BreadcrumbLink></BreadcrumbItem>
-          {title ? (
-            <>
-              <BreadcrumbSeparator />
-              <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate text-muted-foreground">{title}</BreadcrumbPage></BreadcrumbItem>
-            </>
-          ) : null}
-        </BreadcrumbList>
-      </Breadcrumb>
-      {children}
-    </div>
-  )
-}
-
 function FileRow({ entry, today }: { entry: FileEntry; today: string }) {
   const { file, by, at } = entry
   const { icon: Icon } = getFileIcon(file.mime_type, file.name)
@@ -98,6 +77,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
   const router = useRouter()
   const origin = usePageOrigin()
   const backHref = useSyncExternalStore(noSubscription, listHref, () => routes.sessions)
+  const parent = { name: 'Sessions', href: backHref }
   // From the start of a delete until it fails, the reads stop and Close and
   // Delete stay disabled: a deleted session reads as not found, which would
   // show the error state before the page leaves, and a 404 that leaves must
@@ -230,7 +210,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
 
   if (record.isLoading) {
     return (
-      <PageShell backHref={backHref}>
+      <PageShell parent={parent}>
         <div className="flex flex-col gap-4" role="status" aria-label="Loading session">
           <Skeleton className="h-8 w-80 max-w-full" />
           <Skeleton className="h-24 w-full max-w-3xl" />
@@ -241,7 +221,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
   // A later read that fails keeps what the page shows, unless the session is gone.
   if (!record.data || (record.error instanceof ApiError && record.error.status === 404)) {
     return (
-      <PageShell backHref={backHref}>
+      <PageShell parent={parent}>
         <p className="text-sm text-muted-foreground">This session was not found.</p>
       </PageShell>
     )
@@ -275,7 +255,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
   ) : null
 
   return (
-    <PageShell backHref={backHref} title={title}>
+    <PageShell parent={parent} title={title}>
       <header className="relative flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-[1_1_320px]">
           <div className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-2">

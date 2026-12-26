@@ -10,7 +10,7 @@ import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { useAgentChat } from '@/hooks/useAgentChat'
-import { useAgentSessions } from '@/hooks/useAgentSessions'
+import { useRecentSessions } from '@/hooks/useRecentSessions'
 import { AGENT_ORIGIN, AGENT_STATUS, agentName, agentStatusKey, type AgentRow } from '@/lib/agent-list-state'
 import { routes } from '@/lib/routes'
 import { formatAgo } from '@/lib/session-format'
@@ -56,7 +56,7 @@ export function AgentPane({ ref, row, rows, now, onOpen, focusFallback }: {
 
 function Details({ row: { agent, groups, usage }, now }: { row: AgentRow; now: number }) {
   const chat = useAgentChat()
-  const sessions = useAgentSessions(agent.agent_id)
+  const sessions = useRecentSessions({ agentIds: [agent.agent_id] })
   const rows: [string, ReactNode][] = [['Origin', AGENT_ORIGIN[agent.source]]]
   if (groups) rows.push(['Groups', groups.map(group => group.name).join(', ') || 'None'])
   if (usage !== undefined) {

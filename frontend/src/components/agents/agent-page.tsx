@@ -1,6 +1,5 @@
 'use client'
 
-import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -9,18 +8,16 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { errorRate, FigureCard, finishedNote } from '@/components/figure-card'
 import { LoadError } from '@/components/load-error'
+import { PageShell } from '@/components/page-shell'
 import { SessionsTable } from '@/components/sessions/sessions-table'
 import { StatusIndicator } from '@/components/status-indicator'
-import {
-  Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
-} from '@/components/ui/breadcrumb'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useAgentChat } from '@/hooks/useAgentChat'
 import { useAgentRows } from '@/hooks/useAgentRows'
-import { useAgentSessions } from '@/hooks/useAgentSessions'
-import { useUrlState } from '@/hooks/useUrlState'
+import { usePageTab } from '@/hooks/usePageTab'
+import { useRecentSessions } from '@/hooks/useRecentSessions'
 import { AGENT_ORIGIN, AGENT_STATUS, agentName, agentStatusKey } from '@/lib/agent-list-state'
 import { ApiError } from '@/lib/api-client'
 import { deleteAgent, getAgent } from '@/lib/api/agent'
@@ -37,8 +34,7 @@ const ORIGIN: Record<Agent['source'], string> = { ...AGENT_ORIGIN, cloud: 'Remot
 const LINK = 'text-link underline-offset-[3px] hover:underline'
 const TABLE = 'max-w-[820px] grid-cols-[180px_minmax(0,1fr)] gap-0 text-[13.5px] max-md:grid-cols-[112px_minmax(0,1fr)] [&>*]:border-b [&>*]:py-[11px] [&>:nth-last-child(-n+2)]:border-b-0'
 
-const parseTab = (params: URLSearchParams) => ({ tab: params.get('tab') === 'sessions' ? 'sessions' : 'overview' })
-const serializeTab = ({ tab }: { tab: string }) => (tab === 'sessions' ? 'tab=sessions' : '')
+const PARENT = { name: 'Agents', href: routes.agents }
 
 const isGone = (error: unknown) => error instanceof ApiError && error.status === 404
 
@@ -50,34 +46,15 @@ async function readAgent(agentId: string): Promise<Agent> {
   return agent
 }
 
-function PageShell({ title, children }: { title?: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-3.5 max-md:pt-5">
-      <Breadcrumb className="-mb-3.5">
-        <BreadcrumbList className="flex-nowrap gap-2 text-[13px] sm:gap-2">
-          <BreadcrumbItem><BreadcrumbLink asChild><Link href={routes.agents}>Agents</Link></BreadcrumbLink></BreadcrumbItem>
-          {title ? (
-            <>
-              <BreadcrumbSeparator />
-              <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate text-muted-foreground">{title}</BreadcrumbPage></BreadcrumbItem>
-            </>
-          ) : null}
-        </BreadcrumbList>
-      </Breadcrumb>
-      {children}
-    </div>
-  )
-}
-
 /** One agent. Mount it new for each. */
 export function AgentPage({ agentId }: { agentId: string }) {
   const { user } = useUser()
   const router = useRouter()
   const queryClient = useQueryClient()
   const chat = useAgentChat()
-  const [{ tab }, update] = useUrlState(parseTab, serializeTab)
+  const [tab, setTab] = usePageTab()
   const { rows, groups, usage } = useAgentRows()
-  const sessions = useAgentSessions(agentId)
+  const sessions = useRecentSessions({ agentIds: [agentId] })
 
   const remove = useMutation({
     mutationFn: async () => {
@@ -109,7 +86,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
   const agent = read.data ?? rows?.find(row => row.agent.agent_id === agentId)?.agent
   if (isGone(read.error)) {
     return (
-      <PageShell>
+      <PageShell parent={PARENT}>
         <div className="flex flex-col items-start gap-2.5 text-[13.5px]">
           <h1 className="font-title text-[23px]">This agent isn&apos;t here anymore.</h1>
           <p className="flex flex-wrap gap-x-4 gap-y-1">
@@ -122,7 +99,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
   }
   if (!agent) {
     return (
-      <PageShell>
+      <PageShell parent={PARENT}>
         {read.isError
           ? <LoadError onRetry={() => { void read.refetch() }}>This agent couldn&apos;t load.</LoadError>
           : <Skeleton role="status" aria-label="Loading agent" className="h-24" />}
@@ -139,7 +116,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
   const tabs = [['overview', 'Overview'], ['sessions', figures ? `Sessions (${figures.sessions})` : 'Sessions']]
 
   return (
-    <PageShell title={name}>
+    <PageShell parent={PARENT} title={name}>
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex min-w-0 flex-1 gap-3.5">
           <AgentAvatar agentId={agentId} large />
@@ -175,7 +152,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
         ) : null}
       </header>
 
-      <Tabs value={tab} onValueChange={next => update({ tab: next })} className="gap-6">
+      <Tabs value={tab} onValueChange={setTab} className="gap-6">
         <TabsList variant="line" aria-label="Sections" className="w-full justify-start gap-[22px] border-b p-0 group-data-[orientation=horizontal]/tabs:h-auto">
           {tabs.map(([value, label]) => (
             <TabsTrigger

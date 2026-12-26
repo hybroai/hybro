@@ -49,7 +49,7 @@ export function SessionsPage() {
     enabled: signedIn,
     filters: {
       clientIds: state.client,
-      agentId: state.agent || undefined,
+      agentIds: state.agent ? [state.agent] : undefined,
       ruleId: state.rule || undefined,
       activeSince: activeSince === null ? undefined : new Date(activeSince).toISOString(),
       failed: state.failed || undefined,
