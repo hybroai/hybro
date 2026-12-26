@@ -67,6 +67,34 @@ test.describe('Unified portal routing', () => {
     }
   })
 
+  test("Chat's menu has the places of the drawing", async ({ page }) => {
+    await mockApi(page, { rooms: { items: ['Pinned chat', 'Recent chat'].map((title, index) => ({
+      conversation_id: `room-${index}`,
+      title,
+      last_activity_at: '2026-08-01T00:00:00Z',
+      is_pinned: index === 0,
+      pin_order: index === 0 ? 0 : null,
+      status: 'idle',
+    })) } })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/chat')
+    const menu = page.getByRole('navigation', { name: 'Console' })
+    // The middle of each text from the top, and its left edge.
+    for (const [text, middle, left] of [
+      ['Chat', 82, null], ['New chat', 128, 47], ['History', 174, 20], ['Pinned', 219, 20], ['Pinned chat', 252, 20],
+      ['Recent', 297, 20], ['Recent chat', 330, 20], ['Documentation', 765, null],
+    ] as const) {
+      const box = await menu.getByText(text, { exact: true }).evaluate(element => {
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        const { x, y, height } = range.getBoundingClientRect()
+        return { x, y, height }
+      })
+      expect(Math.abs(box.y + box.height / 2 - middle), `${text}: height`).toBeLessThanOrEqual(1)
+      if (left) expect(Math.abs(box.x - left), `${text}: left edge`).toBeLessThanOrEqual(1)
+    }
+  })
+
   const LONG_TITLE = 'Older chat with a title that is much longer than the menu is wide'
   const ROOMS = [1, 2].map(number => ({
     conversation_id: `room-${number}`,

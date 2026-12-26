@@ -46,11 +46,11 @@ export function NavUser({ onClose }: { onClose: () => void }) {
           <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-medium text-foreground">
             {initials(user.fullName)}
           </span>
-          <span className="min-w-0 flex-1 text-xs leading-[1.35] text-muted-foreground">
-            <span className="block truncate text-[13.5px] text-foreground">{user.fullName}</span>{' '}
+          <span className="min-w-0 flex-1 text-xs leading-[18px] text-muted-foreground">
+            <span className="block truncate">{user.fullName}</span>{' '}
             Owner <span className="sr-only">Account menu</span>
           </span>
-          <ChevronsUpDown className="size-[15px] shrink-0 text-muted-foreground" />
+          <ChevronsUpDown className="size-[15px] shrink-0 text-muted-foreground" strokeWidth={1.6} />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-(--radix-dropdown-menu-trigger-width)">

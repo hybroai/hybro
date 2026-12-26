@@ -169,6 +169,12 @@ describe('ChatHistory', () => {
     expect(screen.queryByLabelText(/Running|Queued|Needs input/)).toBeNull()
   })
 
+  it('labels the recent chats when none is pinned', async () => {
+    renderHistory([{ ...history.items[0], is_pinned: false, pin_order: null }])
+    expect(await screen.findByText('Recent')).toBeInTheDocument()
+    expect(screen.queryByText('Pinned')).toBeNull()
+  })
+
   it('folds the conversation list without hiding the history region', async () => {
     const user = userEvent.setup()
     renderHistory()

@@ -30,6 +30,8 @@ describe('PortalFrame', () => {
     const logo = within(screen.getByRole('banner')).getByRole('link', { name: 'Hybro, go to Overview' })
     expect(logo).toHaveAttribute('href', '/')
     expect(logo).toHaveTextContent('HYBRO')
+    expect(within(logo).getByText('HY')).toHaveClass('text-hybro-hy')
+    expect(within(logo).getByText('BRO')).toHaveClass('text-hybro-bro')
     expect(screen.getAllByRole('navigation', { name: 'Console' })).toHaveLength(1)
     expect(within(screen.getByRole('main')).getByRole('heading', { name: 'A page' })).toBeInTheDocument()
   })

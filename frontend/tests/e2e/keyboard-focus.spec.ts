@@ -313,6 +313,20 @@ test('a pinned chat moves with the keyboard', async ({ page }) => {
   expect((await saved).postDataJSON()).toEqual({ conversation_ids: ['room-2', 'room-1', 'room-3'] })
 })
 
+test('a pinned chat moves with the mouse', async ({ page }) => {
+  const { menu } = await openFrame(page, '/chat', 'wide')
+  const handle = (await menu.getByRole('button', { name: 'Reorder Chat 1' }).boundingBox())!
+  const x = handle.x + handle.width / 2
+  const y = handle.y + handle.height / 2
+  const saved = page.waitForRequest(request => request.method() !== 'GET' && request.url().includes('/rooms'))
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x, y + handle.height, { steps: 5 })
+  await nextFrames(page)
+  await page.mouse.up()
+  expect((await saved).postDataJSON()).toEqual({ conversation_ids: ['room-2', 'room-1', 'room-3'] })
+})
+
 test.describe('with touch', () => {
   test.use({ hasTouch: true })
 

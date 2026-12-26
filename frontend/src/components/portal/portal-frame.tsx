@@ -30,7 +30,7 @@ export function PortalFrame({ children }: { children: ReactNode }) {
           <Link
             href={routes.overview}
             aria-label="Hybro, go to Overview"
-            className="flex h-11 items-center text-[21px] md:h-auto"
+            className="flex h-11 items-center font-title text-[21px] tracking-[-.01em] md:h-auto"
           >
             <Logo />
           </Link>

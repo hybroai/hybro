@@ -142,30 +142,25 @@ function HistoryRow({
         transition: sortable.transition,
       }}
       className={cn(
-        'group/history-row flex h-11 items-center rounded-lg text-sm md:h-9 transition-colors',
+        'group/history-row relative flex h-11 items-center rounded-lg text-sm md:h-9 transition-colors',
         active
-          ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
-          : 'hover:bg-accent',
+          ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+          : 'hover:bg-accent hover:text-foreground',
         sortable.isDragging && 'z-20 bg-sidebar-accent opacity-80 shadow-md',
       )}
       data-testid={`history-room-${room.conversation_id}`}
     >
-      {dragEnabled ? (
-        <>
-          <span className="w-2 shrink-0 md:hidden" />
-          <button
-            type="button"
-            className="ml-1 hidden h-7 w-5 cursor-grab items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 active:cursor-grabbing group-hover/history-row:opacity-100 md:inline-flex"
-            aria-label={`Reorder ${room.title}`}
-            {...sortable.attributes}
-            {...sortable.listeners}
-          >
-            <GripVertical className="h-3.5 w-3.5" />
-          </button>
-        </>
-      ) : (
-        <span className="w-2 shrink-0" />
-      )}
+      {dragEnabled && !editing ? (
+        <button
+          type="button"
+          className="absolute inset-y-0 left-0 hidden w-3.5 cursor-grab items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:-outline-offset-2 focus-visible:opacity-100 active:cursor-grabbing group-hover/history-row:opacity-100 md:inline-flex"
+          aria-label={`Reorder ${room.title}`}
+          {...sortable.attributes}
+          {...sortable.listeners}
+        >
+          <GripVertical className="h-3.5 w-3.5" />
+        </button>
+      ) : null}
 
       {editing ? (
         <Input
@@ -181,7 +176,7 @@ function HistoryRow({
             }
           }}
           onBlur={commitRename}
-          className="mr-1 h-7 min-w-0 flex-1 px-2 text-sm"
+          className="mx-1 h-7 min-w-0 flex-1 px-2 text-sm"
           aria-label="Room name"
         />
       ) : (
@@ -190,7 +185,7 @@ function HistoryRow({
           prefetch={false}
           onClick={onClose}
           aria-current={active ? 'page' : undefined}
-          className="flex min-w-0 flex-1 items-center self-stretch pl-2 focus-visible:-outline-offset-2"
+          className="flex min-w-0 flex-1 items-center self-stretch pl-2.5 focus-visible:-outline-offset-2"
           title={room.title}
         >
           <span className="truncate">{room.title}</span>
@@ -362,8 +357,9 @@ export function ChatHistory({ enabled, userId, onClose }: {
                 <RefreshCw className="h-3.5 w-3.5 animate-spin text-muted-foreground" aria-label="Refreshing history" />
               ) : null}
               <ChevronRight
+                strokeWidth={1.6}
                 className={cn(
-                  'h-4 w-4 text-muted-foreground transition-transform duration-200',
+                  'size-[15px] transition-transform duration-200',
                   open && 'rotate-90',
                 )}
               />
@@ -387,21 +383,21 @@ export function ChatHistory({ enabled, userId, onClose }: {
         ) : items.length === 0 ? (
           <p className="px-4 py-3 text-xs text-muted-foreground">No conversations yet</p>
         ) : (
-          <ul className="flex flex-col gap-0.5">
+          <ul>
             {pinned.length > 0 ? (
               <li>
-                <div className="px-2.5 pt-2.5 pb-1.5 text-xs text-muted-foreground">Pinned</div>
+                <div className="px-2.5 pt-[18px] pb-1.5 text-xs leading-[18px] text-muted-foreground">Pinned</div>
                 <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
                   <SortableContext items={pinned.map((item) => item.conversation_id)} strategy={verticalListSortingStrategy}>
-                    <div className="space-y-0.5">{pinned.map((room) => renderRow(room, true))}</div>
+                    {pinned.map((room) => renderRow(room, true))}
                   </SortableContext>
                 </DndContext>
               </li>
             ) : null}
             {recent.length > 0 ? (
               <li>
-                {pinned.length > 0 ? <div className="px-2.5 pt-4 pb-1.5 text-xs text-muted-foreground">Recent</div> : null}
-                <div className="space-y-0.5">{recent.map((room) => renderRow(room))}</div>
+                <div className="px-2.5 pt-[18px] pb-1.5 text-xs leading-[18px] text-muted-foreground">Recent</div>
+                {recent.map((room) => renderRow(room))}
               </li>
             ) : null}
           </ul>

@@ -55,7 +55,7 @@ function EntryLink({ entry, current, open, count, onClick, ref }: {
       <entry.icon className="size-[17px]" strokeWidth={1.6} />
       <span className="flex-1 truncate">{entry.name}</span>
       {count ? <span className="rounded-md bg-status-warning-soft px-1.5 text-xs font-medium text-status-warning">{count}</span> : null}
-      {entry.pages || entry.ownMenu ? <Arrow className="size-3.5 opacity-70" /> : null}
+      {entry.pages || entry.ownMenu ? <Arrow className="size-3.5 opacity-70" strokeWidth={1.6} /> : null}
     </Link>
   )
 }
@@ -108,7 +108,7 @@ export function PortalSidebar({ onClose }: { onClose: () => void }) {
       <div className="relative min-h-0 flex-1 overflow-y-auto p-2.5">
         {showsChat ? (
           <>
-            <div className="mb-2.5 grid grid-cols-[2.75rem_1fr_2.75rem] items-center md:grid-cols-[2rem_1fr_2rem]">
+            <div className="mb-2.5 grid grid-cols-[2.75rem_1fr_2.75rem] items-center md:h-9 md:grid-cols-[2rem_1fr_2rem]">
               <Button
                 ref={backRef}
                 variant="ghost"
@@ -120,7 +120,7 @@ export function PortalSidebar({ onClose }: { onClose: () => void }) {
                   setShut(true)
                 }}
               >
-                <ArrowLeft />
+                <ArrowLeft className="size-[17px]" strokeWidth={1.6} />
               </Button>
               <span className="text-center text-sm font-medium text-foreground">Chat</span>
             </div>
@@ -131,7 +131,7 @@ export function PortalSidebar({ onClose }: { onClose: () => void }) {
           </>
         ) : CONSUMER_NAV.map(({ label, entries }) => (
           <div key={label ?? 'first'}>
-            {label ? <p id={`${groupId}-${label}`} className="px-2.5 pt-[18px] pb-1.5 text-xs">{label}</p> : null}
+            {label ? <p id={`${groupId}-${label}`} className="px-2.5 pt-[18px] pb-1.5 text-xs leading-[18px]">{label}</p> : null}
             <ul aria-labelledby={label ? `${groupId}-${label}` : undefined}>
               {entries.map(entry => {
                 const inSection = isIn(pathname, entry)
