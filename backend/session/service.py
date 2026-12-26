@@ -23,7 +23,7 @@ import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pymongo.errors import DuplicateKeyError, PyMongoError
@@ -85,11 +85,13 @@ from models.session import (
     SessionSteps,
     SessionStepStatus,
     SessionSummary,
+    SessionSummaryStep,
     SessionWaitingQuestion,
 )
 from session.answers import read_answer
 from session.models import (
     OpenStep,
+    SessionFilter,
     SessionRecord,
     StepRecord,
     StepState,
@@ -117,6 +119,9 @@ logger = get_logger(__name__)
 
 READ_PAGE = 200
 LIST_LIMIT = 100
+# A longer Session's row of the owner's list shows only some of its Steps.
+ROW_STEPS_ALL = 10
+ROW_STEPS_MAX = 20
 CLIENT_LIST_LIMIT = 50
 TITLE_MAX = 120
 FINGERPRINT_CONFLICT_ERROR = (
@@ -160,6 +165,7 @@ _TOO_MANY_QUESTIONS = CallError(
     f"The agent asked more than {QUESTION_LIMIT} questions in one Step.",
 )
 _REFUSED = CallError("refused_by_owner", "The owner refused the agent call.")
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STORE_UNAVAILABLE = "The step store is unavailable; retry."
 _FILE_STORE_UNAVAILABLE = "The file store is unavailable."
 
@@ -362,6 +368,38 @@ def _owner_question(question: Question, client_id: str | None) -> SessionStepQue
         answered_by=question.answered_by,
         answered_by_client_id=client_id if question.answered_by == "client" else None,
     )
+
+
+def _row_steps(steps: Sequence[StepSummary]) -> list[SessionSummaryStep]:
+    """Every Step up to ``ROW_STEPS_ALL``; above that the first, the last two and the
+    newest that did not complete, at most ``ROW_STEPS_MAX``."""
+    rows = [
+        SessionSummaryStep(
+            step_id=step.step_id,
+            number=number,
+            agent_id=step.agent_id,
+            state=state,
+            reason=reason,
+        )
+        for number, step in enumerate(steps, 1)
+        for state, reason in [released(step)]
+    ]
+    if len(rows) <= ROW_STEPS_ALL:
+        return rows
+    first, *between, before_last, last = rows
+    missed = [row for row in between if row.state != "completed"]
+    return [first, *missed[-(ROW_STEPS_MAX - 3) :], before_last, last]
+
+
+def _cursor(record: SessionRecord) -> str:
+    """The place of a row in the owner's list, which ``_after`` reads."""
+    milliseconds = (record.last_activity_at - _EPOCH) // timedelta(milliseconds=1)
+    return f"{milliseconds}.{record.session_id}"
+
+
+def _after(cursor: str) -> tuple[datetime, str]:
+    milliseconds, _, session_id = cursor.partition(".")
+    return _EPOCH + timedelta(milliseconds=int(milliseconds)), session_id
 
 
 def _state(
@@ -639,7 +677,8 @@ class SessionService:
         """The client's 50 Sessions of latest activity, closed ones too."""
         async with _reading("all", "client_list"):
             page = await self._sessions.newest(
-                limit=CLIENT_LIST_LIMIT + 1, client_ids=[client.client_id]
+                SessionFilter(client_ids=[client.client_id]),
+                limit=CLIENT_LIST_LIMIT + 1,
             )
             listed = page[:CLIENT_LIST_LIMIT]
             found = await self._steps.summaries([r.session_id for r in listed])
@@ -835,13 +874,27 @@ class SessionService:
     # -- the owner -----------------------------------------------------------
 
     async def list_for_owner(
-        self, *, client_ids: list[str] | None = None
+        self,
+        *,
+        client_ids: list[str] | None,
+        agent_ids: list[str] | None,
+        rule_id: str | None,
+        active_since: datetime | None,
+        before: str | None,
     ) -> SessionListResponse:
         """The at most 100 Sessions that wait longest for the owner and are not
-        among the newest, then the 100 of latest activity, all of ``client_ids`` when
-        given. ``has_more`` when more match than those newest."""
+        among the newest, then the 100 of latest activity, all of them fitting what is
+        given. ``has_more`` when more fit than those newest. With ``before``, the
+        cursor of an earlier answer, only the next 100."""
         async with _reading("all", "owner_list"):
-            return await self._list_for_owner(client_ids)
+            where = SessionFilter(
+                client_ids=client_ids,
+                session_ids=await self._steps.session_ids(
+                    agent_ids=agent_ids, rule_id=rule_id
+                ),
+                active_since=active_since,
+            )
+            return await self._list_for_owner(where, before)
 
     async def record_for_owner(self, session_id: str) -> SessionOwnerRecord:
         async with _reading(session_id, "owner_record"):
@@ -864,20 +917,23 @@ class SessionService:
         return await self._delete(session_id)
 
     async def _list_for_owner(
-        self, client_ids: list[str] | None
+        self, where: SessionFilter, before: str | None
     ) -> SessionListResponse:
-        if client_ids is not None:
-            client_ids = list(dict.fromkeys(client_ids))
-        page = await self._sessions.newest(limit=LIST_LIMIT + 1, client_ids=client_ids)
-        newest = page[:LIST_LIMIT]
-        listed = {record.session_id for record in newest}
-        records = [*await self._waiting_for_owner(listed, client_ids), *newest]
+        page = await self._sessions.newest(
+            where, limit=LIST_LIMIT + 1, before=_after(before) if before else None
+        )
+        records = newest = page[:LIST_LIMIT]
+        has_more = len(page) > LIST_LIMIT
+        # When all fit in the newest, none that waits is missing there.
+        if before is None and has_more:
+            listed = {record.session_id for record in newest}
+            records = [*await self._waiting_for_owner(listed, where), *newest]
         clients = await self._client_names(records)
         found = await self._steps.summaries([r.session_id for r in records])
         sessions = []
         for record in records:
             steps = found[record.session_id]
-            state, _reason = _state(record, steps)
+            state, reason = _state(record, steps)
             sessions.append(
                 SessionSummary(
                     session_id=record.session_id,
@@ -886,28 +942,36 @@ class SessionService:
                     title=record.title,
                     agents=_agents(steps),
                     state=state,
+                    reason=reason,
                     paused_agent_id=_paused_agent(steps),
                     conversation_id=None,
                     opened_at=record.opened_at,
                     last_activity_at=record.last_activity_at,
                     closed_at=record.closed_at,
+                    total_steps=len(steps),
+                    steps=_row_steps(steps),
                 )
             )
-        return SessionListResponse(sessions=sessions, has_more=len(page) > LIST_LIMIT)
+        return SessionListResponse(
+            sessions=sessions,
+            has_more=has_more,
+            total=await self._sessions.count(where),
+            next_cursor=_cursor(newest[-1]) if has_more else None,
+        )
 
     async def _waiting_for_owner(
-        self, listed: set[str], client_ids: list[str] | None
+        self, listed: set[str], where: SessionFilter
     ) -> list[SessionRecord]:
         """The at most 100 Sessions that wait longest for the owner, without the
         ``listed``. It reads on past the Questions of one Session, and past those of
-        other clients, which a Question does not name."""
+        Sessions that do not fit, which a Question does not say."""
         found: list[SessionRecord] = []
         seen = list(listed)
         while page := await self._approval.waiting_sessions(
             limit=LIST_LIMIT, seen=seen
         ):
             seen += page
-            found += await self._sessions.by_ids(page, client_ids=client_ids)
+            found += await self._sessions.by_ids(page, where)
             if len(found) >= LIST_LIMIT:
                 break
         return found[:LIST_LIMIT]

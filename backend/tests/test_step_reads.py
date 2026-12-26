@@ -488,6 +488,23 @@ async def test_a_store_failure_on_any_other_read_is_503(make_rig, read, caplog):
     assert "mongo.internal" not in caplog.text + response.text
 
 
+async def test_a_store_failure_on_a_filtered_list_is_503(make_rig, caplog):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    rig = await make_rig()
+
+    async def down(*args, **kwargs):
+        raise ServerSelectionTimeoutError("store down at mongo.internal")
+
+    rig.mongo.collection("core_steps").distinct = down
+    async with rig.client() as client:
+        response = await client.get("/sessions", params={"agent_id": AGENT_ID})
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"]["code"] == "step_store_unavailable"
+    assert "step_read_failed" in caplog.text
+    assert "mongo.internal" not in caplog.text + response.text
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [

@@ -36,6 +36,7 @@ from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
 from models.session import (
     MAX_SESSION_FILE_BYTES,
+    ActiveSince,
     ClientIdFilter,
     ClientSessionList,
     OwnerQuestionAnswer,
@@ -46,6 +47,7 @@ from models.session import (
     SessionFile,
     SessionIdentifier,
     SessionInvalidRequest,
+    SessionListCursor,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
@@ -304,6 +306,11 @@ router.add_api_route(
 _OWNER_READ_FIELD_HINTS = {
     "client_id": "client_id, 1 to 100 client ids of 1 to 128 letters, digits, "
     "'.', '_', ':' or '-'",
+    "agent_id": "agent_id, 1 to 100 agent ids of 1 to 256 characters",
+    "rule_id": "rule_id, 1 to 256 characters",
+    "active_since": "active_since, a date-time with an offset, from 2000-01-01 to "
+    "2100-01-01",
+    "before": "before, the next_cursor of an earlier answer",
     "limit": "limit, an integer from 1 to 200, and not with since",
     "since": "since, a step id of 1 to 256 characters, and not with limit",
     "session_id": "session_id, 1 to 256 characters",
@@ -347,17 +354,35 @@ class _OwnerReadRoute(APIRoute):
 async def list_sessions(
     sessions: OwnerSessionAccessDependency,
     client_id: Annotated[list[ClientIdFilter] | None, Query(max_length=100)] = None,
+    agent_id: Annotated[list[SessionIdentifier] | None, Query(max_length=100)] = None,
+    rule_id: SessionIdentifier | None = None,
+    active_since: ActiveSince | None = None,
+    before: SessionListCursor | None = None,
 ) -> SessionListResponse:
     """List the owner's 100 most recently active sessions. The sessions that wait
     for the owner and are not among those come first, the longest wait first.
 
     `client_id`, repeatable, 1 to 100 values: only the sessions of these
     clients; `no_token` names the callers without a token. An
-    unknown id lists none. `has_more` is true when more sessions match than
-    the 100 most recently active. A bad `client_id` is 422 `invalid_request`.
+    unknown id lists none. `agent_id`, repeatable, 1 to 100 values: the sessions
+    with a message to one of these agents. `rule_id`: the sessions with a message
+    that this check rule denied or asked about, which may be another message than
+    the one `agent_id` found. `active_since`, a date-time with an offset: the
+    sessions last active then or later. A session must fit every parameter given.
+
+    `has_more` is true when more sessions match than the 100 most recently active;
+    `next_cursor` is then the `before` that reads the next 100 older ones, with the
+    same filters and without the waiting ones first. `total` counts every session
+    that matches. A bad parameter is 422 `invalid_request`.
     """
     try:
-        return await sessions.list_sessions(client_ids=client_id)
+        return await sessions.list_sessions(
+            client_ids=client_id,
+            agent_ids=agent_id,
+            rule_id=rule_id,
+            active_since=active_since,
+            before=before,
+        )
     except AppError as exc:
         raise _http_error(exc) from exc
 
@@ -371,8 +396,8 @@ router.add_api_route(
         403: {"description": "Only the owner"},
         422: {
             "model": SessionInvalidRequest,
-            "description": "`client_id` is empty, not a client id, or given "
-            "more than 100 times",
+            "description": "A parameter is empty or not of its form, or "
+            "`client_id` or `agent_id` is given more than 100 times",
         },
     },
     route_class_override=_OwnerReadRoute,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from client.protocols import ClientIdentity
 from common.dto.question import Decision
 from common.protocols import AgentNetworkTargetResolver, PreparedFileStream
@@ -114,9 +116,21 @@ class BoundOwnerSessionAccess:
         self._resolver = resolver
 
     async def list_sessions(
-        self, *, client_ids: list[str] | None
+        self,
+        *,
+        client_ids: list[str] | None,
+        agent_ids: list[str] | None,
+        rule_id: str | None,
+        active_since: datetime | None,
+        before: str | None,
     ) -> SessionListResponse:
-        return await self._service.list_for_owner(client_ids=client_ids)
+        return await self._service.list_for_owner(
+            client_ids=client_ids,
+            agent_ids=agent_ids,
+            rule_id=rule_id,
+            active_since=active_since,
+            before=before,
+        )
 
     async def get_record(self, session_id: str) -> SessionOwnerRecord:
         return await self._service.record_for_owner(session_id)

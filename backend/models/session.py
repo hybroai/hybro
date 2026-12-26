@@ -9,10 +9,11 @@ conversation container id or the approval question.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -46,6 +47,16 @@ SessionIdentifier = Annotated[
 # A client id in the owner's list filter: every client id (``client_`` and 24
 # hex, ``no_token``, ``hybro_orchestrator``) matches.
 ClientIdFilter = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
+# The limits keep a time inside what a date and MongoDB hold.
+ActiveSince = Annotated[
+    AwareDatetime,
+    Field(ge=datetime(2000, 1, 1, tzinfo=UTC), le=datetime(2100, 1, 1, tzinfo=UTC)),
+]
+# A row's last activity in milliseconds, which 13 digits keep inside a date, and
+# its session id.
+SessionListCursor = Annotated[
+    str, StringConstraints(pattern=r"^[0-9]{1,13}\.[A-Za-z0-9_-]{1,256}$")
+]
 ClientRequestId = Annotated[
     str,
     StringConstraints(
@@ -582,6 +593,16 @@ class SessionDeleted(BaseModel):
     status: Literal["deleted"] = "deleted"
 
 
+class SessionSummaryStep(BaseModel):
+    """One message of a session in the owner's list: its place, agent and state."""
+
+    step_id: str
+    number: int = Field(description="Its place in the session, from 1.")
+    agent_id: str | None = None
+    state: SessionState
+    reason: str | None = None
+
+
 class SessionSummary(BaseModel):
     """One row of the owner's session list."""
 
@@ -591,11 +612,18 @@ class SessionSummary(BaseModel):
     title: str | None = None
     agents: list[SessionAgent] = Field(default_factory=list)
     state: SessionState
+    reason: str | None = None
     paused_agent_id: str | None = None
     conversation_id: str | None = None
     opened_at: datetime
     last_activity_at: datetime
     closed_at: datetime | None = None
+    total_steps: int = Field(description="Every message of the session.")
+    steps: list[SessionSummaryStep] = Field(
+        description="The messages, oldest first: all of them up to 10; above that "
+        "the first, the last two and the newest that did not complete, at most 20. "
+        "A gap in `number` is the messages left out."
+    )
 
 
 class SessionListResponse(BaseModel):
@@ -605,6 +633,13 @@ class SessionListResponse(BaseModel):
 
     sessions: list[SessionSummary] = Field(default_factory=list)
     has_more: bool = False
+    total: int = Field(
+        description="Every session that fits the filters, whatever `before` is."
+    )
+    next_cursor: str | None = Field(
+        description="Send it as `before`, with the same filters, for the next older "
+        "sessions; null when `has_more` is false."
+    )
 
 
 class SessionWaitingQuestion(BaseModel):
@@ -775,6 +810,7 @@ class SessionInvalidRequest(BaseModel):
 
 __all__ = [
     "RECEIPT_TIP",
+    "ActiveSince",
     "ClientSessionList",
     "ClientSessionSummary",
     "FileId",
@@ -788,6 +824,7 @@ __all__ = [
     "SessionFile",
     "SessionInvalidRequest",
     "SessionInvalidRequestDetail",
+    "SessionListCursor",
     "SessionListResponse",
     "SessionMessageRequest",
     "SessionMessageResponse",
@@ -819,4 +856,5 @@ __all__ = [
     "SessionStreamEndReason",
     "SessionStatus",
     "SessionSummary",
+    "SessionSummaryStep",
 ]

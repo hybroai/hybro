@@ -29,6 +29,7 @@ from models.session import (
 )
 from session.models import (
     OpenStep,
+    SessionFilter,
     SessionRecord,
     StepRecord,
     StepState,
@@ -133,7 +134,13 @@ class OwnerSessionAccess(Protocol):
     close and delete of any Session."""
 
     async def list_sessions(
-        self, *, client_ids: list[str] | None
+        self,
+        *,
+        client_ids: list[str] | None,
+        agent_ids: list[str] | None,
+        rule_id: str | None,
+        active_since: datetime | None,
+        before: str | None,
     ) -> SessionListResponse: ...
 
     async def get_record(self, session_id: str) -> SessionOwnerRecord: ...
@@ -181,12 +188,18 @@ class SessionRepository(Protocol):
     ) -> SessionRecord | None: ...
 
     async def newest(
-        self, *, limit: int, client_ids: list[str] | None
+        self,
+        where: SessionFilter,
+        *,
+        limit: int | None,
+        before: tuple[datetime, str] | None = None,
     ) -> list[SessionRecord]: ...
 
     async def by_ids(
-        self, session_ids: list[str], *, client_ids: list[str] | None
+        self, session_ids: list[str], where: SessionFilter = ...
     ) -> list[SessionRecord]: ...
+
+    async def count(self, where: SessionFilter) -> int: ...
 
 
 class StepRepository(Protocol):
@@ -232,6 +245,10 @@ class StepRepository(Protocol):
     async def page(
         self, session_id: str, *, after_seq: int, limit: int
     ) -> list[StepRecord]: ...
+
+    async def session_ids(
+        self, *, agent_ids: list[str] | None, rule_id: str | None
+    ) -> frozenset[str] | None: ...
 
     async def summaries(
         self, session_ids: Sequence[str]

@@ -198,6 +198,7 @@ EXPECTED_METHODS = {
         "SessionRepository": {
             "by_ids",
             "close",
+            "count",
             "create",
             "delete",
             "ensure_indexes",
@@ -217,6 +218,7 @@ EXPECTED_METHODS = {
             "newest",
             "page",
             "pause",
+            "session_ids",
             "start",
             "summaries",
             "unended",

@@ -4,7 +4,7 @@ import { renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
-  listSessions: vi.fn(async (): Promise<import('@/lib/api/session').SessionListResponse> => ({ sessions: [], has_more: false })),
+  listSessions: vi.fn(async (): Promise<import('@/lib/api/session').SessionListResponse> => ({ sessions: [], has_more: false, total: 0, next_cursor: null })),
 }))
 vi.mock('@/lib/api/session', () => ({ listSessions: api.listSessions }))
 
@@ -17,11 +17,14 @@ const summary = (id: string, state: SessionSummary['state']): SessionSummary => 
   client: { client_id: 'no_token', name: 'No token', has_token: false },
   agents: [],
   state,
+  reason: null,
   paused_agent_id: null,
   conversation_id: `conv-${id}`,
   opened_at: '2026-10-14T00:00:00Z',
   last_activity_at: '2026-10-14T00:00:00Z',
   closed_at: null,
+  total_steps: 0,
+  steps: [],
 })
 
 describe('useSessions', () => {
@@ -57,7 +60,7 @@ describe('useSessions', () => {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     )
-    const rows = { sessions: [summary('a', 'working')], has_more: false }
+    const rows = { sessions: [summary('a', 'working')], has_more: false, total: 1, next_cursor: null }
     api.listSessions.mockResolvedValueOnce(rows)
     const pending = new Promise<never>(() => {})
     const { result, rerender } = renderHook(
