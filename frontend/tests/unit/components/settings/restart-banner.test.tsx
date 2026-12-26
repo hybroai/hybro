@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type React from 'react'
 import { toast } from 'sonner'
 import { server } from '../../../setup/msw-server'
@@ -12,7 +12,9 @@ import { publicConfig } from '@/lib/config'
 import { RESTART_POLL_MS, instanceSettingsQueryKey } from '@/hooks/useInstanceSettings'
 import type { SettingsField, SettingsView } from '@/lib/api/settings'
 import { RestartBanner } from '@/components/settings/restart-banner'
-import { SystemSection } from '@/components/settings/system-section'
+import { SystemPage } from '@/components/settings/system-page'
+
+vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams() }))
 
 // The settings routes are mocked; nothing reaches a backend.
 const RESTARTING = 'Restarting Hybro. This page connects again by itself.'
@@ -134,11 +136,12 @@ describe('RestartBanner', () => {
       return HttpResponse.json({ restart: view.restart }, { status: 202 })
     }))
     view = settingsView({ restart_pending: true })
-    renderWith(<><RestartBanner /><SystemSection /></>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Restart Hybro' }))
+    renderWith(<SystemPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Restart' }))
     expect(await screen.findByText(RESTARTING)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Restart now' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Restart Hybro' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Restart' })).toBeDisabled())
     release()
     await waitFor(() => expect(restarts).toBe(1))
   })

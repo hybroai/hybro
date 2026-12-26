@@ -184,13 +184,81 @@ test('a sign-in that ends goes to the sign-in page, also with unsaved changes', 
   await expect(question(page)).toHaveCount(0)
 })
 
-test('system shows how the instance runs', async ({ page }) => {
-  await mockSettings(page)
-  await page.goto('/settings/system')
-  await expect(page.getByText('Hybro 0.4.7')).toBeVisible()
-  await expect(page.getByText('Docker image')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Restart Hybro' })).toBeVisible()
-})
+const ENTRIES = Array.from({ length: 60 }, (_, index) => ({
+  id: String(900 - index),
+  timestamp: '2026-08-01T10:00:00Z',
+  level: index === 0 ? 'warning' : 'info',
+  event: index === 0 ? 'agent_deactivated' : 'job_run_completed',
+  trace_id: null,
+  fields: index === 0 ? { agent_id: 'agent-1', trigger: 'health_check' } : { job: 'agent_health_check', duration_ms: 1904 },
+}))
+
+/** Both stores, as the backend answers them. Every warning is in both. */
+async function mockLog(page: Page) {
+  await page.route(url => /\/diagnostics\/(events|logs)$/.test(url.pathname), route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    const [limit, before, level] = [Number(searchParams.get('limit')), searchParams.get('before'), searchParams.get('level')]
+    const items = ENTRIES
+      .filter(entry => (!before || entry.id < before) && (entry.level === 'warning' || (!level && pathname.endsWith('events'))))
+      .slice(0, limit)
+    return route.fulfill({ json: { items, next_before: items.length === limit ? items.at(-1)!.id : null } })
+  })
+}
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+  test(`System shows what works, how it runs and the log at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await mockSettings(page, {
+      'agent/getAllAgents': { success: true, agents: [] }, 'agent/getAgent/me': { success: true, agents: [] },
+      agentGroups: { success: true, groups: [] }, sessions: { sessions: [], has_more: false },
+    })
+    await mockLog(page)
+    let database = true
+    await page.route('**/api/v1/auth/status', route => (database
+      ? route.fulfill({ json: { account_exists: true, owner: { user_id: 'owner', name: 'Owner', email: 'owner@example.com' } } })
+      : route.fulfill({ status: 503, json: { detail: 'Down' } })))
+    await page.route(url => url.pathname === '/health', route => route.fulfill({ json: { status: 'healthy' } }))
+    await page.route('**/hybro-mcp', route => route.fulfill({ json: { service: 'hybro-mcp', status: 'ready' } }))
+
+    await page.goto('/settings/system')
+    await expect(page.getByText('Everything is working')).toBeVisible()
+    await expect(page.getByText('Hybro 0.4.7')).toBeVisible()
+    database = false
+    await page.evaluate(() => { window.dispatchEvent(new Event('visibilitychange')) })
+    await expect(page.getByText('Something is not working')).toBeVisible()
+    await expect(page.getByText('Not ready')).toHaveCount(1)
+    await expect(page.getByRole('button', { name: 'Restart', exact: true })).toBeVisible()
+
+    // The tab has an address of its own, so Back goes to the one before. The arrow keys work too.
+    await page.getByRole('tab', { name: 'Status' }).focus()
+    await page.keyboard.press('ArrowRight')
+    await expect(page).toHaveURL('/settings/system?tab=logs')
+    const rows = page.getByRole('table', { name: 'Log' }).getByRole('row')
+    await expect(rows).toHaveCount(51)
+    await expect(rows.nth(1)).toContainText('Agent went offline')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+
+    const older = page.getByRole('button', { name: 'Load older entries' })
+    await older.click()
+    await expect(rows).toHaveCount(61)
+    await expect(page.getByText('10 older entries loaded')).toBeAttached()
+
+    await page.getByLabel('Level').selectOption('warning')
+    await expect(page).toHaveURL('/settings/system?tab=logs&level=warning')
+    await expect(rows).toHaveCount(2)
+    const entry = rows.nth(1).getByRole('button')
+    await rows.nth(1).click()
+    const shown = page.getByRole('dialog', { name: 'Agent went offline' })
+    await expect(shown.getByText('health_check')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(shown).toHaveCount(0)
+    await expect(entry).toBeFocused()
+    await expectUsable(page)
+
+    await page.goBack()
+    await expect(page.getByText('Hybro 0.4.7')).toBeVisible()
+  })
+}
 
 test('settings opens on the model provider', async ({ page }) => {
   await mockSettings(page)
