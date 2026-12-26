@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  formatAgo, formatFileSize, formatMessageTime, formatSessionDuration, formatSessionTime, sessionClientName,
+  formatAgo, formatDay, formatFileSize, formatMessageTime, formatSessionDuration, formatSessionTime, sessionClientName,
 } from '@/lib/session-format'
 
 describe('session formatting', () => {
@@ -40,6 +40,14 @@ describe('session formatting', () => {
   ])('says that %s s ago is "%s"', (seconds, text) => {
     const now = Date.parse('2026-12-25T18:00:00Z')
     expect(formatAgo(new Date(now - seconds * 1000).toISOString(), now)).toBe(text)
+  })
+
+  it('shows a day, as "Today" and with the year when that is another one', () => {
+    const now = new Date(2026, 11, 26, 10).getTime()
+    expect(formatDay(new Date(2026, 11, 26, 0, 5).toISOString(), now)).toBe('Today')
+    expect(formatDay(new Date(2026, 11, 25, 23, 55).toISOString(), now)).toBe('Dec 25')
+    expect(formatDay(new Date(2025, 10, 28).toISOString(), now)).toBe('Nov 28, 2025')
+    expect(formatDay('not a date', now)).toBe('')
   })
 
   it('shows the time of a message, with its day when that is not today', () => {

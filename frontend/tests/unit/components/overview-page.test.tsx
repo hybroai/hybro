@@ -40,7 +40,7 @@ describe('OverviewPage', () => {
     expect(tiles[1]).toHaveAttribute('href', '/sessions?status=waiting_on_owner')
     expect(tiles[1]).toHaveTextContent('1 need you')
     expect(tiles[2]).toHaveAttribute('href', '/network')
-    expect(tiles[3]).toHaveAttribute('href', '/connect/mcp')
+    expect(tiles[3]).toHaveAttribute('href', '/connect')
   })
 
   it('shows every tile number in the text color and keeps the gateway tile short', () => {

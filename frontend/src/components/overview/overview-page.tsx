@@ -171,7 +171,7 @@ export function OverviewPage() {
                 value={gatewayStatusView(gateway.status).label}
                 detail={gateway.status === 'ready' || gateway.status === 'checking' ? undefined : 'Check the connection'}
                 attention={gateway.status !== 'ready' && gateway.status !== 'checking'}
-                href={routes.connectMcp}
+                href={routes.connect}
               />
             </>
           )}

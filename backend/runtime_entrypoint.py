@@ -198,7 +198,7 @@ def listener_line(listener: Listener) -> str | None:
         return None
     return (
         "listening for other machines: the Panel needs the owner's sign-in, "
-        "and whether requests need a client token is set in Access, Clients"
+        "and whether requests need a client token is set on the Clients page"
     )
 
 
@@ -528,7 +528,7 @@ def caddyfile(
         "\t\treverse_proxy 127.0.0.1:8000 {",
         "\t\t\tflush_interval -1",
         # Only the MCP server, which calls the backend inside the image, marks
-        # a request as MCP; the Clients tab shows the mark.
+        # a request as MCP; the Clients page shows the mark.
         "\t\t\theader_up -X-Hybro-Via",
         # uvicorn trusts only Caddy and reads one address from this header.
         *(

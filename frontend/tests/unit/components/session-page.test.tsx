@@ -242,13 +242,15 @@ describe('the head and the details', () => {
     expect(Object.fromEntries(rows)).toMatchObject({ Client: 'No token', 'Name it gave itself': '“Buyer agent”', 'Working time': '2 min 11 s', 'Session ID': 'sess-1' })
     expect(Object.fromEntries(rows).Created).toMatch(/^Oct 14, /)
     expect(within(details()).getByRole('link', { name: 'Travel Planner Agent' })).toHaveAttribute('href', '/network/agents/agent-1')
+    // "No token" is not a client and has no page.
+    expect(screen.queryByRole('link', { name: 'No token' })).toBeNull()
   })
 
   it('leaves out the name a client with a token gave itself', async () => {
     api.record = { ...api.record, client: { client_id: 'client_ci', name: 'CI bot', has_token: true } }
     show()
     await list()
-    expect(within(details()).getByText('CI bot')).toBeInTheDocument()
+    for (const part of [head(), details()]) expect(within(part).getByRole('link', { name: 'CI bot' })).toHaveAttribute('href', '/clients/client_ci')
     expect(within(details()).queryByText('Name it gave itself')).toBeNull()
   })
 

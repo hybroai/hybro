@@ -83,10 +83,13 @@ describe('client API client', () => {
     expect(body).toEqual({ required: true })
   })
 
-  it('turns a coded refusal into its message, and anything else into fixed text', () => {
+  it('turns a coded refusal into its message, and anything else into what may be true now', () => {
     const coded = new ApiError(409, 'x', { detail: { code: 'client_revoked', message: 'This client is revoked.' } })
-    expect(clientErrorMessage(coded)).toBe('This client is revoked.')
-    expect(clientErrorMessage(new ApiError(500, 'boom'))).toBe('Something went wrong. Try again.')
-    expect(clientErrorMessage(new Error('network'))).toBe('Something went wrong. Try again.')
+    for (const request of ['create', 'rotate', 'other'] as const) expect(clientErrorMessage(coded, request)).toBe('This client is revoked.')
+    for (const error of [new ApiError(500, 'boom'), new Error('network')]) {
+      expect(clientErrorMessage(error, 'create')).toBe('Hybro did not answer. The client may exist without you having its token. Look for it in Clients: if it is there, open it and rotate its token.')
+      expect(clientErrorMessage(error, 'rotate')).toBe('Hybro did not answer. The old token may have stopped working. Rotate again to get a new one.')
+      expect(clientErrorMessage(error, 'other')).toBe('Hybro did not answer. Try again.')
+    }
   })
 })

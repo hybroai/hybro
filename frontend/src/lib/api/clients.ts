@@ -69,7 +69,14 @@ export function setTokenRequirement(required: boolean): Promise<TokenRequirement
   return apiClient<TokenRequirement>(REQUIREMENT_URL(), { method: 'PUT', body: { required } })
 }
 
-/** The backend's coded message (`{"detail": {"code", "message"}}`), else fixed text. */
-export function clientErrorMessage(error: unknown): string {
-  return accountErrorMessage(error, 'Something went wrong. Try again.')
+// Without an answer nobody knows whether Hybro did it, so each says what may be true now.
+const UNKNOWN = {
+  create: 'Hybro did not answer. The client may exist without you having its token. Look for it in Clients: if it is there, open it and rotate its token.',
+  rotate: 'Hybro did not answer. The old token may have stopped working. Rotate again to get a new one.',
+  other: 'Hybro did not answer. Try again.',
+}
+
+/** The backend's coded message (`{"detail": {"code", "message"}}`), else what is known after this request. */
+export function clientErrorMessage(error: unknown, request: keyof typeof UNKNOWN): string {
+  return accountErrorMessage(error, UNKNOWN[request])
 }

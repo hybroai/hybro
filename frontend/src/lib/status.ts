@@ -3,6 +3,7 @@ import {
 } from 'lucide-react'
 import type { McpStatus } from '@/lib/mcp'
 import type { RoomHistoryStatus } from '@/lib/api/room'
+import type { ClientView } from '@/lib/api/clients'
 import type { SessionState } from '@/lib/api/session'
 import type { NetworkAgent } from '@/components/networks/types'
 import { HYBRO_CHAT_CLIENT_ID, isCanceled } from '@/lib/session-format'
@@ -80,6 +81,19 @@ export function roomStatusView(status: RoomHistoryStatus): StatusView | null {
     case 'awaiting_input': return view('Needs input', 'question')
     default: return null
   }
+}
+
+export const CLIENT_STATUS = {
+  active: view('Active', 'done'),
+  unused: view('Not connected yet', 'offline'),
+  revoked: view('Revoked', 'stopped'),
+} satisfies Record<string, StatusView>
+
+export type ClientStatus = keyof typeof CLIENT_STATUS
+
+export function clientStatus(client: ClientView): ClientStatus {
+  if (!client.has_token) return 'revoked'
+  return client.last_used_at || client.managed ? 'active' : 'unused'
 }
 
 /** What a session or a message shows, in the order of who has to act. */

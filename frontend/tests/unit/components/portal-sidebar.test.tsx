@@ -57,9 +57,9 @@ describe('PortalSidebar', () => {
     const work = screen.getByRole('list', { name: 'Work' })
     const manage = screen.getByRole('list', { name: 'Manage' })
     expect(names(work)).toEqual(['Sessions', 'Chat'])
-    expect(names(manage)).toEqual(['Network', 'Access', 'Rules', 'Settings'])
+    expect(names(manage)).toEqual(['Network', 'Clients', 'Rules', 'Settings'])
     expect(within(menu()).getAllByRole('link').slice(0, 7).map(item => item.getAttribute('href'))).toEqual([
-      '/', '/sessions', '/chat', '/network', '/connect/clients', '/rules', '/settings/model-provider',
+      '/', '/sessions', '/chat', '/network', '/clients', '/rules', '/settings/model-provider',
     ])
     expect(link('Rules')).not.toHaveAttribute('data-keeps-scroll')
   })
@@ -69,7 +69,6 @@ describe('PortalSidebar', () => {
     ['/sessions/session-1', 'Sessions'],
     ['/chat', 'New chat'],
     ['/network/agents/agent-1', 'Network'],
-    ['/connect/mcp', 'Access'],
     ['/rules', 'Rules'],
     ['/settings/configuration', 'Configuration'],
   ])('at %s marks only %s', (pathname, name) => {
@@ -94,6 +93,17 @@ describe('PortalSidebar', () => {
     ])
     for (const item of outside) expect(item).toHaveAttribute('target', '_blank')
     expect(within(screen.getByRole('list', { name: 'Community' })).getAllByRole('link')).toHaveLength(4)
+  })
+})
+
+describe('Clients in the menu', () => {
+  it.each([['/clients', 'Clients'], ['/clients/client_ci', 'Clients'], ['/connect', 'Connect']])('at %s opens and marks %s below it', (pathname, name) => {
+    openAt(pathname)
+    const entries = within(screen.getByRole('list', { name: 'Manage' })).getAllByRole('link')
+    expect(entries.map(item => [item.textContent, item.getAttribute('href')])).toEqual([
+      ['Network', '/network'], ['Clients', '/clients'], ['Clients', '/clients'], ['Connect', '/connect'], ['Rules', '/rules'], ['Settings', '/settings/model-provider'],
+    ])
+    expect(entries.map(item => item.getAttribute('aria-current'))).toEqual(name === 'Clients' ? [null, null, 'page', null, null, null] : [null, null, null, 'page', null, null])
   })
 })
 

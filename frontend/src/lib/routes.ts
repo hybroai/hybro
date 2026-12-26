@@ -10,7 +10,6 @@ export const routes = {
   session: (id: string) => withId('/sessions', id),
   /** The session page at one message; its id is the client's own text. */
   sessionMessage: (id: string, stepId: string) => `${withId('/sessions', id)}?${new URLSearchParams({ message: stepId })}`,
-  sessionsFromClient: (clientId: string) => `/sessions?${new URLSearchParams({ client: clientId })}`,
   /** The sessions list with these filters; `failed` counts only with `updated` 30d. */
   sessionsWith: ({ agent, client, updated, failed }: { agent?: string; client?: string; updated?: 'today' | '7d' | '30d'; failed?: boolean }) => {
     const query = new URLSearchParams(Object.entries({ agent, client, updated, failed: failed && '1' }).filter((entry): entry is [string, string] => Boolean(entry[1])))
@@ -21,9 +20,11 @@ export const routes = {
   networkWith: (query: string) => (query ? `/network?${query}` : '/network'),
   networkAgent: (id: string) => withId('/network/agents', id),
   registerAgent: '/network/agents/new',
-  connectClients: '/connect/clients',
-  connectMcp: '/connect/mcp',
-  connectApi: '/connect/api',
+  clients: '/clients',
+  client: (id: string) => withId('/clients', id),
+  connect: '/connect',
+  /** Connect at the tab of one program. */
+  connectWith: (program: string) => `/connect?${new URLSearchParams({ with: program })}`,
   settings: '/settings',
   settingsModelProvider: '/settings/model-provider',
   settingsConfiguration: '/settings/configuration',
