@@ -127,6 +127,7 @@ const FIXED: [what: string, pattern: RegExp, allowed: string[]][] = [
   ]],
   ['its own focus ring', /\bfocus(?:-visible)?:(?:ring|border)\b/, []],
   ['a hover that a card hides', /\bhover:bg-muted(?!-)/, []],
+  ['a color token without its prefix, which draws nothing', /\bhsla?\(var\(--(?!color-|graph-)/, ['app/globals.css']],
   ['a removed token', new RegExp(String.raw`\b(?:color-)?(?:${REMOVED.join('|')})|\b(?:color|text|bg|border)-(?:chart-\d|icon-\w+)`), []],
   ['the old brand', /\bhybro-(?:hy|bro)\b/, ['app/globals.css', 'components/logo.tsx']],
 ]

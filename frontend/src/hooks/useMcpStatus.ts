@@ -7,7 +7,7 @@ export type McpCheck = McpStatus | 'checking' | 'error'
 
 const STATUS_TIMEOUT_MS = 6000
 
-export function useMcpStatus(enabled = true): { status: McpCheck; refresh: () => void } {
+export function useMcpStatus(enabled: boolean): McpCheck {
   const query = useQuery({
     // With `enabled`, so the answer from before a restart is forgotten.
     queryKey: ['hybro-mcp', 'status', enabled],
@@ -32,6 +32,5 @@ export function useMcpStatus(enabled = true): { status: McpCheck; refresh: () =>
       }
     },
   })
-  const status: McpCheck = query.isFetching && !query.data ? 'checking' : query.isError ? 'error' : query.data ?? 'checking'
-  return { status, refresh: () => { void query.refetch() } }
+  return query.isFetching && !query.data ? 'checking' : query.isError ? 'error' : query.data ?? 'checking'
 }

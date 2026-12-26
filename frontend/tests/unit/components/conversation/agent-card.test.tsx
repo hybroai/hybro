@@ -73,12 +73,25 @@ describe('AgentCard', () => {
 
     const avatarLink = container.querySelector('a[aria-label="View Planner profile"]')
     expect(avatarLink).not.toBeNull()
-    expect(avatarLink).toHaveAttribute('href', '/network/agents/agent-abc')
+    expect(avatarLink).toHaveAttribute('href', '/agents/agent-abc')
     avatarLink!.addEventListener('click', event => event.preventDefault())
 
     await userEvent.click(avatarLink!)
 
     expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it("shows Hybro's own parts without a link", () => {
+    const { container } = render(
+      <AgentCard
+        agentId="system:clarifier"
+        agentName="HYBRO AI"
+        taskDescription="Ask"
+        display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
+      />
+    )
+    expect(container).toHaveTextContent('HYBRO AI')
+    expect(container.querySelector('a')).toBeNull()
   })
 
   it('adds profile links when the agent catalog arrives after render', async () => {
@@ -101,7 +114,7 @@ describe('AgentCard', () => {
 
     await waitFor(() => {
       expect(container.querySelector('a[aria-label="View Planner profile"]'))
-        .toHaveAttribute('href', '/network/agents/agent-late')
+        .toHaveAttribute('href', '/agents/agent-late')
     })
   })
 
@@ -153,7 +166,7 @@ describe('AgentCard', () => {
       />
     )
 
-    const links = Array.from(container.querySelectorAll('a[href="/network/agents/agent-abc"]'))
+    const links = Array.from(container.querySelectorAll('a[href="/agents/agent-abc"]'))
     expect(links).toHaveLength(2)
     expect(links.some(link => link.textContent === 'Planner')).toBe(true)
   })

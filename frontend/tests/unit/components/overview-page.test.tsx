@@ -1,103 +1,157 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '../../utils/test-utils'
-import { placeholderAgent } from '@/lib/network-agent'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { render } from '../../utils/test-utils'
+import { createAgent } from '../../fixtures'
 
+const NOW = Date.parse('2026-12-26T10:00:00Z')
+const data = vi.hoisted(() => ({ networks: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, sessions: {} as Record<string, unknown>, refetchSetup: vi.fn() }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'u' }, isLoaded: true, isSignedIn: true }) }))
-const refreshGateway = vi.hoisted(() => vi.fn())
-const refetchSetup = vi.hoisted(() => vi.fn())
-vi.mock('@/hooks/useMcpStatus', () => ({ useMcpStatus: () => ({ status: 'ready', refresh: refreshGateway }) }))
-vi.mock('@/hooks/useSetupStatus', () => ({ useSetupStatus: () => ({ data: undefined, isSuccess: false, refetch: refetchSetup }) }))
-const history = vi.hoisted(() => ({ isError: false, refetch: vi.fn() }))
-const refreshNetworks = vi.hoisted(() => vi.fn())
-vi.mock('@/hooks/useRoomHistory', () => ({ useRoomHistory: () => ({ refetch: history.refetch, data: { items: [{ conversation_id: 'r1', title: 'Trip plan', last_activity_at: '2026-10-10T00:00:00Z', is_pinned: false, pin_order: null, status: 'awaiting_input' }] }, dataUpdatedAt: Date.parse('2026-10-10T10:42:00Z'), isLoading: false, isError: history.isError }) }))
-vi.mock('@/hooks/useSessions', () => ({ useSessions: () => ({ data: { sessions: [{ session_id: 's1', client_label: 'Buyer agent', client: { client_id: 'no_token', name: 'No token', has_token: false }, agents: [{ agent_id: 'a', name: 'writer' }], title: 'Generate a travel plan', state: 'waiting_on_owner', paused_agent_id: 'a', conversation_id: 'c1', opened_at: '2026-10-10T00:00:00Z', last_activity_at: '2026-10-10T00:00:00Z', closed_at: null }] }, isLoading: false, isError: false, refetch: vi.fn() }) }))
-vi.mock('@/hooks/useNetworks', () => ({
-  useNetworks: () => ({ networks: [], agents: [{ ...placeholderAgent('a', '', 'active'), name: 'writer', roomCalls: 2 }], loading: false, agentsLoading: false, error: null, agentsError: null, refresh: refreshNetworks }),
+vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
+vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
+vi.mock('@/hooks/useSetupStatus', () => ({ useSetupStatus: () => ({ refetch: data.refetchSetup }) }))
+vi.mock('@/hooks/useSessions', () => ({
+  useSessions: () => data.sessions,
+  useSessionList: () => ({ sessions: [], total: 0, data: {}, isPending: false }),
 }))
+vi.mock('@/components/setup/setup-banner', () => ({ OverviewSetupBanner: () => <p>Setup banner</p> }))
+vi.mock('@/components/connect/token-requirement', () => ({ TokenRequirementNotice: () => <p>Token notice</p> }))
 
+import { useNotificationsStore } from '@/stores/notifications-store'
 import { OverviewPage } from '@/components/overview/overview-page'
 
+const DAYS = Array.from({ length: 30 }, (_, index) => new Date(Date.UTC(2026, 10, 27 + index)).toISOString().slice(0, 10))
+const lastDay = (count: number) => DAYS.map((_, index) => (index === 29 ? count : 0))
+const used = (agent_id: string, sessions: number, finished: number, failed: number) => ({
+  agent_id, sessions, finished, failed, last_session_at: '2026-12-26T09:58:00Z', sessions_by_day: lastDay(sessions), failed_by_day: lastDay(failed),
+})
+const USAGE = {
+  since: '2026-11-27T00:00:00Z', days: DAYS, sessions: 167, finished: 159, failed: 7, sessions_by_day: lastDay(167), failed_by_day: lastDay(7),
+  // One that is not in the list anymore is no row, and not in the number of agents.
+  agents: [used('b', 46, 44, 1), used('a', 46, 0, 0), used('gone', 90, 90, 9), used('c', 63, 60, 60)], clients: [], rules: [],
+}
+const AGENTS = [
+  createAgent({ agent_id: 'z', name: 'Unused Agent' }), createAgent({ agent_id: 'b', name: 'Build Agent' }),
+  createAgent({ agent_id: 'a', name: 'Accounts Agent' }), createAgent({ agent_id: 'c', name: 'Coding Agent' }),
+]
+const none = { ...USAGE, sessions: 0, finished: 0, failed: 0, sessions_by_day: lastDay(0), failed_by_day: lastDay(0), agents: [] }
+
+function set({ usage = {}, networks = {}, total = 200 }: { usage?: object; networks?: object; total?: number } = {}) {
+  data.usage = { data: USAGE, dataUpdatedAt: NOW, isError: false, isPending: false, refetch: vi.fn(), ...usage }
+  data.networks = { records: AGENTS, networks: [], groupsLoaded: true, agentsError: null, refreshAgents: vi.fn(), ...networks }
+  data.sessions = { data: { sessions: [], total }, isLoading: false }
+}
+beforeEach(() => set())
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
-  history.isError = false
 })
 
+const card = (name: string) => within(screen.getByRole('region', { name }))
+const table = () => screen.getByRole('table', { name: 'Agents' })
+const rows = () => within(table()).getAllByRole('row').slice(1).map(row => within(row).getAllByRole('cell').map(cell => cell.querySelector('a')?.textContent ?? cell.textContent))
+const chart = () => screen.queryByRole('img', { name: /sessions? in the last 30 days, per day/ })
+
 describe('OverviewPage', () => {
-  it('has a visible title with the main actions', () => {
+  it('starts with what needs setup, then the figures', () => {
     render(<OverviewPage />)
-    expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).not.toHaveClass('sr-only')
-    expect(screen.getByRole('link', { name: 'New chat' })).toHaveAttribute('href', '/chat')
-    expect(screen.getByRole('link', { name: 'Add agent' })).toHaveAttribute('href', '/network/agents/new')
+    expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument()
+    expect(screen.getByText('What your agents did in the last 30 days.')).toBeInTheDocument()
+    expect(screen.getByText('Setup banner')).toBeInTheDocument()
+    expect(screen.getByText('Token notice')).toBeInTheDocument()
+    expect(card('Sessions').getByText('167')).toBeInTheDocument()
+    expect(card('Error rate').getByText('4.4%')).toBeInTheDocument()
+    expect(card('Error rate').getByRole('link', { name: '7 of 159 finished sessions' })).toHaveAttribute('href', '/sessions?updated=30d&failed=1')
+    expect(card('Agents').getByText('3')).toBeInTheDocument()
+    expect(card('Agents').getByText('With sessions in the last 30 days')).toBeInTheDocument()
   })
 
-  it('shows clickable tiles, Chats before Sessions', () => {
+  it('lists every agent by its sessions, then its name', () => {
     render(<OverviewPage />)
-    const tiles = screen.getAllByRole('link', { name: /^(Chats|Sessions|Agents|MCP gateway),/ })
-    expect(tiles.map(tile => tile.getAttribute('aria-label')?.split(',')[0])).toEqual(['Chats', 'Sessions', 'Agents', 'MCP gateway'])
-    expect(tiles[0]).toHaveAttribute('href', '/chat')
-    expect(tiles[0]).toHaveTextContent('1 need input')
-    expect(tiles[1]).toHaveAttribute('href', '/sessions?status=waiting_on_owner')
-    expect(tiles[1]).toHaveTextContent('1 need you')
-    expect(tiles[2]).toHaveAttribute('href', '/network')
-    expect(tiles[3]).toHaveAttribute('href', '/connect/mcp')
-  })
-
-  it('shows every tile number in the text color and keeps the gateway tile short', () => {
-    render(<OverviewPage />)
-    const number = (label: string) => screen.getByRole('link', { name: new RegExp(`^${label},`) }).querySelector('.text-2xl')
-    for (const label of ['Chats', 'Sessions', 'Agents', 'MCP gateway']) {
-      expect(number(label)?.className).toBe('text-2xl font-semibold tabular-nums')
-    }
-    expect(number('MCP gateway')).toHaveTextContent('Ready')
-    expect(screen.queryByText('Clients can connect')).toBeNull()
-  })
-
-  it('stacks the sections line by line with Most-called agents last', () => {
-    render(<OverviewPage />)
-    expect(screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)).toEqual([
-      'Recent chats',
-      'Sessions',
-      'Network',
-      'Most-called agents',
+    expect(rows()).toEqual([
+      ['Coding Agent', '63', '100%', '2 min ago'],
+      ['Accounts Agent', '46', '—', '2 min ago'],
+      ['Build Agent', '46', '2.3%', '2 min ago'],
+      ['Unused Agent', '0', '—', '—'],
     ])
-    expect(screen.queryByText('Needs attention')).toBeNull()
-    expect(screen.queryByText(/Updated /)).toBeNull()
+    expect(screen.getByRole('link', { name: 'Coding Agent' })).toHaveAttribute('href', '/agents/c')
+    expect(screen.getByRole('link', { name: 'All agents' })).toHaveAttribute('href', '/agents')
   })
 
-  it('lists sessions and chats with the same row design', () => {
+  it('opens the side pane of an agent, and closes Notifications', async () => {
+    useNotificationsStore.setState({ open: true })
     render(<OverviewPage />)
-    const session = screen.getByRole('link', { name: /Generate a travel plan/ })
-    expect(session).toHaveAttribute('href', '/sessions/s1')
-    expect(session).toHaveTextContent('No token · writer')
-    expect(session).toHaveTextContent('Needs approval')
-    const chat = screen.getByRole('link', { name: /Trip plan/ })
-    expect(chat).toHaveAttribute('href', '/room/r1')
-    expect(chat).toHaveTextContent('Needs input')
-    expect(session.className).toBe(chat.className)
+    await userEvent.click(screen.getByRole('button', { name: 'Quickview of Build Agent' }))
+    const pane = await screen.findByRole('dialog', { name: 'Agent Build Agent' })
+    expect(pane).toHaveTextContent('3 of 4')
+    expect(pane).toHaveTextContent('46 in the last 30 days')
+    expect(useNotificationsStore.getState().open).toBe(false)
   })
 
-  it('shows most-called agents with their avatar and call count', () => {
+  it('changes the chart and its link with the agent, not the figures', async () => {
     render(<OverviewPage />)
-    const agent = screen.getByRole('link', { name: /writer.*2 calls/ })
-    expect(agent).toHaveAttribute('href', '/network/agents/a')
-    expect(agent.querySelector('img, [data-slot="avatar"]')).not.toBeNull()
+    expect(chart()).toHaveAccessibleName('167 sessions in the last 30 days, per day')
+    const link = () => screen.getByRole('link', { name: 'View sessions' }).getAttribute('href')
+    expect(link()).toBe('/sessions?updated=30d')
+    const box = screen.getByRole('combobox', { name: 'Agent' })
+    expect(within(box).getAllByRole('option').map(option => option.textContent)).toEqual(['All', 'Accounts Agent', 'Build Agent', 'Coding Agent', 'Unused Agent'])
+    await userEvent.selectOptions(box, 'Build Agent')
+    expect(chart()).toHaveAccessibleName('46 sessions in the last 30 days, per day')
+    expect(link()).toBe('/sessions?agent=b&updated=30d')
+    expect(card('Sessions').getByText('167')).toBeInTheDocument()
+    await userEvent.selectOptions(box, 'Unused Agent')
+    expect(chart()).toBeNull()
+    expect(screen.getByText('No sessions for this agent')).toBeInTheDocument()
   })
 
-  it('retries room history when rooms fail to load', () => {
-    history.isError = true
+  it('leads to the first client when there was never a session', () => {
+    set({ usage: { data: none }, total: 0 })
     render(<OverviewPage />)
-    expect(screen.getByText("Chats couldn't load.")).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(history.refetch).toHaveBeenCalledTimes(1)
-    expect(refreshNetworks).toHaveBeenCalledTimes(1)
+    expect(card('Sessions').getByText('0')).toBeInTheDocument()
+    expect(card('Error rate').getByText('—')).toBeInTheDocument()
+    expect(card('Error rate').queryByRole('link')).toBeNull()
+    expect(screen.getByText('No sessions yet')).toBeInTheDocument()
+    expect(screen.getByText('Connect a client, such as Claude Code, and its work shows up here.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Connect a client' })).toHaveAttribute('href', '/connect/mcp')
+    expect(rows()).toHaveLength(4)
   })
 
-  it('retries the setup and MCP checks too, since they fail the same way while Hybro starts', () => {
-    history.isError = true
+  it('leads to the older sessions when there are some', () => {
+    set({ usage: { data: none } })
     render(<OverviewPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(refetchSetup).toHaveBeenCalledTimes(1)
-    expect(refreshGateway).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('No sessions in the last 30 days')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'All sessions' })).toHaveAttribute('href', '/sessions')
+    expect(screen.queryByText('Connect a client')).toBeNull()
+  })
+
+  it('shows no number before it is there', () => {
+    set({ usage: { data: undefined, isPending: true }, networks: { records: undefined } })
+    render(<OverviewPage />)
+    expect(screen.queryByRole('region', { name: 'Sessions' })).toBeNull()
+    expect(screen.queryByText(/No sessions|^0$/)).toBeNull()
+    expect(rows().flat().join('')).toBe('')
+  })
+
+  it('says that the figures failed, and leaves their columns out', async () => {
+    set({ usage: { data: undefined, isError: true } })
+    render(<OverviewPage />)
+    expect(screen.getByRole('alert')).toHaveTextContent("The figures couldn't load.")
+    expect(chart()).toBeNull()
+    expect(rows()).toEqual([['Accounts Agent'], ['Build Agent'], ['Coding Agent'], ['Unused Agent']])
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(data.usage.refetch).toHaveBeenCalled()
+    // Behind a start of Hybro both fail at once, and the status stops asking after an error.
+    expect(data.refetchSetup).toHaveBeenCalled()
+  })
+
+  it('counts no part of the agents when they failed', async () => {
+    set({ networks: { records: undefined, agentsError: 'x' } })
+    render(<OverviewPage />)
+    expect(card('Sessions').getByText('167')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Agents' })).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent("Agents couldn't load.")
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(data.networks.refreshAgents).toHaveBeenCalled()
   })
 })

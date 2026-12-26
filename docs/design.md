@@ -690,10 +690,11 @@ answers a check rule's asks and the questions from Room chat.
 
 | Page | What it shows | Today |
 |---|---|---|
-| Overview | What needs the owner now, what failed, and recent activity. | Exists |
+| Overview | What the Agents did in the last 30 days: how many Sessions, how many failed, and which Agents worked. | Exists |
 | Chat | Room chat, where a person places an order with the bundled orchestrator. | Exists |
 | Sessions | Every Session from every client, Room chat included. One Session shows its Steps: the prompt, the agent and how it was chosen, the result, the timing, the Questions and the Scores. | Exists, with each Step; how the agent was chosen and the Scores are new |
-| Network | Agents and Groups. | Exists |
+| Agents | Every Agent with its Groups, its state and when it last worked. One Agent shows its figures, its Sessions, its skills and its address. An Agent is added here. | Exists |
+| Network | Agents and Groups as a map. | Exists |
 | Rules | The ordered route rules, and the check rules. | Exists, with the check rules; route rules are new |
 | Evaluation | Standards, and checking one against a run. | New |
 | Connect | The owner's clients and their tokens, and how a client connects, over the API or MCP. | Exists under the name Access, without clients |

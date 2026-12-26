@@ -37,7 +37,7 @@ export function useServiceChecks(restarting: boolean): { backend: ServiceState; 
   const backend = useCheck('backend', askBackend, !restarting)
   // It reads the owner from the database, and needs no sign-in, which would read the database first.
   const database = useCheck('database', getAuthStatus, !restarting)
-  const mcp = useMcpStatus(!restarting).status
+  const mcp = useMcpStatus(!restarting)
 
   return {
     backend: restarting ? 'restarting' : backend,

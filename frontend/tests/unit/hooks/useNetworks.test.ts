@@ -111,6 +111,20 @@ afterEach(() => {
 })
 
 describe('useNetworks', () => {
+  it('gives the agents as the API does once both reads are there, stopped ones too', async () => {
+    const stopped = createAgent({ agent_id: 'local-1', source: 'local', status: 'inactive' })
+    const mine = deferred<AgentRouteResponse>()
+    vi.mocked(getAllAgents).mockResolvedValue({ success: true, agents: [catalog[0], stopped, createAgent({ agent_id: 'gone', status: 'deleted' })] })
+    vi.mocked(getAgentsByProviderId).mockReturnValue(mine.promise)
+    vi.mocked(listAgentGroups).mockRejectedValue(new Error('x'))
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.directory).toHaveLength(2))
+    expect(result.current.records).toBeUndefined()
+    mine.resolve({ success: true, agents: [] })
+    await waitFor(() => expect(result.current.records).toEqual([catalog[0], stopped]))
+    expect(result.current.groupsLoaded).toBe(false)
+  })
+
   it('keeps a failed group read distinct from an empty collection and recovers through refresh', async () => {
     vi.mocked(listAgentGroups).mockResolvedValueOnce({ success: false, error: 'Access denied', groups: [] })
     const { result } = mountNetworks()

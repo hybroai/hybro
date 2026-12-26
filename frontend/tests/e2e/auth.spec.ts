@@ -66,19 +66,14 @@ test.describe('Owner in the menu', () => {
 })
 
 test.describe('Agent registration', () => {
-  test('register page loads for the signed-in owner', async ({ page }) => {
+  test('the window opens for the signed-in owner', async ({ page }) => {
     await page.goto('/network/agents/new')
 
-    await page.waitForFunction(
-      () => !document.querySelector('.animate-spin'),
-      { timeout: 15000 },
-    )
+    const dialog = page.getByRole('dialog', { name: 'Add agent' })
+    await expect(dialog).toBeVisible({ timeout: 15000 })
 
-    // The page heading should be visible — confirms the page loaded correctly.
-    await expect(page.getByRole('heading', { name: /register an agent/i })).toBeVisible({ timeout: 5000 })
-
-    // The register button is only shown after a successful agent inspection.
-    const registerBtn = page.getByRole('button', { name: /^register agent$/i })
-    await expect(registerBtn).not.toBeVisible()
+    // An agent can be added only after its address was checked.
+    await expect(dialog.getByRole('button', { name: 'Check address' })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Add agent' })).toHaveCount(0)
   })
 })

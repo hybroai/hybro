@@ -9,6 +9,7 @@ import { CopyButton } from '@/components/copy-button'
 import { ColumnHeader } from '@/components/data-table'
 import { DetailList } from '@/components/detail-list'
 import { FilterBox } from '@/components/filter-box'
+import { LoadError } from '@/components/load-error'
 import { WINDOW_CLASS } from '@/components/settings/form-rows'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -119,7 +120,7 @@ export function LogsTab() {
       return { kind: 'Session', name: session ? sessionName(session) : sessionId.slice(0, 8), href: routes.session(sessionId) }
     }
     if (typeof agentId === 'string') {
-      return { kind: 'Agent', name: directory.find(agent => agent.id === agentId)?.name ?? agentId.slice(0, 8), href: routes.networkAgent(agentId) }
+      return { kind: 'Agent', name: directory.find(agent => agent.id === agentId)?.name ?? agentId.slice(0, 8), href: routes.agent(agentId) }
     }
     return null
   }
@@ -166,10 +167,7 @@ export function LogsTab() {
       </div>
 
       {log.isError && !log.isFetchNextPageError ? (
-        <p role="alert" className="flex flex-wrap items-center gap-3 py-2 text-[13.5px]">
-          The log couldn&apos;t load.
-          <Button variant="secondary" size="console" onClick={() => { focusFilters(); void log.refetch() }}>Retry</Button>
-        </p>
+        <LoadError onRetry={() => { focusFilters(); void log.refetch() }}>The log couldn&apos;t load.</LoadError>
       ) : null}
       <div className="@container -mx-3 max-md:-mx-2">
         <table aria-label="Log" className="w-full table-fixed border-separate border-spacing-0 text-[13.5px]">

@@ -181,6 +181,11 @@ export function useNetworks() {
     () => mergeAgentDirectory(discoveredQuery.data ?? EMPTY_AGENTS, registeredQuery.data ?? EMPTY_AGENTS).map(projectAgent),
     [discoveredQuery.data, registeredQuery.data]
   )
+  // The same agents as the API gives them, once both reads are there.
+  const records = useMemo(
+    () => discoveredQuery.data && registeredQuery.data ? mergeAgentDirectory(discoveredQuery.data, registeredQuery.data) : undefined,
+    [discoveredQuery.data, registeredQuery.data]
+  )
 
   const requireOwner = useCallback(() => {
     if (!enabled || !userId) throw new Error('Sign in to manage networks.')
@@ -243,7 +248,9 @@ export function useNetworks() {
   return {
     networks,
     agents,
+    groupsLoaded: groupsQuery.data !== undefined,
     directory,
+    records,
     loading: !isLoaded || groupsQuery.isLoading,
     error: groupsQuery.error?.message ?? (isLoaded && !enabled ? 'Sign in to view networks.' : null),
     agentsLoading: !isLoaded || discoveredQuery.isLoading || registeredQuery.isLoading,

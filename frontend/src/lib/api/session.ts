@@ -242,6 +242,8 @@ export interface SessionListFilters {
   ruleId?: string
   /** A time with its zone: sessions last active then or later. */
   activeSince?: string
+  /** Sessions that the usage read counts as failed. Give `activeSince` with it. */
+  failed?: boolean
 }
 
 /** The owner's list, or with `before` (a `next_cursor`) an older page of it. */
@@ -255,6 +257,7 @@ export function listSessions(
   if (options.agentId) params.set('agent_id', options.agentId)
   if (options.ruleId) params.set('rule_id', options.ruleId)
   if (options.activeSince) params.set('active_since', options.activeSince)
+  if (options.failed) params.set('failed', 'true')
   if (options.before) params.set('before', options.before)
   return apiGet<SessionListResponse>(withQuery(getApiUrl('sessions'), params), getToken, signal)
 }

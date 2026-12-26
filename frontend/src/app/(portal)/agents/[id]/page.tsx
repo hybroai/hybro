@@ -1,8 +1,9 @@
-import { redirect } from 'next/navigation'
-import { routes } from '@/lib/routes'
+'use client'
 
-// Deprecated redirect; it will be removed in a later release.
-export default async function LegacyAgentPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params
-  redirect(routes.networkAgent(id))
+import { useParams } from 'next/navigation'
+import { AgentPage } from '@/components/agents/agent-page'
+
+export default function AgentRoute() {
+  const id = decodeURIComponent(useParams<{ id: string }>().id)
+  return <AgentPage key={id} agentId={id} />
 }

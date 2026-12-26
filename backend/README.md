@@ -435,7 +435,7 @@ browser's machine. **Access** (`/connect/mcp`) in the app copies the URL and per
 setup snippets, such as the Claude Code `mcpServers` configuration
 (`type: "http"`); the snippets can also be selected and copied manually. It does
 not check status, control services, relay tool calls, or automatically
-discover/register clients. The Overview **Gateway** tile shows MCP status.
+discover/register clients.
 
 Native manual startup remains supported from the repository root, with a backend
 already running at `http://127.0.0.1:8000/api/v1/`:

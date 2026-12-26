@@ -19,6 +19,8 @@ export interface SessionListState {
   rule: string
   created: SessionTimeRange
   updated: SessionTimeRange
+  /** Only those that failed; never without `updated` 30d, as the figures count them. */
+  failed: boolean
   sort: SessionSortField
   dir: SessionSortDir
 }
@@ -31,6 +33,7 @@ export const DEFAULT_SESSION_LIST_STATE: SessionListState = {
   rule: '',
   created: 'any',
   updated: 'any',
+  failed: false,
   sort: 'updated',
   dir: 'desc',
 }
@@ -83,6 +86,7 @@ export function parseSessionListState(params: URLSearchParams): SessionListState
     rule: identifier(params.get('rule')),
     created: timeRange(params.get('created')),
     updated: timeRange(params.get('updated')),
+    failed: params.get('failed') === '1' && params.get('updated') === '30d',
     sort: SORT_FIELDS.find(field => field === params.get('sort')) ?? 'updated',
     dir: params.get('dir') === 'asc' ? 'asc' : 'desc',
   }
@@ -97,6 +101,7 @@ export function serializeSessionListState(state: SessionListState): string {
   if (state.rule) params.set('rule', state.rule)
   if (state.created !== 'any') params.set('created', state.created)
   if (state.updated !== 'any') params.set('updated', state.updated)
+  if (state.failed) params.set('failed', '1')
   if (state.sort !== 'updated') params.set('sort', state.sort)
   if (state.dir !== 'desc') params.set('dir', state.dir)
   return params.toString()

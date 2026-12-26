@@ -177,7 +177,7 @@ describe('LogsTab', () => {
       ['Time', expect.stringMatching(/^Dec 26, /)], ['Level', 'Warning'], ['Agent', 'Docs Agent'], ['Event', 'agent_deactivated'],
       ['agent_id', 'agent-docs'], ['trigger', 'health_check'], ['Trace ID', 'trace-7'],
     ])
-    expect(within(window_).getByRole('link', { name: 'Open agent' })).toHaveAttribute('href', '/network/agents/agent-docs')
+    expect(within(window_).getByRole('link', { name: 'Open agent' })).toHaveAttribute('href', '/agents/agent-docs')
     fireEvent.click(within(window_).getByRole('button', { name: 'Copy' }))
     expect(mocks.writeText).toHaveBeenCalledWith(shown.map(([label, value]) => `${label}: ${value}`).join('\n'))
 

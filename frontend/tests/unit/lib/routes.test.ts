@@ -5,7 +5,7 @@ import { parseSessionListState } from '@/lib/session-list-state'
 describe('canonical portal routes', () => {
   it('encodes room and agent identifiers as single path segments', () => {
     expect(routes.room('room/id')).toBe('/room/room%2Fid')
-    expect(routes.networkAgent('agent/id')).toBe('/network/agents/agent%2Fid')
+    expect(routes.agent('agent/id')).toBe('/agents/agent%2Fid')
   })
 
   it('links to one message of a session, whatever text its id is', () => {
@@ -17,7 +17,9 @@ describe('canonical portal routes', () => {
 
   it('links to the sessions that fit', () => {
     expect(routes.sessionsWith({})).toBe('/sessions')
-    expect(routes.sessionsWith({ updated: '30d', failed: true })).toBe('/sessions?updated=30d&failed=1')
+    const failed = routes.sessionsWith({ updated: '30d', failed: true })
+    expect(failed).toBe('/sessions?updated=30d&failed=1')
+    expect(parseSessionListState(new URL(failed, 'http://localhost').searchParams).failed).toBe(true)
     const link = new URL(routes.sessionsWith({ agent: 'a&b', client: 'c', updated: '30d', failed: false }), 'http://localhost')
     expect([...link.searchParams]).toEqual([['agent', 'a&b'], ['client', 'c'], ['updated', '30d']])
     expect(parseSessionListState(link.searchParams)).toMatchObject({ agent: 'a&b', client: ['c'], updated: '30d' })
@@ -26,7 +28,8 @@ describe('canonical portal routes', () => {
   it('exposes the new information architecture', () => {
     expect(routes.overview).toBe('/')
     expect(routes.network).toBe('/network')
-    expect(routes.registerAgent).toBe('/network/agents/new')
+    expect(routes.agents).toBe('/agents')
+    expect(routes.addAgent).toBe('/agents?add=1')
     expect(routes.connectMcp).toBe('/connect/mcp')
     expect(routes.connectApi).toBe('/connect/api')
     expect(routes.rules).toBe('/rules')
