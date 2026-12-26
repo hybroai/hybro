@@ -55,6 +55,7 @@ EXPECTED_METHODS = {
             "resolve_issue",
         },
         "AgentCatalog": {
+            "address",
             "delete",
             "get_visible",
             "list_for_provider",

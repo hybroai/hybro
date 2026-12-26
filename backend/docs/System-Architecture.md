@@ -171,7 +171,10 @@ reactivating write is conditional (`agent_status=inactive`, no
   `AgentLivenessService`, `AgentInspectionService`,
   `AgentCapabilityIssueService`, and `AgentNetworkService`. `agent.views` builds
   the flat `AgentView` and `AgentCardView` route records from `AgentInfo` and the
-  stored card; they never include transport URLs or security data. Every
+  stored card; they never include transport URLs or security data. Only
+  `GET /agent/{agent_id}/address` reads a registered agent's address (`AgentAddress`, the
+  registered URL, `Cache-Control: no-store`), to the signed-in owner and without a call
+  to the agent; an agent the owner cannot see, or without a URL, is 404. Every
   `/agent/*` route, `getAgent` and `getAllAgents` included, acts for the
   signed-in owner. An agent the owner provides shows the owner record's name
   as `provider_name` (looked up once per response), unless its card names an

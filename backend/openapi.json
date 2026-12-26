@@ -365,6 +365,52 @@
         }
       }
     },
+    "/api/v1/agent/{agent_id}/address": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Get Agent Address",
+        "description": "Get the address the agent is registered under.\n\nNo other read of the agent has it, and no client can read it.",
+        "operationId": "get_agent_address_api_v1_agent__agent_id__address_get",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentAddress"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Agent not found"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/getAllAgents": {
       "get": {
         "tags": [
@@ -6416,6 +6462,20 @@
           "account_exists"
         ],
         "title": "AccountStatus"
+      },
+      "AgentAddress": {
+        "properties": {
+          "address": {
+            "type": "string",
+            "title": "Address"
+          }
+        },
+        "type": "object",
+        "required": [
+          "address"
+        ],
+        "title": "AgentAddress",
+        "description": "The address an agent is registered under. No other read of the agent has it."
       },
       "AgentCapabilitiesView": {
         "properties": {

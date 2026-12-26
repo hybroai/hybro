@@ -218,6 +218,32 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_agent_catalog",
+      "get_current_user"
+    ],
+    "methods": [
+      "GET"
+    ],
+    "module": "api_gateway.routes.agent_routes",
+    "name": "get_agent_address",
+    "openapi_response_codes": [
+      "200",
+      "404",
+      "422"
+    ],
+    "owning_protocol": "agent.protocols.AgentCatalog",
+    "path": "/api/v1/agent/{agent_id}/address",
+    "response_class": null,
+    "response_model": "AgentAddress",
+    "status_code": null,
+    "streaming_response": null,
+    "supporting_protocols": []
+  },
+  {
+    "auth_dependencies": [
+      "get_current_user"
+    ],
+    "dependencies": [
       "get_agent_service",
       "get_capability_issue_service",
       "get_current_user"

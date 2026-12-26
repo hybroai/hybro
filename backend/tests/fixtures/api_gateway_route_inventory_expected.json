@@ -185,6 +185,27 @@
     "include_in_schema": true
   },
   {
+    "path": "/api/v1/agent/{agent_id}/address",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_agent_address",
+    "endpoint_module": "api_gateway.routes.agent_routes",
+    "declared_owner": "api_gateway.routes.agent_routes",
+    "tags": [
+      "agent"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_agent_catalog",
+      "get_current_user"
+    ],
+    "auth_dependencies": [
+      "get_current_user"
+    ],
+    "include_in_schema": true
+  },
+  {
     "path": "/api/v1/agent/{agent_id}/capability-issues",
     "methods": [
       "GET"

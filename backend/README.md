@@ -386,7 +386,8 @@ The owner-only routes (`GET /sessions`, `GET /sessions/usage`,
 `GET /sessions/{session_id}/record`,
 `POST /sessions/{session_id}/record/close`,
 `DELETE /sessions/{session_id}/record`) and the room routes behind
-`conversation_id` need the owner's sign-in. The MCP adapter
+`conversation_id` need the owner's sign-in. So does
+`GET /agent/{agent_id}/address`, the only read of a registered agent's address. The MCP adapter
 calls only the client routes. A step is one call to the named agent, with no
 model turns, in a fresh A2A context (the agent does not receive the session
 history).
