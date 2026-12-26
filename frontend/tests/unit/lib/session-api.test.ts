@@ -74,6 +74,22 @@ describe('session api', () => {
     expect(seen).toEqual(['?client_id=client_a&client_id=no+token%26x', '', ''])
   })
 
+  it('sends every list filter and the cursor of an older page', async () => {
+    const seen: [string, string][][] = []
+    server.use(http.get(base, ({ request }) => {
+      seen.push([...new URL(request.url).searchParams])
+      return HttpResponse.json({ sessions: [], has_more: false, total: 0, next_cursor: null })
+    }))
+
+    await listSessions(undefined, undefined, {
+      clientIds: ['client_a'], agentId: 'agent/1 &', ruleId: 'rule_1', activeSince: '2026-12-20T08:00:00.000Z', before: 'cur+sor',
+    })
+
+    expect(seen).toEqual([[
+      ['client_id', 'client_a'], ['agent_id', 'agent/1 &'], ['rule_id', 'rule_1'], ['active_since', '2026-12-20T08:00:00.000Z'], ['before', 'cur+sor'],
+    ]])
+  })
+
   it('reads the session steps from the owner route', async () => {
     const seen: string[] = []
     server.use(http.get(`${base}/:id/steps`, ({ params, request }) => {

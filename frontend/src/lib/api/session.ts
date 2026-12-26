@@ -186,14 +186,28 @@ function withQuery(url: string, params: URLSearchParams): string {
   return query ? `${url}?${query}` : url
 }
 
-/** The owner's list; with `clientIds`, only those clients' sessions. */
+/** What the owner's list holds; a session must fit every filter given. */
+export interface SessionListFilters {
+  clientIds?: readonly string[]
+  agentId?: string
+  /** Sessions with a message that this check rule denied or asked about. */
+  ruleId?: string
+  /** A time with its zone: sessions last active then or later. */
+  activeSince?: string
+}
+
+/** The owner's list, or with `before` (a `next_cursor`) an older page of it. */
 export function listSessions(
   getToken?: () => Promise<string | null>,
   signal?: AbortSignal,
-  options?: { clientIds?: readonly string[] },
+  options: SessionListFilters & { before?: string } = {},
 ): Promise<SessionListResponse> {
   const params = new URLSearchParams()
-  for (const id of options?.clientIds ?? []) params.append('client_id', id)
+  for (const id of options.clientIds ?? []) params.append('client_id', id)
+  if (options.agentId) params.set('agent_id', options.agentId)
+  if (options.ruleId) params.set('rule_id', options.ruleId)
+  if (options.activeSince) params.set('active_since', options.activeSince)
+  if (options.before) params.set('before', options.before)
   return apiGet<SessionListResponse>(withQuery(getApiUrl('sessions'), params), getToken, signal)
 }
 

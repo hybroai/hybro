@@ -7,6 +7,13 @@ describe('canonical portal routes', () => {
     expect(routes.networkAgent('agent/id')).toBe('/network/agents/agent%2Fid')
   })
 
+  it('links to one message of a session, whatever text its id is', () => {
+    const link = new URL(routes.sessionMessage('a/b', 'x/y&z=1#2'), 'http://localhost')
+    expect(link.pathname).toBe('/sessions/a%2Fb')
+    expect([...link.searchParams]).toEqual([['message', 'x/y&z=1#2']])
+    expect(link.hash).toBe('')
+  })
+
   it('exposes the new information architecture', () => {
     expect(routes.overview).toBe('/')
     expect(routes.network).toBe('/network')

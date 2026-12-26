@@ -8,6 +8,8 @@ export const routes = {
   room: (id: string) => withId('/room', id),
   sessions: '/sessions',
   session: (id: string) => withId('/sessions', id),
+  /** The session page at one message; its id is the client's own text. */
+  sessionMessage: (id: string, stepId: string) => `${withId('/sessions', id)}?${new URLSearchParams({ message: stepId })}`,
   sessionsFromClient: (clientId: string) => `/sessions?${new URLSearchParams({ client: clientId })}`,
   rules: '/rules',
   network: '/network',
