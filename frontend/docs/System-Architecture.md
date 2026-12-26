@@ -350,6 +350,8 @@ src/hooks/
 |-- useHitlInteractionController.ts # HITL questionnaire state reducer (lib/hitl/interaction-controller)
 |-- useDetailPaneScroll.ts     # Agent detail pane scroll restore and tail follow
 |-- useMcpStatus.ts            # shared /hybro-mcp gateway status query
+|-- useServiceChecks.ts        # whether the backend, MCP and the database answer (System page)
+|-- useLeaveGuard.ts           # asks before unsaved changes are lost
 |-- useScrollUserMessageOnSend.ts # one-time scroll into sticky zone on send
 |-- usePrimaryStreamScroll.ts
 |-- useStreamBuffer.ts
@@ -1077,8 +1079,8 @@ under "Logging and request ids":
   with `GET {api_prefix}/diagnostics/logs?trace_id=<id>`, its INFO lines
   (including `http_request_completed`) with `source=memory` while they are in
   that worker's ring buffer, or all of them in `hybro logs --service backend`.
-- The frontend does not call the diagnostics API; `hybro doctor` and
-  administrators read it directly.
+- The Logs tab of the System page reads `/diagnostics/events` and
+  `/diagnostics/logs` (see [Logs](#logs)); `hybro doctor` reads the API directly.
 
 ## 13. Unified Portal
 
@@ -1305,7 +1307,7 @@ The menu is `PortalSidebar`. It draws the entries of `CONSUMER_NAV`
 
 Two entries open more of the menu:
 
-- **Settings** (`pages`) shows Model provider, Configuration and System below it
+- **Settings** (`pages`) shows Model provider, General and System below it
   while one of them is the open page.
 - **Chat** (`ownMenu`) replaces the main menu on `/chat` and Room routes with a
   back arrow, **New chat**, and the chat history. The arrow shows the main menu
@@ -1502,8 +1504,8 @@ no `group_id`.
 
 The MCP and API tabs never execute discovery, register clients, send messages,
 or invoke a model. Copy failures expose manual-copy instructions and select the
-text; outside the show-once dialog, copied text never includes a real token. The Overview Gateway tile is
-the only place that probes `/hybro-mcp`, through `useMcpStatus`.
+text; outside the show-once dialog, copied text never includes a real token. The Overview Gateway
+tile and the System page probe `/hybro-mcp`, both through `useMcpStatus`.
 
 ### Rules page
 
@@ -1656,35 +1658,36 @@ window.
 `/settings/*` shares the page container in
 `src/app/(portal)/settings/layout.tsx`. Each route page draws `SettingsPage`:
 title, `RestartBanner`, content. `FormGroup2` and `Field` (`form-rows.tsx`) are
-the rows of the Model provider and Account pages.
+the rows of all these pages.
 
-Configuration and System read `GET {api_prefix}/settings` through
+General and System read `GET {api_prefix}/settings` through
 `useInstanceSettings` (`src/hooks/useInstanceSettings.ts`, key
-`['settings', 'instance']`; client in `src/lib/api/settings.ts`). The endpoint
-is admin-only: a 403 shows "Only an admin can view and change these settings."
-While the restart state is `requested` or `restarting`, the query polls every
-2 s and keeps its last data when a fetch fails, because the backend is down
-during the restart.
+`['settings', 'instance']`; client in `src/lib/api/settings.ts`). A 403 shows
+"Only an admin can view and change these settings." While the restart state is
+`requested` or `restarting`, the query polls every 2 s and keeps its last data
+when a fetch fails, because the backend is down during the restart.
 
-- Configuration (`ConfigurationSection`) renders the registry fields from the
-  response: one card per basic group, then a collapsed Advanced group that
-  opens by itself when one of its fields is changed or invalid. Each field
-  shows a Live, Restart, or Restart pending tag, its description, and, when set
-  in `config.json`, its default with **Reset to default** (sends `null`).
-  `src/lib/instance-settings.ts` parses drafts with the field's type and range,
-  so errors show before a save. A sticky "Unsaved changes" bar offers
-  **Discard** and **Save changes**; the confirmation dialog lists each
-  `old → new` and offers **Save & restart** (when restart is available) and
-  **Save**. A save sends `PUT /settings` with the revision the first edit was
-  made against, so a newer file (another tab, a hand edit) is a 409 conflict
-  alert with **Load new values** rather than an overwrite. A 409
-  `config_invalid` reloads the view; a 422 maps errors to fields and toasts
-  the ones that match no field. The form is read-only while `config.json` has
-  an error or a restart starts or runs.
-- System (`SystemSection`) shows the version, how Hybro runs, port, listen
-  address, sign-in (`Owner account` for `auth_mode` `account`), MCP gateway, the configuration file, a **Restart
-  Hybro** card (`POST /settings/restart`, image only), and About links. The
-  view's `notices` are not shown.
+- General (`GeneralPage`, still at `/settings/configuration`) renders the
+  registry fields from the response in their groups; the words come from the
+  backend. **Advanced** is folded and opens by itself when one of its fields is
+  changed or invalid. A field with `depends_on` shows while its switch is on, and
+  also while someone has typed in it or it has an error (`shownFields` in
+  `src/lib/instance-settings.ts`). A value that is not the default shows the
+  default with **Reset**, which sends `null`. Drafts are parsed with the field's
+  type and range, so errors show before a save. The bar at the bottom lists the
+  first three changes as `old → new` and offers **Discard**, **Save** and, when a
+  change needs a restart, **Save and restart**. A save sends `PUT /settings` with
+  the revision the first edit was made against, so a newer file (another tab, a
+  hand edit) is a 409 conflict alert with **Load new values** rather than an
+  overwrite. A 409 `config_invalid` reloads the view; a 422 maps errors to fields
+  and toasts the ones that match no field. The form is read-only while
+  `config.json` has an error or a restart starts or runs. Leaving with unsaved
+  changes asks first, see [the question before leaving](#the-question-before-leaving).
+- System (`SystemPage`) has the tabs Status and Logs; the open one is in the
+  address (`?tab=logs`). Status says whether the backend, the MCP server and the
+  database answer (`useServiceChecks`), how this Hybro runs, and offers
+  **Restart** (`POST /settings/restart`, image only). The view's `notices` are not
+  shown.
 - `RestartBanner` shows a restart in progress, a failed restart with its error,
   and saved changes waiting for a restart with **Restart now**. A toast says
   when a restart that this page saw has ended. `frontend.*` fields are read
@@ -1696,6 +1699,56 @@ during the restart.
   started shows here. Every restart
   control shares one mutation key, so while the request is open (the backend
   checks the configuration first) all of them show the restart as starting.
+
+#### Service checks
+
+`useServiceChecks` asks when the page opens, when the window gets the focus and
+when a restart ends, each with a limit of 6 s:
+
+- Backend: `GET /health` answers with JSON, whatever its status. The proxy
+  answers for a backend that is gone, but not with JSON.
+- Database: `GET {api_prefix}/auth/status` works. It reads the owner from the
+  database and needs no sign-in, which would read the database first.
+- MCP server: `useMcpStatus` says `ready`. In a checkout it is started apart, so
+  the line "Everything is working" does not count it.
+
+During a restart the backend and MCP show "Restarting", and the restart note says
+the rest. The services also show when the settings themselves cannot load.
+
+#### Logs
+
+`LogsTab` shows what the backend stored about itself, newest first. The store has
+two parts, system events and warnings, so `readLog` (`src/lib/api/diagnostics.ts`)
+reads both routes with the same `level`, `since` and cursor, removes an entry that
+is in both, sorts by id and cuts to 50. The id of the last entry shown is the
+cursor of the next page, so nothing is lost at the cut. If one read fails, or
+takes over 10 s, the page shows an error with **Retry** and not half a log. `since` is counted when the first page is
+read and stays the same for the older pages. The filters are in the address
+(`level`, `time`); a change replaces the history entry. Nothing polls; the log is
+read again when the tab opens and when the window gets the focus.
+
+`logEventText` (`src/lib/log-events.ts`) has words for the common events; any other
+event shows by its own name. An agent's name comes from the agent list and a
+session's title from the cached session list, else the start of the id shows; no
+row makes a request of its own. A row opens a window with every field as text.
+
+#### The question before leaving
+
+`useLeaveGuard(dirty)` (`src/hooks/useLeaveGuard.ts`) asks before unsaved changes
+are lost. Next has no hook for this, so it stops the way out itself:
+
+- A click on a link inside Hybro: a listener in the capture phase stops it and
+  keeps the address. Links with `data-stays` (the menu's **Settings**, which only
+  folds) and links that open a new tab pass.
+- Back: while something is unsaved the history holds one more entry for the same
+  page. Back lands on the lower one, and the page asks. That entry goes away again
+  after a save or a discard, so one Back is enough.
+- Reload, closing the tab and other sites: `beforeunload`, with the browser's own
+  question.
+
+**Stay** changes nothing; **Leave** goes where the click or Back wanted to go. It
+does not see `router.push`. Code that leaves a page this way uses a link instead,
+or asks itself.
 
 ### Account page
 

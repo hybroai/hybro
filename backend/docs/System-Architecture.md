@@ -1213,7 +1213,9 @@ redacted mapping hides everything under it:
   `base64` (`user_prompt`, `raw_body`), or holding a credential word elsewhere,
   plurals included (`token_usage`, `api_keys`, `tokenizer`), is redacted
   unless the value is a number or flag, so counts such as `tokens_saved` and
-  `prompt_tokens` stay. `content_type` matches no rule and stays.
+  `prompt_tokens` stay. `content_type` matches no rule and stays;
+- a leaf named `url` or ending with `_url` is redacted, because the address of an
+  agent can hold a secret.
 
 Each line carries `version`, read from the nearest `VERSION` file above the
 module: the repository root in a checkout, `/app/VERSION` in the image.
@@ -2832,8 +2834,7 @@ admit `[::1]`).
 
 ### Settings API
 
-The client is the frontend Settings page (not yet built); the response shapes
-may still change before it ships. `api_gateway/routes/settings_routes.py` is a
+The client is the General and System pages of the frontend. `api_gateway/routes/settings_routes.py` is a
 thin adapter over `instance_settings.protocols.SettingsAccess`. All routes are
 under `{api_prefix}/settings` and owner-only, including the read: they require
 the owner's sign-in, else 401 `not_signed_in`; a missing
@@ -2841,7 +2842,7 @@ the owner's sign-in, else 401 `not_signed_in`; a missing
 
 | Route | Behavior |
 |---|---|
-| `GET ""` | `SettingsView`: `revision`, `config_error`, top-level `restart_pending`, `restart` status, `groups`, `fields` (registry spec, `default`, effective `value`, `source`, per-field `restart_pending`), `notices` (`removed_fields`, `instances_ignored`, `unlisted_fields`, names only), and `system` (version, `image` or `checkout`, port, listen mode, auth mode (always `account`, the built-in owner account; `mock` and `clerk` stay in the type until Clerk mode is removed), MCP availability (true in the image, which serves MCP on every listener; null in a checkout), a generic config location). |
+| `GET ""` | `SettingsView`: `revision`, `config_error`, top-level `restart_pending`, `restart` status, `groups`, `fields` (registry spec with `depends_on`, the switch that must be on for the field to matter, `default`, effective `value`, `source`, per-field `restart_pending`), `notices` (`removed_fields`, `instances_ignored`, `unlisted_fields`, names only), and `system` (version, `image` or `checkout`, port, listen mode, auth mode (always `account`, the built-in owner account; `mock` and `clerk` stay in the type until Clerk mode is removed), MCP availability (true in the image, which serves MCP on every listener; null in a checkout), a generic config location). |
 | `PUT ""` | `SettingsUpdate` `{revision, values}`, registry keys only, `null` removes a key. A retired key (`REMOVED_FIELDS`) is dropped, so a form an older release rendered still saves, unless `config.json` itself held a retired key: that key counted in the old form's revision, so the form is stale (409). A body of retired keys only changes nothing. Returns `SettingsSaved` `{changed, restart_required, settings}`. |
 | `POST "/restart"` | 202 `RestartAccepted` `{restart}`; the helper is launched in a background task after the response. |
 
@@ -2855,7 +2856,8 @@ unreadable). `RuntimeConfig.settings_revision` hashes `backend`, `frontend` and
 and models are in neither, so a setup save does not conflict with a settings
 form or mark a restart pending. An invalid file returns `revision: null`,
 `config_error`, and the running values. Values of non-registry keys are never
-returned.
+returned. A field marked `unused` in the registry has no effect any more: it is
+left out while its value is the default, and `PUT` still takes it.
 
 Write: retired keys are dropped and unknown keys refused before any file I/O (`unknown_field`, without
 echoing the key), then each value's JSON type is checked against its kind
@@ -4362,7 +4364,9 @@ describe the running process (`service.instance_id`).
 - `events` and `logs` page newest first (`limit` 1 to 500, `before` cursor
   from `next_before`) with `service`, `level`, `event` (up to 20), `trace_id`,
   `instance_id`, `since` and `until` filters; `logs?source=memory` reads the
-  ring buffer. A store that is not ready or fails is a 503 with
+  ring buffer. Every read hides sensitive keys once more and every address in a
+  text, because an entry stored by an older release can hold one. A store that is
+  not ready or fails is a 503 with
   `detail.code == "store_unavailable"`; an invalid cursor is a 422.
 - Authorisation: before startup binds the service (or after shutdown) every
   route is a 503 `diagnostics_unavailable`. A request whose
