@@ -59,6 +59,8 @@ from models.session import (
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
+    SessionUsage,
+    TimeZone,
 )
 from session.protocols import RETRY_MS, ClientFrame, SessionEventStream
 
@@ -311,6 +313,7 @@ _OWNER_READ_FIELD_HINTS = {
     "active_since": "active_since, a date-time with an offset, from 2000-01-01 to "
     "2100-01-01",
     "before": "before, the next_cursor of an earlier answer",
+    "time_zone": "time_zone, an IANA name such as America/New_York",
     "limit": "limit, an integer from 1 to 200, and not with since",
     "since": "since, a step id of 1 to 256 characters, and not with limit",
     "session_id": "session_id, 1 to 256 characters",
@@ -398,6 +401,40 @@ router.add_api_route(
             "model": SessionInvalidRequest,
             "description": "A parameter is empty or not of its form, or "
             "`client_id` or `agent_id` is given more than 100 times",
+        },
+    },
+    route_class_override=_OwnerReadRoute,
+)
+
+
+async def get_session_usage(
+    sessions: OwnerSessionAccessDependency, time_zone: Annotated[TimeZone, Query()]
+) -> SessionUsage:
+    """Return what the owner's sessions of the last 30 days came to: by day, agent,
+    client and check rule.
+
+    `time_zone`, an IANA name such as `America/New_York`, sets where a day starts; a
+    session counts on the day of its last activity. A missing or unknown name is 422
+    `invalid_request`. `since` is the start of the first day: with it as
+    `active_since`, `GET /sessions` lists the same sessions.
+    """
+    try:
+        return await sessions.usage(time_zone=time_zone)
+    except AppError as exc:
+        raise _http_error(exc) from exc
+
+
+# Before "/sessions/{session_id}", which matches this path too.
+router.add_api_route(
+    "/sessions/usage",
+    get_session_usage,
+    methods=["GET"],
+    responses={
+        **_OWNER_AUTH,
+        403: {"description": "Only the owner"},
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`time_zone` is missing or no time zone",
         },
     },
     route_class_override=_OwnerReadRoute,

@@ -3677,6 +3677,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | the client's answer to its agent's question, body exactly one of `{"text"}` (1 to 10,000 characters), `{"items": [{"item_id", "value"}]}` and `{"answer": "approve" \| "refuse"}` (a permission question); returns `session_id`, `question_id`, `answer` (for an approval or a refusal), `status` (`accepted`) (see [Waiting for the client](#waiting-for-the-client)) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
 | GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `reason`, `conversation_id` (always null), times, `total_steps` and `steps` (below): first the sessions that wait for the owner and are not among the 100 most recently active (at most 100, the longest wait first), then those 100; `has_more` (true when more sessions match than the 100), `total` and `next_cursor` (below). Optional filters, in both parts and joined with "and": `client_id`, repeatable up to 100 times, each 1 to 128 letters, digits, `.`, `_`, `:` or `-`, an unknown id lists none; `agent_id`, repeatable up to 100 times, `rule_id` and `active_since` (below). Optional `before`: the next 100 older ones. A bad parameter is 422 `invalid_request` with its name in `fields` and fixed text, never the input |
+| GET | `/sessions/usage` | what the owner's sessions of the last 30 days came to (below), for the required query `time_zone`, an IANA name of at most 64 characters: `since`, `days`, `sessions`, `finished`, `failed`, `sessions_by_day`, `failed_by_day`, `agents`, `clients`, `rules`. A missing or unknown name is 422 `invalid_request` with `fields: ["time_zone"]`, never the input |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id` (always null), `opened_at`, `last_activity_at`, `closed_at`, and `waiting_question` (`question_id`, `step_id`, `asked_at`, `text`), the oldest Question that waits for the owner, or null |
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps`, `total_steps` (every Step of the session). No parameter: every Step. Optional query `limit` (1 to 200): the newest `limit` Steps; or `since` (a step id, 1 to 256 characters): that Step and every later one, 404 `step_not_found` with `step_id` when the session has no such Step. Both together, or a bad value or path id, is 422 `invalid_request` naming `limit`, `since` or `session_id`, never the input |
 | POST | `/sessions/{session_id}/record/questions/{question_id}/answer` | the owner's answer to a check rule's question, body `{"answer": "approve" \| "refuse"}`: `session_id`, `question_id`, `answer`, `status` (`accepted`); 404 `session_not_found` or `question_not_found`, 409 `question_not_pending`, 503 `step_store_unavailable` |
@@ -4179,6 +4180,22 @@ waiting rows and the count, so they always agree.
   (from 1), `agent_id`, `state` and `reason`, oldest first: all up to 10; above that the
   first, the last two and the newest that did not complete, at most 20. `total_steps`
   counts them all.
+
+The owner's usage (`usage_for_owner`). It reads the Sessions last active since the first
+of 30 calendar days in the caller's time zone, on `core_session_activity`, then their
+Steps' summaries 500 Sessions at a time; `session/usage.py` adds them up. Nothing is
+stored, and it is not one snapshot. The time zones come from the `tzdata` package: the
+image's system has none.
+
+- A Session counts on the day of its last activity (one after today on the last day),
+  by its state without the closed mark: `finished` is completed or failed, `failed` is
+  failed. What waits, runs, or was denied, refused or canceled is only in `sessions`.
+- `agents`: an agent finished a Session when one of its own Steps completed or failed,
+  and failed it when one failed; its `failed_by_day` goes by the Session. `clients`: by
+  the Session, with the `agents` each called. `rules`: Steps that a check rule denied
+  (`denied`) or asked about (`asked`; of these `waiting` still wait and `refused` were
+  refused).
+- `since` as the list's `active_since` lists the same Sessions.
 
 Chat guard: chat writes refuse the rooms of Sessions that 0.4.x opened with 409 (`require_chat_room`
 in `api_gateway/errors.py`): message sends, room rename/pin, pinned order, room

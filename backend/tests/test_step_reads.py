@@ -244,6 +244,7 @@ async def test_owner_routes_need_the_signed_in_owner(make_rig, monkeypatch):
         record = f"/sessions/{session_id}/record"
         for method, path in (
             ("GET", "/sessions"),
+            ("GET", "/sessions/usage?time_zone=UTC"),
             ("GET", record),
             ("GET", f"/sessions/{session_id}/steps"),
             ("POST", f"{record}/close"),
@@ -391,7 +392,10 @@ async def test_the_lists_and_the_record_read_no_prompt_or_reply(make_rig):
         assert len(projections) == 1
         listed = await client.get("/sessions")
         record = await client.get(f"/sessions/{receipt['session_id']}/record")
-    assert listed.status_code == record.status_code == 200
+        usage = await client.get("/sessions/usage?time_zone=UTC")
+    assert listed.status_code == record.status_code == usage.status_code == 200
+    assert usage.json()["finished"] == 1
+    assert len(projections) == 4
     assert listed.json()["sessions"][0]["state"] == "completed"
     assert listed.json()["sessions"][0]["agents"] == [
         {"agent_id": AGENT_ID, "name": "Echo"}
@@ -455,7 +459,9 @@ async def test_the_owner_list_sort_has_its_index(make_rig):
     assert [("client_id", 1), ("last_activity_at", -1), ("session_id", 1)] in keys
 
 
-@pytest.mark.parametrize("read", ["open", "follow", "list", "mine", "record", "steps"])
+@pytest.mark.parametrize(
+    "read", ["open", "follow", "list", "mine", "usage", "record", "steps"]
+)
 async def test_a_store_failure_on_any_other_read_is_503(make_rig, read, caplog):
     from pymongo.errors import ServerSelectionTimeoutError
 
@@ -480,6 +486,8 @@ async def test_a_store_failure_on_any_other_read_is_503(make_rig, read, caplog):
             response = await client.get("/sessions")
         elif read == "mine":
             response = await client.get("/sessions/mine")
+        elif read == "usage":
+            response = await client.get("/sessions/usage?time_zone=UTC")
         else:
             response = await client.get(f"/sessions/{session_id}/{read}")
     assert response.status_code == 503, response.text

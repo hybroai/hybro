@@ -1716,6 +1716,59 @@
         }
       }
     },
+    "/api/v1/sessions/usage": {
+      "get": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Get Session Usage",
+        "description": "Return what the owner's sessions of the last 30 days came to: by day, agent,\nclient and check rule.\n\n`time_zone`, an IANA name such as `America/New_York`, sets where a day starts; a\nsession counts on the day of its last activity. A missing or unknown name is 422\n`invalid_request`. `since` is the start of the first day: with it as\n`active_since`, `GET /sessions` lists the same sessions.",
+        "operationId": "get_session_usage_api_v1_sessions_usage_get",
+        "parameters": [
+          {
+            "name": "time_zone",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_+/-]{1,64}$",
+              "title": "Time Zone"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionUsage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "503": {
+            "description": "The owner is not known yet, or the step store is unavailable (step_store_unavailable); retry"
+          },
+          "403": {
+            "description": "Only the owner"
+          },
+          "422": {
+            "description": "`time_zone` is missing or no time zone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInvalidRequest"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sessions/mine": {
       "get": {
         "tags": [
@@ -12548,6 +12601,88 @@
         "title": "SessionSummaryStep",
         "description": "One message of a session in the owner's list: its place, agent and state."
       },
+      "SessionUsage": {
+        "properties": {
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since",
+            "description": "The start of the first day."
+          },
+          "days": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Days",
+            "description": "30 calendar days, oldest first, today last."
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "finished": {
+            "type": "integer",
+            "title": "Finished"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "sessions_by_day": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Sessions By Day",
+            "description": "By the day of last activity."
+          },
+          "failed_by_day": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Failed By Day"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/UsageAgent"
+            },
+            "type": "array",
+            "title": "Agents"
+          },
+          "clients": {
+            "items": {
+              "$ref": "#/components/schemas/UsageClient"
+            },
+            "type": "array",
+            "title": "Clients"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/UsageRule"
+            },
+            "type": "array",
+            "title": "Rules"
+          }
+        },
+        "type": "object",
+        "required": [
+          "since",
+          "days",
+          "sessions",
+          "finished",
+          "failed",
+          "sessions_by_day",
+          "failed_by_day",
+          "agents",
+          "clients",
+          "rules"
+        ],
+        "title": "SessionUsage",
+        "description": "The sessions last active in the last 30 days, today included.\n\n``finished`` is completed plus failed, so a failure rate is ``failed`` of\n``finished``. What waits, runs, or was denied, refused or canceled is only in\n``sessions``. Agents and clients come with the most sessions first, then by id;\nrules by id. One without a row had nothing in these days."
+      },
       "SessionWaitingQuestion": {
         "properties": {
           "question_id": {
@@ -13725,6 +13860,153 @@
           "function"
         ],
         "title": "ToolDefinition"
+      },
+      "UsageAgent": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "finished": {
+            "type": "integer",
+            "title": "Finished"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "last_session_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Session At"
+          },
+          "sessions_by_day": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Sessions By Day"
+          },
+          "failed_by_day": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Failed By Day"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "sessions",
+          "finished",
+          "failed",
+          "last_session_at",
+          "sessions_by_day",
+          "failed_by_day"
+        ],
+        "title": "UsageAgent",
+        "description": "An agent with a message in the sessions of the 30 days.\n\n``finished`` counts the sessions in which one of its own messages completed or\nfailed, ``failed`` those in which one failed. ``failed_by_day`` goes by the\nsession's own outcome."
+      },
+      "UsageClient": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "finished": {
+            "type": "integer",
+            "title": "Finished"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/UsageClientAgent"
+            },
+            "type": "array",
+            "title": "Agents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_id",
+          "sessions",
+          "finished",
+          "failed",
+          "agents"
+        ],
+        "title": "UsageClient",
+        "description": "A client's sessions of the 30 days, by their own outcome."
+      },
+      "UsageClientAgent": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "last_session_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Session At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "sessions",
+          "last_session_at"
+        ],
+        "title": "UsageClientAgent",
+        "description": "An agent that a client sent a message to."
+      },
+      "UsageRule": {
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "asked": {
+            "type": "integer",
+            "title": "Asked"
+          },
+          "waiting": {
+            "type": "integer",
+            "title": "Waiting"
+          },
+          "refused": {
+            "type": "integer",
+            "title": "Refused"
+          },
+          "denied": {
+            "type": "integer",
+            "title": "Denied"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule_id",
+          "asked",
+          "waiting",
+          "refused",
+          "denied"
+        ],
+        "title": "UsageRule",
+        "description": "The messages, not sessions, that a check rule denied or asked about.\n\n``waiting`` and ``refused`` are part of ``asked``."
       },
       "UserAttachment": {
         "properties": {

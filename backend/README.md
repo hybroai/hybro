@@ -269,6 +269,8 @@ curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/close
 # is always null: a session has no room.
 curl http://localhost:8000/api/v1/sessions
 curl http://localhost:8000/api/v1/sessions/<session_id>/record
+# What the sessions of the last 30 days came to
+curl 'http://localhost:8000/api/v1/sessions/usage?time_zone=America/New_York'
 curl --request POST http://localhost:8000/api/v1/sessions/<session_id>/record/close
 curl --request DELETE http://localhost:8000/api/v1/sessions/<session_id>/record
 ```
@@ -380,7 +382,8 @@ earlier request's, returns that request's receipt without sending it again.
 A send's `client_request_id` has 1 to 128 characters and no control character
 (422 `invalid_request` otherwise), because it is part of the step's address.
 
-The owner-only routes (`GET /sessions`, `GET /sessions/{session_id}/record`,
+The owner-only routes (`GET /sessions`, `GET /sessions/usage`,
+`GET /sessions/{session_id}/record`,
 `POST /sessions/{session_id}/record/close`,
 `DELETE /sessions/{session_id}/record`) and the room routes behind
 `conversation_id` need the owner's sign-in. The MCP adapter

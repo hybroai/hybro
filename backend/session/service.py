@@ -24,7 +24,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequen
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
@@ -38,6 +40,7 @@ from common.observability import events as E
 from common.observability import get_logger, log_id, log_ids
 from common.protocols import AgentNetworkTargetResolver, PreparedFileStream
 from common.utils.agent_card_skills import agent_card_skills
+from common.utils.time import utcnow
 from events import Change, EventLog, Lost
 from execution import (
     AgentCall,
@@ -86,6 +89,7 @@ from models.session import (
     SessionStepStatus,
     SessionSummary,
     SessionSummaryStep,
+    SessionUsage,
     SessionWaitingQuestion,
 )
 from session.answers import read_answer
@@ -114,11 +118,14 @@ from session.steps import (
     whole_ms,
 )
 from session.stream import StepEventStream, StreamSlots
+from session.usage import UsageCount
 
 logger = get_logger(__name__)
 
 READ_PAGE = 200
 LIST_LIMIT = 100
+# The Sessions whose Steps the usage read holds at a time.
+USAGE_CHUNK = 500
 # A longer Session's row of the owner's list shows only some of its Steps.
 ROW_STEPS_ALL = 10
 ROW_STEPS_MAX = 20
@@ -895,6 +902,21 @@ class SessionService:
                 active_since=active_since,
             )
             return await self._list_for_owner(where, before)
+
+    async def usage_for_owner(self, time_zone: str) -> SessionUsage:
+        """What the Sessions of the last 30 days came to, by the days of this zone.
+        It is not one snapshot: a Session that changes meanwhile may be missing or
+        count as before."""
+        count = UsageCount(ZoneInfo(time_zone), utcnow())
+        async with _reading("all", "owner_usage"):
+            records = await self._sessions.newest(
+                SessionFilter(active_since=count.since), limit=None
+            )
+            for some in batched(records, USAGE_CHUNK):
+                found = await self._steps.summaries([r.session_id for r in some])
+                for record in some:
+                    count.add(record, found[record.session_id])
+        return count.usage()
 
     async def record_for_owner(self, session_id: str) -> SessionOwnerRecord:
         async with _reading(session_id, "owner_record"):

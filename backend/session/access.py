@@ -23,6 +23,7 @@ from models.session import (
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
+    SessionUsage,
 )
 from session.protocols import CallerCheck, SessionEventStream
 from session.service import SessionService
@@ -131,6 +132,9 @@ class BoundOwnerSessionAccess:
             active_since=active_since,
             before=before,
         )
+
+    async def usage(self, *, time_zone: str) -> SessionUsage:
+        return await self._service.usage_for_owner(time_zone)
 
     async def get_record(self, session_id: str) -> SessionOwnerRecord:
         return await self._service.record_for_owner(session_id)

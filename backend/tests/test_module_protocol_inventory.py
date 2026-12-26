@@ -179,6 +179,7 @@ EXPECTED_METHODS = {
             "get_record",
             "get_steps",
             "list_sessions",
+            "usage",
         },
         "SessionAccess": {
             "add_file",

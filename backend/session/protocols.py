@@ -26,6 +26,7 @@ from models.session import (
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
+    SessionUsage,
 )
 from session.models import (
     OpenStep,
@@ -142,6 +143,8 @@ class OwnerSessionAccess(Protocol):
         active_since: datetime | None,
         before: str | None,
     ) -> SessionListResponse: ...
+
+    async def usage(self, *, time_zone: str) -> SessionUsage: ...
 
     async def get_record(self, session_id: str) -> SessionOwnerRecord: ...
 

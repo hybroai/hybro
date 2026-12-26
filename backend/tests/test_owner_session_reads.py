@@ -7,15 +7,18 @@ real MongoDB, which returns times without a zone.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from typing import Any
+from zoneinfo import ZoneInfo, reset_tzpath
 
 import pytest
 
 from common.utils.time import utcnow
 from session import service as session_service
-from session.models import SessionRecord, StepRecord, StepState
+from session.models import SessionRecord, StepRecord, StepState, StepSummary
 from session.steps import whole_ms
+from session.usage import UsageCount
 from tests._core_mongo import MONGO_KINDS, core_mongo
 from tests._step_rig import AGENT_ID, StepRig
 from tests.fakes.mongo_collection import FakeMongo
@@ -351,3 +354,463 @@ async def test_the_filters_read_their_index(rig, index, query):
     winning = str(plan["queryPlanner"]["winningPlan"])
     assert f"'indexName': '{index}'" in winning
     assert "COLLSCAN" not in winning
+
+
+# -- the counting ------------------------------------------------------------------
+
+UTC_ZONE = ZoneInfo("UTC")
+DENIED = step("denied", "denied_by_rule", rule="r1")
+REFUSED = step("denied", "refused_by_owner", rule="r1")
+WAITING = step("waiting_on_owner", rule="r1")
+
+
+def record(
+    session_id: str = "s",
+    at: datetime = NOW,
+    client: str = "c1",
+    status: str = "open",
+) -> SessionRecord:
+    return SessionRecord(
+        session_id=session_id,
+        client_id=client,
+        client_label=None,
+        title=None,
+        status=status,
+        opened_at=at,
+        last_activity_at=at,
+    )
+
+
+def summaries(*steps: dict[str, Any]) -> list[StepSummary]:
+    return [
+        StepSummary(
+            step_id=f"m{number}",
+            agent_id=fields["agent_id"],
+            agent_name=None,
+            state=fields["state"],
+            error_code=fields["code"],
+            rule_id=fields["rule_id"],
+        )
+        for number, fields in enumerate(steps, 1)
+    ]
+
+
+def rule_counts(asked: int = 0, **others: int) -> dict[str, int]:
+    return {"asked": asked, "waiting": 0, "refused": 0, "denied": 0} | others
+
+
+NEITHER, FINISHED, FAILED = (0, 0), (1, 0), (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("steps", "status", "session", "agent", "rule"),
+    [
+        pytest.param([step()], "open", FINISHED, FINISHED, None, id="completed"),
+        pytest.param(
+            [step("failed", "agent_failed")], "open", FAILED, FAILED, None, id="failed"
+        ),
+        pytest.param(
+            [step("failed", "agent_failed")],
+            "closed",
+            FAILED,
+            FAILED,
+            None,
+            id="failed, then the session was closed",
+        ),
+        pytest.param(
+            [step("canceled", "client_canceled")],
+            "open",
+            NEITHER,
+            NEITHER,
+            None,
+            id="canceled by the client",
+        ),
+        pytest.param(
+            [step("canceled", "session_closed")],
+            "closed",
+            NEITHER,
+            NEITHER,
+            None,
+            id="stopped by the close",
+        ),
+        pytest.param(
+            [DENIED], "open", NEITHER, NEITHER, rule_counts(denied=1), id="denied"
+        ),
+        pytest.param(
+            [REFUSED], "open", NEITHER, NEITHER, rule_counts(1, refused=1), id="refused"
+        ),
+        pytest.param(
+            [WAITING], "open", NEITHER, NEITHER, rule_counts(1, waiting=1), id="waiting"
+        ),
+        pytest.param(
+            [step("denied", "refused_by_owner")],
+            "open",
+            NEITHER,
+            NEITHER,
+            None,
+            id="refused, copied from 0.4.x",
+        ),
+        pytest.param(
+            [step(rule="r1")], "open", FINISHED, FINISHED, rule_counts(1), id="approved"
+        ),
+        pytest.param(
+            [step("failed", "question_expired", rule="r1")],
+            "open",
+            FAILED,
+            FAILED,
+            rule_counts(1),
+            id="asked, no answer in time",
+        ),
+        pytest.param(
+            [step("canceled", "client_canceled", rule="r1")],
+            "open",
+            NEITHER,
+            NEITHER,
+            rule_counts(1),
+            id="asked, then canceled",
+        ),
+        pytest.param(
+            [step("canceled", "session_closed", rule="r1")],
+            "closed",
+            NEITHER,
+            NEITHER,
+            rule_counts(1),
+            id="asked, then closed",
+        ),
+        pytest.param(
+            [step("waiting_on_client")], "open", NEITHER, NEITHER, None, id="asks"
+        ),
+        pytest.param([step("running")], "open", NEITHER, NEITHER, None, id="running"),
+        pytest.param(
+            [step("failed", "agent_failed"), step()],
+            "open",
+            FINISHED,
+            FAILED,
+            None,
+            id="failed, then completed",
+        ),
+        pytest.param(
+            [step(), WAITING],
+            "open",
+            NEITHER,
+            FINISHED,
+            rule_counts(1, waiting=1),
+            id="completed, and another waits",
+        ),
+        pytest.param(
+            [DENIED, DENIED, REFUSED, WAITING],
+            "open",
+            NEITHER,
+            NEITHER,
+            rule_counts(2, waiting=1, refused=1, denied=2),
+            id="messages, not sessions",
+        ),
+    ],
+)
+def test_what_a_session_with_one_agent_counts(steps, status, session, agent, rule):
+    count = UsageCount(UTC_ZONE, NOW)
+    count.add(record(status=status), summaries(*steps))
+    usage = count.usage()
+    assert (usage.sessions, usage.finished, usage.failed) == (1, *session)
+    assert usage.sessions_by_day == [0] * 29 + [1]
+    assert usage.failed_by_day == [0] * 29 + [session[1]]
+    (row,) = usage.agents
+    assert (row.agent_id, row.sessions) == (AGENT_ID, 1)
+    assert (row.finished, row.failed) == agent
+    assert row.last_session_at == NOW
+    # An agent's days go by the session's outcome.
+    assert row.sessions_by_day == usage.sessions_by_day
+    assert row.failed_by_day == usage.failed_by_day
+    (client,) = usage.clients
+    assert (client.client_id, client.sessions) == ("c1", 1)
+    assert (client.finished, client.failed) == session
+    assert [(a.agent_id, a.sessions) for a in client.agents] == [(AGENT_ID, 1)]
+    assert [row.model_dump() for row in usage.rules] == (
+        [{"rule_id": "r1", **rule}] if rule else []
+    )
+
+
+def test_a_session_of_two_agents_counts_once_and_in_both_rows():
+    count = UsageCount(UTC_ZONE, NOW)
+    count.add(
+        record(), summaries(step("failed", "agent_failed", agent="a"), step(agent="b"))
+    )
+    usage = count.usage()
+    assert (usage.sessions, usage.finished, usage.failed) == (1, 1, 0)
+    assert [(a.agent_id, a.sessions, a.finished, a.failed) for a in usage.agents] == [
+        ("a", 1, 1, 1),
+        ("b", 1, 1, 0),
+    ]
+    assert usage.agents[0].failed_by_day == [0] * 30
+
+
+def test_a_session_without_an_agent_has_no_agent_row():
+    count = UsageCount(UTC_ZONE, NOW)
+    count.add(record("empty"), [])
+    count.add(record("unread"), summaries(step("failed", "x", agent=None)))
+    usage = count.usage()
+    assert (usage.sessions, usage.finished, usage.failed) == (2, 1, 1)
+    assert usage.agents == []
+    assert [(c.sessions, c.agents) for c in usage.clients] == [(2, [])]
+
+
+def test_the_rows_are_in_order_of_their_sessions():
+    count = UsageCount(UTC_ZONE, NOW)
+    for n, (client, agent) in enumerate(
+        [("c2", "b"), ("c2", "a"), ("c1", "c"), ("c3", "c"), ("c3", "a")]
+    ):
+        rule = f"r{9 - n}"
+        count.add(
+            record(f"s{n}", NOW - n * DAY, client),
+            summaries(step(agent=agent, rule=rule)),
+        )
+    usage = count.usage()
+    assert [(a.agent_id, a.sessions) for a in usage.agents] == [
+        ("a", 2),
+        ("c", 2),
+        ("b", 1),
+    ]
+    assert usage.agents[0].last_session_at == NOW - DAY
+    assert [c.client_id for c in usage.clients] == ["c2", "c3", "c1"]
+    assert [a.agent_id for a in usage.clients[0].agents] == ["a", "b"]
+    assert [r.rule_id for r in usage.rules] == ["r5", "r6", "r7", "r8", "r9"]
+
+
+def test_an_agents_last_session_does_not_hang_on_the_order():
+    count = UsageCount(UTC_ZONE, NOW)
+    for n in (2, 0, 1):
+        count.add(record(f"s{n}", NOW - n * DAY), summaries(step()))
+    usage = count.usage()
+    assert usage.agents[0].last_session_at == NOW
+    assert usage.clients[0].agents[0].last_session_at == NOW
+
+
+# -- the days ----------------------------------------------------------------------
+
+
+def at(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
+def day_of(count: UsageCount, *times: str) -> list[str]:
+    """The day each time is counted on."""
+    days = []
+    for time in times:
+        before = list(count.usage().sessions_by_day)
+        count.add(record(at=at(time)), [])
+        after = count.usage()
+        ((day, _),) = [
+            (day, new)
+            for day, old, new in zip(
+                after.days, before, after.sessions_by_day, strict=True
+            )
+            if new != old
+        ]
+        days.append(day.isoformat())
+    return days
+
+
+@pytest.mark.parametrize(
+    ("zone", "now", "since", "days"),
+    [
+        # Dates of the past, whose rules no new time-zone data changes.
+        # November 3 has 25 hours: 04:00Z to 05:00Z the next day.
+        (
+            "America/New_York",
+            "2024-11-20T12:00:00Z",
+            "2024-10-22T04:00:00Z",
+            {
+                "2024-11-03T03:59:59.999Z": "2024-11-02",
+                "2024-11-03T04:00:00Z": "2024-11-03",
+                "2024-11-04T04:59:59.999Z": "2024-11-03",
+                "2024-11-04T05:00:00Z": "2024-11-04",
+            },
+        ),
+        # March 10 has 23 hours: 05:00Z to 04:00Z the next day.
+        (
+            "America/New_York",
+            "2024-03-20T12:00:00Z",
+            "2024-02-20T05:00:00Z",
+            {
+                "2024-03-10T04:59:59.999Z": "2024-03-09",
+                "2024-03-10T05:00:00Z": "2024-03-10",
+                "2024-03-11T03:59:59.999Z": "2024-03-10",
+                "2024-03-11T04:00:00Z": "2024-03-11",
+            },
+        ),
+        # September 8, the first day, starts at 01:00: its midnight is skipped.
+        (
+            "America/Santiago",
+            "2024-10-07T12:00:00Z",
+            "2024-09-08T04:00:00Z",
+            {
+                "2024-09-08T04:00:00Z": "2024-09-08",
+                "2024-09-09T02:59:59.999Z": "2024-09-08",
+                "2024-09-09T03:00:00Z": "2024-09-09",
+            },
+        ),
+        # November 3, the first day, has its midnight twice.
+        (
+            "America/Havana",
+            "2024-12-02T12:00:00Z",
+            "2024-11-03T04:00:00Z",
+            {
+                "2024-11-03T04:00:00Z": "2024-11-03",
+                "2024-11-03T05:00:00Z": "2024-11-03",
+                "2024-11-04T04:59:59.999Z": "2024-11-03",
+                "2024-11-04T05:00:00Z": "2024-11-04",
+            },
+        ),
+        # Ahead of UTC, it is already the 26th.
+        (
+            "Pacific/Auckland",
+            "2024-12-25T11:00:00Z",
+            "2024-11-26T11:00:00Z",
+            {
+                "2024-11-26T11:00:00Z": "2024-11-27",
+                "2024-12-25T10:59:59.999Z": "2024-12-25",
+                "2024-12-25T11:00:00Z": "2024-12-26",
+            },
+        ),
+    ],
+)
+def test_the_days_are_those_of_the_time_zone(zone, now, since, days):
+    count = UsageCount(ZoneInfo(zone), at(now))
+    assert count.since == at(since)
+    assert count.since.utcoffset() == timedelta()
+    usage = count.usage()
+    assert len(usage.days) == 30
+    assert usage.days[-1] == at(now).astimezone(ZoneInfo(zone)).date()
+    assert {b - a for a, b in pairwise(usage.days)} == {DAY}
+    assert day_of(count, *days) == list(days.values())
+
+
+def test_an_activity_after_today_is_on_the_last_day():
+    count = UsageCount(UTC_ZONE, NOW)
+    count.add(record(at=NOW + 3 * DAY), summaries(step()))
+    usage = count.usage()
+    assert usage.sessions_by_day == [0] * 29 + [1]
+    assert usage.agents[0].sessions_by_day == [0] * 29 + [1]
+
+
+# -- the usage route ---------------------------------------------------------------
+
+
+@pytest.fixture
+def image_zones():
+    """Read time zones as the image does, which has only the package's."""
+    ZoneInfo.clear_cache()
+    reset_tzpath(to=[])
+    yield
+    reset_tzpath()
+    ZoneInfo.clear_cache()
+
+
+async def usage_of(rig: StepRig, zone: str = "America/New_York") -> dict[str, Any]:
+    return await get(rig, "/sessions/usage", time_zone=zone)
+
+
+async def test_the_usage_of_a_new_hybro_is_all_zero(rig, image_zones):
+    usage = await usage_of(rig)
+    zone = ZoneInfo("America/New_York")
+    today = datetime.now(zone).date()
+    assert usage.pop("days") == [str(today - n * DAY) for n in reversed(range(30))]
+    since = datetime.combine(today - 29 * DAY, datetime.min.time(), zone)
+    assert at(usage["since"]) == since
+    assert usage.pop("since").endswith("Z")
+    assert usage == {
+        "sessions": 0,
+        "finished": 0,
+        "failed": 0,
+        "sessions_by_day": [0] * 30,
+        "failed_by_day": [0] * 30,
+        "agents": [],
+        "clients": [],
+        "rules": [],
+    }
+
+
+async def test_the_usage_counts_thirty_days(rig, image_zones, monkeypatch):
+    # The Steps are read for two Sessions at a time.
+    monkeypatch.setattr(session_service, "USAGE_CHUNK", 2)
+    before = await usage_of(rig)
+    since = at(before["since"])
+    zone = ZoneInfo("America/New_York")
+    last = datetime.fromisoformat(before["days"][-1]).replace(tzinfo=zone)
+    last = last.astimezone(UTC)
+    await store(rig, "new", step(agent="a1"), step(agent="a2"), at=last, client="c1")
+    await store(rig, "failed", step("failed", "x", agent="a1"), at=last)
+    await store(rig, "first", step(agent="a1", rule="r1"), at=since)
+    await store(rig, "closed", step(agent="a1"), at=since + DAY, status="closed")
+    await store(rig, "empty", at=since)
+    await store(rig, "old", step(agent="a1"), at=since - timedelta(milliseconds=1))
+    await store(rig, "deleted", step(agent="a1"), at=last)
+    async with rig.client() as client:
+        assert (await client.delete("/sessions/deleted/record")).status_code == 200
+
+    usage = await usage_of(rig)
+    assert (usage["sessions"], usage["finished"], usage["failed"]) == (5, 4, 1)
+    assert usage["sessions_by_day"] == [2, 1] + [0] * 27 + [2]
+    assert usage["failed_by_day"] == [0] * 29 + [1]
+    first, second = usage["agents"]
+    assert first == {
+        "agent_id": "a1",
+        "sessions": 4,
+        "finished": 4,
+        "failed": 1,
+        "last_session_at": usage["clients"][0]["agents"][0]["last_session_at"],
+        "sessions_by_day": [1, 1] + [0] * 27 + [2],
+        "failed_by_day": [0] * 29 + [1],
+    }
+    assert (
+        first["last_session_at"].endswith("Z") and at(first["last_session_at"]) == last
+    )
+    assert (second["agent_id"], second["sessions"]) == ("a2", 1)
+    assert [
+        (c["client_id"], c["sessions"], c["finished"], c["failed"])
+        for c in usage["clients"]
+    ] == [("no_token", 4, 3, 1), ("c1", 1, 1, 0)]
+    assert usage["rules"] == [
+        {"rule_id": "r1", "asked": 1, "waiting": 0, "refused": 0, "denied": 0}
+    ]
+    # A page puts an agent's count next to its filtered list.
+    for agent in (first, second):
+        listed = await get(
+            rig,
+            "/sessions",
+            agent_id=agent["agent_id"],
+            active_since=usage["since"],
+        )
+        assert listed["total"] == agent["sessions"]
+
+
+@pytest.mark.parametrize(
+    "zone",
+    [
+        None,
+        "",
+        "Secret/Word",
+        "America",
+        "America/",
+        "/etc/passwd",
+        "../../etc/passwd",
+        "Secret Word",
+        "Secret" * 11,
+        "tzdata/zones",
+        "zones",
+        "zone1970.tab",
+    ],
+)
+async def test_a_bad_time_zone_is_422_without_an_echo(
+    make_rig, image_zones, zone, caplog
+):
+    rig = await make_rig()
+    async with rig.client() as client:
+        response = await client.get(
+            "/sessions/usage", params={} if zone is None else {"time_zone": zone}
+        )
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert (detail["code"], detail["fields"]) == ("invalid_request", ["time_zone"])
+    for word in ("Secret", "America/", "passwd", "zone1970"):
+        assert word not in caplog.text + response.text.replace("America/New_York", "")
