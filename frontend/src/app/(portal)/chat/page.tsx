@@ -20,7 +20,6 @@ import type { PendingAttachment } from "@/lib/types/attachments"
 import type { Agent } from "@/lib/types/agent"
 import type { ChatMode } from "@/lib/types/chat-mode"
 import { DEFAULT_CHAT_MODE, chatModeToExecutionMode } from "@/lib/types/chat-mode"
-import { cn } from "@/lib/utils"
 import { useRoomUiStore } from "@/stores/room-ui-store"
 import { UseCaseCard } from "@/components/use-case-card"
 import { BLOCKED_COMPOSER_PLACEHOLDER, SetupBanner } from "@/components/setup/setup-banner"
@@ -266,23 +265,7 @@ function ChatPageContent() {
                 <div className="w-full flex flex-col items-center">
                     {/* Header */}
                     <div className="w-full max-w-3xl text-center mb-6 md:mb-8">
-                        <h1 className="text-3xl md:text-4xl font-bold mb-2">
-                            <span
-                                className={cn(
-                                    "font-bold font-spaceGrotesk text-[hsl(var(--color-hybro-hy))] mr-2",
-                                )}
-                            >
-                                HY
-                            </span>
-                            <span
-                                className={cn(
-                                    "font-bold font-spaceGrotesk text-[hsl(var(--color-hybro-bro-strong))] dark:text-[hsl(var(--color-hybro-bro))]",
-                                )}
-                            >
-                                BRO
-                            </span>
-                            <span className="ml-2 text-icon-exclaim inline-block text-3xl skew-x-150 scale-150 rotate-6">!</span>
-                        </h1>
+                        <h1 className="font-title text-[40px] leading-tight mb-2">Hybro!</h1>
                         <p className="text-muted-foreground">
                             What would you like to work on today?
                         </p>

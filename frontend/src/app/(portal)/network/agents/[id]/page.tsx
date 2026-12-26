@@ -249,7 +249,7 @@ export default function ConsumerAgentProfilePage() {
                   </Avatar>
                 </div>
                 <div className="space-y-2">
-                  <CardTitle className="text-2xl font-semibold">{info.name}</CardTitle>
+                  <CardTitle className="font-title text-[29px] leading-tight font-normal">{info.name}</CardTitle>
                   <Badge variant="secondary" className="gap-1.5">
                     <ShieldCheck className="h-3 w-3" />
                     Built-in System Agent
@@ -385,7 +385,7 @@ export default function ConsumerAgentProfilePage() {
 
             <div className="space-y-2 min-w-0">
               <div className="flex flex-wrap items-start gap-3">
-                <h1 className="text-2xl font-semibold tracking-tight">{card.name}</h1>
+                <h1 className="font-title text-[29px] leading-tight">{card.name}</h1>
                 <div className="flex flex-col items-start gap-1.5">
                   <StatusIndicator
                     view={agentStatusView(agent.status, agent.inactive_reason)}
@@ -498,7 +498,7 @@ export default function ConsumerAgentProfilePage() {
             {canUnregister && (
               <AlertDialog>
                 <AlertDialogTrigger asChild>
-                  <Button variant="danger" disabled={unregistering}>
+                  <Button variant="destructive" disabled={unregistering}>
                     <Trash2 className="h-4 w-4 mr-2" />
                     {unregistering ? "Unregistering…" : "Unregister agent"}
                   </Button>
@@ -513,9 +513,7 @@ export default function ConsumerAgentProfilePage() {
                   </AlertDialogHeader>
                   <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction asChild>
-                      <Button variant="dangerSolid" onClick={handleUnregister}>Unregister agent</Button>
-                    </AlertDialogAction>
+                    <AlertDialogAction variant="destructive" onClick={handleUnregister}>Unregister agent</AlertDialogAction>
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>

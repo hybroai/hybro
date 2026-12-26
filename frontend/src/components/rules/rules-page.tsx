@@ -17,7 +17,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -276,7 +276,7 @@ function DeleteRuleDialog({ rule, position, agents, onClose, returnFocus, onRefu
           <AlertDialogCancel disabled={remove.isPending}>Cancel</AlertDialogCancel>
           <AlertDialogAction
             aria-disabled={remove.isPending}
-            className={buttonVariants({ variant: 'destructive' })}
+            variant="destructive"
             // Keep the dialog open until the backend answers; aria-disabled keeps the focus.
             onClick={event => { event.preventDefault(); if (!remove.isPending) remove.mutate() }}
           >

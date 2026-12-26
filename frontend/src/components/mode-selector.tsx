@@ -124,7 +124,7 @@ export function ModeSelector({
           <DropdownMenuContent
             side="top"
             align="start"
-            className="min-w-[210px] border border-border/50 shadow-lg z-50 bg-background/95 backdrop-blur-md"
+            className="min-w-[210px]"
           >
             {Object.entries(SELECTABLE_MODE_CONFIG).map(([key, config]) => {
               const modeKey = key as SelectableChatMode

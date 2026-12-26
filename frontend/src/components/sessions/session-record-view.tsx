@@ -17,7 +17,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { HitlResponseBar, type HitlBatchAnswer, type HitlPromptView } from '@/components/composer/HitlResponseBar'
 import { MarkdownContent } from '@/components/markdown-content'
@@ -519,14 +519,14 @@ function DetailsPanel({ record, requests, closing, onClose, deleting, onDelete }
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>Keep open</AlertDialogCancel>
-              <AlertDialogAction onClick={onClose} className={buttonVariants({ variant: 'destructive' })}>Close</AlertDialogAction>
+              <AlertDialogAction onClick={onClose} variant="destructive">Close</AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
       ) : null}
       <AlertDialog>
         <AlertDialogTrigger asChild>
-          <Button variant="danger" disabled={deleting || closing} className="w-full">
+          <Button variant="destructive" disabled={deleting || closing} className="w-full">
             {deleting ? <Loader2 className="animate-spin" data-icon="inline-start" aria-hidden="true" /> : null}
             Delete session
           </Button>
@@ -540,7 +540,7 @@ function DetailsPanel({ record, requests, closing, onClose, deleting, onDelete }
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep session</AlertDialogCancel>
-            <AlertDialogAction onClick={onDelete} className={buttonVariants({ variant: 'destructive' })}>Delete</AlertDialogAction>
+            <AlertDialogAction onClick={onDelete} variant="destructive">Delete</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -802,7 +802,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
         <section aria-labelledby="session-title" className="flex min-w-0 max-w-3xl flex-col gap-6">
           {/* The status line sits out of flow in the gap under the title, so it never moves the Steps. */}
           <div className="relative">
-            <h1 id="session-title" className="text-2xl font-semibold tracking-tight">{sessionName(data)}</h1>
+            <h1 id="session-title" className="font-title text-[29px] leading-tight">{sessionName(data)}</h1>
             {steps.isError && steps.data ? (
               <p role="status" className="absolute right-0 top-full mt-1 text-xs text-muted-foreground">Couldn&apos;t refresh. Retrying.</p>
             ) : null}

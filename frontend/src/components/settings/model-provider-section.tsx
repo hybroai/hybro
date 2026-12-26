@@ -53,8 +53,8 @@ const IMAGE_SIZE_LABELS: Record<ImageSize, string> = {
 const LOGIN_POLL_MS = 2000
 
 export const SELECT_CLASS = cn(
-  "border-input dark:bg-input/30 flex h-9 w-full min-w-0 rounded-md border bg-transparent px-3 py-1 text-base shadow-xs outline-none md:text-sm",
-  "focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50",
+  "border-input flex h-9 w-full min-w-0 rounded-md border bg-muted px-3 py-1 text-base md:text-sm",
+  "disabled:cursor-not-allowed disabled:opacity-50",
 )
 
 /** What the status card says, from the saved status and any sign-in in progress here. */

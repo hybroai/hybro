@@ -30,7 +30,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import {
@@ -768,7 +768,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, keepOuts
                     <AlertDialogCancel>Go back</AlertDialogCancel>
                     <AlertDialogAction
                       onClick={() => { void onCancel(current.hitlId, current.interactionId) }}
-                      className={buttonVariants({ variant: 'destructive' })}
+                      variant="destructive"
                     >
                       Reject request
                     </AlertDialogAction>

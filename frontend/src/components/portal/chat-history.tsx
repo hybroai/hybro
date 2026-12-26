@@ -417,7 +417,7 @@ export function ChatHistory({ enabled, userId }: { enabled: boolean; userId: str
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90 shadow-none"
+              variant="destructive"
               disabled={deleteMutation.isPending}
               onClick={() => {
                 if (!deleteTarget) return

@@ -7,7 +7,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   return (
     <div className="page-container">
       <div className="page-content flex flex-col gap-6">
-        <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+        <h1 className="font-title text-[29px] leading-tight">Settings</h1>
         <SettingsTabs />
         <RestartBanner />
         <SettingsPanes />

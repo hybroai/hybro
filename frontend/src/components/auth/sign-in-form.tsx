@@ -35,7 +35,7 @@ export function SignInForm({ redirectUrl }: { redirectUrl: string }) {
   return (
     <Card className="w-full max-w-sm">
       <CardHeader>
-        <CardTitle>Sign in to Hybro</CardTitle>
+        <CardTitle className="font-title text-[23px] leading-[1.3] font-normal">Sign in to Hybro</CardTitle>
         <CardDescription>Sign in as the owner of this instance.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

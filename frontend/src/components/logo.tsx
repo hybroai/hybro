@@ -26,23 +26,8 @@ export function Logo({
       hideOnMobile && "max-sm:hidden",
       className
     )}>
-      <Link href={routes.overview} className="flex items-center gap-0.5">
-        <span
-          className={cn(
-            "font-bold font-spaceGrotesk text-[hsl(var(--color-hybro-hy))]",
-            sizeClasses[size]
-          )}
-        >
-          HY
-        </span>
-        <span
-          className={cn(
-            "font-bold font-spaceGrotesk text-[hsl(var(--color-hybro-bro))]",
-            sizeClasses[size]
-          )}
-        >
-          BRO
-        </span>
+      <Link href={routes.overview} className={cn("font-title text-foreground", sizeClasses[size])}>
+        Hybro
       </Link>
     </div>
   )

@@ -123,7 +123,7 @@ export function OverviewPage() {
     <div className="page-container">
       <div className="page-content flex flex-col gap-8">
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
+          <h1 className="font-title text-[29px] leading-tight">Overview</h1>
           <div className="flex gap-2">
             <Button variant="secondary" asChild>
               <Link href={routes.registerAgent}><Plus data-icon="inline-start" aria-hidden="true" />Add agent</Link>

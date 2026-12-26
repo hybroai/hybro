@@ -15,7 +15,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -234,7 +234,7 @@ function TokenActionDialog({ client, action, onClose, returnFocus }: { client: C
           <AlertDialogCancel disabled={run.isPending}>Cancel</AlertDialogCancel>
           <AlertDialogAction
             disabled={run.isPending}
-            className={buttonVariants({ variant: 'destructive' })}
+            variant="destructive"
             // Keep the dialog open until the backend answers.
             onClick={event => { event.preventDefault(); run.mutate() }}
           >

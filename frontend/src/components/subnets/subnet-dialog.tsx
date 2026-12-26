@@ -119,7 +119,7 @@ export function SubnetDialog({
                   onChange={event => setDescription(event.target.value)}
                   placeholder="What can this subnet help with?"
                   rows={4}
-                  className="min-h-24 w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
+                  className="min-h-24 w-full resize-y rounded-lg border border-input bg-muted px-3 py-2 text-sm placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
                 />
               </Field>
               <p className="text-xs leading-relaxed text-muted-foreground">
@@ -149,7 +149,7 @@ export function SubnetDialog({
           ) : null}
           <DialogFooter className="border-t px-6 py-4">
             {onDelete ? (
-              <Button type="button" variant="danger" className="sm:mr-auto" disabled={busy} onClick={onDelete}>
+              <Button type="button" variant="destructive" className="sm:mr-auto" disabled={busy} onClick={onDelete}>
                 Delete subnet
               </Button>
             ) : null}
