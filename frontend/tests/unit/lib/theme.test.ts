@@ -122,7 +122,7 @@ const FIXED: [what: string, pattern: RegExp, allowed: string[]][] = [
     // Code moves the focus here, or a parent shows it.
     'components/composer/HitlResponseBar.tsx', 'components/rules/rules-page.tsx', 'components/sessions/conversation.tsx',
     'components/ui/questionnaire.tsx', 'components/ui/dropdown-menu.tsx', 'components/room-chat-input.tsx', 'components/networks/networks.css',
-    'components/portal/portal-frame.tsx', 'components/data-table.tsx', 'components/side-pane.tsx', 'components/settings/provider-dialog.tsx',
+    'components/portal/portal-frame.tsx', 'components/data-table.tsx', 'components/side-pane.tsx', 'components/settings/provider-dialog.tsx', 'components/settings/form-rows.tsx',
   ]],
   ['its own focus ring', /\bfocus(?:-visible)?:(?:ring|border)\b/, []],
   ['a hover that a card hides', /\bhover:bg-muted(?!-)/, []],

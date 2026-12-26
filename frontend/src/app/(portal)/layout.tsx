@@ -2,7 +2,6 @@ import type React from 'react'
 import type { Metadata } from 'next'
 import '@/app/globals.css'
 import { PortalFrame } from '@/components/portal/portal-frame'
-import { SettingsDialogProvider } from '@/components/settings/settings-dialog-provider'
 import { AuthGate, AuthProvider } from '@/lib/auth'
 
 export const metadata: Metadata = {
@@ -20,10 +19,8 @@ export default function PortalLayout({
     // The one gate: every portal page needs the owner's sign-in.
     <AuthProvider>
       <AuthGate>
-        <SettingsDialogProvider>
-          <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-          <PortalFrame>{children}</PortalFrame>
-        </SettingsDialogProvider>
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+        <PortalFrame>{children}</PortalFrame>
       </AuthGate>
     </AuthProvider>
   )

@@ -1,14 +1,17 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 
 /** The look of a text field in these rows. */
 export const FIELD_CLASS = 'rounded-lg border-0 px-[11px] aria-invalid:border md:text-[13.5px] max-md:h-11'
 
-/** A row of a settings page: its name and help at the left, the fields at the right, one below the other on a phone. */
-export function FormGroup2({ title, help, children }: { title: ReactNode; help?: string; children: ReactNode }) {
+/** The look of a window with such fields. It scrolls inside when the screen is small. */
+export const WINDOW_CLASS = 'max-h-[calc(100dvh-24px)] overflow-y-auto px-5 pt-[18px] pb-5 sm:max-w-[520px]'
+
+/** A row of a settings page: its name and help at the left, the fields at the right, one below the other on a phone. With `headingRef` code can move the focus to its name. */
+export function FormGroup2({ title, help, headingRef, children }: { title: string; help?: string; headingRef?: Ref<HTMLHeadingElement>; children: ReactNode }) {
   return (
     <section className="grid max-w-[880px] gap-x-7 gap-y-3 border-b py-6 first:pt-1 last:border-b-0 md:grid-cols-[minmax(0,3fr)_minmax(0,7fr)]">
       <div>
-        <h2 className="text-[15px] font-medium">{title}</h2>
+        <h2 ref={headingRef} tabIndex={headingRef ? -1 : undefined} className="text-[15px] font-medium outline-none">{title}</h2>
         {help ? <p className="text-[13px] text-muted-foreground">{help}</p> : null}
       </div>
       <div className="flex min-w-0 flex-col gap-[18px]">{children}</div>

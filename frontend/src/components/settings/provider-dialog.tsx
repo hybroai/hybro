@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Loader2 } from 'lucide-react'
-import { FIELD_CLASS, Field, noteId } from '@/components/settings/form-rows'
+import { FIELD_CLASS, Field, WINDOW_CLASS, noteId } from '@/components/settings/form-rows'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -268,7 +268,7 @@ export function ProviderDialog({ status, keyOnly, onSaved, onClose, returnFocus 
   return (
     <Dialog open onOpenChange={open => { if (!open && !saving) onClose() }}>
       <DialogContent
-        className="max-h-[calc(100dvh-24px)] overflow-y-auto px-5 pt-[18px] pb-5 sm:max-w-[520px]"
+        className={WINDOW_CLASS}
         onOpenAutoFocus={event => {
           event.preventDefault()
           const content = event.currentTarget as HTMLElement

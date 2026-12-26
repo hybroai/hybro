@@ -283,7 +283,8 @@ test.describe('with touch', () => {
 
     await page.getByRole('menuitem', { name: 'Account' }).click()
     await expect(menu).toHaveCount(0)
-    const name = page.getByRole('dialog').getByLabel('Name')
+    await expect(page).toHaveURL(/\/account$/)
+    const name = page.getByRole('main').getByLabel('Name')
     await name.click()
     await page.keyboard.type(' the owner')
     await expect(name).toHaveValue(/ the owner$/)
