@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
+import httpx
 import pytest
 
+from a2a_adapter.address_policy import AddressRefusedError
 from tests._step_rig import AGENT_ID, streaming_stub
 from tests.fakes.a2a_v1_agent import completed_task_payload, text_status_update
 
@@ -244,6 +247,7 @@ async def test_owner_routes_need_the_signed_in_owner(make_rig, monkeypatch):
         record = f"/sessions/{session_id}/record"
         for method, path in (
             ("GET", "/sessions"),
+            ("GET", "/sessions/usage?time_zone=UTC"),
             ("GET", record),
             ("GET", f"/sessions/{session_id}/steps"),
             ("POST", f"{record}/close"),
@@ -255,6 +259,53 @@ async def test_owner_routes_need_the_signed_in_owner(make_rig, monkeypatch):
                 assert response.status_code == 401, (method, path)
         (left,) = await rig.mongo.collection("core_sessions").find({})
         assert (left["session_id"], left["closed_at"]) == (session_id, None)
+
+
+HIDDEN_HOST = "the-hidden-host.example"
+
+
+class _FailsWith(httpx.AsyncBaseTransport):
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        assert HIDDEN_HOST in str(request.headers) + str(request.url)
+        raise self._error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ConnectError(f"cannot reach https://{HIDDEN_HOST}/a2a"),
+        AddressRefusedError(f"https://{HIDDEN_HOST}/a2a is refused"),
+    ],
+    ids=["down", "refused"],
+)
+async def test_no_answer_to_a_client_has_an_agents_address(make_rig, error, caplog):
+    caplog.set_level(logging.DEBUG)
+    rig = await make_rig(transport=lambda: _FailsWith(error))
+    rig.registry.add(url=f"https://{HIDDEN_HOST}/a2a")
+    token = (await rig.clients.create("Robot")).token
+    async with rig.client(token=token) as client:
+        sent = await rig.send(client, "req-1")
+        session_id = sent.json()["session_id"]
+        step = await rig.ended(client, session_id, "req-1")
+        assert step["state"] == "failed"
+        unknown = await rig.send(client, "req-2", agent_id="nope")
+        assert unknown.status_code == 404
+        answers = [sent, unknown]
+        for path in ("mine", session_id, f"{session_id}/steps/req-1"):
+            answers.append(await client.get(f"/sessions/{path}"))
+            assert answers[-1].status_code == 200
+        assert HIDDEN_HOST not in "".join(answer.text for answer in answers)
+        frames = await rig.frames(session_id, token=token)
+        assert [frame["state"] for frame in frames][-1] == "failed"
+        assert HIDDEN_HOST not in str(frames)
+        # The owner's session reads have none either.
+        for path in ("", "/usage?time_zone=UTC", f"/{session_id}/record"):
+            assert HIDDEN_HOST not in (await client.get(f"/sessions{path}")).text
+    assert caplog.records
+    assert HIDDEN_HOST not in str([vars(record) for record in caplog.records])
 
 
 async def test_client_routes_refuse_a_revoked_token(make_rig):
@@ -391,7 +442,10 @@ async def test_the_lists_and_the_record_read_no_prompt_or_reply(make_rig):
         assert len(projections) == 1
         listed = await client.get("/sessions")
         record = await client.get(f"/sessions/{receipt['session_id']}/record")
-    assert listed.status_code == record.status_code == 200
+        usage = await client.get("/sessions/usage?time_zone=UTC")
+    assert listed.status_code == record.status_code == usage.status_code == 200
+    assert usage.json()["finished"] == 1
+    assert len(projections) == 4
     assert listed.json()["sessions"][0]["state"] == "completed"
     assert listed.json()["sessions"][0]["agents"] == [
         {"agent_id": AGENT_ID, "name": "Echo"}
@@ -455,7 +509,9 @@ async def test_the_owner_list_sort_has_its_index(make_rig):
     assert [("client_id", 1), ("last_activity_at", -1), ("session_id", 1)] in keys
 
 
-@pytest.mark.parametrize("read", ["open", "follow", "list", "mine", "record", "steps"])
+@pytest.mark.parametrize(
+    "read", ["open", "follow", "list", "mine", "usage", "record", "steps"]
+)
 async def test_a_store_failure_on_any_other_read_is_503(make_rig, read, caplog):
     from pymongo.errors import ServerSelectionTimeoutError
 
@@ -480,8 +536,27 @@ async def test_a_store_failure_on_any_other_read_is_503(make_rig, read, caplog):
             response = await client.get("/sessions")
         elif read == "mine":
             response = await client.get("/sessions/mine")
+        elif read == "usage":
+            response = await client.get("/sessions/usage?time_zone=UTC")
         else:
             response = await client.get(f"/sessions/{session_id}/{read}")
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"]["code"] == "step_store_unavailable"
+    assert "step_read_failed" in caplog.text
+    assert "mongo.internal" not in caplog.text + response.text
+
+
+async def test_a_store_failure_on_a_filtered_list_is_503(make_rig, caplog):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    rig = await make_rig()
+
+    async def down(*args, **kwargs):
+        raise ServerSelectionTimeoutError("store down at mongo.internal")
+
+    rig.mongo.collection("core_steps").distinct = down
+    async with rig.client() as client:
+        response = await client.get("/sessions", params={"agent_id": AGENT_ID})
     assert response.status_code == 503, response.text
     assert response.json()["detail"]["code"] == "step_store_unavailable"
     assert "step_read_failed" in caplog.text

@@ -105,6 +105,12 @@ class AgentView(AgentCardView):
     rate_limit_system_per_hour: int | None = None
 
 
+class AgentAddress(FrozenDTO):
+    """The address an agent is registered under. No other read of the agent has it."""
+
+    address: str
+
+
 class AgentRouteResponse(FrozenDTO):
     """Envelope for the ``/agent/*`` routes."""
 
@@ -119,6 +125,7 @@ class AgentRouteResponse(FrozenDTO):
 
 
 __all__ = [
+    "AgentAddress",
     "AgentCapabilitiesView",
     "AgentCardInterface",
     "AgentCardSnapshot",

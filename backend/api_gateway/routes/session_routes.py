@@ -36,6 +36,7 @@ from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
 from models.session import (
     MAX_SESSION_FILE_BYTES,
+    ActiveSince,
     ClientIdFilter,
     ClientSessionList,
     OwnerQuestionAnswer,
@@ -46,6 +47,7 @@ from models.session import (
     SessionFile,
     SessionIdentifier,
     SessionInvalidRequest,
+    SessionListCursor,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
@@ -57,6 +59,8 @@ from models.session import (
     SessionStatus,
     SessionSteps,
     SessionStepStatus,
+    SessionUsage,
+    TimeZone,
 )
 from session.protocols import RETRY_MS, ClientFrame, SessionEventStream
 
@@ -304,6 +308,12 @@ router.add_api_route(
 _OWNER_READ_FIELD_HINTS = {
     "client_id": "client_id, 1 to 100 client ids of 1 to 128 letters, digits, "
     "'.', '_', ':' or '-'",
+    "agent_id": "agent_id, 1 to 100 agent ids of 1 to 256 characters",
+    "rule_id": "rule_id, 1 to 256 characters",
+    "active_since": "active_since, a date-time with an offset, from 2000-01-01 to "
+    "2100-01-01",
+    "before": "before, the next_cursor of an earlier answer",
+    "time_zone": "time_zone, an IANA name such as America/New_York",
     "limit": "limit, an integer from 1 to 200, and not with since",
     "since": "since, a step id of 1 to 256 characters, and not with limit",
     "session_id": "session_id, 1 to 256 characters",
@@ -347,17 +357,35 @@ class _OwnerReadRoute(APIRoute):
 async def list_sessions(
     sessions: OwnerSessionAccessDependency,
     client_id: Annotated[list[ClientIdFilter] | None, Query(max_length=100)] = None,
+    agent_id: Annotated[list[SessionIdentifier] | None, Query(max_length=100)] = None,
+    rule_id: SessionIdentifier | None = None,
+    active_since: ActiveSince | None = None,
+    before: SessionListCursor | None = None,
 ) -> SessionListResponse:
     """List the owner's 100 most recently active sessions. The sessions that wait
     for the owner and are not among those come first, the longest wait first.
 
     `client_id`, repeatable, 1 to 100 values: only the sessions of these
     clients; `no_token` names the callers without a token. An
-    unknown id lists none. `has_more` is true when more sessions match than
-    the 100 most recently active. A bad `client_id` is 422 `invalid_request`.
+    unknown id lists none. `agent_id`, repeatable, 1 to 100 values: the sessions
+    with a message to one of these agents. `rule_id`: the sessions with a message
+    that this check rule denied or asked about, which may be another message than
+    the one `agent_id` found. `active_since`, a date-time with an offset: the
+    sessions last active then or later. A session must fit every parameter given.
+
+    `has_more` is true when more sessions match than the 100 most recently active;
+    `next_cursor` is then the `before` that reads the next 100 older ones, with the
+    same filters and without the waiting ones first. `total` counts every session
+    that matches. A bad parameter is 422 `invalid_request`.
     """
     try:
-        return await sessions.list_sessions(client_ids=client_id)
+        return await sessions.list_sessions(
+            client_ids=client_id,
+            agent_ids=agent_id,
+            rule_id=rule_id,
+            active_since=active_since,
+            before=before,
+        )
     except AppError as exc:
         raise _http_error(exc) from exc
 
@@ -371,8 +399,42 @@ router.add_api_route(
         403: {"description": "Only the owner"},
         422: {
             "model": SessionInvalidRequest,
-            "description": "`client_id` is empty, not a client id, or given "
-            "more than 100 times",
+            "description": "A parameter is empty or not of its form, or "
+            "`client_id` or `agent_id` is given more than 100 times",
+        },
+    },
+    route_class_override=_OwnerReadRoute,
+)
+
+
+async def get_session_usage(
+    sessions: OwnerSessionAccessDependency, time_zone: Annotated[TimeZone, Query()]
+) -> SessionUsage:
+    """Return what the owner's sessions of the last 30 days came to: by day, agent,
+    client and check rule.
+
+    `time_zone`, an IANA name such as `America/New_York`, sets where a day starts; a
+    session counts on the day of its last activity. A missing or unknown name is 422
+    `invalid_request`. `since` is the start of the first day: with it as
+    `active_since`, `GET /sessions` lists the same sessions.
+    """
+    try:
+        return await sessions.usage(time_zone=time_zone)
+    except AppError as exc:
+        raise _http_error(exc) from exc
+
+
+# Before "/sessions/{session_id}", which matches this path too.
+router.add_api_route(
+    "/sessions/usage",
+    get_session_usage,
+    methods=["GET"],
+    responses={
+        **_OWNER_AUTH,
+        403: {"description": "Only the owner"},
+        422: {
+            "model": SessionInvalidRequest,
+            "description": "`time_zone` is missing or no time zone",
         },
     },
     route_class_override=_OwnerReadRoute,

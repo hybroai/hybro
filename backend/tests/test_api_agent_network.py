@@ -3,6 +3,7 @@
 The caller is a client; the routes read the agents of the owner it acts for.
 """
 
+import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,15 +13,20 @@ import httpx
 import pytest
 from google.protobuf.json_format import MessageToDict
 
+from agent.catalog import AgentCatalogService
 from agent.facade import AgentFacade
 from api_gateway.dependencies import get_api_gateway_deps
 from client import ClientService
 from models.agent_group import AgentGroup
 from tests.fakes.a2a_v1 import make_agent_card
-from tests.fakes.account import build_service, store_with_owner
+from tests.fakes.account import build_service, sign_out, store_with_owner
 from tests.fakes.client import store_with_requirement
 from tests.test_agent_facade import Resolver, _doc
 from tests.test_agent_repository import _repo
+
+
+async def _unchecked(info):
+    return info
 
 
 @pytest.fixture
@@ -83,6 +89,7 @@ async def network_api(monkeypatch, app, exclusion_reader):
         agent_matcher=registry,
         agent_group_store=groups,
         agent_exclusion_reader=exclusion_reader,
+        agent_catalog=AgentCatalogService(registry, liveness_checker=_unchecked),
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://hybro.test"
@@ -103,6 +110,65 @@ async def test_mock_auth_discovery_hides_transport_details(network_api):
     assert "supportedInterfaces" not in card
     assert "url" not in card
     assert "http://agent.test" not in str(card)
+
+
+HIDDEN_HOST = "the-hidden-host.example"
+HIDDEN_ADDRESS = f"https://{HIDDEN_HOST}/a2a"
+
+
+async def test_only_the_owners_address_route_has_an_agents_address(network_api, caplog):
+    client, collection, _ = network_api
+    collection.docs[0]["normalized_url"] = HIDDEN_ADDRESS
+    collection.docs[0]["agent_card"]["supportedInterfaces"] = [
+        {"url": HIDDEN_ADDRESS, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+    ]
+    caplog.set_level(logging.DEBUG)
+
+    address = await client.get("/api/v1/agent/reviewer/address")
+    assert address.status_code == 200
+    assert address.json() == {"address": HIDDEN_ADDRESS}
+    assert address.headers["cache-control"] == "no-store"
+
+    for path, status in (
+        # The Client API.
+        ("agents/discovery", 200),
+        ("agents/discovery?group_id=team", 200),
+        ("agents/search?query=code%20review", 200),
+        ("agents/groups", 200),
+        ("agents/reviewer/profile", 200),
+        ("agents/missing/profile", 404),
+        # The owner's other reads of agents.
+        ("agent/getAgent/reviewer", 200),
+        ("agent/getAllAgents", 200),
+        ("agent/getAgent/me", 200),
+        ("agent/missing/address", 404),
+    ):
+        response = await client.get(f"/api/v1/{path}")
+        assert response.status_code == status, (path, response.text)
+        assert HIDDEN_HOST not in response.text + str(response.headers), path
+        if "address" in path:
+            assert response.json() == {"detail": "Agent not found"}
+
+    collection.docs[0]["provider_id"] = "another-user"
+    foreign = await client.get("/api/v1/agent/reviewer/address")
+    assert (foreign.status_code, foreign.json()) == (
+        404,
+        {"detail": "Agent not found"},
+    )
+    # In no message or field of a log line.
+    assert caplog.records
+    assert HIDDEN_HOST not in str([vars(record) for record in caplog.records])
+
+
+async def test_a_client_token_reads_no_address(network_api, monkeypatch, app):
+    client, collection, _ = network_api
+    token = (await app.state.client_registry.create("Robot")).token
+    sign_out(app, monkeypatch)
+    for headers in ({}, {"Authorization": f"Bearer {token}"}):
+        response = await client.get("/api/v1/agent/reviewer/address", headers=headers)
+        assert response.status_code == 401
+        assert response.json()["detail"]["code"] == "not_signed_in"
+    assert collection.find_one_calls == []
 
 
 async def test_discovery_returns_the_skills_and_modes_and_leaves_out_excluded(

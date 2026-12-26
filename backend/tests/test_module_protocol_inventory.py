@@ -55,6 +55,7 @@ EXPECTED_METHODS = {
             "resolve_issue",
         },
         "AgentCatalog": {
+            "address",
             "delete",
             "get_visible",
             "list_for_provider",
@@ -179,6 +180,7 @@ EXPECTED_METHODS = {
             "get_record",
             "get_steps",
             "list_sessions",
+            "usage",
         },
         "SessionAccess": {
             "add_file",
@@ -198,6 +200,7 @@ EXPECTED_METHODS = {
         "SessionRepository": {
             "by_ids",
             "close",
+            "count",
             "create",
             "delete",
             "ensure_indexes",
@@ -217,6 +220,7 @@ EXPECTED_METHODS = {
             "newest",
             "page",
             "pause",
+            "session_ids",
             "start",
             "summaries",
             "unended",

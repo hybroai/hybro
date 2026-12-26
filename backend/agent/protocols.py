@@ -5,7 +5,7 @@ from typing import Protocol, runtime_checkable
 
 from pymongo.errors import PyMongoError
 
-from common.dto import AgentRouteResponse
+from common.dto import AgentAddress, AgentRouteResponse
 from common.protocols import AgentNetworkTargetResolver
 from common.protocols.json_types import JsonValue
 from models.agent import AgentCapabilityIssue, IssueStatus
@@ -46,6 +46,9 @@ class AgentCatalog(Protocol):
     async def list_visible(
         self, *, user_id: str | None, active_only: bool = False
     ) -> AgentRouteResponse: ...
+    async def address(
+        self, *, agent_id: str, user_id: str | None
+    ) -> AgentAddress | None: ...
 
 
 @runtime_checkable

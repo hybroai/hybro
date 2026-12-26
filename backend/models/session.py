@@ -9,11 +9,15 @@ conversation container id or the approval question.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
+    AfterValidator,
+    AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     JsonValue,
@@ -46,6 +50,42 @@ SessionIdentifier = Annotated[
 # A client id in the owner's list filter: every client id (``client_`` and 24
 # hex, ``no_token``, ``hybro_orchestrator``) matches.
 ClientIdFilter = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
+
+
+def _not_a_number(value: str) -> str:
+    # Pydantic reads a number as a Unix time. Only a date-time has a colon.
+    if ":" not in value:
+        raise ValueError("not a date-time")
+    return value
+
+
+# The limits keep a time inside what a date and MongoDB hold.
+ActiveSince = Annotated[
+    AwareDatetime,
+    Field(ge=datetime(2000, 1, 1, tzinfo=UTC), le=datetime(2100, 1, 1, tzinfo=UTC)),
+    BeforeValidator(_not_a_number),
+]
+# A row's last activity in milliseconds, which 13 digits keep inside a date, and
+# its session id.
+SessionListCursor = Annotated[
+    str, StringConstraints(pattern=r"^[0-9]{1,13}\.[A-Za-z0-9_-]{1,256}$")
+]
+
+
+def _known_time_zone(name: str) -> str:
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        # OSError: the name of a folder of zones, such as ``America``.
+        raise ValueError("unknown time zone") from None
+    return name
+
+
+TimeZone = Annotated[
+    str,
+    StringConstraints(pattern=r"^[A-Za-z0-9_+/-]{1,64}$"),
+    AfterValidator(_known_time_zone),
+]
 ClientRequestId = Annotated[
     str,
     StringConstraints(
@@ -582,6 +622,16 @@ class SessionDeleted(BaseModel):
     status: Literal["deleted"] = "deleted"
 
 
+class SessionSummaryStep(BaseModel):
+    """One message of a session in the owner's list: its place, agent and state."""
+
+    step_id: str
+    number: int = Field(description="Its place in the session, from 1.")
+    agent_id: str | None = None
+    state: SessionState
+    reason: str | None = None
+
+
 class SessionSummary(BaseModel):
     """One row of the owner's session list."""
 
@@ -591,11 +641,18 @@ class SessionSummary(BaseModel):
     title: str | None = None
     agents: list[SessionAgent] = Field(default_factory=list)
     state: SessionState
+    reason: str | None = None
     paused_agent_id: str | None = None
     conversation_id: str | None = None
     opened_at: datetime
     last_activity_at: datetime
     closed_at: datetime | None = None
+    total_steps: int = Field(description="Every message of the session.")
+    steps: list[SessionSummaryStep] = Field(
+        description="The messages, oldest first: all of them up to 10; above that "
+        "the first, the last two and the newest that did not complete, at most 20. "
+        "A gap in `number` is the messages left out."
+    )
 
 
 class SessionListResponse(BaseModel):
@@ -605,6 +662,82 @@ class SessionListResponse(BaseModel):
 
     sessions: list[SessionSummary] = Field(default_factory=list)
     has_more: bool = False
+    total: int = Field(
+        description="Every session that fits the filters, whatever `before` is."
+    )
+    next_cursor: str | None = Field(
+        description="Send it as `before`, with the same filters, for the next older "
+        "sessions; null when `has_more` is false."
+    )
+
+
+class UsageAgent(BaseModel):
+    """An agent with a message in the sessions of the 30 days.
+
+    ``finished`` counts the sessions in which one of its own messages completed or
+    failed, ``failed`` those in which one failed. ``failed_by_day`` goes by the
+    session's own outcome.
+    """
+
+    agent_id: str
+    sessions: int
+    finished: int
+    failed: int
+    last_session_at: datetime
+    sessions_by_day: list[int]
+    failed_by_day: list[int]
+
+
+class UsageClientAgent(BaseModel):
+    """An agent that a client sent a message to."""
+
+    agent_id: str
+    sessions: int
+    last_session_at: datetime
+
+
+class UsageClient(BaseModel):
+    """A client's sessions of the 30 days, by their own outcome."""
+
+    client_id: str
+    sessions: int
+    finished: int
+    failed: int
+    agents: list[UsageClientAgent]
+
+
+class UsageRule(BaseModel):
+    """The messages, not sessions, that a check rule denied or asked about.
+
+    ``waiting`` and ``refused`` are part of ``asked``.
+    """
+
+    rule_id: str
+    asked: int
+    waiting: int
+    refused: int
+    denied: int
+
+
+class SessionUsage(BaseModel):
+    """The sessions last active in the last 30 days, today included.
+
+    ``finished`` is completed plus failed, so a failure rate is ``failed`` of
+    ``finished``. What waits, runs, or was denied, refused or canceled is only in
+    ``sessions``. Agents and clients come with the most sessions first, then by id;
+    rules by id. One without a row had nothing in these days.
+    """
+
+    since: datetime = Field(description="The start of the first day.")
+    days: list[date] = Field(description="30 calendar days, oldest first, today last.")
+    sessions: int
+    finished: int
+    failed: int
+    sessions_by_day: list[int] = Field(description="By the day of last activity.")
+    failed_by_day: list[int]
+    agents: list[UsageAgent]
+    clients: list[UsageClient]
+    rules: list[UsageRule]
 
 
 class SessionWaitingQuestion(BaseModel):
@@ -775,6 +908,7 @@ class SessionInvalidRequest(BaseModel):
 
 __all__ = [
     "RECEIPT_TIP",
+    "ActiveSince",
     "ClientSessionList",
     "ClientSessionSummary",
     "FileId",
@@ -788,6 +922,7 @@ __all__ = [
     "SessionFile",
     "SessionInvalidRequest",
     "SessionInvalidRequestDetail",
+    "SessionListCursor",
     "SessionListResponse",
     "SessionMessageRequest",
     "SessionMessageResponse",
@@ -819,4 +954,11 @@ __all__ = [
     "SessionStreamEndReason",
     "SessionStatus",
     "SessionSummary",
+    "SessionSummaryStep",
+    "SessionUsage",
+    "TimeZone",
+    "UsageAgent",
+    "UsageClient",
+    "UsageClientAgent",
+    "UsageRule",
 ]

@@ -110,8 +110,10 @@ def test_the_clerk_sign_in_and_query_token_are_gone():
     [
         "/agent/getAllAgents",
         "/agent/getAgent/agent-1",
+        "/agent/agent-1/address",
         "/rooms",
         "/sessions",
+        "/sessions/usage?time_zone=UTC",
         "/clients",
         "/setup/status",
         "/settings",

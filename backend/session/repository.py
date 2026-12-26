@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -10,6 +11,7 @@ from common.utils.mongo_indexes import create_index
 from events import Change, Lost
 from session.models import (
     OpenStep,
+    SessionFilter,
     SessionRecord,
     StepRecord,
     StepState,
@@ -18,16 +20,29 @@ from session.models import (
 
 SESSIONS_COLLECTION = "core_sessions"
 STEPS_COLLECTION = "core_steps"
+_ALL = SessionFilter()
 # A Step's fields that a Session's state and agents read.
 SUMMARY_PROJECTION = {
     "_id": 0,
+    "session_id": 1,
+    "step_id": 1,
     "agent_id": 1,
     "agent_name": 1,
     "state": 1,
     "error.code": 1,
     "rule_id": 1,
-    "seq": 1,
 }
+
+
+def _query(where: SessionFilter) -> dict[str, Any]:
+    query: dict[str, Any] = {}
+    if where.client_ids is not None:
+        query["client_id"] = {"$in": where.client_ids}
+    if where.session_ids is not None:
+        query["session_id"] = {"$in": list(where.session_ids)}
+    if where.active_since is not None:
+        query["last_activity_at"] = {"$gte": where.active_since}
+    return query
 
 
 class MongoSessionRepository:
@@ -128,12 +143,22 @@ class MongoSessionRepository:
         return SessionRecord.from_doc(document) if document else None
 
     async def newest(
-        self, *, limit: int, client_ids: list[str] | None
+        self,
+        where: SessionFilter,
+        *,
+        limit: int | None,
+        before: tuple[datetime, str] | None = None,
     ) -> list[SessionRecord]:
-        """The ``limit`` Sessions of latest activity, newest first."""
-        query: dict[str, Any] = {}
-        if client_ids is not None:
-            query["client_id"] = {"$in": client_ids}
+        """The ``limit`` Sessions of latest activity, newest first; with ``before``,
+        a time and a Session's id, only those the order puts after that point."""
+        query = _query(where)
+        if before is not None:
+            at, session_id = before
+            query["last_activity_at"] = query.get("last_activity_at", {}) | {"$lte": at}
+            query["$or"] = [
+                {"last_activity_at": {"$lt": at}},
+                {"session_id": {"$gt": session_id}},
+            ]
         documents = await self._mongo.collection(SESSIONS_COLLECTION).find(
             query,
             sort=[("last_activity_at", -1), ("session_id", 1)],
@@ -142,15 +167,14 @@ class MongoSessionRepository:
         return [SessionRecord.from_doc(document) for document in documents]
 
     async def by_ids(
-        self, session_ids: list[str], *, client_ids: list[str] | None
+        self, session_ids: list[str], where: SessionFilter = _ALL
     ) -> list[SessionRecord]:
-        """These Sessions, in the order given, without the ones another client
-        than ``client_ids`` opened."""
+        """These Sessions, in the order given, without the ones that do not fit."""
+        if where.session_ids is not None:
+            session_ids = [given for given in session_ids if given in where.session_ids]
         if not session_ids:
             return []
-        query: dict[str, Any] = {"session_id": {"$in": session_ids}}
-        if client_ids is not None:
-            query["client_id"] = {"$in": client_ids}
+        query = _query(where) | {"session_id": {"$in": session_ids}}
         documents = await self._mongo.collection(SESSIONS_COLLECTION).find(
             query, limit=len(session_ids)
         )
@@ -160,6 +184,9 @@ class MongoSessionRepository:
             for session_id in session_ids
             if session_id in found
         ]
+
+    async def count(self, where: SessionFilter) -> int:
+        return await self._mongo.collection(SESSIONS_COLLECTION).count(_query(where))
 
 
 class MongoStepRepository:
@@ -172,6 +199,9 @@ class MongoStepRepository:
             ([("client_id", 1), ("step_id", 1)], "core_step_client_request", True),
             ([("session_id", 1), ("step_id", 1)], "core_step_session_step", True),
             ([("session_id", 1), ("seq", 1)], "core_step_session_seq", False),
+            # The filters of the owner's list. Neither field ever changes.
+            ([("agent_id", 1), ("session_id", 1)], "core_step_agent_session", False),
+            ([("rule_id", 1), ("session_id", 1)], "core_step_rule_session", False),
         ):
             await create_index(
                 collection,
@@ -301,17 +331,36 @@ class MongoStepRepository:
         )
         return [StepRecord.from_doc(document) for document in documents]
 
+    async def session_ids(
+        self, *, agent_ids: list[str] | None, rule_id: str | None
+    ) -> frozenset[str] | None:
+        """The Sessions with a Step of one of these agents and a Step that this rule
+        asked about or denied, maybe not the same Step; None when neither is given."""
+        queries: list[dict[str, Any]] = []
+        if agent_ids is not None:
+            queries.append({"agent_id": {"$in": agent_ids}})
+        if rule_id is not None:
+            queries.append({"rule_id": rule_id})
+        if not queries:
+            return None
+        collection = self._mongo.collection(STEPS_COLLECTION)
+        found = [await collection.distinct("session_id", query) for query in queries]
+        return frozenset(found[0]).intersection(*found[1:])
+
     async def summaries(
-        self, session_id: str, *, after_seq: int, limit: int
-    ) -> list[StepSummary]:
-        """``page`` without the prompt and the reply."""
+        self, session_ids: Sequence[str]
+    ) -> dict[str, list[StepSummary]]:
+        """Every Step of each of these Sessions, in creation order, without the
+        prompt and the reply."""
         documents = await self._mongo.collection(STEPS_COLLECTION).find(
-            {"session_id": session_id, "seq": {"$gt": after_seq}},
+            {"session_id": {"$in": list(session_ids)}},
             projection=SUMMARY_PROJECTION,
-            sort=[("seq", 1)],
-            limit=limit,
+            sort=[("session_id", 1), ("seq", 1)],
         )
-        return [StepSummary.from_doc(document) for document in documents]
+        found: dict[str, list[StepSummary]] = {given: [] for given in session_ids}
+        for document in documents:
+            found[document["session_id"]].append(StepSummary.from_doc(document))
+        return found
 
     async def newest(self, session_id: str, *, limit: int) -> list[StepRecord]:
         """The ``limit`` newest Steps, oldest first."""
