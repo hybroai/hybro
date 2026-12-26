@@ -241,13 +241,16 @@ test('the Overview counts what its links list', async ({ page }) => {
   await page.getByRole('link', { name: '3 of 46 finished sessions' }).click()
   await expect(page).toHaveURL('/sessions?updated=30d&failed=1')
   await expect(page.getByRole('button', { name: 'Remove filter: Failed' })).toBeVisible()
-  // The list starts where the figure does.
-  expect([queries.at(-1)!.get('failed'), queries.at(-1)!.get('active_since')]).toEqual(['true', await start(page)])
+  // The list asks from where the figure starts, and says the same number.
+  await expect(page.getByRole('status').filter({ hasText: /^3 sessions$/ })).toBeAttached()
+  expect(queries.find(query => query.has('failed'))?.toString()).toBe(new URLSearchParams({ active_since: await start(page), failed: 'true' }).toString())
   await page.goBack()
   await page.getByRole('combobox', { name: 'Agent' }).selectOption({ label: 'Test Agent' })
   await expect(page.getByRole('img', { name: '46 sessions in the last 30 days, per day' })).toBeVisible()
   await page.getByRole('link', { name: 'View sessions' }).click()
   await expect(page).toHaveURL('/sessions?agent=agent%3A1&updated=30d')
+  await expect(page.getByRole('status').filter({ hasText: /^46 sessions$/ })).toBeAttached()
+  expect(queries.find(query => query.has('agent_id'))?.toString()).toBe(new URLSearchParams({ agent_id: 'agent:1', active_since: await start(page) }).toString())
 })
 
 for (const width of [1440, 900, 640, 390]) {

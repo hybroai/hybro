@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -79,9 +79,20 @@ export function AgentPage({ agentId }: { agentId: string }) {
   const { rows, groups, usage } = useAgentRows()
   const sessions = useAgentSessions(agentId)
 
+  const remove = useMutation({
+    mutationFn: async () => {
+      if (!(await deleteAgent({ agent_id: agentId })).success) throw new Error('Not removed')
+    },
+    onError: () => toast.error("The agent couldn't be removed. Try again."),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['networks'] })
+      void queryClient.invalidateQueries({ queryKey: ['agents'] })
+      toast.success(`${agent ? agentName(agent) : 'The agent'} removed.`)
+    },
+  })
   // From the start of a removal until it fails the agent is not read again: it
   // would read as gone before the page leaves.
-  const [removing, setRemoving] = useState(false)
+  const removing = remove.isPending || remove.isSuccess
   const read = useQuery({
     queryKey: ['agent', agentId],
     queryFn: () => readAgent(agentId),
@@ -89,27 +100,8 @@ export function AgentPage({ agentId }: { agentId: string }) {
     retry: false,
     refetchInterval: 30_000,
     refetchOnWindowFocus: true,
-  })
-  const removed = useRef(false)
-  useEffect(() => () => {
-    if (removed.current) queryClient.removeQueries({ queryKey: ['agent', agentId] })
-  }, [queryClient, agentId])
-  const remove = useMutation({
-    mutationFn: async () => {
-      if (!(await deleteAgent({ agent_id: agentId })).success) throw new Error('Not removed')
-    },
-    onMutate: () => setRemoving(true),
-    onError: () => {
-      setRemoving(false)
-      toast.error("The agent couldn't be removed. Try again.")
-    },
-    onSuccess: () => {
-      removed.current = true
-      void queryClient.invalidateQueries({ queryKey: ['networks'] })
-      void queryClient.invalidateQueries({ queryKey: ['agents'] })
-      router.replace(routes.agents)
-      toast.success(`${agent ? agentName(agent) : 'The agent'} removed.`)
-    },
+    // The list has a copy for the next visit; a removed agent must not have one.
+    gcTime: 0,
   })
 
   // The read also asks the agent whether it is there, which takes a while when
@@ -177,7 +169,8 @@ export function AgentPage({ agentId }: { agentId: string }) {
             action="Remove"
             destructive
             disabled={removing}
-            onConfirm={() => remove.mutate()}
+            // Only while this page is open: nobody is taken away from another one.
+            onConfirm={() => remove.mutate(undefined, { onSuccess: () => router.replace(routes.agents) })}
           />
         ) : null}
       </header>

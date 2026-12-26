@@ -3,6 +3,7 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { Loader2 } from 'lucide-react'
 import { ColumnHeader, DataRow, SortHeader } from '@/components/data-table'
+import { LoadError } from '@/components/load-error'
 import { SidePane } from '@/components/side-pane'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
@@ -130,10 +131,7 @@ export function SessionsTable({ list, rows: given, sort, partial = false, empty,
       </div>
 
       {list.isError && !list.data ? (
-        <p role="alert" className="flex flex-wrap items-center gap-3 py-8 text-[13.5px]">
-          Sessions couldn&apos;t load.
-          <Button variant="secondary" size="console" onClick={() => { void list.refetch() }}>Retry</Button>
-        </p>
+        <LoadError onRetry={() => { void list.refetch() }}>Sessions couldn&apos;t load.</LoadError>
       ) : null}
       {list.data && !rows.length ? (
         <div className="flex flex-col items-start gap-2.5 py-11 text-[13.5px] text-muted-foreground">{empty}</div>

@@ -36,7 +36,8 @@ export function AddAgentDialog({ onClose, returnFocus }: { onClose: () => void; 
   const [address, setAddress] = useState('')
   const [found, setFound] = useState<{ url: string; card: AgentCard; problems: string[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState<'check' | 'add' | null>(null)
+  // One thing at a time.
+  const [busy, setBusy] = useState<'check' | 'add' | 'search' | null>(null)
   // An answer counts only for the address it was asked for, while the window is open.
   const epoch = useRef(0)
   useEffect(() => () => { epoch.current += 1 }, [])
@@ -46,7 +47,7 @@ export function AddAgentDialog({ onClose, returnFocus }: { onClose: () => void; 
     setAddress(value)
     setFound(null)
     setError(null)
-    setBusy(null)
+    setBusy(now => (now === 'check' ? null : now))
   }
   // The lists here, and Chat's own.
   const refreshLists = () => {
@@ -139,11 +140,17 @@ export function AddAgentDialog({ onClose, returnFocus }: { onClose: () => void; 
         <DialogFooter className="flex-row justify-end">
           <Button variant="secondary" size="console" className={WAIT} aria-disabled={busy === 'add'} onClick={() => { if (busy !== 'add') onClose() }}>Cancel</Button>
           <Button type="submit" form={form} size="console" className={WAIT} aria-disabled={busy !== null}>
-            {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
+            {busy === 'check' || busy === 'add' ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
             {good ? 'Add agent' : found ? 'Check again' : 'Check address'}
           </Button>
         </DialogFooter>
-        <LocalAgents onSearched={refreshLists} onAdded={() => { if (busy !== 'add') onClose() }} />
+        <LocalAgents
+          searching={busy === 'search'}
+          disabled={busy !== null}
+          onSearching={searching => setBusy(searching ? 'search' : null)}
+          onSearched={refreshLists}
+          onAdded={onClose}
+        />
       </DialogContent>
     </Dialog>
   )
@@ -213,8 +220,13 @@ function ConnectionTest({ url, card }: { url: string; card: AgentCard }) {
 }
 
 /** Looks for agents that run on this computer; Hybro adds what it finds by itself. */
-function LocalAgents({ onSearched, onAdded }: { onSearched: () => void; onAdded: () => void }) {
-  const [searching, setSearching] = useState(false)
+function LocalAgents({ searching, disabled, onSearching, onSearched, onAdded }: {
+  searching: boolean
+  disabled: boolean
+  onSearching: (searching: boolean) => void
+  onSearched: () => void
+  onAdded: () => void
+}) {
   const [result, setResult] = useState<{ text: string; failed: boolean } | null>(null)
   const open = useRef(true)
   useEffect(() => {
@@ -223,11 +235,11 @@ function LocalAgents({ onSearched, onAdded }: { onSearched: () => void; onAdded:
   }, [])
 
   const search = async () => {
-    if (searching) return
-    setSearching(true)
+    if (disabled) return
+    onSearching(true)
     setResult(null)
     const answer = await discoverLocalAgents().catch(() => null)
-    setSearching(false)
+    onSearching(false)
     if (!answer) return setResult({ text: "Hybro couldn't look for local agents. Finding them may be switched off in Settings.", failed: true })
     // It also marks agents that stopped.
     onSearched()
@@ -245,7 +257,7 @@ function LocalAgents({ onSearched, onAdded }: { onSearched: () => void; onAdded:
     <div className="flex flex-col gap-2 border-t pt-4 text-[13px]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-muted-foreground">Does it run on this computer?</span>
-        <Button variant="secondary" size="console" className={WAIT} aria-disabled={searching} onClick={() => { void search() }}>
+        <Button variant="secondary" size="console" className={WAIT} aria-disabled={disabled} onClick={() => { void search() }}>
           {searching ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}Find local agents
         </Button>
       </div>

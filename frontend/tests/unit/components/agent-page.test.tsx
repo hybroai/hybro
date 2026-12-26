@@ -217,7 +217,21 @@ describe('AgentPage', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Test Agent' })).toBeInTheDocument()
     expect(api.getAgent).toHaveBeenCalledTimes(1)
     unmount()
-    expect(client.getQueryData(['agent', 't'])).toBeUndefined()
+    await waitFor(() => expect(client.getQueryData(['agent', 't'])).toBeUndefined())
+  })
+
+  it('takes nobody away from the page they went to meanwhile', async () => {
+    let done!: (answer: object) => void
+    api.deleteAgent.mockImplementation(() => new Promise(resolve => { done = resolve }))
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    const { unmount } = render(page())
+    await remove()
+    unmount()
+    done({ success: true })
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Test Agent removed.'))
+    expect(invalidate).toHaveBeenCalledTimes(2)
+    expect(nav.replace).not.toHaveBeenCalled()
+    await waitFor(() => expect(client.getQueryData(['agent', 't'])).toBeUndefined())
   })
 
   it('stays when it cannot be removed', async () => {

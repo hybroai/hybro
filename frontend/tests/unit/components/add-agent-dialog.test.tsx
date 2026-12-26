@@ -168,6 +168,32 @@ describe('AddAgentDialog', () => {
     expect(document.body.textContent).not.toContain('secret-path')
   })
 
+  it('adds and looks for local agents one after the other', async () => {
+    let found!: (value: object) => void
+    api.discoverLocalAgents.mockImplementation(() => new Promise(resolve => { found = resolve }))
+    open()
+    await check()
+    await screen.findByText('Agent found')
+    await press('Find local agents')
+    await press('Add agent')
+    expect(api.registerAgent).not.toHaveBeenCalled()
+    await act(async () => found({ agents_found: 0, agents_added: 0, agents_reactivated: 0 }))
+    api.registerAgent.mockImplementation(() => new Promise(() => {}))
+    await press('Add agent')
+    expect(api.registerAgent).toHaveBeenCalled()
+    await press('Find local agents')
+    expect(api.discoverLocalAgents).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps looking for local agents while the address changes', async () => {
+    api.discoverLocalAgents.mockImplementation(() => new Promise(() => {}))
+    open()
+    await press('Find local agents')
+    await userEvent.type(address(), 'https://b')
+    await press('Find local agents')
+    expect(api.discoverLocalAgents).toHaveBeenCalledTimes(1)
+  })
+
   it('stays open while it adds', async () => {
     let done!: (value: object) => void
     api.registerAgent.mockImplementation(() => new Promise(resolve => { done = resolve }))
