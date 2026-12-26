@@ -1019,7 +1019,7 @@ Other library modules:
 - `utils.ts`: `cn`, `getApiUrl`, and formatting helpers.
 - `consumer-nav.ts`: the entries of the main menu.
 - `agent-inventory.ts`: shared registered/discovered inventory merge and visibility
-  policy for the Network graph.
+  policy for the Agents pages, the Overview and the Network graph.
 - `system-agents.ts`: system/supervisor agent classification.
 - `agent-avatar.ts`, `file-icon-utils.ts`: display helpers.
 - `api/files.ts` and `hooks/useRoomFile.ts`: authenticated room-file upload,
@@ -1297,7 +1297,7 @@ details use a side pane from 1024px and a bottom Sheet below that.
 
 Chat history uses the lightweight authenticated `GET /rooms`
 resource through the shared `useRoomHistory` TanStack Query hook (also used by
-the Chat badge and the Overview). Each row shows the shared status indicator:
+the Chat badge). Each row shows the shared status indicator:
 `queued` is **Queued**, `processing` is **Running** (spinner only without
 reduced motion), `awaiting_input` is **Needs input** in the warning color,
 and `idle` shows nothing.
