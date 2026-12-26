@@ -185,7 +185,7 @@ describe('SessionRecordView', () => {
   it('shows session details in the side panel', async () => {
     render(<SessionRecordView sessionId="sess-1" />)
     const panel = await screen.findByRole('complementary', { name: 'Details' })
-    expect(within(panel).getByText('Needs you')).toBeInTheDocument()
+    expect(within(panel).getByText('Needs approval')).toBeInTheDocument()
     expect(within(panel).getByText('No token')).toBeInTheDocument()
     expect(within(panel).getByText('Client label')).toBeInTheDocument()
     expect(within(panel).getByTitle('Name the client gave; not verified')).toHaveTextContent('Buyer agent')
@@ -1341,7 +1341,7 @@ describe('SessionRecordView polling', () => {
   })
 
   it.each([
-    ['completed', 'Working', 'Completed', 'Here is the plan', () => replied()],
+    ['completed', 'Running', 'Completed', 'Here is the plan', () => replied()],
     // A closed session never opens again, so the record is right.
     ['closed', 'Closed', 'Closed', 'stopped; the session was closed', () => settledAt({ state: 'closed', questions: [] })],
   ])('shows how the step ended soon after the record reads %s', async (state, until, label, text, ended) => {
@@ -1364,9 +1364,9 @@ describe('SessionRecordView polling', () => {
   })
 
   it.each([
-    ['working', 'Working', 'Working', () => working({ step_id: 'cr-2' })],
-    ['waiting_on_owner', 'Needs you', 'Needs you', () => step({ step_id: 'cr-2' })],
-    ['waiting_on_client', 'With client', 'With client', () => step({ step_id: 'cr-2', state: 'waiting_on_client', questions: [question(AGENT_ASKED)] })],
+    ['working', 'Running', 'Running', () => working({ step_id: 'cr-2' })],
+    ['waiting_on_owner', 'Needs approval', 'Needs approval', () => step({ step_id: 'cr-2' })],
+    ['waiting_on_client', 'Waiting on client', 'Waiting on client', () => step({ step_id: 'cr-2', state: 'waiting_on_client', questions: [question(AGENT_ASKED)] })],
     ['failed', 'Completed', 'Failed', () => settledAt({ step_id: 'cr-2', state: 'failed', reason: 'agent_unavailable', questions: [] })],
   ])('reads an idle record again soon after the steps show one that is %s', async (state, until, label, next) => {
     session('completed')
@@ -1391,7 +1391,7 @@ describe('SessionRecordView polling', () => {
     api.steps = [step(), working({ step_id: 'cr-2' })]
     await open()
 
-    expect(status('Needs you')).toBeInTheDocument()
+    expect(status('Needs approval')).toBeInTheDocument()
   })
 
   it.each([

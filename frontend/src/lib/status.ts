@@ -5,6 +5,7 @@ import type { McpStatus } from '@/lib/mcp'
 import type { RoomHistoryStatus } from '@/lib/api/room'
 import type { SessionState } from '@/lib/api/session'
 import type { NetworkAgent } from '@/components/networks/types'
+import { HYBRO_CHAT_CLIENT_ID, isCanceled } from '@/lib/session-format'
 import type { AgentInactiveReason } from '@/lib/types/agent'
 
 /** How each kind of state looks, everywhere: one icon and one color for the icon and its label. */
@@ -78,16 +79,36 @@ export function roomStatusView(status: RoomHistoryStatus): StatusView | null {
   }
 }
 
-export function sessionStateView(state: SessionState): StatusView {
-  switch (state) {
-    case 'waiting_on_owner': return view('Needs you', 'waiting')
-    case 'waiting_on_client': return view('With client', 'client')
-    case 'working': return view('Working', 'running')
-    case 'open': return view('Open', 'idle')
-    case 'completed': return view('Completed', 'done')
-    case 'rejected': return view('Rejected', 'stopped')
-    case 'denied': return view('Denied', 'stopped')
-    case 'failed': return view('Failed', 'failed')
-    case 'closed': return view('Closed', 'stopped')
-  }
+/** What a session or a message shows, in the order of who has to act. */
+export const SESSION_STATUS = {
+  waiting_on_owner: view('Needs approval', 'waiting'),
+  needs_answer: view('Needs your answer', 'question'),
+  failed: view('Failed', 'failed'),
+  working: view('Running', 'running'),
+  waiting_on_client: view('Waiting on client', 'client'),
+  completed: view('Completed', 'done'),
+  denied: view('Denied by a rule', 'stopped'),
+  rejected: view('Refused by you', 'stopped'),
+  canceled: view('Canceled', 'stopped'),
+  closed: view('Closed', 'stopped'),
+  open: view('Open', 'idle'),
+} satisfies Record<string, StatusView>
+
+export type SessionStatus = keyof typeof SESSION_STATUS
+
+interface StatusSource {
+  state: SessionState
+  reason: string | null
+  clientId: string | null
+}
+
+export function sessionStatus({ state, reason, clientId }: StatusSource): SessionStatus {
+  if (state === 'waiting_on_client' && clientId === HYBRO_CHAT_CLIENT_ID) return 'needs_answer'
+  if (state === 'failed' && isCanceled(reason)) return 'canceled'
+  return state
+}
+
+/** A message that is `closed` was stopped by the close of its session. */
+export function messageStatus(message: StatusSource): SessionStatus {
+  return message.state === 'closed' ? 'canceled' : sessionStatus(message)
 }

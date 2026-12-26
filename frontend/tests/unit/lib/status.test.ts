@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import type { SessionState } from '@/lib/api/session'
 import {
-  agentStatusRank, agentStatusView, gatewayStatusView, inactiveReasonText, roomStatusView, sessionStateView, STATUS_LOOK,
+  agentStatusRank, agentStatusView, gatewayStatusView, inactiveReasonText, messageStatus, roomStatusView, SESSION_STATUS, sessionStatus,
+  STATUS_LOOK, type SessionStatus, type StatusTone,
 } from '@/lib/status'
 
 describe('status mapping (spec 7.2)', () => {
@@ -42,16 +44,37 @@ describe('status mapping (spec 7.2)', () => {
     expect(roomStatusView('awaiting_input')).toEqual({ label: 'Needs input', tone: 'question' })
   })
 
-  it('maps session states', () => {
-    expect(sessionStateView('waiting_on_owner')).toEqual({ label: 'Needs you', tone: 'waiting' })
-    expect(sessionStateView('waiting_on_client')).toEqual({ label: 'With client', tone: 'client' })
-    expect(sessionStateView('working')).toEqual({ label: 'Working', tone: 'running' })
-    expect(sessionStateView('open')).toEqual({ label: 'Open', tone: 'idle' })
-    expect(sessionStateView('completed')).toEqual({ label: 'Completed', tone: 'done' })
-    expect(sessionStateView('rejected')).toEqual({ label: 'Rejected', tone: 'stopped' })
-    expect(sessionStateView('denied')).toEqual({ label: 'Denied', tone: 'stopped' })
-    expect(sessionStateView('failed')).toEqual({ label: 'Failed', tone: 'failed' })
-    expect(sessionStateView('closed')).toEqual({ label: 'Closed', tone: 'stopped' })
+  const session = (state: SessionState, reason: string | null = null, clientId: string | null = 'client-1') => ({ state, reason, clientId })
+  const shown = (status: SessionStatus) => SESSION_STATUS[status]
+
+  it.each<[SessionState, string | null, string | null, string, StatusTone]>([
+    ['waiting_on_owner', null, 'client-1', 'Needs approval', 'waiting'],
+    ['waiting_on_client', null, 'hybro_orchestrator', 'Needs your answer', 'question'],
+    ['waiting_on_client', null, 'client-1', 'Waiting on client', 'client'],
+    ['waiting_on_client', null, null, 'Waiting on client', 'client'],
+    ['working', null, 'client-1', 'Running', 'running'],
+    ['completed', null, 'client-1', 'Completed', 'done'],
+    ['denied', "The owner's check rule rule_abc denied this agent call.", 'client-1', 'Denied by a rule', 'stopped'],
+    ['rejected', null, 'client-1', 'Refused by you', 'stopped'],
+    ['failed', 'agent_failed', 'client-1', 'Failed', 'failed'],
+    ['failed', null, 'client-1', 'Failed', 'failed'],
+    ['failed', 'canceled:client_canceled', 'client-1', 'Canceled', 'stopped'],
+    ['open', null, 'client-1', 'Open', 'idle'],
+  ])('shows a session or a message that is %s (%s, client %s) as %s', (state, reason, clientId, label, tone) => {
+    expect(shown(sessionStatus(session(state, reason, clientId)))).toEqual({ label, tone })
+    expect(shown(messageStatus(session(state, reason, clientId)))).toEqual({ label, tone })
+  })
+
+  it('shows a session as closed, and a message that the close ended as canceled', () => {
+    expect(shown(sessionStatus(session('closed')))).toEqual({ label: 'Closed', tone: 'stopped' })
+    expect(shown(messageStatus(session('closed')))).toEqual({ label: 'Canceled', tone: 'stopped' })
+  })
+
+  it('orders the statuses by who has to act', () => {
+    expect(Object.keys(SESSION_STATUS)).toEqual([
+      'waiting_on_owner', 'needs_answer', 'failed', 'working', 'waiting_on_client', 'completed',
+      'denied', 'rejected', 'canceled', 'closed', 'open',
+    ])
   })
 
   it('gives every tone an icon and a text color', () => {

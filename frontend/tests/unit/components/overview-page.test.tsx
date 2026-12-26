@@ -70,7 +70,7 @@ describe('OverviewPage', () => {
     const session = screen.getByRole('link', { name: /Generate a travel plan/ })
     expect(session).toHaveAttribute('href', '/sessions/s1')
     expect(session).toHaveTextContent('No token · writer')
-    expect(session).toHaveTextContent('Needs you')
+    expect(session).toHaveTextContent('Needs approval')
     const chat = screen.getByRole('link', { name: /Trip plan/ })
     expect(chat).toHaveAttribute('href', '/room/r1')
     expect(chat).toHaveTextContent('Needs input')

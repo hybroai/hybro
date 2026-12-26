@@ -116,7 +116,7 @@ describe('SessionsTablePage', () => {
   it('filters a column from its menu', async () => {
     render(<SessionsTablePage />)
     await userEvent.click(screen.getByRole('button', { name: 'Filter by status' }))
-    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Needs you' }))
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Needs approval' }))
     expect(nav.replace).toHaveBeenCalledWith('/sessions?status=waiting_on_owner', { scroll: false })
   })
 
@@ -262,7 +262,7 @@ describe('SessionsTablePage URL updates', () => {
   it('keeps an earlier filter when the next change comes before the re-render', async () => {
     render(<SessionsTablePage />)
     await userEvent.click(screen.getByRole('button', { name: 'Filter by status' }))
-    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Needs you' }))
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Needs approval' }))
     await userEvent.keyboard('{Escape}')
     // The mocked router never updates the URL, like a replace still in flight.
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search sessions' }), { target: { value: 'kyoto' } })

@@ -22,7 +22,7 @@ import { useUser } from '@/lib/auth'
 import { routes } from '@/lib/routes'
 import { formatSessionTime, sessionAgentNames, sessionClientName } from '@/lib/session-format'
 import { sessionName } from '@/lib/session-list-state'
-import { gatewayStatusView, roomStatusView, sessionStateView, type StatusView } from '@/lib/status'
+import { gatewayStatusView, roomStatusView, SESSION_STATUS, sessionStatus, type StatusView } from '@/lib/status'
 import { overviewMetrics, recentRooms, recentSessions, topAgentsByCalls } from '@/lib/overview'
 
 const RECENT = 5
@@ -199,7 +199,7 @@ export function OverviewPage() {
                 href={routes.session(session.session_id)}
                 title={sessionName(session)}
                 meta={[sessionClientName(session), sessionAgentNames(session.agents), formatSessionTime(session.last_activity_at)].filter(Boolean).join(' · ')}
-                status={sessionStateView(session.state)}
+                status={SESSION_STATUS[sessionStatus({ state: session.state, reason: session.reason, clientId: session.client.client_id })]}
               />
             ))}
           </ListCard>

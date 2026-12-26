@@ -77,7 +77,7 @@ async function approveOnTheSessionPage(page: Page, request: APIRequestContext, s
   await expect(page.getByRole('link', { name: /^Inbox, \d+ need input/ })).toBeVisible({ timeout: 30_000 })
   // The ticket list: filter by status, search, and open the ticket.
   await page.getByRole('button', { name: 'Filter by status' }).click()
-  await page.getByRole('menuitemcheckbox', { name: 'Needs you' }).click()
+  await page.getByRole('menuitemcheckbox', { name: 'Needs approval' }).click()
   await page.keyboard.press('Escape')
   await page.getByRole('searchbox', { name: 'Search sessions' }).fill(label)
   const table = page.getByRole('table', { name: 'Inbox' })

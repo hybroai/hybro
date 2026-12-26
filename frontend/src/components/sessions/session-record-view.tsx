@@ -47,7 +47,7 @@ import { routes } from '@/lib/routes'
 import { formatSessionDuration, formatSessionTime, sessionAgentNames, sessionClientLabel, sessionClientName } from '@/lib/session-format'
 import { ClientLabel } from './client-label'
 import { SESSION_LIST_QUERY_STORAGE_KEY, sessionName } from '@/lib/session-list-state'
-import { sessionStateView } from '@/lib/status'
+import { SESSION_STATUS, sessionStatus } from '@/lib/status'
 import { cn } from '@/lib/utils'
 
 const ACTIVE_POLL_MS = 4_000
@@ -488,7 +488,7 @@ function DetailsPanel({ record, requests, closing, onClose, deleting, onDelete }
     <aside aria-labelledby="session-details" className="flex h-fit min-w-0 flex-col gap-4 rounded-lg border p-4 lg:sticky lg:top-[calc(var(--topbar-height)+1.5rem)]">
       <h2 id="session-details" className="text-sm font-medium">Details</h2>
       <dl className="flex flex-col gap-3.5">
-        <Detail label="Status"><StatusIndicator view={sessionStateView(record.state)} /></Detail>
+        <Detail label="Status"><StatusIndicator view={SESSION_STATUS[sessionStatus({ state: record.state, reason: record.reason, clientId: record.client.client_id })]} /></Detail>
         <Detail label="Client">{sessionClientName(record)}</Detail>
         {sessionClientLabel(record) ? (
           <Detail label="Client label"><ClientLabel label={sessionClientLabel(record)!} className="block text-sm" /></Detail>

@@ -39,7 +39,7 @@ import {
   type SessionSortField,
   type SessionTimeRange,
 } from '@/lib/session-list-state'
-import { sessionStateView } from '@/lib/status'
+import { SESSION_STATUS, sessionStatus } from '@/lib/status'
 import { cn } from '@/lib/utils'
 
 type Update = (patch: Partial<SessionListState>) => void
@@ -129,7 +129,7 @@ function SessionRow({ session }: { session: SessionSummary }) {
           <span className="@lg:hidden"> · {formatSessionTime(session.last_activity_at)}</span>
         </span>
       </td>
-      <td className="whitespace-nowrap px-3 py-3"><StatusIndicator view={sessionStateView(session.state)} /></td>
+      <td className="whitespace-nowrap px-3 py-3"><StatusIndicator view={SESSION_STATUS[sessionStatus({ state: session.state, reason: session.reason, clientId: session.client.client_id })]} /></td>
       <td className="hidden max-w-0 px-3 py-3 @2xl:table-cell">
         <span className="block truncate">{sessionClientName(session)}</span>
         {label ? <ClientLabel label={label} className="block" /> : null}
@@ -244,7 +244,7 @@ export function SessionsTablePage() {
                     onSelect={event => event.preventDefault()}
                     onCheckedChange={() => update({ status: SESSION_STATES.filter(item => toggle(state.status, value).includes(item)) as SessionState[] })}
                   >
-                    {sessionStateView(value).label}
+                    {SESSION_STATUS[value].label}
                   </DropdownMenuCheckboxItem>
                 ))}
               />

@@ -1,8 +1,16 @@
 import type { SessionAgent, SessionClient } from '@/lib/api/session'
 
+/** The client that Hybro's own chat is; the backend gives it this fixed id. */
+export const HYBRO_CHAT_CLIENT_ID = 'hybro_orchestrator'
+
 /** Who sent the session: its client, which the token proves. */
 export function sessionClientName(session: { client: SessionClient }): string {
-  return session.client.name
+  return session.client.client_id === HYBRO_CHAT_CLIENT_ID ? 'Hybro Chat' : session.client.name
+}
+
+/** A failed message was canceled when its reason is `canceled:<who>`. */
+export function isCanceled(reason: string | null): boolean {
+  return reason === 'canceled' || Boolean(reason?.startsWith('canceled:'))
 }
 
 /**
