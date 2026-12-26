@@ -52,6 +52,7 @@ export function SessionsPage() {
       agentId: state.agent || undefined,
       ruleId: state.rule || undefined,
       activeSince: activeSince === null ? undefined : new Date(activeSince).toISOString(),
+      failed: state.failed || undefined,
     },
   })
   const loaded = list.sessions
@@ -121,7 +122,9 @@ export function SessionsPage() {
           <FilterBox label="Created" value={state.created === 'any' ? [] : [state.created]} options={CREATED} onChange={([created = 'any']) => update({ created })} anyLabel="Any time" />
           <FilterBox label="Sort" value={[state.sort]} options={SORTS} onChange={([field]) => sortBy(field)} />
           {state.rule ? <FilterChip onRemove={event => remove(event, { rule: '' })}>{ruleText}</FilterChip> : null}
-          {state.updated !== 'any' ? <FilterChip onRemove={event => remove(event, { updated: 'any' })}>{ACTIVE[state.updated]}</FilterChip> : null}
+          {state.updated !== 'any' ? (
+            <FilterChip onRemove={event => remove(event, { updated: 'any', failed: false })}>{state.failed ? 'Failed in the last 30 days' : ACTIVE[state.updated]}</FilterChip>
+          ) : null}
           {hasActiveFilters(state) ? <Button variant="link" className="h-auto px-0 font-normal max-md:min-h-11" onClick={clear}>Clear</Button> : null}
           <span role="status" className="sr-only">{list.data ? `${count} ${count === 1 ? 'session' : 'sessions'}${shown ? ' shown' : ''}` : null}</span>
         </div>

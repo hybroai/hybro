@@ -92,7 +92,7 @@ describe('the page of a client', () => {
 
     const agents = within(card('Agents it uses')).getAllByRole('listitem')
     expect(agents.map(item => item.textContent)).toEqual(['Test Agent30 sessions2 min ago', 'Removed agent1 session6 days ago'])
-    expect(within(agents[0]).getByRole('link')).toHaveAttribute('href', '/network/agents/test%2F1')
+    expect(within(agents[0]).getByRole('link')).toHaveAttribute('href', '/agents/test%2F1')
     expect(within(agents[1]).queryByRole('link')).toBeNull()
 
     const facts = Object.fromEntries([...card('Technical details').querySelectorAll('dt')].map(term => [term.textContent, term.nextElementSibling!.textContent]))

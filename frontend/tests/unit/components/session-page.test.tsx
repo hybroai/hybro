@@ -241,7 +241,7 @@ describe('the head and the details', () => {
     expect(rows.map(([label]) => label)).toEqual(['Client', 'Name it gave itself', 'Agents', 'Created', 'Last activity', 'Working time', 'Session ID'])
     expect(Object.fromEntries(rows)).toMatchObject({ Client: 'No token', 'Name it gave itself': '“Buyer agent”', 'Working time': '2 min 11 s', 'Session ID': 'sess-1' })
     expect(Object.fromEntries(rows).Created).toMatch(/^Oct 14, /)
-    expect(within(details()).getByRole('link', { name: 'Travel Planner Agent' })).toHaveAttribute('href', '/network/agents/agent-1')
+    expect(within(details()).getByRole('link', { name: 'Travel Planner Agent' })).toHaveAttribute('href', '/agents/agent-1')
     // "No token" is not a client and has no page.
     expect(screen.queryByRole('link', { name: 'No token' })).toBeNull()
   })

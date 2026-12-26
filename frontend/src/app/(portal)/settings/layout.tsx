@@ -1,15 +1,5 @@
 import type React from 'react'
-import { RestartBanner } from '@/components/settings/restart-banner'
-import { SettingsPanes } from '@/components/settings/settings-panes'
 
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="page-container">
-      <div className="page-content flex flex-col gap-6">
-        {children}
-        <RestartBanner />
-        <SettingsPanes />
-      </div>
-    </div>
-  )
+  return <div className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-4 max-md:pt-[22px]">{children}</div>
 }

@@ -95,7 +95,7 @@ export function DataRow({ id, href, name, icon, note, selected, onQuickview, chi
             {note}
           </div>
         </div>
-        <span className="pointer-events-none absolute top-0 right-0 z-2 flex h-12 items-center bg-[linear-gradient(90deg,transparent,hsl(var(--accent))_40px)] pr-3 pl-12 opacity-0 transition-opacity group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 [@media(hover:none)]:hidden">
+        <span className="pointer-events-none absolute top-0 right-0 z-2 flex h-12 items-center bg-[linear-gradient(90deg,transparent,hsl(var(--color-accent))_40px)] pr-3 pl-12 opacity-0 transition-opacity group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 [@media(hover:none)]:hidden">
           <Tooltip>
             <TooltipTrigger asChild>
               <button

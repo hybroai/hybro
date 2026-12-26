@@ -141,6 +141,7 @@ class OwnerSessionAccess(Protocol):
         agent_ids: list[str] | None,
         rule_id: str | None,
         active_since: datetime | None,
+        failed: bool,
         before: str | None,
     ) -> SessionListResponse: ...
 

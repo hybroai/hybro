@@ -80,7 +80,7 @@ does not change.
 2. **Removal.** Done. Dead code, stale tests, most test doubles in production
    packages, unused dependencies and legacy configuration aliases are removed.
    Following the deprecation rule, these are marked as deprecated: the redirect
-   pages under `/agents` and `/manage`,
+   pages at the old addresses of the Agents pages,
    `GET /sse/room/{conversation_id}/status`, and the three agent
    capability-issue routes. What remains is carried forward below.
 3. **The split of `execution`.** Done. `execution` was about 30,000 lines,
@@ -106,9 +106,11 @@ does not change.
 **Carried forward.** Each item is done at the point named.
 
 - After the next release, in one removal change:
-  - the seven deprecated redirect pages under `/agents` and `/manage`, and the
-    three of the old Access page: `/connect/clients`, `/connect/mcp` and
-    `/connect/api`
+  - the ten deprecated redirect pages: `/manage`, `/manage/agents`,
+    `/manage/agents/[id]`, `/manage/agents/new`, `/agents/new`,
+    `/network/agents/[id]`, `/network/agents/new`, and the three of the old
+    Access page, `/connect/clients`, `/connect/mcp` and `/connect/api`.
+    `/agents` and `/agents/[id]` are pages again and stay
   - the room SSE status route, `GET /sse/room/{conversation_id}/status`
   - the three agent capability-issue routes, with their service code and the
     `capability_issue_threshold` setting; nothing records a capability issue

@@ -446,4 +446,9 @@ describe('MarkdownContent conversation typography', () => {
     expect(h3).toBeTruthy()
     expect(h3!.className).toContain('text-sm')
   })
+
+  itIfStreamdown("links a mention to the agent's page", () => {
+    const { container } = render(<MarkdownContent content="Ask <@agent-1|Planner> first" />)
+    expect(container.querySelector('a')).toHaveAttribute('href', '/agents/agent-1')
+  })
 })

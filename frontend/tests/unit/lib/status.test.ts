@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionState } from '@/lib/api/session'
 import {
-  agentStatusRank, agentStatusView, gatewayStatusView, inactiveReasonText, messageStatus, roomStatusView, SESSION_STATUS, sessionStatus,
+  agentStatusRank, agentStatusView, inactiveReasonText, messageStatus, roomStatusView, SESSION_STATUS, sessionStatus,
   STATUS_LOOK, type SessionStatus, type StatusTone,
 } from '@/lib/status'
 
@@ -26,7 +26,6 @@ describe('status mapping (spec 7.2)', () => {
 
   it('never shows offline in red', () => {
     expect(agentStatusView('inactive').tone).not.toBe('failed')
-    expect(gatewayStatusView('unavailable').tone).not.toBe('failed')
     expect(STATUS_LOOK.offline.text).not.toBe(STATUS_LOOK.failed.text)
   })
 
@@ -38,13 +37,6 @@ describe('status mapping (spec 7.2)', () => {
     expect(shape('working')).toBe('arc')
     expect(shape('failed')).toBe('cross')
     for (const status of ['completed', 'denied', 'rejected', 'canceled', 'open'] as const) expect(shape(status)).toBe('dot')
-  })
-
-  it('maps gateway states', () => {
-    expect(gatewayStatusView('ready')).toEqual({ label: 'Ready', tone: 'done' })
-    expect(gatewayStatusView('unsupported_auth')).toEqual({ label: 'Unavailable', tone: 'offline' })
-    expect(gatewayStatusView('error')).toEqual({ label: "Can't check", tone: 'failed' })
-    expect(gatewayStatusView('checking')).toEqual({ label: 'Checking', tone: 'running' })
   })
 
   it('maps room states', () => {

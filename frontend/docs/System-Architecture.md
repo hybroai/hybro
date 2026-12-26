@@ -6,7 +6,7 @@
 
 ## 1. Overview
 
-Hybro Frontend is a Next.js App Router application for the Hybro multi-agent platform. A single unified portal provides an Overview, the Network workspace (agents, subnets, and their relationships), agent registration and detail pages, Rooms (chat, room timelines, HITL replies, file attachments), the Sessions of all clients, the Clients that send work and how to Connect one over MCP or the HTTP API, pricing, and public information pages.
+Hybro Frontend is a Next.js App Router application for the Hybro multi-agent platform. A single unified portal provides an Overview, the Network workspace (agents, subnets, and their relationships), the list and pages of the agents, Rooms (chat, room timelines, HITL replies, file attachments), the Sessions of all clients, the Clients that send work and how to Connect one over MCP or the HTTP API, pricing, and public information pages.
 
 The app talks to the backend through REST APIs and room-scoped Server-Sent Events (SSE). The room UI uses normalized message state, transient streaming buffers, selector-driven view models, and a conversation renderer built around turns rather than raw message rows.
 
@@ -158,8 +158,11 @@ src/app/
     |-- page.tsx                 # Overview
     |-- about/page.tsx
     |-- network/page.tsx         # Network workspace (topology and structure views)
-    |-- network/agents/[id]/page.tsx
-    |-- network/agents/new/page.tsx
+    |-- agents/page.tsx          # Agents: the list, a side pane, the window "Add agent"
+    |-- agents/[id]/page.tsx     # one agent
+    |-- agents/new/page.tsx      # deprecated redirect -> /agents?add=1
+    |-- network/agents/[id]/page.tsx  # deprecated redirect -> /agents/[id]
+    |-- network/agents/new/page.tsx   # deprecated redirect -> /agents?add=1
     |-- rules/page.tsx           # Rules: the owner's check rules
     |-- clients/page.tsx         # Clients: the list, with a side pane
     |-- clients/[id]/page.tsx    # one client
@@ -177,10 +180,7 @@ src/app/
     |-- room/[id]/page.tsx
     |-- sessions/page.tsx        # Sessions: the list, with filters and a side pane
     |-- sessions/[id]/page.tsx   # one session as a conversation
-    |-- agents/page.tsx          # deprecated redirect -> /network
-    |-- agents/[id]/page.tsx     # deprecated redirect -> /network/agents/[id]
-    |-- agents/new/page.tsx      # deprecated redirect -> /network/agents/new
-    `-- manage/                  # deprecated redirect-only paths
+    `-- manage/                  # deprecated redirects -> /agents, /agents/[id], /agents?add=1
         |-- page.tsx
         |-- agents/page.tsx
         |-- agents/[id]/page.tsx
@@ -198,8 +198,8 @@ The application exposes one unprefixed route tree with these destinations:
   `select` (`agent:<id>` or `subnet:<id>`). Defaults are omitted, the params are
   independent, and unknown or stale values fall back to defaults without an
   error page. Search updates replace the history entry; other params push one.
-- `/network/agents/[id]` and `/network/agents/new`: agent detail and remote
-  agent registration.
+- `/agents` and `/agents/[id]`: the agents list and the page of one agent.
+  `/agents?add=1` opens the window "Add agent".
 - `/chat` and `/room/[id]`: Chat (chat home and room workspace).
 - `/clients` and `/clients/[id]`: the owner's clients, and one of them
   (`?tab=sessions` opens its sessions).
@@ -208,14 +208,17 @@ The application exposes one unprefixed route tree with these destinations:
 - `/settings/model-provider`, `/settings/configuration`, and
   `/settings/system`: instance Settings; `/settings` redirects to Model
   provider.
+- `/account`: the owner's name, email, password and signed-in browsers, reached
+  from the user menu.
 
-There is no host-based route rewrite. `/agents*`, `/manage*`,
-`/connect/clients`, `/connect/mcp` and `/connect/api` paths are
-page-level `redirect()` routes to their canonical equivalents. They are
+There is no host-based route rewrite. `/manage`, `/manage/agents*`, `/agents/new`,
+`/network/agents/*`, `/connect/clients`, `/connect/mcp` and `/connect/api` are
+page-level `redirect()` routes that go to their canonical equivalents in one
+step. They are
 deprecated and will be removed in a later release. `src/lib/routes.ts` is the canonical route vocabulary
-(`overview`, `network`, `networkWith(query)`, `networkAgent(id)`,
-`registerAgent`, `clients`, `client(id)`, `connect`, `connectWith(program)`,
-`settings`,
+(`overview`, `network`, `networkWith(query)`, `agents`, `agent(id)`,
+`addAgent`, `sessionsWith(filters)`, `clients`, `client(id)`, `connect`,
+`connectWith(program)`, `account`, `settings`,
 `settingsModelProvider`, `settingsConfiguration`, `settingsSystem`, `chat`,
 `room(id)`).
 
@@ -240,8 +243,7 @@ cycle, and then refreshes the agent inventory. Directly discovered
 id, it asks for consent and loads the script only after the user accepts; the
 choice is kept in `localStorage` under `cookie_consent`.
 
-The portal layout composes `SettingsDialogProvider` and `PortalFrame`
-directly.
+The portal layout renders `PortalFrame` directly.
 
 Notifications: transient feedback, including platform and backend errors, uses
 Sonner `toast` from the root `Toaster`. Errors that must stay visible inside a
@@ -286,7 +288,8 @@ src/components/
 |-- conversation/             # turn/timeline rendering system
 |-- composer/                 # chat composer shell and HITL response bar
 |-- portal/                   # frame (top bar and menu), footer, ChatHistory
-|-- overview/                 # Overview page and static mini topology
+|-- agents/                   # agents list, page of one agent, their side pane, the window "Add agent"
+|-- overview/                 # Overview page and its chart
 |-- sessions/                 # Sessions list (SessionsPage, MessageDots), its side pane (SessionPane) and session page (SessionPage)
 |-- notifications/            # NotificationsBell in the top bar, and its pane
 |-- networks/                 # Network workspace: toolbar, SVG graph, structure view, details panel, add-to-subnet menu, Agent picker
@@ -295,7 +298,7 @@ src/components/
 |-- connect/                  # Connect page, the setup of each program, token requirement switch and notice
 |-- rules/                    # Rules page: ordered check rules, add/edit/delete/reorder
 |-- providers/                # React Query provider
-|-- settings/                 # Settings page sections, restart banner; Account dialog sections
+|-- settings/                 # Settings page sections and form rows, restart banner
 |-- setup/                    # model provider banners
 |-- room-page-shell.tsx       # room workspace shell
 |-- room-chat-input.tsx       # composer input, mentions, uploads
@@ -350,15 +353,20 @@ src/hooks/
 |-- useNetworks.ts             # owner-scoped subnet queries, agent inventory and directory, and confirmed CRUD writes
 |-- useNetworkUrlState.ts      # Network workspace URL state bound to the router
 |-- useGraphDisplayPrefs.ts    # graph label switches persisted in localStorage
-|-- useRoomHistory.ts          # shared room history query (chat history, Notifications, Overview)
+|-- useRoomHistory.ts          # shared room history query (chat history, Notifications)
 |-- useRoomFile.ts             # authenticated room-file blob and preview lifecycle
-|-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (Notifications, Overview), useSessionList (/sessions, in pages)
+|-- useAgentRows.ts            # every agent with its groups and its figures of the last 30 days
+|-- useAgentSessions.ts        # the sessions an agent's figure counts
+|-- useAgentChat.ts            # opens a new chat with one agent
+|-- useSessionUsage.ts         # the figures of the last 30 days, one read for every page
+|-- useUrlState.ts             # the state of a page in its URL
+|-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (Notifications, empty Overview), useSessionList (/sessions, in pages)
 |-- useNotifications.ts        # what waits for the owner in both lists, and its number
 |-- useSessionListUrlState.ts  # Sessions list view state bound to the URL
 |-- useRules.ts               # the owner's check rules in order (/rules)
 |-- useHitlInteractionController.ts # HITL questionnaire state reducer (lib/hitl/interaction-controller)
 |-- useDetailPaneScroll.ts     # Agent detail pane scroll restore and tail follow
-|-- useMcpStatus.ts            # shared /hybro-mcp gateway status query
+|-- useMcpStatus.ts            # /hybro-mcp gateway status query; no page uses it now
 |-- useScrollUserMessageOnSend.ts # one-time scroll into sticky zone on send
 |-- usePrimaryStreamScroll.ts
 |-- useStreamBuffer.ts
@@ -627,7 +635,7 @@ transcript replies never duplicate canonical cards. Memoized Turn boundaries
 and card-ID-scoped selectors keep
 active deltas from rerendering historical Turns. Canonical cards without a
 real Agent profile ID render a non-link label (never a fabricated
-`/network/agents/orchestrator…` route), and clickable cards contain no nested interactive
+`/agents/orchestrator…` route), and clickable cards contain no nested interactive
 control. Private output is fetched only after a terminal card. A transient 404
 uses bounded backoff before showing an explicit reopen-to-retry message. The
 same authenticated detail boundary supplies room-owned artifact descriptors for
@@ -1024,9 +1032,9 @@ Other library modules:
 - `utils.ts`: `cn`, `getApiUrl`, and formatting helpers.
 - `consumer-nav.ts`: the entries of the main menu.
 - `agent-inventory.ts`: shared registered/discovered inventory merge and visibility
-  policy for the Agents page and Network graph.
+  policy for the Agents pages, the Overview and the Network graph.
 - `system-agents.ts`: system/supervisor agent classification.
-- `agent-avatar.ts`, `agent-icon-utils.ts`, `file-icon-utils.ts`: display helpers.
+- `agent-avatar.ts`, `file-icon-utils.ts`: display helpers.
 - `api/files.ts` and `hooks/useRoomFile.ts`: authenticated room-file upload,
   download, and preview blob lifecycle. The authenticated same-origin download
   path uses the validated JSON `api_prefix` shared with the Next rewrite.
@@ -1094,19 +1102,46 @@ under "Logging and request ids":
 The `(portal)` route group provides one shared shell without adding a URL
 segment.
 
-- `/`: Overview, stacked line by line: a visible title with **Add agent** and
-  **New chat**; four clickable tiles, Chats (how many
-  need input), Sessions (open sessions, and how many need you; opens `/sessions`
-  filtered to Needs approval when any do), Agents (offline count when any), and MCP
-  gateway (its status, plus "Check the connection" only when it is not ready).
-  Recent chats and Sessions
-  (five each, anything waiting on the owner first, then the latest) in one
-  shared row design of title, a grey line of who and when, and status; the static mini topology linking to `/network`; and
-  Most-called agents with their avatar and call count, last. A model provider
-  banner appears under the title when setup needs attention (see Model
-  provider setup). Derivation lives
-  in `src/lib/overview.ts`. Call counts are the agent's `call_count`, which
-  counts every orchestrator agent call from Chat and Sessions once it finishes.
+- `/`: Overview (`OverviewPage`), the work of the last 30 days. Every figure is
+  from one read, `useSessionUsage` (`GET /sessions/usage`, every 60 s), which
+  the agents list, the side pane and the agent page use too, so a figure is the
+  same everywhere. Its query key starts as the other session keys do.
+  - Three figures: sessions; the error rate, whose note opens the failed ones
+    (`/sessions?updated=30d&failed=1`); and the agents with sessions, counted
+    among the agents that are still there.
+  - "Sessions over time" (`SessionsChart`): a bar for each day of the browser's
+    zone, the failed ones red at the bottom. The bars are plain elements with
+    heights in percent, so nothing is measured; a hidden table has the numbers.
+    `usage-chart.ts` picks the lines and names a day, whose date has no zone.
+    The "Agent" box changes the chart and its link "View sessions" only.
+  - A table of every agent, by sessions and then name.
+  - Without a session in 30 days the chart's place says so, and leads to the
+    older ones, or to connecting a client when there was never one.
+  - The model provider banner and the token notice stand under the title while
+    they apply (see Model provider setup).
+- `/agents`: the agents list (`AgentsPage`): search, filters by status, group
+  and origin, and order. All of it lives in the URL (`agent-list-state.ts`,
+  `useUrlState`), with `add=1` for the window "Add agent". `useAgentRows` joins
+  the agents, their groups and their figures. Quickview opens `AgentPane` beside
+  the list, from the Overview too; it shows the list's own agent.
+- `/agents/[id]`: one agent (`AgentPage`): state, Chat, Remove for a remote
+  agent, its groups, and two tabs. "Overview" has its figures, its skills, whose
+  examples start a chat, and technical details; "Sessions" (`?tab=sessions`)
+  lists the sessions its figure counts, with the shared `SessionsTable`. The
+  page reads the agent itself every 30 s (`GET /agent/getAgent/{id}`), which
+  asks the agent whether it is there; the list's copy shows meanwhile.
+- *An agent's address* can hold a secret. `AgentAddress` reads it
+  (`GET /agent/{id}/address`) only when the owner presses Show or Copy, keeps it
+  in the component's state while it shows, and writes it to no cache, URL,
+  storage or error text.
+- *Add agent* (`AddAgentDialog`): "Check address" makes one read-only request
+  (`inspectAgentCard`), whose answer holds the card and its problems; a card with
+  problems cannot be added. "Test connection" (`inspectA2AConnection`) is
+  optional and sends a real message, first the card's first example or "Hello,
+  how are you?". A change of the address drops the card, the test and any answer
+  still on its way. A 409 shows the backend's reason (`registrationConflictMessage`);
+  other failures have fixed text, because an error can hold the address. "Find
+  local agents" starts one discovery.
 - The logo in the top bar links to the Overview at `/`. The public product page is not
   part of this app; `/core` has no route and returns 404.
 - `/chat` and `/room/[id]`: chat creation and real-time room workspace.
@@ -1120,7 +1155,7 @@ segment.
     session that moved to the top shows once; it runs every 15 s times the number
     of open pages, and after "Show more" (`showMore`), whose cursor can be old. The first page also holds older sessions
     that wait for the owner, so rows are made unique by id. Notifications and
-    the Overview read their own unfiltered first page (`useSessions`).
+    the empty Overview read their own unfiltered first page (`useSessions`).
   - *Filters* live in the URL (`src/lib/session-list-state.ts`,
     `useSessionListUrlState`), which builds each change on the last requested
     URL so quick successive changes are not lost. The query is also kept in
@@ -1207,18 +1242,9 @@ segment.
   Times are formatted in English (`src/lib/session-format.ts`) whatever the
   browser locale. `useSessions` polls
   unconditionally every 15 s because sessions are created outside the app.
-  Chat history and the Overview Chats tile exclude session containers because
+  Chat history excludes session containers because
   the backend history filters them out.
 - `/network`: the Network workspace (see below).
-- `/network/agents/[id]`: AgentCard detail with Chat, Documentation, Share, and
-  Remote-only Unregister actions, plus a Subnets section with **Add to subnet**.
-- `/network/agents/new`: Remote agent registration. Loading an agent URL
-  automatically runs only read-only Agent Card validation (`inspectAgentCard`)
-  and unlocks **Register agent** once card validation passes. The live A2A
-  connection test (`inspectA2AConnection`) is explicit and optional, with an
-  editable test message prefilled from the card's first skill example (falling
-  back to `"Hello, how are you?"`). A 409 conflict toast shows the backend
-  `detail.message` (`registrationConflictMessage`).
 - `/clients`, `/clients/[id]`, `/connect`: see Clients and Connect.
 - `/about`, `/pricing`: public pages.
 
@@ -1309,7 +1335,7 @@ The menu is `PortalSidebar`. It draws the entries of `CONSUMER_NAV`
 - **Overview** opens `/`.
 - Work: **Sessions** opens `/sessions`. **Chat** opens `/chat` and is current on
   Room routes too. The menu has no numbers; the bell has (see Notifications).
-- Manage: **Network**, **Clients** (`/clients`, current on `/connect` too),
+- Manage: **Agents**, **Network**, **Clients** (`/clients`, current on `/connect` too),
   **Rules**, and **Settings**.
 
 Three entries open more of the menu:
@@ -1330,7 +1356,7 @@ details use a side pane from 1024px and a bottom Sheet below that.
 
 Chat history uses the lightweight authenticated `GET /rooms`
 resource through the shared `useRoomHistory` TanStack Query hook (also used by
-Notifications and the Overview). Each row shows the shared status indicator:
+Notifications). Each row shows the shared status indicator:
 `queued` is **Queued**, `processing` is **Running** (spinner only without
 reduced motion), `awaiting_input` is **Needs input** in the warning color,
 and `idle` shows nothing.
@@ -1352,8 +1378,7 @@ invalidates the authenticated user-scoped query immediately. Sending a message
 similarly cancels an in-flight history read before optimistically advancing that
 room's activity and status, then invalidates the query after a successful
 acknowledgement. These paths share the user-scoped `ROOM_HISTORY_QUERY_KEY`
-prefix. `/agents*` and `/manage*` routes are deprecated redirect-only paths,
-to be removed in a later release. `src/lib/routes.ts` is
+prefix. `src/lib/routes.ts` is
 the canonical route vocabulary for application links.
 
 ### Network workspace
@@ -1607,46 +1632,56 @@ A status that cannot be read shows no notice.
 
 Every banner links to `/settings/model-provider`.
 
-`ModelProviderSection` (`src/components/settings/model-provider-section.tsx`)
-shows a status card and three numbered cards. `providerPhase` maps the status
-and the local login to the card: **Not set up** (amber), **Waiting for
-sign-in** (blue, a login is pending here), **Connected** (green), or **ChatGPT
-sign-in expired** (red, with **Sign in again**).
+`ProviderPage` (`src/components/settings/provider-page.tsx`) shows what is in
+use: the notice above without its link, the provider with "Connected with …",
+"Sign-in expired" or "Key needed", and the models. A choice in a model select
+saves at once with `api_key: null` or `login_id: null`, and the image size with
+`PUT /setup/image-size`, which applies after a restart. One save runs at a
+time; after a failure the old value comes back with the backend's `detail`
+below. Without a provider the page offers **Connect a provider**.
 
-1. Provider: radio cards for OpenAI, Anthropic, and DeepSeek.
-2. Connect: for OpenAI, a ChatGPT account / API key switch (ChatGPT account by
-   default).
-   - ChatGPT account: **Sign in with ChatGPT** opens a tab inside the click,
-     then `POST /setup/oauth/start` (a 409 `login_pending` resumes the pending
-     login) points it at the authorization URL; a blocked tab leaves a link.
-     The waiting panel polls `GET /setup/oauth/{id}` every 2 s, has **Cancel**
-     (`DELETE`), and a disclosure with the paste fallback for the
-     `localhost:1455` address (`POST /setup/oauth/complete`), open by default
-     when the listener is not bound. Once authenticated, the section posts the
-     recommended models with the login ID at once, so the login ends
-     connected. Connected shows **Sign in again**.
-   - API key: a password field and **Check and save** (`POST /setup/api-key`
-     with the Models card's values). The key is sent only in the request body
-     and cleared after a save. Connected shows "API key saved" and **Replace
-     key**; the backend exposes no part of the key.
-3. Models: disabled until the shown choice is connected. Text model on the
-   left (the first is marked recommended); image model and image size on the
-   right, disabled when the choice offers no image model. **Save models**
-   posts the models without a credential (`oauth/models` without a login ID,
-   or `api-key` with `api_key: null`), then `PUT /setup/image-size` when the
-   size changed, which applies after a restart.
+`ProviderDialog` (`provider-dialog.tsx`) changes the provider in two steps and
+exists only while it is open:
 
-A save writes the returned status into the query cache, so banners and composer
-gating update at once. Failures show the backend's safe `detail` under the card
-that failed.
+1. The provider, for OpenAI a ChatGPT account or an API key, and the key.
+   Another provider or method empties the key field, so a key goes only to the
+   provider it was typed for.
+2. The models: those in use when provider and method stay the same, else the
+   recommended ones.
+
+Nothing is saved before the last button (**Use OpenAI**, or **Save key** in the
+one-step window of **Replace key**), so what is in use stays until the backend
+has checked the new choice with a model call. The window copies the provider,
+method and models once when it opens; the 30-second status does not change an
+open window. The key lives only in the state of the window and goes out once,
+in a request body. The saves are plain calls and not `useMutation`, whose cache
+would keep the key.
+
+The two saves wait up to 90 s, longer than the backend checks. When an answer
+gets lost, `confirmSave` reads the status and counts the save as done if the
+status now shows it; a refusal of the backend always stands. A save writes the
+returned status into the query cache, so banners and composer gating update at
+once.
+
+`useChatGptLogin` (`src/hooks/useChatGptLogin.ts`) follows the ChatGPT sign-in.
+The backend holds it; the tab keeps only its id, in `sessionStorage`
+(`hybro.chatgpt-login`), so the sign-in goes on after the window was closed or
+the page reloaded. **Sign in with ChatGPT** opens a tab inside the click, then
+`POST /setup/oauth/start` (a 409 `login_pending` goes on with that sign-in)
+gives its address; while it waits, a link opens the same page again. While the window is open it
+reads `GET /setup/oauth/{id}` every 2 s, and offers the paste fallback for the
+`localhost:1455` address (`POST /setup/oauth/complete`), open when the listener
+is not bound. A finished sign-in leads to step 2 and saves nothing by itself.
+**Cancel** ends it with `DELETE`; ×, Escape and a click outside only close the
+window. The id is forgotten when the sign-in ends, and after a save in the
+window.
 
 ### Settings page
 
-`/settings/*` shares `src/app/(portal)/settings/layout.tsx`: the route page,
-then `RestartBanner` and `SettingsPanes`. The route pages draw the "Settings"
-title and set the window title; the menu lists them. `SettingsPanes` mounts a
-section on its first visit and hides it on the other pages, so a ChatGPT sign-in in progress and unsaved
-Configuration edits survive moving between them.
+`/settings/*` shares the page container in
+`src/app/(portal)/settings/layout.tsx`. Each route page draws `SettingsPage`:
+title, `RestartBanner`, content. `FormGroup2` and `Field` (`form-rows.tsx`) are
+the rows of the Model provider and Account pages.
 
 Configuration and System read `GET {api_prefix}/settings` through
 `useInstanceSettings` (`src/hooks/useInstanceSettings.ts`, key
@@ -1676,27 +1711,27 @@ during the restart.
   Hybro** card (`POST /settings/restart`, image only), and About links. The
   view's `notices` are not shown.
 - `RestartBanner` shows a restart in progress, a failed restart with its error,
-  saved changes waiting for a restart with **Restart now**, and, after each
-  restart this page saw finish, a dismissible confirmation. When that restart
-  applied `frontend.*` fields, which the browser reads once per page load, the
-  confirmation asks for a reload with **Reload page** instead. A provider save
-  invalidates the settings view, so an image size change shows here at once.
-  Saves and restart requests cancel in-flight settings fetches before writing
+  and saved changes waiting for a restart with **Restart now**. A toast says
+  when a restart that this page saw has ended. `frontend.*` fields are read
+  once per page load, so when a value in use differs from the page's
+  `publicConfig()`, the note offers **Reload page** (only where Hybro can
+  restart itself). A provider save invalidates the settings view, so an image
+  size change shows here at once. Saves and restart requests cancel in-flight settings fetches before writing
   their result; a refused restart rereads the view, so a restart another tab
   started shows here. Every restart
   control shares one mutation key, so while the request is open (the backend
   checks the configuration first) all of them show the restart as starting.
 
-### Account dialog
+### Account page
 
-The user menu's **Account** item opens `SettingsDialog` through
-`SettingsDialogProvider`, rendered outside the phone menu. It has Profile,
-Password, and Sessions panes, all kept mounted, and each calls the `/auth`
-routes. Profile changes the name and email (`PATCH /auth/profile`), then
-refreshes the session. Password needs the current password and signs out
-every other browser. Sessions lists the signed-in browsers, marks this one
-**Current**, and revokes the others. The danger zone stays hidden: the owner
-account cannot be deleted.
+The user menu's **Account** item links to `/account` (`AccountPage`,
+`src/components/account/`). Profile changes the name and email (`PATCH
+/auth/profile`), then refreshes the session. **Change password** opens a window
+that needs the current password; it signs out every other browser. Signed-in
+browsers lists them (`GET /auth/browsers`). This browser has no button there,
+so **Sign out** in the user menu is the one way to sign it out. **Sign out all
+others** asks first, then reads the list again and sends one `DELETE /auth/browsers/{id}` for each other
+browser; a 404 counts as done, and another error stops it.
 
 ### Sign-in and setup
 
@@ -1804,7 +1839,7 @@ component test that lets MSW answer real API-client requests calls
 `stubFetchWithoutSignal()` in `beforeEach` and `vi.unstubAllGlobals()` in
 `afterEach`.
 
-Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including the Network URL state, search, graph label rules, structure grouping, status mapping, Overview derivation, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Network workspace, and the Clients and Connect pages.
+Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including the Network URL state, search, graph label rules, structure grouping, status mapping, the agents list, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Network workspace, and the Clients and Connect pages.
 
 ## 15. Current Directory Inventory
 

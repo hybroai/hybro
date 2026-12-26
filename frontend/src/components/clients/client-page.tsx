@@ -92,7 +92,7 @@ function AgentRow({ usage: { agent_id: id, sessions, last_session_at: last }, ag
       {!agent ? <span className="flex-1"><Skeleton className="h-5 w-32" /></span>
         : agent.gone ? <span className={name}>{agent.name}</span>
           // The link covers the whole row.
-          : <Link href={routes.networkAgent(id)} className={`${name} underline-offset-[3px] group-hover:text-foreground group-hover:underline after:absolute after:inset-0`}>{agent.name}</Link>}
+          : <Link href={routes.agent(id)} className={`${name} underline-offset-[3px] group-hover:text-foreground group-hover:underline after:absolute after:inset-0`}>{agent.name}</Link>}
       <span className="w-[92px] shrink-0 text-right">{`${sessions} ${sessions === 1 ? 'session' : 'sessions'}`}</span>
       <time dateTime={last} className="w-24 shrink-0 text-right text-[13px] text-muted-foreground">{formatAgo(last, now)}</time>
     </li>

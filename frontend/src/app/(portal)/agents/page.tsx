@@ -1,7 +1,13 @@
-import { redirect } from 'next/navigation'
-import { routes } from '@/lib/routes'
+import { Suspense } from 'react'
+import type { Metadata } from 'next'
+import { AgentsPage } from '@/components/agents/agents-page'
 
-// Deprecated redirect; it will be removed in a later release.
-export default function LegacyAgentsPage() {
-  redirect(routes.network)
+export const metadata: Metadata = { title: 'Agents – Hybro' }
+
+export default function AgentsRoute() {
+  return (
+    <Suspense fallback={null}>
+      <AgentsPage />
+    </Suspense>
+  )
 }

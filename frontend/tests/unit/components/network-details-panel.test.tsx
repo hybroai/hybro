@@ -19,7 +19,7 @@ describe('NetworkDetailsPanel', () => {
     expect(screen.getByText('Local')).toBeInTheDocument()
     expect(screen.getByText('4 room calls')).toBeInTheDocument()
     expect(screen.getByText('Research')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Open details' })).toHaveAttribute('href', '/network/agents/a')
+    expect(screen.getByRole('link', { name: 'Open details' })).toHaveAttribute('href', '/agents/a')
   })
 
   it('shows subnet actions including Connect and Delete', () => {

@@ -16,15 +16,18 @@ export const routes = {
     return query.size ? `/sessions?${query}` : '/sessions'
   },
   rules: '/rules',
+  agents: '/agents',
+  agent: (id: string) => withId('/agents', id),
+  /** The agents list with the window "Add agent". */
+  addAgent: '/agents?add=1',
   network: '/network',
   networkWith: (query: string) => (query ? `/network?${query}` : '/network'),
-  networkAgent: (id: string) => withId('/network/agents', id),
-  registerAgent: '/network/agents/new',
   clients: '/clients',
   client: (id: string) => withId('/clients', id),
   connect: '/connect',
   /** Connect at the tab of one program. */
   connectWith: (program: string) => `/connect?${new URLSearchParams({ with: program })}`,
+  account: '/account',
   settings: '/settings',
   settingsModelProvider: '/settings/model-provider',
   settingsConfiguration: '/settings/configuration',

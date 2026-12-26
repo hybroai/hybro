@@ -57,9 +57,9 @@ describe('PortalSidebar', () => {
     const work = screen.getByRole('list', { name: 'Work' })
     const manage = screen.getByRole('list', { name: 'Manage' })
     expect(names(work)).toEqual(['Sessions', 'Chat'])
-    expect(names(manage)).toEqual(['Network', 'Clients', 'Rules', 'Settings'])
-    expect(within(menu()).getAllByRole('link').slice(0, 7).map(item => item.getAttribute('href'))).toEqual([
-      '/', '/sessions', '/chat', '/network', '/clients', '/rules', '/settings/model-provider',
+    expect(names(manage)).toEqual(['Agents', 'Network', 'Clients', 'Rules', 'Settings'])
+    expect(within(menu()).getAllByRole('link').slice(0, 8).map(item => item.getAttribute('href'))).toEqual([
+      '/', '/sessions', '/chat', '/agents', '/network', '/clients', '/rules', '/settings/model-provider',
     ])
     expect(link('Rules')).not.toHaveAttribute('data-keeps-scroll')
   })
@@ -68,7 +68,8 @@ describe('PortalSidebar', () => {
     ['/', 'Overview'],
     ['/sessions/session-1', 'Sessions'],
     ['/chat', 'New chat'],
-    ['/network/agents/agent-1', 'Network'],
+    ['/agents/agent-1', 'Agents'],
+    ['/network', 'Network'],
     ['/rules', 'Rules'],
     ['/settings/configuration', 'Configuration'],
   ])('at %s marks only %s', (pathname, name) => {
@@ -83,7 +84,7 @@ describe('PortalSidebar', () => {
 
   it('links the documentation and the community, each in a new tab', () => {
     openAt('/')
-    const outside = within(menu()).getAllByRole('link').slice(7)
+    const outside = within(menu()).getAllByRole('link').slice(8)
     expect(outside.map(item => [item.getAttribute('aria-label'), item.getAttribute('href')])).toEqual([
       ['Documentation, opens in a new tab', 'https://hybro.ai/docs'],
       ['Discord, opens in a new tab', 'https://discord.gg/2S5pCKzUmJ'],
@@ -101,9 +102,9 @@ describe('Clients in the menu', () => {
     openAt(pathname)
     const entries = within(screen.getByRole('list', { name: 'Manage' })).getAllByRole('link')
     expect(entries.map(item => [item.textContent, item.getAttribute('href')])).toEqual([
-      ['Network', '/network'], ['Clients', '/clients'], ['Clients', '/clients'], ['Connect', '/connect'], ['Rules', '/rules'], ['Settings', '/settings/model-provider'],
+      ['Agents', '/agents'], ['Network', '/network'], ['Clients', '/clients'], ['Clients', '/clients'], ['Connect', '/connect'], ['Rules', '/rules'], ['Settings', '/settings/model-provider'],
     ])
-    expect(entries.map(item => item.getAttribute('aria-current'))).toEqual(name === 'Clients' ? [null, null, 'page', null, null, null] : [null, null, null, 'page', null, null])
+    expect(entries.map(item => item.getAttribute('aria-current'))).toEqual(name === 'Clients' ? [null, null, null, 'page', null, null, null] : [null, null, null, null, 'page', null, null])
   })
 })
 

@@ -373,7 +373,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
                 ['Agents', data.agents.length ? (
                   <span key="agents" className="flex flex-wrap gap-x-3 gap-y-0.5">
                     {data.agents.map(({ agent_id: id, name }) => (
-                      <Link key={id} href={routes.networkAgent(id)} className="text-link underline-offset-[3px] hover:underline">{name || id}</Link>
+                      <Link key={id} href={routes.agent(id)} className="text-link underline-offset-[3px] hover:underline">{name || id}</Link>
                     ))}
                   </span>
                 ) : 'None yet'],

@@ -1,7 +1,6 @@
 import {
   Circle, CircleCheck, CircleMinus, CircleSlash, CircleX, Clock, LoaderCircle, MessageCircleQuestionMark, type LucideIcon,
 } from 'lucide-react'
-import type { McpStatus } from '@/lib/mcp'
 import type { RoomHistoryStatus } from '@/lib/api/room'
 import type { ClientView } from '@/lib/api/clients'
 import type { SessionState } from '@/lib/api/session'
@@ -63,15 +62,6 @@ export function agentStatusView(status: NetworkAgent['status'], inactiveReason?:
 
 export function agentStatusRank(status: NetworkAgent['status']): number {
   return { active: 0, unknown: 1, inactive: 2, unavailable: 2, deleted: 3 }[status]
-}
-
-export function gatewayStatusView(status: McpStatus | 'checking' | 'error'): StatusView {
-  switch (status) {
-    case 'ready': return view('Ready', 'done')
-    case 'checking': return view('Checking', 'running')
-    case 'error': return view("Can't check", 'failed')
-    default: return view('Unavailable', 'offline')
-  }
 }
 
 export function roomStatusView(status: RoomHistoryStatus): StatusView | null {

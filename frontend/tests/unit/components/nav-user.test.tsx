@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { NavUser } from '@/components/nav-user'
 
 const mocks = vi.hoisted(() => ({
   fullName: 'Alex Morgan',
   signOut: vi.fn(),
-  openSettings: vi.fn(),
+  path: '/',
   setTheme: vi.fn(),
 }))
 
@@ -14,7 +14,7 @@ vi.mock('@/lib/auth', () => ({
   useUser: () => ({ user: { id: 'owner', fullName: mocks.fullName, primaryEmailAddress: { emailAddress: 'alex@example.com' } } }),
   useAuthClient: () => ({ signOut: mocks.signOut }),
 }))
-vi.mock('@/components/settings/settings-dialog-provider', () => ({ useSettingsDialog: () => ({ openSettings: mocks.openSettings }) }))
+vi.mock('next/navigation', () => ({ usePathname: () => mocks.path }))
 vi.mock('next-themes', () => ({ useTheme: () => ({ theme: 'dark', setTheme: mocks.setTheme }) }))
 
 const onClose = vi.fn()
@@ -29,6 +29,7 @@ async function openMenu() {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.fullName = 'Alex Morgan'
+  mocks.path = '/'
 })
 afterEach(cleanup)
 
@@ -46,11 +47,36 @@ describe('NavUser', () => {
     expect(screen.queryByText('alex@example.com')).toBeNull()
   })
 
-  it('closes the phone menu before it opens the account window', async () => {
+  it('links to the account page, and closes itself and the phone menu', async () => {
     const user = await openMenu()
+    const account = screen.getByRole('menuitem', { name: 'Account' })
+    expect(account).toHaveAttribute('href', '/account')
+    account.addEventListener('click', event => event.preventDefault())
+    await user.click(account)
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('closes both menus also when something else stopped the click', async () => {
+    const user = await openMenu()
+    const stop = (event: Event) => event.preventDefault()
+    document.addEventListener('click', stop, { capture: true })
     await user.click(screen.getByRole('menuitem', { name: 'Account' }))
-    expect(onClose).toHaveBeenCalledOnce()
-    expect(mocks.openSettings).toHaveBeenCalledOnce()
+    document.removeEventListener('click', stop, { capture: true })
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it.each(['Owner', ' owner '])('says Owner once for the name %j', fullName => {
+    mocks.fullName = fullName
+    render(<NavUser onClose={onClose} />)
+    expect(screen.getByRole('button', { name: 'Owner Account menu' })).toBeInTheDocument()
+  })
+
+  it('marks the owner on the account page', () => {
+    mocks.path = '/account'
+    render(<NavUser onClose={onClose} />)
+    expect(screen.getByRole('button')).toHaveAttribute('aria-current', 'page')
   })
 
   it('sets one of three themes', async () => {

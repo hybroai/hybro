@@ -433,8 +433,9 @@ From a checkout, use `http://localhost:3100/mcp`.
 The `localhost` URL is for clients on the machine running Hybro, not a remote
 browser's machine. The **Connect** page (`/connect`) in the app copies the URL
 and per-program setup snippets, such as the `claude mcp add` command of Claude
-Code; the snippets can also be selected and copied manually. It does not check status, control services, relay tool calls, or automatically
-discover/register clients. The Overview **Gateway** tile shows MCP status.
+Code; the snippets can also be selected and copied manually. It does not check
+status, control services, relay tool calls, or automatically discover/register
+clients.
 
 Native manual startup remains supported from the repository root, with a backend
 already running at `http://127.0.0.1:8000/api/v1/`:
