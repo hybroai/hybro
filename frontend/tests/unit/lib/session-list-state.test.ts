@@ -56,7 +56,8 @@ describe('session list URL state', () => {
       agent: 'agent/1 &',
       rule: 'rule_1',
       created: '7d',
-      updated: 'today',
+      updated: '30d',
+      failed: true,
       sort: 'messages',
       dir: 'asc',
     }
@@ -67,6 +68,11 @@ describe('session list URL state', () => {
     expect(serializeSessionListState(DEFAULT_SESSION_LIST_STATE)).toBe('')
     expect(parse('status=bogus,closed,closed,toString&created=forever&updated=1y&sort=x&dir=up'))
       .toEqual({ ...DEFAULT_SESSION_LIST_STATE, status: ['closed'] })
+  })
+
+  it('reads the failed ones only of the last 30 days', () => {
+    expect(parse('updated=30d&failed=1').failed).toBe(true)
+    for (const query of ['failed=1', 'updated=7d&failed=1', 'updated=30d&failed=0', 'updated=30d']) expect(parse(query).failed).toBe(false)
   })
 
   it('keeps only ids the server accepts, at most 100 clients, each once', () => {

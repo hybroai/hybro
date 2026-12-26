@@ -125,6 +125,15 @@ describe('SessionsPage', () => {
     expect(lastFilters()).toEqual({ clientIds: ['client_ci', 'no_token'], agentId: 'travel', ruleId: 'rule_1', activeSince: midnight.toISOString() })
   })
 
+  it('shows the failed ones of the last 30 days as one chip, taken off as one', async () => {
+    nav.query = 'agent=travel&updated=30d&failed=1'
+    render(<SessionsPage />)
+    expect(lastFilters()).toMatchObject({ failed: true, activeSince: expect.any(String) })
+    expect(screen.getAllByRole('button', { name: /^Remove filter/ })).toHaveLength(1)
+    await userEvent.click(screen.getByRole('button', { name: 'Remove filter: Failed in the last 30 days' }))
+    expect(wentTo()).toBe('/sessions?agent=travel')
+  })
+
   it('writes each filter to the address, on top of a change that is still on its way', async () => {
     data.agents = [{ id: 'travel', name: 'Travel Planner Agent' }]
     render(<SessionsPage />)

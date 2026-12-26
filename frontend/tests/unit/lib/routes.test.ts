@@ -17,7 +17,9 @@ describe('canonical portal routes', () => {
 
   it('links to the sessions that fit', () => {
     expect(routes.sessionsWith({})).toBe('/sessions')
-    expect(routes.sessionsWith({ updated: '30d', failed: true })).toBe('/sessions?updated=30d&failed=1')
+    const failed = routes.sessionsWith({ updated: '30d', failed: true })
+    expect(failed).toBe('/sessions?updated=30d&failed=1')
+    expect(parseSessionListState(new URL(failed, 'http://localhost').searchParams).failed).toBe(true)
     const link = new URL(routes.sessionsWith({ agent: 'a&b', client: 'c', updated: '30d', failed: false }), 'http://localhost')
     expect([...link.searchParams]).toEqual([['agent', 'a&b'], ['client', 'c'], ['updated', '30d']])
     expect(parseSessionListState(link.searchParams)).toMatchObject({ agent: 'a&b', client: ['c'], updated: '30d' })

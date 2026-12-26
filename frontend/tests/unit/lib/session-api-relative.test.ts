@@ -18,8 +18,10 @@ describe('session api on a relative base', () => {
   it('appends the list query to the relative path', async () => {
     await listSessions(undefined, undefined, { clientIds: ['client_a', 'no_token'] })
     await listSessions()
+    await listSessions(undefined, undefined, { failed: true })
+    await listSessions(undefined, undefined, { failed: false })
 
-    expect(calls.urls).toEqual(['/api/v1/sessions?client_id=client_a&client_id=no_token', '/api/v1/sessions'])
+    expect(calls.urls).toEqual(['/api/v1/sessions?client_id=client_a&client_id=no_token', '/api/v1/sessions', '/api/v1/sessions?failed=true', '/api/v1/sessions'])
   })
 
   it('appends the steps query to the relative path', async () => {
