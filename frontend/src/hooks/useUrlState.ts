@@ -27,6 +27,7 @@ export function useUrlState<T extends object>(
 
   const update = useCallback((patch: Partial<T>) => {
     const next = serialize({ ...parse(new URLSearchParams(latest.current)), ...patch })
+    if (next === latest.current) return
     latest.current = next
     // A change replaces the history entry, so Back leaves the page instead of
     // stepping through every filter.

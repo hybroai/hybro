@@ -13,7 +13,8 @@ const open = (query: string) => {
   const { result, rerender } = renderHook(() => useUrlState(parseAgentListState, serializeAgentListState))
   return {
     state: () => result.current[0],
-    update: (patch: Partial<AgentListState>) => act(() => result.current[1](patch)),
+    update: (...patches: Partial<AgentListState>[]) => act(() => patches.forEach(patch => result.current[1](patch))),
+    kept: () => result.current[1],
     /** The router ends every navigation at `query`. */
     end: async (query: string) => {
       nav.query = query
@@ -40,13 +41,33 @@ describe('useUrlState', () => {
     expect(wentTo()).toBe('/agents?q=ab&origin=local')
   })
 
+  it('keeps both of two changes made at once', () => {
+    const page = open('')
+    page.update({ status: 'offline' }, { q: 'a' })
+    expect(wentTo()).toBe('/agents?q=a&status=offline')
+  })
+
+  it('goes on from the address of now with a change function from before', async () => {
+    const page = open('q=x')
+    const before = page.kept()
+    await page.end('origin=local')
+    act(() => before({ add: true }))
+    expect(wentTo()).toBe('/agents?origin=local&add=1')
+  })
+
+  it('goes nowhere for a change that changes nothing', () => {
+    const page = open('status=offline')
+    page.update({ q: '' })
+    expect(nav.replace).not.toHaveBeenCalled()
+  })
+
   it.each<[string, string, Partial<AgentListState>[]]>([
     ['changed nothing', 'status=offline', [{ q: '' }]],
     ['was taken back', 'q=a', [{ q: 'ab' }, { q: 'a' }]],
     ['never got there', '', [{ status: 'offline' }]],
   ])('forgets a change that %s once another link won', async (_, query, patches) => {
     const page = open(query)
-    patches.forEach(page.update)
+    patches.forEach(patch => page.update(patch))
     await page.end('')
     page.update({ add: true })
     expect(wentTo()).toBe('/agents?add=1')
