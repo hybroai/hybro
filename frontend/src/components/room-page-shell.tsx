@@ -18,7 +18,6 @@ import {
 } from '@/components/ui/resizable'
 import { useGroupRef } from 'react-resizable-panels'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
-import { useSidebar } from '@/components/ui/sidebar'
 import { useMessageStore } from '@/stores/message-store'
 import { useStreamBuffer } from '@/hooks/useStreamBuffer'
 import { useRoomUiStore, useSelectedAgentMessageId } from '@/stores/room-ui-store'
@@ -122,16 +121,8 @@ interface RoomPageShellProps {
 
 export function RoomPageShell({ adapter }: RoomPageShellProps) {
   const canShowAgentDetail = useCanShowDetailPane()
-  const {
-    open: sidebarOpen,
-    openMobile: sidebarOpenMobile,
-    setOpen: setSidebarOpen,
-    setOpenMobile: setSidebarOpenMobile,
-    isMobile: isMobileSidebar,
-  } = useSidebar()
   const conversationGroupRef = useGroupRef()
   const prevSelectedMessageIdRef = useRef<string | undefined>(undefined)
-  const sidebarSnapshotRef = useRef<{ desktopOpen: boolean; mobileOpen: boolean } | null>(null)
   const selectedMessageId = useSelectedAgentMessageId(adapter.conversationId)
   const entities = useMessageStore(s => selectedMessageId ? s.entities : EMPTY_ENTITIES)
   const orderedIds = useMessageStore(s => selectedMessageId ? s.orderedIds : EMPTY_ORDERED_IDS)
@@ -259,62 +250,25 @@ export function RoomPageShell({ adapter }: RoomPageShellProps) {
     }
   }, [canonicalTerminal, effectiveBaseDetail, privateDetailQuery])
 
-  const restoreSidebar = useCallback(() => {
-    const snapshot = sidebarSnapshotRef.current
-    if (!snapshot) return
-    if (isMobileSidebar) {
-      setSidebarOpenMobile(snapshot.mobileOpen)
-    } else {
-      setSidebarOpen(snapshot.desktopOpen)
-    }
-    sidebarSnapshotRef.current = null
-  }, [isMobileSidebar, setSidebarOpen, setSidebarOpenMobile])
-
   const prevConversationIdRef = useRef(adapter.conversationId)
   useEffect(() => {
     if (adapter.conversationId !== prevConversationIdRef.current) {
-      restoreSidebar()
       useRoomUiStore.getState().closeAgentDetail(prevConversationIdRef.current)
       prevConversationIdRef.current = adapter.conversationId
       prevSelectedMessageIdRef.current = undefined
     }
-  }, [adapter.conversationId, restoreSidebar])
+  }, [adapter.conversationId])
 
   useLayoutEffect(() => {
     if (selectedMessageId && !detail) {
-      restoreSidebar()
       useRoomUiStore.getState().closeAgentDetail(adapter.conversationId)
     }
-  }, [selectedMessageId, detail, adapter.conversationId, restoreSidebar])
+  }, [selectedMessageId, detail, adapter.conversationId])
 
   const handleCloseDetail = useCallback(() => {
     prevSelectedMessageIdRef.current = undefined
-    restoreSidebar()
     useRoomUiStore.getState().closeAgentDetail(adapter.conversationId)
-  }, [adapter.conversationId, restoreSidebar])
-
-  useLayoutEffect(() => {
-    if (!selectedMessageId) return
-
-    if (sidebarSnapshotRef.current !== null) return
-
-    sidebarSnapshotRef.current = {
-      desktopOpen: sidebarOpen,
-      mobileOpen: sidebarOpenMobile,
-    }
-    if (isMobileSidebar) {
-      setSidebarOpenMobile(false)
-    } else {
-      setSidebarOpen(false)
-    }
-  }, [
-    selectedMessageId,
-    sidebarOpen,
-    sidebarOpenMobile,
-    isMobileSidebar,
-    setSidebarOpen,
-    setSidebarOpenMobile,
-  ])
+  }, [adapter.conversationId])
 
   const dockRef = useRef<HTMLDivElement>(null)
   const primaryRef = useRef<HTMLDivElement>(null)
@@ -358,13 +312,13 @@ export function RoomPageShell({ adapter }: RoomPageShellProps) {
 
   const primaryContent = (
     <div ref={primaryRef} className="conversation-primary">
-      <main className="flex-1 overflow-hidden">
+      <div className="flex-1 overflow-hidden">
         <ConversationMessageList
           conversationId={adapter.conversationId}
           selectedAgentMessageId={selectedMessageId}
           enableAgentDetail
         />
-      </main>
+      </div>
       <div ref={dockRef} className="conversation-input-dock conversation-gutter">
         <div className="conversation-frame">
           <ComposerShell adapter={adapter} />
