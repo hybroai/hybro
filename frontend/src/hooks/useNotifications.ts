@@ -17,9 +17,11 @@ export const waitingChats = (list: RoomHistoryResponse | undefined) => list?.ite
  * rule holds is running.
  */
 export function useNotifications({ userId, enabled }: { userId: string; enabled: boolean }) {
-  const sessions = useSessions({ userId, enabled }).data
-  const chats = useRoomHistory({ userId, enabled }).data
+  const lists = [useSessions({ userId, enabled }), useRoomHistory({ userId, enabled })] as const
+  const [sessions, chats] = [lists[0].data, lists[1].data]
   const approvals = useMemo(() => waitingSessions(sessions), [sessions])
   const questions = useMemo(() => waitingChats(chats), [chats])
-  return { approvals, questions, count: waitingOnOwnerCount(sessions?.sessions) + (questions?.length ?? 0) }
+  /** Since when both lists are known; 0 when the last try to read one failed. */
+  const readAt = Math.min(...lists.map(list => list.isError || list.failureCount ? 0 : list.dataUpdatedAt))
+  return { approvals, questions, readAt, count: waitingOnOwnerCount(sessions?.sessions) + (questions?.length ?? 0) }
 }

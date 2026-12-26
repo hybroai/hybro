@@ -1261,9 +1261,12 @@ owner's hand:
   group. A card whose first read is empty is left out; one whose read fails shows
   a line with Retry.
 - Later reads only end a card: it stays, dimmed, with its result, until the pane
-  closes. New content comes with **Show more**, and by itself only while the pane
-  has no card.
-- It closes with a link in it, a new page, Escape, or a session's Quickview.
+  closes or gets new content. New content comes with **Show more** and Retry,
+  which first take the old cards away, and by itself only while the pane has no
+  card.
+- "Nothing is waiting for you." shows only while both lists could be read.
+- It closes with ×, the bell, Escape, a link in it, a new page, or a session's
+  Quickview.
 
 | Read | Key | When |
 |---|---|---|

@@ -51,7 +51,7 @@ describe('useNotifications', () => {
   })
 
   it('is 0 before the lists are there', () => {
-    expect(show().result.current).toEqual({ approvals: undefined, questions: undefined, count: 0 })
+    expect(show().result.current).toEqual({ approvals: undefined, questions: undefined, count: 0, readAt: 0 })
   })
 
   it.each([
@@ -72,5 +72,17 @@ describe('useNotifications', () => {
     api.listSessions.mockRejectedValue(new Error('down'))
     await act(async () => { await client.refetchQueries() })
     expect(result.current.count).toBe(1)
+  })
+
+  it('knows when both lists were last read, and forgets it when a read fails', async () => {
+    const before = Date.now()
+    const { client, result } = show()
+    await waitFor(() => expect(result.current.readAt).toBeGreaterThanOrEqual(before))
+    api.listRoomHistory.mockRejectedValue(new Error('down'))
+    await act(async () => { await client.refetchQueries() })
+    await waitFor(() => expect(result.current.readAt).toBe(0))
+    setRooms()
+    await act(async () => { await client.refetchQueries() })
+    await waitFor(() => expect(result.current.readAt).toBeGreaterThanOrEqual(before))
   })
 })

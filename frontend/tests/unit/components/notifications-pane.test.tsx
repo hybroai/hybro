@@ -544,6 +544,18 @@ describe('a question from a chat', () => {
     expect(within(card('Draft')).getByRole('status')).toHaveTextContent('You rejected this request.')
   })
 
+  it('cannot be used while its rejection is on its way', async () => {
+    chats = [chat('c1', 'Draft', 9)]
+    await open()
+    let arrive = () => {}
+    api.cancelHitl.mockImplementationOnce(() => new Promise<void>(resolve => { arrive = resolve }))
+    await reject('Draft')
+    expect(within(card('Draft')).getByTestId('hitl-response-bar').closest('[inert]')).not.toBeNull()
+    arrive()
+    await pass(0)
+    expect(within(card('Draft')).getByRole('status')).toHaveTextContent('You rejected this request.')
+  })
+
   it('does not claim to know that a rejection failed, reads again, and then uses the new version', async () => {
     chats = [chat('c1', 'Draft', 9)]
     await open()
@@ -648,6 +660,28 @@ describe('what the pane opened with', () => {
     await poll()
     expect(within(pane()).queryByRole('alert')).toBeNull()
     expect(pane()).toHaveTextContent('Nothing is waiting for you.')
+  })
+
+  it('does not say that nothing waits when it could not ask', async () => {
+    await open()
+    expect(pane()).toHaveTextContent('Nothing is waiting for you.')
+    api.listSessions.mockRejectedValue(new Error('down'))
+    await poll()
+    expect(pane()).not.toHaveTextContent('Nothing is waiting for you.')
+    expect(pane()).toHaveTextContent("Hybro couldn't check what waits for you. It keeps trying.")
+    api.listSessions.mockImplementation(async () => ({ sessions: [] }))
+    await poll()
+    expect(pane()).toHaveTextContent('Nothing is waiting for you.')
+  })
+
+  it('does not say that nothing waits while a list from before hangs', async () => {
+    render(app())
+    await pass(1_000)
+    api.listRoomHistory.mockImplementation(never)
+    fireEvent.click(bell())
+    await pass(5_000)
+    expect(within(pane()).queryByRole('status', { name: 'Loading' })).toBeNull()
+    expect(pane()).not.toHaveTextContent('Nothing is waiting for you.')
   })
 
   it('reads its list again when the first read of a card is empty', async () => {
@@ -796,6 +830,28 @@ describe('Show more', () => {
     await pass(0)
     expect(within(card('One')).getByRole('status')).toHaveTextContent('You approved this message.')
   })
+
+  it('keeps an own answer over a second one that came too late', async () => {
+    sessions = [session('s1', 'One', 1)]
+    await open()
+    sessions.push(session('s2', 'Two', 2))
+    await poll()
+    const arrive: (() => void)[] = []
+    const works = api.answerSessionQuestion.getMockImplementation()!
+    api.answerSessionQuestion.mockImplementation(async (...args: unknown[]) => {
+      await new Promise<void>(resolve => { arrive.push(resolve) })
+      return works(...args)
+    })
+    fireEvent.click(approve('One'))
+    await click()
+    fireEvent.click(within(card('One')).getByRole('button', { name: 'Refuse' }))
+    for (const answer of arrive) {
+      answer()
+      await pass(0)
+      expect(within(card('One')).getByRole('status')).toHaveTextContent('You approved this message.')
+    }
+    expect(arrive).toHaveLength(2)
+  })
 })
 
 describe('the first read of a card', () => {
@@ -820,7 +876,7 @@ describe('the first read of a card', () => {
     expect(approve('One')).toBeInTheDocument()
   })
 
-  it('takes with Retry only a read that starts after the click', async () => {
+  it('takes with Retry only a read that starts after the click, and leaves out what is over', async () => {
     chats = [chat('c1', 'Draft', 9)]
     const works = api.fetchPendingHitlRequests.getMockImplementation()!
     api.fetchPendingHitlRequests.mockRejectedValue(new Error('down'))
@@ -835,19 +891,31 @@ describe('the first read of a card', () => {
     fireEvent.click(within(card('Draft')).getByRole('button', { name: 'Retry' }))
     old(before)
     await pass(0)
-    expect(within(card('Draft')).queryByRole('textbox')).toBeNull()
-    expect(within(card('Draft')).getByRole('status')).toHaveTextContent('This question no longer waits for you.')
+    expect(cards()).toEqual([])
+    expect(pane()).toHaveTextContent('Nothing is waiting for you.')
   })
 
-  it('says after Retry when it no longer waits', async () => {
-    chats = [chat('c1', 'Draft', 9)]
-    api.fetchPendingHitlRequests.mockRejectedValueOnce(new Error('down')).mockRejectedValueOnce(new Error('down'))
+  it('brings no button with Retry beside those that can be clicked', async () => {
+    sessions = [session('s1', 'One', 1), session('s2', 'Two', 2)]
+    const works = api.getSessionRecord.getMockImplementation()!
+    api.getSessionRecord.mockImplementation((id: string) => id === 's1' ? Promise.reject(new Error('down')) : works(id))
     await open()
-    expect(card('Draft')).toHaveTextContent("This question couldn't load.")
-    answerElsewhere('c1-q')
+    const below = approve('Two')
+    api.getSessionRecord.mockImplementation(never)
+    fireEvent.click(within(card('One')).getByRole('button', { name: 'Retry' }))
+    expect(below).not.toBeInTheDocument()
+    expect(within(pane()).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+  })
+
+  it('keeps a chat that failed and left its list, in the new content', async () => {
+    chats = [chat('c1', 'Draft', 9)]
+    const works = api.fetchPendingHitlRequests.getMockImplementation()!
+    api.fetchPendingHitlRequests.mockRejectedValue(new Error('down'))
+    await open()
+    chats[0].status = 'processing'
+    api.fetchPendingHitlRequests.mockImplementation(works)
     fireEvent.click(within(card('Draft')).getByRole('button', { name: 'Retry' }))
     await pass(0)
-    expect(within(card('Draft')).getByRole('status')).toHaveTextContent('This question no longer waits for you.')
-    expect(within(card('Draft')).queryByRole('button')).toBeNull()
+    expect(within(card('Draft')).getByRole('textbox')).toBeInTheDocument()
   })
 })

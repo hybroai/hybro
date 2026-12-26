@@ -12,7 +12,7 @@ import { CountBadge, NotificationsPane } from './notifications-pane'
 export function NotificationsBell() {
   const { user } = useUser()
   const userId = user?.id ?? ''
-  const { approvals, questions, count } = useNotifications({ userId, enabled: Boolean(user) })
+  const { count, ...lists } = useNotifications({ userId, enabled: Boolean(user) })
   const { open, setOpen } = useNotificationsStore()
   const bell = useRef<HTMLButtonElement>(null)
 
@@ -34,7 +34,7 @@ export function NotificationsBell() {
         <span className="max-md:hidden">Notifications</span>
         {count ? <CountBadge>{count}</CountBadge> : null}
       </button>
-      {open ? <NotificationsPane userId={userId} approvals={approvals} questions={questions} count={count} bell={bell} /> : null}
+      {open ? <NotificationsPane userId={userId} {...lists} count={count} bell={bell} /> : null}
     </>
   )
 }

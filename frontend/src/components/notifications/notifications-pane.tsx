@@ -2,7 +2,7 @@
 
 import { useEffect, useEffectEvent, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import Link from 'next/link'
-import { useQueries, useQueryClient, type QueryClient, type QueryKey, type UseQueryResult } from '@tanstack/react-query'
+import { useQueries, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { CircleCheck, MessageCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { HitlResponseBar, type HitlBatchAnswer } from '@/components/composer/HitlResponseBar'
@@ -59,8 +59,8 @@ const QUESTION_GONE = 'This question no longer waits for you.'
 /** One session or chat, and what its first read brought. It never changes by itself; later reads only end it. */
 interface Card<Row, Item> {
   row: Row
-  /** `failed` until its Retry, and `gone` when that finds nothing. Empty: answered before the list knew it; it does not show. */
-  first: Item[] | 'failed' | 'gone'
+  /** Empty: answered before the list knew it; it does not show. */
+  first: Item[] | 'failed'
 }
 interface Group<Row, Item> {
   /** Its list could not load. */
@@ -72,6 +72,8 @@ interface Content {
   /** In the keys of its reads, so that they never start with an older answer. */
   build: number
   limit: number
+  /** When its reads started, and when it was there. */
+  from: number
   at: number
   approvals: Group<SessionSummary, HeldMessage>
   questions: Group<RoomHistoryItem, PendingQuestion>
@@ -165,7 +167,7 @@ function useLaterReads<Row, Item extends { id: string }>(
           if (before?.some(({ id }) => !has(items, id))) void queryClient.invalidateQueries({ queryKey: source.listKey, exact: true })
           return items
         },
-        initialData: typeof first === 'string' ? undefined : first,
+        initialData: first === 'failed' ? undefined : first,
         refetchOnMount: false,
         refetchOnWindowFocus: true,
         refetchInterval: POLL_MS,
@@ -178,10 +180,10 @@ function useLaterReads<Row, Item extends { id: string }>(
   const shown = new Set(cards.map(card => source.idOf(card.row)))
   const more = Boolean(group) && (
     Boolean(listed?.some(row => !shown.has(source.idOf(row))))
-    || cards.some(({ first }, index) => first !== 'failed' && reads[index].data?.some(({ id }) => first === 'gone' || !has(first, id)))
+    || cards.some(({ first }, index) => first !== 'failed' && reads[index].data?.some(({ id }) => !has(first, id)))
   )
-  /** The rows that wait by their own read; a chat can have left its list. */
-  const waiting = () => cards.flatMap(({ row }, index) => reads[index].data?.length ? [row] : [])
+  /** The rows that wait by their own read, or have none yet; a chat can have left its list. */
+  const waiting = () => cards.flatMap(({ row }, index) => reads[index].data?.length === 0 ? [] : [row])
   return { reads, more, waiting }
 }
 
@@ -225,29 +227,14 @@ function Foot({ href, link, children }: { href: string; link: string; children?:
   )
 }
 
-function Retry({ onRetry }: { onRetry: () => Promise<void> }) {
-  const [reading, setReading] = useState(false)
+/** In place of what a read did not bring. Its Retry reads everything anew. */
+function Unread({ text, alert = false, onRetry }: { text: string; alert?: boolean; onRetry: () => void }) {
   return (
-    <Button
-      variant="secondary"
-      size="console"
-      className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-      aria-disabled={reading}
-      onClick={() => {
-        if (reading) return
-        setReading(true)
-        void onRetry().finally(() => setReading(false))
-      }}
-    >
-      Retry
-    </Button>
+    <div className="flex items-center gap-3">
+      <p role={alert ? 'alert' : undefined}>{text}</p>
+      <Button variant="secondary" size="console" onClick={onRetry}>Retry</Button>
+    </div>
   )
-}
-
-/** In place of what the first read of a card did not bring. */
-function Unread({ gone, text, onRetry }: { gone: string | null; text: string; onRetry: () => Promise<void> }) {
-  if (gone) return <p role="status">{gone}</p>
-  return <div className="flex items-center gap-3"><p>{text}</p><Retry onRetry={onRetry} /></div>
 }
 
 interface CardProps<Row, Item> {
@@ -259,13 +246,13 @@ interface CardProps<Row, Item> {
   resultOf: (id: string, latest: Item[] | undefined) => Result | null
   onSending: (id: string, sending: boolean) => void
   onEnd: (id: string, result: Result) => void
-  onRetry: () => Promise<void>
+  onRetry: () => void
 }
 
 function ApprovalCard({ row: session, first, latest, now, resultOf, onSending, onEnd, onRetry }: CardProps<SessionSummary, HeldMessage>) {
   const queryClient = useQueryClient()
   const id = session.session_id
-  const agentId = (typeof first === 'string' ? null : first[0].step.agent_id) ?? session.agents[0]?.agent_id ?? id
+  const agentId = (first === 'failed' ? null : first[0].step.agent_id) ?? session.agents[0]?.agent_id ?? id
   return (
     <CardFrame
       title={sessionName(session)}
@@ -276,12 +263,10 @@ function ApprovalCard({ row: session, first, latest, now, resultOf, onSending, o
       )}
       line={`${sessionClientName(session)}, ${formatAgo(session.last_activity_at, now)}`}
       dots={<MessageDots session={session} />}
-      over={first === 'gone' || (first !== 'failed' && first.every(message => resultOf(message.id, latest)))}
+      over={first !== 'failed' && first.every(message => resultOf(message.id, latest))}
     >
-      {typeof first === 'string' ? (
-        <Foot href={routes.session(id)} link="View session">
-          <Unread gone={first === 'gone' ? MESSAGE_GONE : null} text="This message couldn't load." onRetry={onRetry} />
-        </Foot>
+      {first === 'failed' ? (
+        <Foot href={routes.session(id)} link="View session"><Unread text="This message couldn't load." onRetry={onRetry} /></Foot>
       ) : (
         <div className="flex flex-col gap-[22px]">
           {first.map(message => {
@@ -338,6 +323,7 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
   const box = useRef<HTMLDivElement>(null)
   // As high as the form was when it was sent, so that nothing below it moves.
   const [height, setHeight] = useState<number>()
+  const [rejecting, setRejecting] = useState(false)
 
   // The card waits only for its own read.
   const refresh = async () => {
@@ -371,10 +357,13 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
   }
   const reject = async () => {
     const { version } = latest?.find(item => item.id === id) ?? question
+    setRejecting(true)
     try {
       await send(() => cancelHitl(chatId, id, version, question.hitls[0].clientRequestId ?? '', getToken), 'rejected')
     } catch {
       toast.error("Hybro couldn't confirm the rejection. Try again.")
+    } finally {
+      setRejecting(false)
     }
   }
 
@@ -392,8 +381,8 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
         ) : (
           // Its failure text stands in the space beside "Open chat", so that it moves nothing.
           <div
-            inert={result === 'gone'}
-            className={cn('relative [&_p[role=alert]]:absolute [&_p[role=alert]]:top-full [&_p[role=alert]]:right-0 [&_p[role=alert]]:left-24 [&_p[role=alert]]:mt-1.5 [&_p[role=alert]]:text-right [&_p[role=alert]]:text-[13px] [&_p[role=alert]]:leading-snug', result && [DIMMED, '[&_p[role=alert]]:hidden'])}
+            inert={rejecting || result === 'gone'}
+            className={cn('relative [&_p[role=alert]]:absolute [&_p[role=alert]]:top-full [&_p[role=alert]]:right-0 [&_p[role=alert]]:left-24 [&_p[role=alert]]:mt-1.5 [&_p[role=alert]]:text-right [&_p[role=alert]]:text-[13px] [&_p[role=alert]]:leading-snug', (rejecting || result) && [DIMMED, '[&_p[role=alert]]:hidden'])}
           >
             <HitlResponseBar whole hitls={question.hitls} onSubmit={submit} onCancel={reject} onRefresh={refresh} />
           </div>
@@ -408,12 +397,12 @@ function ChatPicture() {
   return <span className="flex size-full items-center justify-center rounded-lg bg-secondary text-muted-foreground"><MessageCircle className="size-[17px]" strokeWidth={1.6} aria-hidden="true" /></span>
 }
 
-function GroupSection({ title, failed, onRetry, children }: { title: string; failed: boolean; onRetry: () => Promise<void>; children: ReactNode[] }) {
+function GroupSection({ title, failed, onRetry, children }: { title: string; failed: boolean; onRetry: () => void; children: ReactNode[] }) {
   if (!failed && !children.length) return null
   return (
     <section aria-label={title}>
       <h3 className="mb-2.5 text-xs/[1.5] text-muted-foreground">{title}</h3>
-      {failed ? <div className="mb-2.5 flex items-center gap-3"><p role="alert">{`${title} couldn't load.`}</p><Retry onRetry={onRetry} /></div> : null}
+      {failed ? <div className="mb-2.5"><Unread alert text={`${title} couldn't load.`} onRetry={onRetry} /></div> : null}
       <ul>{children}</ul>
     </section>
   )
@@ -445,11 +434,13 @@ let builds = 0
  * with, so no button moves or changes under the owner's hand: a card that is
  * over stays with its result, and new ones come with "Show more".
  */
-export function NotificationsPane({ userId, approvals, questions, count, bell }: {
+export function NotificationsPane({ userId, approvals, questions, readAt, count, bell }: {
   userId: string
   /** What the lists say now; undefined without a list. */
   approvals: SessionSummary[] | undefined
   questions: RoomHistoryItem[] | undefined
+  /** Since when both lists are known. */
+  readAt: number
   count: number
   bell: RefObject<HTMLButtonElement | null>
 }) {
@@ -475,6 +466,7 @@ export function NotificationsPane({ userId, approvals, questions, count, bell }:
     running.current?.abort()
     const controller = new AbortController()
     running.current = controller
+    const from = Date.now()
     const [waitingSessions, waitingChats] = [held.waiting(), asked.waiting()]
     if (!quiet) setContent(null)
     const [newApprovals, newQuestions] = await Promise.all([
@@ -483,7 +475,7 @@ export function NotificationsPane({ userId, approvals, questions, count, bell }:
     ])
     if (controller.signal.aborted) return
     running.current = null
-    setContent({ build: ++builds, limit, at: Date.now(), approvals: newApprovals, questions: newQuestions })
+    setContent({ build: ++builds, limit, from, at: Date.now(), approvals: newApprovals, questions: newQuestions })
   }
   const start = useEffectEvent(() => { void build(PAGE) })
   useEffect(() => {
@@ -515,16 +507,8 @@ export function NotificationsPane({ userId, approvals, questions, count, bell }:
     if (document.activeElement === document.body || document.activeElement === last) pane.current?.focus({ preventScroll: true })
   })
 
-  const setFirst = <Name extends 'approvals' | 'questions'>(name: Name, index: number, first: Content[Name]['cards'][number]['first']) => setContent(current => (
-    current && { ...current, [name]: { ...current[name], cards: current[name].cards.map((card, at) => at === index ? { ...card, first } : card) } }
-  ))
-  const retryCard = async <Item,>(read: UseQueryResult<Item[]>, key: QueryKey, set: (first: Item[] | 'gone') => void) => {
-    // Not one that started before the click.
-    await queryClient.cancelQueries({ queryKey: key })
-    const { data, isError } = await read.refetch()
-    if (data && !isError) set(data.length ? data : 'gone')
-  }
-  const retryAll = () => build(content?.limit ?? PAGE)
+  // Also for one card: what it brings would move the others.
+  const retryAll = () => { void build(content?.limit ?? PAGE) }
 
   const now = Math.max(content?.at ?? 0, ...[...held.reads, ...asked.reads].map(read => read.dataUpdatedAt))
   const shared = { now, resultOf, onSending, onEnd }
@@ -555,7 +539,9 @@ export function NotificationsPane({ userId, approvals, questions, count, bell }:
           if (link && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) setOpen(false)
         }}
       >
-        {noCard && !failed && !more ? (
+        {noCard && !failed && !more && readAt < content.from ? (
+          <p className="text-[13px] text-muted-foreground">Hybro couldn&apos;t check what waits for you. It keeps trying.</p>
+        ) : noCard && !failed && !more ? (
           <p className="flex items-center gap-[9px] text-[13px] text-muted-foreground"><CircleCheck className="size-4 text-status-online" strokeWidth={1.6} aria-hidden="true" />Nothing is waiting for you.</p>
         ) : (
           <p className="text-[13px] text-muted-foreground">These wait for you: messages your rules hold, and questions from agents in your chats.</p>
@@ -572,7 +558,7 @@ export function NotificationsPane({ userId, approvals, questions, count, bell }:
                     row={row}
                     first={first}
                     latest={read.data}
-                    onRetry={() => retryCard(read, sources.approvals.key(id, content.build), items => setFirst('approvals', index, items))}
+                    onRetry={retryAll}
                     {...shared}
                   />
                 )] : []
@@ -582,16 +568,10 @@ export function NotificationsPane({ userId, approvals, questions, count, bell }:
               {content.questions.cards.flatMap(({ row, first }, index) => {
                 const read = asked.reads[index]
                 const id = row.conversation_id
-                if (typeof first !== 'string') return first.map(question => <QuestionCard key={question.id} row={row} question={question} latest={read.data} {...shared} />)
+                if (first !== 'failed') return first.map(question => <QuestionCard key={question.id} row={row} question={question} latest={read.data} {...shared} />)
                 return [(
-                  <CardFrame key={id} title={row.title} picture={<ChatPicture />} line={`Hybro Chat, ${formatAgo(row.last_activity_at, now)}`} over={first === 'gone'}>
-                    <Foot href={routes.room(id)} link="Open chat">
-                      <Unread
-                        gone={first === 'gone' ? QUESTION_GONE : null}
-                        text="This question couldn't load."
-                        onRetry={() => retryCard(read, sources.questions.key(id, content.build), items => setFirst('questions', index, items))}
-                      />
-                    </Foot>
+                  <CardFrame key={id} title={row.title} picture={<ChatPicture />} line={`Hybro Chat, ${formatAgo(row.last_activity_at, now)}`}>
+                    <Foot href={routes.room(id)} link="Open chat"><Unread text="This question couldn't load." onRetry={retryAll} /></Foot>
                   </CardFrame>
                 )]
               })}
