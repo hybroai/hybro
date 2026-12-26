@@ -65,6 +65,8 @@ export function useSessionList({ userId, enabled, filters }: {
   return { ...query, sessions, total: pages?.at(-1)?.total ?? 0, showMore }
 }
 
+export type SessionList = ReturnType<typeof useSessionList>
+
 export function waitingOnOwnerCount(sessions: readonly SessionSummary[] | undefined): number {
   return sessions?.filter(session => session.state === 'waiting_on_owner').length ?? 0
 }

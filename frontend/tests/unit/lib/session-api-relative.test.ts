@@ -12,7 +12,7 @@ vi.mock('@/lib/api-client', () => ({
   apiPost: vi.fn(),
 }))
 
-import { getSessionSteps, listSessions } from '@/lib/api/session'
+import { getSessionSteps, getSessionUsage, listSessions } from '@/lib/api/session'
 
 describe('session api on a relative base', () => {
   it('appends the list query to the relative path', async () => {
@@ -33,5 +33,11 @@ describe('session api on a relative base', () => {
       '/api/v1/sessions/a%2Fb/steps?since=cr-1',
       '/api/v1/sessions/a%2Fb/steps',
     ])
+  })
+
+  it('asks for the figures by the days of a zone', async () => {
+    calls.urls = []
+    await getSessionUsage('America/Argentina/Buenos_Aires')
+    expect(calls.urls).toEqual(['/api/v1/sessions/usage?time_zone=America%2FArgentina%2FBuenos_Aires'])
   })
 })

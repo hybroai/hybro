@@ -161,6 +161,54 @@ export interface SessionSteps {
   total_steps: number
 }
 
+/** An agent that got a message in one of these days. */
+export interface UsageAgent {
+  agent_id: string
+  /** Sessions with one of its messages. */
+  sessions: number
+  /** Those where one of its messages completed or failed, and where one failed. */
+  finished: number
+  failed: number
+  last_session_at: string
+  sessions_by_day: number[]
+  /** By how the session ended, not only this agent's messages. */
+  failed_by_day: number[]
+}
+
+export interface UsageClient {
+  client_id: string
+  sessions: number
+  finished: number
+  failed: number
+  agents: { agent_id: string; sessions: number; last_session_at: string }[]
+}
+
+/** The messages a check rule decided about; what it allowed is not known. */
+export interface UsageRule {
+  rule_id: string
+  asked: number
+  waiting: number
+  refused: number
+  denied: number
+}
+
+/** The sessions last active in the last 30 days, today included. Who has no row had nothing in these days. */
+export interface SessionUsage {
+  /** The start of the first day. */
+  since: string
+  /** 30 dates without a zone ("2026-12-26"), today last. */
+  days: string[]
+  sessions: number
+  /** Completed or failed. */
+  finished: number
+  failed: number
+  sessions_by_day: number[]
+  failed_by_day: number[]
+  agents: UsageAgent[]
+  clients: UsageClient[]
+  rules: UsageRule[]
+}
+
 export interface SessionQuestionAnswered {
   session_id: string
   question_id: string
@@ -209,6 +257,15 @@ export function listSessions(
   if (options.activeSince) params.set('active_since', options.activeSince)
   if (options.before) params.set('before', options.before)
   return apiGet<SessionListResponse>(withQuery(getApiUrl('sessions'), params), getToken, signal)
+}
+
+/** The figures of the last 30 days, by the days of an IANA time zone. */
+export function getSessionUsage(
+  timeZone: string,
+  getToken?: () => Promise<string | null>,
+  signal?: AbortSignal,
+): Promise<SessionUsage> {
+  return apiGet<SessionUsage>(withQuery(getApiUrl('sessions/usage'), new URLSearchParams({ time_zone: timeZone })), getToken, signal)
 }
 
 export function getSessionRecord(
