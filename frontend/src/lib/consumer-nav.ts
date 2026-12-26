@@ -1,4 +1,4 @@
-import { Cpu, Globe, House, Inbox, MessageCircle, Plug, Server, Settings, ShieldCheck, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { Cpu, Globe, House, Layers, MessageCircle, Plug, Server, Settings, ShieldCheck, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { routes } from '@/lib/routes'
 
 export interface NavEntry {
@@ -23,7 +23,7 @@ export const CONSUMER_NAV: NavGroup[] = [
   {
     label: 'Work',
     entries: [
-      { name: 'Inbox', url: routes.sessions, icon: Inbox },
+      { name: 'Sessions', url: routes.sessions, icon: Layers },
       { name: 'Chat', url: routes.chat, paths: ['/room'], icon: MessageCircle, ownMenu: true },
     ],
   },

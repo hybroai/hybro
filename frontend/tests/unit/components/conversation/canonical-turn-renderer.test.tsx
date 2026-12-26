@@ -393,10 +393,10 @@ describe('canonical Turn renderer', () => {
     expect(card).toHaveAttribute('data-call-id', 'inv_weather_0001')
     expect(card).toHaveAttribute('data-status', 'awaiting_input')
     expect(screen.getAllByText('Waiting for input').length).toBeGreaterThanOrEqual(2)
-    expect(screen.queryByRole('link', { name: /inbox/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /sessions/i })).not.toBeInTheDocument()
   })
 
-  it('shows a call that waits for the owner, with a link to the Inbox', () => {
+  it('shows a call that waits for the owner, with a link to Sessions', () => {
     const value = turn({
       activity: [toolItem('inv_weather_0001', {
         executionKind: 'agent', targetName: 'Weather Agent', status: 'suspended',
@@ -416,7 +416,7 @@ describe('canonical Turn renderer', () => {
     expect(card).toHaveTextContent('Waiting for your decision')
     expect(card?.querySelector('.lucide-clock')).toBeInTheDocument()
     expect(screen.queryByText('Waiting for input')).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Open the Inbox' }))
+    expect(screen.getByRole('link', { name: 'Open Sessions' }))
       .toHaveAttribute('href', '/sessions?status=waiting_on_owner')
 
     const item = value.activity[0] as Extract<TurnActivityItem, { kind: 'tool' }>
@@ -425,7 +425,7 @@ describe('canonical Turn renderer', () => {
       isLastTurn
     />)
     expect(screen.queryByText('Waiting for your decision')).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Open the Inbox' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open Sessions' })).not.toBeInTheDocument()
   })
 
   it.each(['shutdown', 'policy', 'owner_refused', 'room_closed'])('keeps Finished for a Run canceled by %s, not by a stop', (terminalCode) => {

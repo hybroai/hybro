@@ -3909,7 +3909,7 @@ Step `waiting_on_client`, one pending Question with `asked_by` `agent`, and
 the Step's Event, whose frame carries the question. The 21st Question of a Step
 fails it `question_limit_reached` instead. The client reads the question as the
 Step's `question`, in `GET /sessions/{session_id}`, the Step read and the
-`step_state` frame; the owner's Inbox never lists it.
+`step_state` frame; in Sessions it never waits for the owner.
 
 | Change | The Question | The Step |
 |---|---|---|

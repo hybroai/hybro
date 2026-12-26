@@ -31,10 +31,10 @@ describe('OverviewPage', () => {
     expect(screen.getByRole('link', { name: 'Add agent' })).toHaveAttribute('href', '/network/agents/new')
   })
 
-  it('shows clickable tiles, Chats before Inbox', () => {
+  it('shows clickable tiles, Chats before Sessions', () => {
     render(<OverviewPage />)
-    const tiles = screen.getAllByRole('link', { name: /^(Chats|Inbox|Agents|MCP gateway),/ })
-    expect(tiles.map(tile => tile.getAttribute('aria-label')?.split(',')[0])).toEqual(['Chats', 'Inbox', 'Agents', 'MCP gateway'])
+    const tiles = screen.getAllByRole('link', { name: /^(Chats|Sessions|Agents|MCP gateway),/ })
+    expect(tiles.map(tile => tile.getAttribute('aria-label')?.split(',')[0])).toEqual(['Chats', 'Sessions', 'Agents', 'MCP gateway'])
     expect(tiles[0]).toHaveAttribute('href', '/chat')
     expect(tiles[0]).toHaveTextContent('1 need input')
     expect(tiles[1]).toHaveAttribute('href', '/sessions?status=waiting_on_owner')
@@ -46,7 +46,7 @@ describe('OverviewPage', () => {
   it('shows every tile number in the text color and keeps the gateway tile short', () => {
     render(<OverviewPage />)
     const number = (label: string) => screen.getByRole('link', { name: new RegExp(`^${label},`) }).querySelector('.text-2xl')
-    for (const label of ['Chats', 'Inbox', 'Agents', 'MCP gateway']) {
+    for (const label of ['Chats', 'Sessions', 'Agents', 'MCP gateway']) {
       expect(number(label)?.className).toBe('text-2xl font-semibold tabular-nums')
     }
     expect(number('MCP gateway')).toHaveTextContent('Ready')
@@ -57,7 +57,7 @@ describe('OverviewPage', () => {
     render(<OverviewPage />)
     expect(screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)).toEqual([
       'Recent chats',
-      'Inbox',
+      'Sessions',
       'Network',
       'Most-called agents',
     ])

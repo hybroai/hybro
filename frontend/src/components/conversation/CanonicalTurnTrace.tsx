@@ -128,7 +128,7 @@ function ToolMarker({
             href={`${routes.sessions}?status=waiting_on_owner`}
             className="conversation-trace-action-status underline underline-offset-4"
           >
-            Open the Inbox
+            Open Sessions
           </Link>
         ) : null}
       </MarkerContent>

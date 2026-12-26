@@ -69,7 +69,7 @@ describe('PortalSidebar', () => {
     expect(link('Overview')).toHaveAttribute('href', '/')
     const work = screen.getByRole('list', { name: 'Work' })
     const manage = screen.getByRole('list', { name: 'Manage' })
-    expect(names(work)).toEqual(['Inbox', 'Chat'])
+    expect(names(work)).toEqual(['Sessions', 'Chat'])
     expect(names(manage)).toEqual(['Network', 'Access', 'Rules', 'Settings'])
     expect(within(menu()).getAllByRole('link').slice(0, 7).map(item => item.getAttribute('href'))).toEqual([
       '/', '/sessions', '/chat', '/network', '/connect/clients', '/rules', '/settings/model-provider',
@@ -79,7 +79,7 @@ describe('PortalSidebar', () => {
 
   it.each([
     ['/', 'Overview'],
-    ['/sessions/session-1', 'Inbox'],
+    ['/sessions/session-1', 'Sessions'],
     ['/chat', 'New chat'],
     ['/network/agents/agent-1', 'Network'],
     ['/connect/mcp', 'Access'],
@@ -100,7 +100,7 @@ describe('PortalSidebar', () => {
     mocks.sessions = [{ state: 'waiting_on_owner' }, { state: 'working' }]
     openAt('/')
     expect(link('Chat, 2 need input')).toHaveTextContent('Chat2')
-    expect(link('Inbox, 1 need input')).toHaveTextContent('Inbox1')
+    expect(link('Sessions, 1 need input')).toHaveTextContent('Sessions1')
   })
 
   it('links the documentation and the community, each in a new tab', () => {

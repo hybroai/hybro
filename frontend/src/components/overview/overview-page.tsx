@@ -153,7 +153,7 @@ export function OverviewPage() {
                 href={routes.chat}
               />
               <Tile
-                label="Inbox"
+                label="Sessions"
                 value={metrics.sessions.open}
                 detail={metrics.sessions.waiting ? `${metrics.sessions.waiting} need you` : 'Open'}
                 attention={metrics.sessions.waiting > 0}
@@ -191,7 +191,7 @@ export function OverviewPage() {
           </ListCard>
         </Section>
 
-        <Section id="inbox-heading" title="Inbox" action={<ViewAll href={routes.sessions}>Open inbox</ViewAll>}>
+        <Section id="sessions-heading" title="Sessions" action={<ViewAll href={routes.sessions}>Open sessions</ViewAll>}>
           <ListCard loading={sessionList.isLoading} empty="No sessions yet. A client opens one through MCP or the Sessions API.">
             {recentSessions(sessions, RECENT).map(session => (
               <ActivityRow

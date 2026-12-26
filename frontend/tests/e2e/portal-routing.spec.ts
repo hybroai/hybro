@@ -44,7 +44,7 @@ test.describe('Unified portal routing', () => {
     await page.goto('/')
     await expect(page).toHaveURL(/\/$/)
     await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeAttached()
-    await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Sessions' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Recent chats' })).toBeVisible()
   })
 
@@ -141,7 +141,7 @@ test.describe('Unified portal routing', () => {
       await expect(page.getByRole('button', { name: /sidebar/i })).toHaveCount(0)
 
       for (const [name, url] of [
-        ['Overview', '/'], ['Inbox', '/sessions'], ['Network', '/network'], ['Access', '/connect/clients'], ['Rules', '/rules'],
+        ['Overview', '/'], ['Sessions', '/sessions'], ['Network', '/network'], ['Access', '/connect/clients'], ['Rules', '/rules'],
       ] as const) {
         await openMenu()
         await entry(name).click()

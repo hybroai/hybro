@@ -1,5 +1,5 @@
 // tests/e2e/sessions.spec.ts
-// A client opens a session through the API. The owner finds it in the Inbox and
+// A client opens a session through the API. The owner finds it in Sessions and
 // approves a check rule's question on the session page. An agent's question is
 // answered by the client over the API, and the page shows it with the answer.
 // Requires the live stack (./scripts/hybro start).
@@ -74,16 +74,14 @@ async function sessionState(request: APIRequestContext, sessionId: string): Prom
 
 async function approveOnTheSessionPage(page: Page, request: APIRequestContext, sessionId: string, label: string) {
   await page.goto('/sessions')
-  await expect(page.getByRole('link', { name: /^Inbox, \d+ need input/ })).toBeVisible({ timeout: 30_000 })
-  // The ticket list: filter by status, search, and open the ticket.
-  await page.getByRole('button', { name: 'Filter by status' }).click()
-  await page.getByRole('menuitemcheckbox', { name: 'Needs approval' }).click()
-  await page.keyboard.press('Escape')
+  await expect(page.getByRole('link', { name: /^Sessions, \d+ need input/ })).toBeVisible({ timeout: 30_000 })
+  // The list: filter by status, search, and open the session.
+  await page.getByRole('combobox', { name: 'Status' }).selectOption('Needs approval')
   await page.getByRole('searchbox', { name: 'Search sessions' }).fill(label)
-  const table = page.getByRole('table', { name: 'Inbox' })
+  const table = page.getByRole('table', { name: 'Sessions' })
   await expect(table.getByRole('row')).toHaveCount(2)
-  // The Client column shows the client CI created, with the client's label beside it.
-  await expect(table.getByRole('cell', { name: `CI “${label}”` })).toBeVisible()
+  // The client CI created. The name the program gave itself shows only without a token.
+  await expect(table.getByRole('cell', { name: 'CI', exact: true })).toBeVisible()
   await table.getByRole('link', { name: 'Generate a travel plan' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Generate a travel plan' })).toBeVisible()
   await expect(page.getByRole('complementary', { name: 'Details' }).getByText('CI', { exact: true })).toBeVisible()
@@ -111,7 +109,7 @@ async function approveOnTheSessionPage(page: Page, request: APIRequestContext, s
   expect((await record.json()).conversation_id).toBeNull()
 }
 
-test.describe('Inbox', () => {
+test.describe('Sessions', () => {
   test.setTimeout(180_000)
 
   test("the owner approves a rule's question on the session page", async ({ page, request }) => {

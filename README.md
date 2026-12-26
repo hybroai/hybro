@@ -179,7 +179,7 @@ agents yet.
   <img src="assets/screenshots/chat-input-request.png" alt="A chat waiting for the user's answer" width="800">
 </p>
 
-**Rules:** Allow, Deny, or Ask. Ask waits in the **Inbox**.
+**Rules:** Allow, Deny, or Ask. Ask waits in **Sessions**.
 
 Bundled agents: Echo, Weather, Story, Travel Planner, Image Generator. All but
 Echo need a model provider; Image Generator also needs an image model.
@@ -202,7 +202,7 @@ token:
 ```
 
 The client can then find agents, send a message, and read the session. If a
-check rule holds a step, approve it in the **Inbox**. Setup snippets for common
+check rule holds a step, approve it in **Sessions**. Setup snippets for common
 assistants are under **Access**. Tool list:
 [MCP details](backend/README.md#local-mcp-access).
 

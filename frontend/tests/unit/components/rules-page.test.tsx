@@ -113,8 +113,8 @@ describe('Rules page', () => {
     expect(help).toHaveTextContent('in Room chat and through the Client API alike')
     expect(help).toHaveTextContent('Rules are checked when a step is sent')
     expect(help).toHaveTextContent('A rule you change later does not touch a step that was already sent')
-    expect(help).toHaveTextContent('Ask holds the call until you approve or reject it in the Inbox')
-    expect(within(help).getByRole('link', { name: 'Inbox' })).toHaveAttribute('href', '/sessions?status=waiting_on_owner')
+    expect(help).toHaveTextContent('Ask holds the call until you approve or reject it in Sessions')
+    expect(within(help).getByRole('link', { name: 'Sessions' })).toHaveAttribute('href', '/sessions?status=waiting_on_owner')
   })
 
   it('says every call is allowed when there are no rules', async () => {

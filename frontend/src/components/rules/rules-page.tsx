@@ -124,8 +124,8 @@ function RulesHelp() {
         <li>A rule you change later does not touch a step that was already sent.</li>
         <li>Allow sends the call. Deny refuses it: in Room chat the model is told, and through the Client API the step ends as denied.</li>
         <li>
-          Ask holds the call until you approve or reject it in the{' '}
-          <Link href={`${routes.sessions}?status=waiting_on_owner`} className="underline underline-offset-4 hover:text-foreground">Inbox</Link>.
+          Ask holds the call until you approve or reject it in{' '}
+          <Link href={`${routes.sessions}?status=waiting_on_owner`} className="underline underline-offset-4 hover:text-foreground">Sessions</Link>.
           {' '}If the work stops first, the call is not sent.
         </li>
       </ul>
