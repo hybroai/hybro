@@ -8,6 +8,7 @@ import { AgentSourceBadge } from '@/components/agent-source-badge'
 import { StatusIndicator } from '@/components/status-indicator'
 import { cn } from '@/lib/utils'
 import { routes } from '@/lib/routes'
+import { isSystemAgent } from '@/lib/system-agents'
 import type { ReactNode } from 'react'
 import type { Agent } from '@/lib/types/agent'
 
@@ -95,7 +96,9 @@ export function AgentCard({
   failureDetail,
 }: AgentCardProps) {
   const catalogAgent = useAgentFromCatalog(agentId, agentName)
-  const profileAgentId = agentId ?? catalogAgent?.agent_id
+  const avatarId = agentId ?? catalogAgent?.agent_id ?? agentName
+  // Hybro's own parts are no agents with a page.
+  const profileAgentId = isSystemAgent(avatarId) ? undefined : agentId ?? catalogAgent?.agent_id
   const iconUrl = catalogAgent?.icon_url || undefined
 
   const isRunning = display.tone === 'running'
@@ -113,18 +116,18 @@ export function AgentCard({
       <div className={cn('flex items-center gap-2.5', compact && 'gap-2')}>
         {profileAgentId ? (
           <Link
-            href={routes.networkAgent(profileAgentId)}
+            href={routes.agent(profileAgentId)}
             aria-label={`View ${agentName} profile`}
             className="pointer-events-auto block shrink-0 rounded-[var(--chat-input-radius)]"
           >
-            <AgentAvatar avatarId={profileAgentId} iconUrl={iconUrl} isRunning={isRunning} compact={compact} />
+            <AgentAvatar avatarId={avatarId} iconUrl={iconUrl} isRunning={isRunning} compact={compact} />
           </Link>
         ) : (
-          <AgentAvatar avatarId={agentName} iconUrl={iconUrl} isRunning={isRunning} compact={compact} />
+          <AgentAvatar avatarId={avatarId} iconUrl={iconUrl} isRunning={isRunning} compact={compact} />
         )}
         {profileAgentId ? (
           <Link
-            href={routes.networkAgent(profileAgentId)}
+            href={routes.agent(profileAgentId)}
             className="pointer-events-auto text-[13px] font-medium hover:underline"
             style={{ color: 'var(--conversation-text-primary)' }}
           >

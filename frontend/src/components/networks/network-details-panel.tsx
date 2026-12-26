@@ -151,7 +151,7 @@ export function NetworkDetailsPanel({
         {isAgent ? (
           <>
             <Button variant="secondary" size="sm" asChild>
-              <Link href={routes.networkAgent(selection.agent.id)}><ExternalLink data-icon="inline-start" aria-hidden="true" />Open details</Link>
+              <Link href={routes.agent(selection.agent.id)}><ExternalLink data-icon="inline-start" aria-hidden="true" />Open details</Link>
             </Button>
             <AddToSubnetMenu
               agentId={selection.agent.id}

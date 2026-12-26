@@ -124,7 +124,7 @@ export function OverviewPage() {
           <h1 className="font-title text-[29px] leading-tight">Overview</h1>
           <div className="flex gap-2">
             <Button variant="secondary" asChild>
-              <Link href={routes.registerAgent}><Plus data-icon="inline-start" aria-hidden="true" />Add agent</Link>
+              <Link href={routes.addAgent}><Plus data-icon="inline-start" aria-hidden="true" />Add agent</Link>
             </Button>
             <Button asChild><Link href={routes.chat}>New chat</Link></Button>
           </div>
@@ -215,7 +215,7 @@ export function OverviewPage() {
           <ListCard loading={loading} empty="No agent calls yet.">
             {topAgents.map(agent => (
               <li key={agent.id}>
-                <Link href={routes.networkAgent(agent.id)} className={ROW}>
+                <Link href={routes.agent(agent.id)} className={ROW}>
                   <span className="flex min-w-0 items-center gap-3">
                     <Avatar className="size-8 rounded-lg">
                       <AvatarImage src={agent.iconUrl || getAgentAvatarUri(agent.id)} alt="" />

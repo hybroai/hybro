@@ -3,5 +3,5 @@ import { routes } from '@/lib/routes'
 
 // Deprecated redirect; it will be removed in a later release.
 export default function LegacyManageAgentsPage() {
-  redirect(routes.network)
+  redirect(routes.agents)
 }

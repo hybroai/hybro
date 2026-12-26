@@ -13,6 +13,7 @@ import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { StatusIndicator } from '@/components/status-indicator'
 import { cn } from '@/lib/utils'
 import { routes } from '@/lib/routes'
+import { isSystemAgent } from '@/lib/system-agents'
 import type { AgentResponseDetail } from '@/lib/selectors/conversation-types'
 import type { Agent } from '@/lib/types/agent'
 import { useDetailPaneScroll } from '@/hooks/useDetailPaneScroll'
@@ -125,7 +126,9 @@ function AgentResponseDetailHeader({
   onClose,
 }: AgentResponseDetailPaneProps) {
   const catalogAgent = useAgentFromCatalog(detail.agentId, detail.agentName)
-  const profileAgentId = detail.agentId ?? catalogAgent?.agent_id
+  const avatarId = detail.agentId ?? catalogAgent?.agent_id ?? detail.agentName
+  // Hybro's own parts are no agents with a page.
+  const profileAgentId = isSystemAgent(avatarId) ? undefined : detail.agentId ?? catalogAgent?.agent_id
   const iconUrl = catalogAgent?.icon_url || undefined
   const [taskExpanded, setTaskExpanded] = useState(false)
 
@@ -136,21 +139,21 @@ function AgentResponseDetailHeader({
     >
       {profileAgentId ? (
         <Link
-          href={routes.networkAgent(profileAgentId)}
+          href={routes.agent(profileAgentId)}
           aria-label={`View ${detail.agentName} profile`}
           className="block shrink-0 rounded-[var(--chat-input-radius)]"
         >
-          <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={profileAgentId} />
+          <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={avatarId} />
         </Link>
       ) : (
-        <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={detail.agentName} />
+        <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={avatarId} />
       )}
 
       <div className="conversation-detail-agent-main">
         <div className="conversation-detail-agent-name">
           {profileAgentId ? (
             <Link
-              href={routes.networkAgent(profileAgentId)}
+              href={routes.agent(profileAgentId)}
               className="hover:underline truncate"
             >
               {detail.agentName}

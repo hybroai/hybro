@@ -28,7 +28,7 @@ describe('OverviewPage', () => {
     render(<OverviewPage />)
     expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).not.toHaveClass('sr-only')
     expect(screen.getByRole('link', { name: 'New chat' })).toHaveAttribute('href', '/chat')
-    expect(screen.getByRole('link', { name: 'Add agent' })).toHaveAttribute('href', '/network/agents/new')
+    expect(screen.getByRole('link', { name: 'Add agent' })).toHaveAttribute('href', '/agents?add=1')
   })
 
   it('shows clickable tiles, Chats before Sessions', () => {
@@ -80,7 +80,7 @@ describe('OverviewPage', () => {
   it('shows most-called agents with their avatar and call count', () => {
     render(<OverviewPage />)
     const agent = screen.getByRole('link', { name: /writer.*2 calls/ })
-    expect(agent).toHaveAttribute('href', '/network/agents/a')
+    expect(agent).toHaveAttribute('href', '/agents/a')
     expect(agent.querySelector('img, [data-slot="avatar"]')).not.toBeNull()
   })
 

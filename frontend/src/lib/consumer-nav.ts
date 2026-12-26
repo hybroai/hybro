@@ -1,4 +1,4 @@
-import { Cpu, Globe, House, Layers, MessageCircle, Plug, Server, Settings, ShieldCheck, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { Bot, Cpu, Globe, House, Layers, MessageCircle, Plug, Server, Settings, ShieldCheck, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { routes } from '@/lib/routes'
 
 export interface NavEntry {
@@ -30,6 +30,7 @@ export const CONSUMER_NAV: NavGroup[] = [
   {
     label: 'Manage',
     entries: [
+      { name: 'Agents', url: routes.agents, icon: Bot },
       { name: 'Network', url: routes.network, icon: Globe },
       { name: 'Access', url: routes.connectClients, paths: ['/connect'], icon: Plug },
       { name: 'Rules', url: routes.rules, icon: ShieldCheck },

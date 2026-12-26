@@ -5,7 +5,7 @@ import { parseSessionListState } from '@/lib/session-list-state'
 describe('canonical portal routes', () => {
   it('encodes room and agent identifiers as single path segments', () => {
     expect(routes.room('room/id')).toBe('/room/room%2Fid')
-    expect(routes.networkAgent('agent/id')).toBe('/network/agents/agent%2Fid')
+    expect(routes.agent('agent/id')).toBe('/agents/agent%2Fid')
   })
 
   it('links to one message of a session, whatever text its id is', () => {
@@ -28,7 +28,8 @@ describe('canonical portal routes', () => {
   it('exposes the new information architecture', () => {
     expect(routes.overview).toBe('/')
     expect(routes.network).toBe('/network')
-    expect(routes.registerAgent).toBe('/network/agents/new')
+    expect(routes.agents).toBe('/agents')
+    expect(routes.addAgent).toBe('/agents?add=1')
     expect(routes.connectMcp).toBe('/connect/mcp')
     expect(routes.connectApi).toBe('/connect/api')
     expect(routes.rules).toBe('/rules')

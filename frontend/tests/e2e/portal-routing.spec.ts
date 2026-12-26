@@ -10,29 +10,42 @@ test.describe('Unified portal routing', () => {
       '/pricing',
       '/chat',
       '/network',
-      '/network/agents/new',
       '/connect/clients',
       '/connect/mcp',
       '/connect/api',
       '/agents',
-      '/agents/new',
+      '/agents/agent-1',
     ]) {
       const response = await request.get(path)
       expect(response.status(), `${path} should resolve`).toBe(200)
     }
 
-    await page.goto('/manage')
-    await expect(page).toHaveURL(/\/network$/)
   })
 
+  // One step to an address that redirects no more, so nothing can loop, and Back skips the old one.
   for (const [from, to] of [
-    ['/agents', /\/network$/],
-    ['/agents/new', /\/network\/agents\/new$/],
-    ['/manage/agents/new', /\/network\/agents\/new$/],
-  ] as const) {
+    ['/manage', '/agents'],
+    ['/manage/agents', '/agents'],
+    ['/agents/new', '/agents?add=1'],
+    ['/manage/agents/new', '/agents?add=1'],
+    ['/network/agents/new', '/agents?add=1'],
+    ['/network/agents/a%3Ab', '/agents/a%3Ab'],
+    ['/manage/agents/a%3Ab', '/agents/a%3Ab'],
+  ]) {
     test(`redirects ${from}`, async ({ page }) => {
+      const visited: string[] = []
+      page.on('framenavigated', frame => {
+        const at = frame.url().replace(/^https?:\/\/[^/]+/, '')
+        if (at !== visited.at(-1)) visited.push(at)
+      })
+      await mockApi(page, {})
+      await page.goto('/about')
       await page.goto(from)
       await expect(page).toHaveURL(to)
+      await expect(page.getByRole('link', { name: 'Agents' }).first()).toBeVisible()
+      expect(visited).toEqual(['/about', from, to])
+      await page.goBack()
+      await expect(page).toHaveURL('/about')
     })
   }
 
@@ -48,6 +61,12 @@ test.describe('Unified portal routing', () => {
     await expect(page.getByRole('heading', { name: 'Recent chats' })).toBeVisible()
   })
 
+  test('signing in comes back to the window "Add agent"', async ({ page }) => {
+    await mockApi(page, { 'auth/status': { account_exists: true, owner: null } })
+    await page.goto('/agents?add=1')
+    await expect(page).toHaveURL('/sign-in?redirect_url=%2Fagents%3Fadd%3D1')
+  })
+
   test('does not retain retired routes', async ({ request }) => {
     for (const path of [
       '/access/api',
@@ -60,6 +79,7 @@ test.describe('Unified portal routing', () => {
       '/hub',
       '/manage/api-keys',
       '/manage/inspector',
+      '/network/agents',
       '/networks',
     ]) {
       const response = await request.get(path)
@@ -141,7 +161,7 @@ test.describe('Unified portal routing', () => {
       await expect(page.getByRole('button', { name: /sidebar/i })).toHaveCount(0)
 
       for (const [name, url] of [
-        ['Overview', '/'], ['Sessions', '/sessions'], ['Network', '/network'], ['Access', '/connect/clients'], ['Rules', '/rules'],
+        ['Overview', '/'], ['Sessions', '/sessions'], ['Agents', '/agents'], ['Network', '/network'], ['Access', '/connect/clients'], ['Rules', '/rules'],
       ] as const) {
         await openMenu()
         await entry(name).click()

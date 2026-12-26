@@ -120,7 +120,7 @@ function CollapsibleCodeBlock({
 function processMentions(content: string): string {
   return content.replace(
     /<@([^|]+)\|([^>]+)>/g,
-    '[@$2](/network/agents/$1)'
+    '[@$2](/agents/$1)'
   )
 }
 
@@ -131,7 +131,7 @@ function stripLiteralFourSpacesPrefix(content: string): string {
 
 /** Check if a link href points to an agent profile (i.e. was an @mention). */
 function isAgentMentionHref(href: string | undefined): boolean {
-  return !!href && href.startsWith('/network/agents/')
+  return !!href && href.startsWith('/agents/')
 }
 
 export function copySelectionWithMentions(

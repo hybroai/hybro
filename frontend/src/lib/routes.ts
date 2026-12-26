@@ -17,10 +17,12 @@ export const routes = {
     return query.size ? `/sessions?${query}` : '/sessions'
   },
   rules: '/rules',
+  agents: '/agents',
+  agent: (id: string) => withId('/agents', id),
+  /** The agents list with the window "Add agent". */
+  addAgent: '/agents?add=1',
   network: '/network',
   networkWith: (query: string) => (query ? `/network?${query}` : '/network'),
-  networkAgent: (id: string) => withId('/network/agents', id),
-  registerAgent: '/network/agents/new',
   connectClients: '/connect/clients',
   connectMcp: '/connect/mcp',
   connectApi: '/connect/api',
