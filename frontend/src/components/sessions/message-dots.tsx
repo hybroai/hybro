@@ -77,7 +77,7 @@ export function MessageDots({ session }: { session: SessionSummary }) {
         })}
         {over && tip && tipView ? (
           // One for the row, at the dot under the pointer.
-          <Tooltip key={over.id} open>
+          <Tooltip key={over.id} open onOpenChange={() => setOver(null)}>
             <TooltipTrigger asChild><span className="pointer-events-none absolute inset-y-1" style={{ left: over.left }} /></TooltipTrigger>
             <TooltipContent className="pointer-events-none">
               {`Message ${tip.number} of ${total}${agent ? `, ${agent}` : ''}`}

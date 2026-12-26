@@ -1,6 +1,6 @@
 'use client'
 
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { Check, X } from 'lucide-react'
 import { MarkdownContent } from '@/components/markdown-content'
 import { StatusIndicator } from '@/components/status-indicator'
@@ -132,14 +132,51 @@ function RuleDecision({ sessionId, questionId, onAnswer, refresh }: {
   )
 }
 
-function MessageBox({ box, today, marked, sessionId, onAnswer, refresh }: {
+const FOLDED = 76
+
+/** Shows the top of a long text, and the rest on request. */
+function Fold({ children }: { children: ReactNode }) {
+  const text = useRef<HTMLDivElement>(null)
+  const [long, setLong] = useState(false)
+  const [open, setOpen] = useState(false)
+  useLayoutEffect(() => {
+    const element = text.current!
+    const observer = new ResizeObserver(() => setLong(element.offsetHeight > FOLDED))
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  return (
+    <>
+      {/* A link that takes the focus must be seen. */}
+      <div
+        onFocus={() => setOpen(true)}
+        className={cn(!open && 'max-h-[76px] overflow-hidden', !open && long && '[mask-image:linear-gradient(#000_45%,transparent)]')}
+      >
+        <div ref={text}>{children}</div>
+      </div>
+      {long ? (
+        <Button variant="link" className="mt-1.5 h-auto p-0 font-normal max-md:-mt-0.5 max-md:-mb-2 max-md:min-h-11" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Show less' : 'Show more'}
+        </Button>
+      ) : null}
+    </>
+  )
+}
+
+function MessageBox({ box, today, short, marked, sessionId, onAnswer, refresh }: {
   box: Box
   today: string
+  short: boolean
   marked: boolean
   sessionId: string
   onAnswer: (given: boolean) => void
   refresh: () => Promise<void>
 }) {
+  const content = (
+    <div className="flex flex-col gap-[5px]">
+      {box.content.map((part, index) => <ContentPart key={index} part={part} />)}
+    </div>
+  )
   return (
     <div>
       <p className="mb-[7px] flex flex-wrap items-center gap-x-[9px] gap-y-1 text-[12.5px]">
@@ -147,11 +184,10 @@ function MessageBox({ box, today, marked, sessionId, onAnswer, refresh }: {
         {box.note ? <span className="text-muted-foreground">{box.note}</span> : null}
         <Time at={box.at} today={today} />
       </p>
-      <div className={cn('rounded-[10px] border bg-card px-3.5 pt-[11px] pb-3 text-[13.5px] leading-[1.55] text-foreground wrap-anywhere', BORDER[box.look], marked && 'ring-2 ring-ring')}>
+      <div className={cn('rounded-[10px] border px-3.5 pt-[11px] pb-3 text-[13.5px] leading-[1.55] text-foreground wrap-anywhere', short ? 'bg-background' : 'bg-card', BORDER[box.look], marked && 'ring-2 ring-ring')}>
         {box.to ? <p className="mb-[3px] text-[13px] text-status-running">@{box.to}</p> : null}
-        <div className="flex flex-col gap-[5px]">
-          {box.content.map((part, index) => <ContentPart key={index} part={part} />)}
-        </div>
+        {/* Never a held one: nobody approves a text they cannot see. */}
+        {short && !box.question ? <Fold>{content}</Fold> : content}
         {box.look === 'working' ? <StatusIndicator view={{ label: 'Working on it', tone: 'running' }} className="text-[13px]" /> : null}
         {box.files.length ? (
           <ul aria-label="Files" className={cn('flex flex-wrap gap-2', box.content.length && 'mt-2.5')}>
@@ -183,12 +219,14 @@ interface MessageContext {
   /** The day (`toDateString`) whose times show without a date. */
   today: string
   refresh: () => Promise<void>
+  /** For the side pane: long texts fold. */
+  short?: boolean
   /** Each message's element, by its id. */
   elements?: RefObject<Map<string, HTMLElement>>
 }
 
 // Memoized, because every poll and every key in the find box draws the page again.
-const Message = memo(function Message({ step, number, only, sessionId, client, today, refresh, elements, marked }: ShownMessage & MessageContext & { marked: boolean }) {
+const Message = memo(function Message({ step, number, only, sessionId, client, today, refresh, short = false, elements, marked }: ShownMessage & MessageContext & { marked: boolean }) {
   const element = useRef<HTMLLIElement | null>(null)
   const entries = useMemo(() => messageEntries(step, client), [step, client])
 
@@ -222,6 +260,7 @@ const Message = memo(function Message({ step, number, only, sessionId, client, t
             key={entry.key}
             box={entry}
             today={today}
+            short={short}
             marked={marked && index === 0}
             sessionId={sessionId}
             onAnswer={given => { answeredHere.current = given }}

@@ -1,10 +1,11 @@
 'use client'
 
-import { useEffect, useMemo, useRef, type MouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Loader2 } from 'lucide-react'
 import { DataRow, SortHeader } from '@/components/data-table'
 import { FilterBox, FilterChip, SearchBox } from '@/components/filter-box'
 import { PageHeader } from '@/components/page-header'
+import { SidePane } from '@/components/side-pane'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -35,6 +36,7 @@ import {
 import { SESSION_STATUS, type SessionStatus } from '@/lib/status'
 import { cn } from '@/lib/utils'
 import { MessageDots, messageCount } from './message-dots'
+import { SessionPane } from './session-pane'
 
 const PAGE = 100
 const STATUSES = Object.entries(SESSION_STATUS).map(([value, { label }]) => ({ value: value as SessionStatus, label }))
@@ -64,11 +66,16 @@ function clientText(session: SessionSummary): string {
   return label ? `${sessionClientName(session)} “${label}”` : sessionClientName(session)
 }
 
-function SessionRow({ session, now }: { session: SessionSummary; now: number }) {
+const rowId = (sessionId: string) => `session-${sessionId}`
+
+function SessionRow({ session, now, selected, onQuickview }: { session: SessionSummary; now: number; selected: boolean; onQuickview: () => void }) {
   const client = clientText(session)
   const ago = <time dateTime={session.last_activity_at}>{formatAgo(session.last_activity_at, now)}</time>
   return (
     <DataRow
+      id={rowId(session.session_id)}
+      selected={selected}
+      onQuickview={onQuickview}
       href={routes.session(session.session_id)}
       name={sessionName(session)}
       note={(
@@ -151,6 +158,11 @@ export function SessionsPage() {
     onSort: (field: SessionSortField) => field === state.sort ? update({ sort: field, dir: state.dir === 'asc' ? 'desc' : 'asc' }) : sortBy(field),
   }
 
+  // What the side pane shows. Its title stays when the session leaves the list.
+  const [pane, setPane] = useState<{ id: string; title: string } | null>(null)
+  const at = pane ? rows.findIndex(session => session.session_id === pane.id) : -1
+  const quickview = (session: SessionSummary) => setPane({ id: session.session_id, title: sessionName(session) })
+
   const filteredHere = hasLocalFilters(state)
   // Whether the browser's filters and order leave out what is not loaded.
   const partial = list.hasNextPage && (filteredHere || state.sort !== 'updated' || state.dir !== 'desc')
@@ -189,7 +201,15 @@ export function SessionsPage() {
             <tbody>
               {list.isPending ? Array.from({ length: 5 }, (_, index) => (
                 <tr key={index}><td colSpan={5} className="h-12 px-3 max-md:px-2"><Skeleton className="h-5" /></td></tr>
-              )) : rows.map(session => <SessionRow key={session.session_id} session={session} now={list.dataUpdatedAt} />)}
+              )) : rows.map(session => (
+                <SessionRow
+                  key={session.session_id}
+                  session={session}
+                  now={list.dataUpdatedAt}
+                  selected={session.session_id === pane?.id}
+                  onQuickview={() => quickview(session)}
+                />
+              ))}
             </tbody>
           </table>
         </div>
@@ -228,6 +248,21 @@ export function SessionsPage() {
           </Button>
         ) : null}
       </div>
+      {pane ? (
+        <SidePane
+          kind="Session"
+          id={pane.id}
+          title={pane.title}
+          openHref={routes.session(pane.id)}
+          position={at < 0 ? undefined : `${at + 1} of ${rows.length}`}
+          onPrevious={at > 0 ? () => quickview(rows[at - 1]) : undefined}
+          onNext={at >= 0 && at < rows.length - 1 ? () => quickview(rows[at + 1]) : undefined}
+          onClose={() => setPane(null)}
+          returnFocus={() => (document.getElementById(rowId(pane.id)) ?? bar.current?.querySelector('input'))?.focus()}
+        >
+          <SessionPane sessionId={pane.id} />
+        </SidePane>
+      ) : null}
     </div>
   )
 }

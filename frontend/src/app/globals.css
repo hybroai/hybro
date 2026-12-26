@@ -266,6 +266,13 @@
 
 /* ── Timeline event animations ── */
 
+@keyframes side-pane-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
 @keyframes event-slide-in {
   from {
     opacity: 0;
@@ -296,6 +303,10 @@
   50% {
     opacity: 1.0;
   }
+}
+
+.animate-side-pane-in {
+  animation: side-pane-in 0.18s ease-out;
 }
 
 .animate-event-slide-in {

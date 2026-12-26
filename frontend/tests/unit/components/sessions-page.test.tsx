@@ -96,6 +96,13 @@ describe('SessionsPage', () => {
     expect(screen.getByRole('cell', { name: 'No token “Blossom”' })).toBeInTheDocument()
   })
 
+  it('clears the search with Escape', () => {
+    nav.query = 'q=kyoto'
+    render(<SessionsPage />)
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' })
+    expect(wentTo()).toBe('/sessions')
+  })
+
   it('remembers the view for the way back from a session', () => {
     nav.query = 'status=completed'
     render(<SessionsPage />)
