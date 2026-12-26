@@ -158,7 +158,7 @@ A new install requires the token.
 
 ### In the app
 
-Open **Network** and **Add agent** to register an A2A agent you already run.
+Open **Agents** and select **Add agent** to add an A2A agent you already run.
 
 <p align="center">
   <img src="assets/screenshots/network.png" alt="The Network page with two agent teams" width="800">

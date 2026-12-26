@@ -3159,8 +3159,7 @@ needs no credential, with a two-second deadline, sends no `Authorization`,
 and returns only `service: "hybro-mcp"` and `status: "ready"` (the backend
 answered `{"status": "ok"}`) or `"unavailable"`, which includes a degraded
 backend;
-The frontend's `GET /hybro-mcp` route returns the sanitized status, which the
-Overview MCP tile shows. See the [local MCP instructions](../README.md#local-mcp-access). The
+The frontend's `GET /hybro-mcp` route returns the sanitized status. See the [local MCP instructions](../README.md#local-mcp-access). The
 `MCP CI (local adapter)` job runs
 `uv run --project backend --frozen --extra mcp --extra dev --no-env-file pytest MCP/tests`
 from the root.
@@ -3679,7 +3678,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | DELETE | `/sessions/{session_id}` | deletes the session and all its data (below), an open one too; returns `session_id`, `status` (`deleted`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | the client's answer to its agent's question, body exactly one of `{"text"}` (1 to 10,000 characters), `{"items": [{"item_id", "value"}]}` and `{"answer": "approve" \| "refuse"}` (a permission question); returns `session_id`, `question_id`, `answer` (for an approval or a refusal), `status` (`accepted`) (see [Waiting for the client](#waiting-for-the-client)) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
-| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `reason`, `conversation_id` (always null), times, `total_steps` and `steps` (below): first the sessions that wait for the owner and are not among the 100 most recently active (at most 100, the longest wait first), then those 100; `has_more` (true when more sessions match than the 100), `total` and `next_cursor` (below). Optional filters, in both parts and joined with "and": `client_id`, repeatable up to 100 times, each 1 to 128 letters, digits, `.`, `_`, `:` or `-`, an unknown id lists none; `agent_id`, repeatable up to 100 times, `rule_id` and `active_since` (below). Optional `before`: the next 100 older ones. A bad parameter is 422 `invalid_request` with its name in `fields` and fixed text, never the input |
+| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `reason`, `conversation_id` (always null), times, `total_steps` and `steps` (below): first the sessions that wait for the owner and are not among the 100 most recently active (at most 100, the longest wait first), then those 100; `has_more` (true when more sessions match than the 100), `total` and `next_cursor` (below). Optional filters, in both parts and joined with "and": `client_id`, repeatable up to 100 times, each 1 to 128 letters, digits, `.`, `_`, `:` or `-`, an unknown id lists none; `agent_id`, repeatable up to 100 times, `rule_id`, `active_since` and `failed` (below). Optional `before`: the next 100 older ones. A bad parameter is 422 `invalid_request` with its name in `fields` and fixed text, never the input |
 | GET | `/sessions/usage` | what the owner's sessions of the last 30 days came to (below), for the required query `time_zone`, an IANA name of at most 64 characters: `since`, `days`, `sessions`, `finished`, `failed`, `sessions_by_day`, `failed_by_day`, `agents`, `clients`, `rules`. A missing or unknown name is 422 `invalid_request` with `fields: ["time_zone"]`, never the input |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id` (always null), `opened_at`, `last_activity_at`, `closed_at`, and `waiting_question` (`question_id`, `step_id`, `asked_at`, `text`), the oldest Question that waits for the owner, or null |
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps`, `total_steps` (every Step of the session). No parameter: every Step. Optional query `limit` (1 to 200): the newest `limit` Steps; or `since` (a step id, 1 to 256 characters): that Step and every later one, 404 `step_not_found` with `step_id` when the session has no such Step. Both together, or a bad value or path id, is 422 `invalid_request` naming `limit`, `since` or `session_id`, never the input |
@@ -4173,7 +4172,10 @@ waiting rows and the count, so they always agree.
   rule asked about or denied, maybe another one. For these two the Steps give the
   Sessions' ids first (`core_step_agent_session`, `core_step_rule_session`).
   `active_since` (a date-time with an offset, from 2000-01-01 to 2100-01-01): last
-  activity at or after it. `client_id` reads `core_session_client_activity`.
+  activity at or after it. `failed=true`: the Sessions the usage below counts as
+  `failed`, by the same function, closed ones too. It is not stored: the states of
+  every Session that fits the rest are read first, so give `active_since` with it.
+  `client_id` reads `core_session_client_activity`.
 - `total` counts every Session that fits, whatever `before` is.
 - Paging. `next_cursor` is the last activity in milliseconds and the id of the last of
   the newest rows, null when `has_more` is false. Sent as `before` with the same
@@ -4198,7 +4200,8 @@ image's system has none.
   the Session, with the `agents` each called. `rules`: Steps that a check rule denied
   (`denied`) or asked about (`asked`; of these `waiting` still wait and `refused` were
   refused).
-- `since` as the list's `active_since` lists the same Sessions.
+- `since` as the list's `active_since` lists the same Sessions, and with `failed=true`
+  the ones that `failed` counts.
 
 Chat guard: chat writes refuse the rooms of Sessions that 0.4.x opened with 409 (`require_chat_room`
 in `api_gateway/errors.py`): message sends, room rename/pin, pinned order, room
