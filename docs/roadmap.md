@@ -1119,7 +1119,8 @@ In this order, one pull request each unless noted:
 
 1. The look: new colors for dark and light, new fonts, one icon and color for each state.
    No page changes its layout or name.
-2. The frame: top bar, sidebar, and a menu of their own for Chat and Settings.
+2. The frame: top bar, and a sidebar that always shows the main menu. The pages of Agents,
+   Clients and Settings open below their parent; only Chat has a menu of its own.
 3. The owner's reads behind the new pages, such as the figures of the last 30 days.
 4. Sessions: the list and the session page.
 5. Notifications: what waits for the owner, opened from any page.
