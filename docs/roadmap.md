@@ -106,9 +106,9 @@ does not change.
 **Carried forward.** Each item is done at the point named.
 
 - After the next release, in one removal change:
-  - the ten deprecated redirect pages: `/manage`, `/manage/agents`,
+  - the eleven deprecated redirect pages: `/manage`, `/manage/agents`,
     `/manage/agents/[id]`, `/manage/agents/new`, `/agents/new`,
-    `/network/agents/[id]`, `/network/agents/new`, and the three of the old
+    `/network`, `/network/agents/[id]`, `/network/agents/new`, and the three of the old
     Access page, `/connect/clients`, `/connect/mcp` and `/connect/api`.
     `/agents` and `/agents/[id]` are pages again and stay
   - the room SSE status route, `GET /sse/room/{conversation_id}/status`

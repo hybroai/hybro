@@ -694,7 +694,7 @@ answers a check rule's asks and the questions from Room chat.
 | Chat | Room chat, where a person places an order with the bundled orchestrator. | Exists |
 | Sessions | Every Session from every client, Room chat included. One Session shows its Steps: the prompt, the agent and how it was chosen, the result, the timing, the Questions and the Scores. | Exists, with each Step; how the agent was chosen and the Scores are new |
 | Agents | Every Agent with its Groups, its state and when it last worked. One Agent shows its figures, its Sessions, its skills and its address. An Agent is added here. | Exists |
-| Network | Agents and Groups as a map. | Exists |
+| Groups | Every Group with its Agents, as a list and as a map. One Group shows its Agents and their Sessions. A Group is made, changed and deleted here. | Exists |
 | Rules | The ordered route rules, and the check rules. | Exists, with the check rules; route rules are new |
 | Evaluation | Standards, and checking one against a run. | New |
 | Clients | The owner's clients: their tokens, their sessions and the agents they use. | Exists |

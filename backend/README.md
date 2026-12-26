@@ -132,7 +132,7 @@ They use the same authentication, visibility, and saved-group ownership rules
 as discovery.
 
 ```sh
-# Saved groups (subnets) owned by the caller, with active visible member counts.
+# Saved groups (subnets in MCP) owned by the caller, with active visible member counts.
 curl --fail-with-body --silent --show-error \
   'http://localhost:8000/api/v1/agents/groups'
 
@@ -446,7 +446,8 @@ PYTHONPATH=backend uv run --project backend --frozen --extra mcp --no-env-file p
 
 The adapter runs from the backend environment with its `mcp` extra (one lock,
 `backend/uv.lock`) and exposes eleven tools. Backend
-saved groups appear as **subnets** (`subnet_id`) in tool arguments and results.
+saved groups appear as **subnets** (`subnet_id`) in tool arguments and results;
+the UI calls them groups.
 
 - `list_subnets()`: the caller's subnets with active member counts, from
   `GET /agents/groups`. The app's internal preset tag
