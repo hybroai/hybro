@@ -350,7 +350,7 @@ src/hooks/
 |-- useAgentChat.ts            # opens a new chat with one agent
 |-- useSessionUsage.ts         # the figures of the last 30 days, one read for every page
 |-- useUrlState.ts             # the state of a page in its URL
-|-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (Notifications, empty Overview), useSessionList (/sessions, in pages)
+|-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (Notifications, empty Overview, Logs tab), useSessionList (/sessions, in pages)
 |-- useNotifications.ts        # what waits for the owner in both lists, and its number
 |-- useSessionListUrlState.ts  # Sessions list view state bound to the URL
 |-- useRules.ts               # the owner's check rules in order (/rules)
@@ -1146,8 +1146,8 @@ segment.
     A poll reads every open page again in order, from the new cursors, so a
     session that moved to the top shows once; it runs every 15 s times the number
     of open pages, and after "Show more" (`showMore`), whose cursor can be old. The first page also holds older sessions
-    that wait for the owner, so rows are made unique by id. Notifications and
-    the empty Overview read their own unfiltered first page (`useSessions`).
+    that wait for the owner, so rows are made unique by id. Notifications,
+    the empty Overview and the Logs tab read their own unfiltered first page (`useSessions`).
   - *Filters* live in the URL (`src/lib/session-list-state.ts`,
     `useSessionListUrlState`), which builds each change on the last requested
     URL so quick successive changes are not lost. The query is also kept in
