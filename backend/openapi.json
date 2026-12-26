@@ -365,6 +365,52 @@
         }
       }
     },
+    "/api/v1/agent/{agent_id}/address": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Get Agent Address",
+        "description": "Get the address the agent is registered under.\n\nNo other read of the agent has it, and no client can read it.",
+        "operationId": "get_agent_address_api_v1_agent__agent_id__address_get",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentAddress"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Agent not found"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/getAllAgents": {
       "get": {
         "tags": [
@@ -1584,7 +1630,7 @@
           "session"
         ],
         "summary": "List Sessions",
-        "description": "List the owner's 100 most recently active sessions. The sessions that wait\nfor the owner and are not among those come first, the longest wait first.\n\n`client_id`, repeatable, 1 to 100 values: only the sessions of these\nclients; `no_token` names the callers without a token. An\nunknown id lists none. `has_more` is true when more sessions match than\nthe 100 most recently active. A bad `client_id` is 422 `invalid_request`.",
+        "description": "List the owner's 100 most recently active sessions. The sessions that wait\nfor the owner and are not among those come first, the longest wait first.\n\n`client_id`, repeatable, 1 to 100 values: only the sessions of these\nclients; `no_token` names the callers without a token. An\nunknown id lists none. `agent_id`, repeatable, 1 to 100 values: the sessions\nwith a message to one of these agents. `rule_id`: the sessions with a message\nthat this check rule denied or asked about, which may be another message than\nthe one `agent_id` found. `active_since`, a date-time with an offset: the\nsessions last active then or later. A session must fit every parameter given.\n\n`has_more` is true when more sessions match than the 100 most recently active;\n`next_cursor` is then the `before` that reads the next 100 older ones, with the\nsame filters and without the waiting ones first. `total` counts every session\nthat matches. A bad parameter is 422 `invalid_request`.",
         "operationId": "list_sessions_api_v1_sessions_get",
         "parameters": [
           {
@@ -1606,6 +1652,80 @@
                 }
               ],
               "title": "Client Id"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "maxItems": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rule Id"
+            }
+          },
+          {
+            "name": "active_since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Active Since"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{1,13}\\.[A-Za-z0-9_-]{1,256}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
             }
           }
         ],
@@ -1630,7 +1750,60 @@
             "description": "Only the owner"
           },
           "422": {
-            "description": "`client_id` is empty, not a client id, or given more than 100 times",
+            "description": "A parameter is empty or not of its form, or `client_id` or `agent_id` is given more than 100 times",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInvalidRequest"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/usage": {
+      "get": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Get Session Usage",
+        "description": "Return what the owner's sessions of the last 30 days came to: by day, agent,\nclient and check rule.\n\n`time_zone`, an IANA name such as `America/New_York`, sets where a day starts; a\nsession counts on the day of its last activity. A missing or unknown name is 422\n`invalid_request`. `since` is the start of the first day: with it as\n`active_since`, `GET /sessions` lists the same sessions.",
+        "operationId": "get_session_usage_api_v1_sessions_usage_get",
+        "parameters": [
+          {
+            "name": "time_zone",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_+/-]{1,64}$",
+              "title": "Time Zone"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionUsage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "503": {
+            "description": "The owner is not known yet, or the step store is unavailable (step_store_unavailable); retry"
+          },
+          "403": {
+            "description": "Only the owner"
+          },
+          "422": {
+            "description": "`time_zone` is missing or no time zone",
             "content": {
               "application/json": {
                 "schema": {
@@ -6289,6 +6462,20 @@
           "account_exists"
         ],
         "title": "AccountStatus"
+      },
+      "AgentAddress": {
+        "properties": {
+          "address": {
+            "type": "string",
+            "title": "Address"
+          }
+        },
+        "type": "object",
+        "required": [
+          "address"
+        ],
+        "title": "AgentAddress",
+        "description": "The address an agent is registered under. No other read of the agent has it."
       },
       "AgentCapabilitiesView": {
         "properties": {
@@ -11054,9 +11241,30 @@
             "type": "boolean",
             "title": "Has More",
             "default": false
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Every session that fits the filters, whatever `before` is."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send it as `before`, with the same filters, for the next older sessions; null when `has_more` is false."
           }
         },
         "type": "object",
+        "required": [
+          "total",
+          "next_cursor"
+        ],
         "title": "SessionListResponse",
         "description": "The owner's session list; ``has_more`` is true when more sessions match\nthan the 100 most recently active. The sessions that wait for the owner and\nare not among those come first, the longest wait first."
       },
@@ -12313,6 +12521,17 @@
             ],
             "title": "State"
           },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
           "paused_agent_id": {
             "anyOf": [
               {
@@ -12356,6 +12575,19 @@
               }
             ],
             "title": "Closed At"
+          },
+          "total_steps": {
+            "type": "integer",
+            "title": "Total Steps",
+            "description": "Every message of the session."
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/SessionSummaryStep"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "The messages, oldest first: all of them up to 10; above that the first, the last two and the newest that did not complete, at most 20. A gap in `number` is the messages left out."
           }
         },
         "type": "object",
@@ -12364,10 +12596,152 @@
           "client",
           "state",
           "opened_at",
-          "last_activity_at"
+          "last_activity_at",
+          "total_steps",
+          "steps"
         ],
         "title": "SessionSummary",
         "description": "One row of the owner's session list."
+      },
+      "SessionSummaryStep": {
+        "properties": {
+          "step_id": {
+            "type": "string",
+            "title": "Step Id"
+          },
+          "number": {
+            "type": "integer",
+            "title": "Number",
+            "description": "Its place in the session, from 1."
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "completed",
+              "working",
+              "waiting_on_owner",
+              "waiting_on_client",
+              "rejected",
+              "denied",
+              "failed",
+              "closed"
+            ],
+            "title": "State"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "step_id",
+          "number",
+          "state"
+        ],
+        "title": "SessionSummaryStep",
+        "description": "One message of a session in the owner's list: its place, agent and state."
+      },
+      "SessionUsage": {
+        "properties": {
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since",
+            "description": "The start of the first day."
+          },
+          "days": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Days",
+            "description": "30 calendar days, oldest first, today last."
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "finished": {
+            "type": "integer",
+            "title": "Finished"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "sessions_by_day": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Sessions By Day",
+            "description": "By the day of last activity."
+          },
+          "failed_by_day": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Failed By Day"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/UsageAgent"
+            },
+            "type": "array",
+            "title": "Agents"
+          },
+          "clients": {
+            "items": {
+              "$ref": "#/components/schemas/UsageClient"
+            },
+            "type": "array",
+            "title": "Clients"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/UsageRule"
+            },
+            "type": "array",
+            "title": "Rules"
+          }
+        },
+        "type": "object",
+        "required": [
+          "since",
+          "days",
+          "sessions",
+          "finished",
+          "failed",
+          "sessions_by_day",
+          "failed_by_day",
+          "agents",
+          "clients",
+          "rules"
+        ],
+        "title": "SessionUsage",
+        "description": "The sessions last active in the last 30 days, today included.\n\n``finished`` is completed plus failed, so a failure rate is ``failed`` of\n``finished``. What waits, runs, or was denied, refused or canceled is only in\n``sessions``. Agents and clients come with the most sessions first, then by id;\nrules by id. One without a row had nothing in these days."
       },
       "SessionWaitingQuestion": {
         "properties": {
@@ -13546,6 +13920,153 @@
           "function"
         ],
         "title": "ToolDefinition"
+      },
+      "UsageAgent": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "finished": {
+            "type": "integer",
+            "title": "Finished"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "last_session_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Session At"
+          },
+          "sessions_by_day": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Sessions By Day"
+          },
+          "failed_by_day": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Failed By Day"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "sessions",
+          "finished",
+          "failed",
+          "last_session_at",
+          "sessions_by_day",
+          "failed_by_day"
+        ],
+        "title": "UsageAgent",
+        "description": "An agent with a message in the sessions of the 30 days.\n\n``finished`` counts the sessions in which one of its own messages completed or\nfailed, ``failed`` those in which one failed. ``failed_by_day`` goes by the\nsession's own outcome."
+      },
+      "UsageClient": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "finished": {
+            "type": "integer",
+            "title": "Finished"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/UsageClientAgent"
+            },
+            "type": "array",
+            "title": "Agents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_id",
+          "sessions",
+          "finished",
+          "failed",
+          "agents"
+        ],
+        "title": "UsageClient",
+        "description": "A client's sessions of the 30 days, by their own outcome."
+      },
+      "UsageClientAgent": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "last_session_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Session At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "sessions",
+          "last_session_at"
+        ],
+        "title": "UsageClientAgent",
+        "description": "An agent that a client sent a message to."
+      },
+      "UsageRule": {
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "asked": {
+            "type": "integer",
+            "title": "Asked"
+          },
+          "waiting": {
+            "type": "integer",
+            "title": "Waiting"
+          },
+          "refused": {
+            "type": "integer",
+            "title": "Refused"
+          },
+          "denied": {
+            "type": "integer",
+            "title": "Denied"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule_id",
+          "asked",
+          "waiting",
+          "refused",
+          "denied"
+        ],
+        "title": "UsageRule",
+        "description": "The messages, not sessions, that a check rule denied or asked about.\n\n``waiting`` and ``refused`` are part of ``asked``."
       },
       "UserAttachment": {
         "properties": {

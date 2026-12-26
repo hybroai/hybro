@@ -1,4 +1,5 @@
 from common.dto.agent import (
+    AgentAddress,
     AgentCapabilitiesView,
     AgentCardInterface,
     AgentCardSnapshot,
@@ -92,6 +93,7 @@ __all__ = [
     "AgentView",
     "AgentSkillView",
     "AgentRouteResponse",
+    "AgentAddress",
     "AgentCardView",
     "AgentCapabilitiesView",
     "AgentMatchResult",

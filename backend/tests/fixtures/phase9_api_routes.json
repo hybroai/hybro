@@ -218,6 +218,32 @@
       "get_current_user"
     ],
     "dependencies": [
+      "get_agent_catalog",
+      "get_current_user"
+    ],
+    "methods": [
+      "GET"
+    ],
+    "module": "api_gateway.routes.agent_routes",
+    "name": "get_agent_address",
+    "openapi_response_codes": [
+      "200",
+      "404",
+      "422"
+    ],
+    "owning_protocol": "agent.protocols.AgentCatalog",
+    "path": "/api/v1/agent/{agent_id}/address",
+    "response_class": null,
+    "response_model": "AgentAddress",
+    "status_code": null,
+    "streaming_response": null,
+    "supporting_protocols": []
+  },
+  {
+    "auth_dependencies": [
+      "get_current_user"
+    ],
+    "dependencies": [
       "get_agent_service",
       "get_capability_issue_service",
       "get_current_user"
@@ -1600,6 +1626,30 @@
     "path": "/api/v1/sessions/messages",
     "response_class": null,
     "response_model": "SessionMessageResponse",
+    "status_code": null,
+    "streaming_response": null
+  },
+  {
+    "auth_dependencies": [],
+    "dependencies": [
+      "get_owner_session_access"
+    ],
+    "methods": [
+      "GET"
+    ],
+    "module": "api_gateway.routes.session_routes",
+    "name": "get_session_usage",
+    "openapi_response_codes": [
+      "200",
+      "401",
+      "403",
+      "422",
+      "503"
+    ],
+    "owning_protocol": "session.protocols.OwnerSessionAccess",
+    "path": "/api/v1/sessions/usage",
+    "response_class": null,
+    "response_model": "SessionUsage",
     "status_code": null,
     "streaming_response": null
   },

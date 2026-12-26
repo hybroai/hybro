@@ -185,6 +185,27 @@
     "include_in_schema": true
   },
   {
+    "path": "/api/v1/agent/{agent_id}/address",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_agent_address",
+    "endpoint_module": "api_gateway.routes.agent_routes",
+    "declared_owner": "api_gateway.routes.agent_routes",
+    "tags": [
+      "agent"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_agent_catalog",
+      "get_current_user"
+    ],
+    "auth_dependencies": [
+      "get_current_user"
+    ],
+    "include_in_schema": true
+  },
+  {
     "path": "/api/v1/agent/{agent_id}/capability-issues",
     "methods": [
       "GET"
@@ -1489,6 +1510,24 @@
     "dependencies": [
       "get_session_access",
       "require_client_token"
+    ],
+    "auth_dependencies": [],
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/v1/sessions/usage",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_session_usage",
+    "endpoint_module": "api_gateway.routes.session_routes",
+    "declared_owner": "api_gateway.routes.session_routes",
+    "tags": [
+      "session"
+    ],
+    "status_code": null,
+    "dependencies": [
+      "get_owner_session_access"
     ],
     "auth_dependencies": [],
     "include_in_schema": true

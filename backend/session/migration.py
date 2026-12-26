@@ -355,9 +355,7 @@ async def _uncopied(
 ) -> list[dict[str, Any]]:
     """The old Sessions among ``rows`` that have no record of today."""
     ids = [row.get("session_id") for row in rows]
-    copied = await records.by_ids(
-        [given for given in ids if isinstance(given, str)], client_ids=None
-    )
+    copied = await records.by_ids([given for given in ids if isinstance(given, str)])
     done = [record.session_id for record in copied]
     return [row for row, given in zip(rows, ids, strict=True) if given not in done]
 

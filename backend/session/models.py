@@ -67,6 +67,15 @@ class SessionRecord:
         return document
 
 
+@dataclass(frozen=True, slots=True)
+class SessionFilter:
+    """Which Sessions a read is about: all that fit every field that is given."""
+
+    client_ids: list[str] | None = None
+    session_ids: frozenset[str] | None = None
+    active_since: datetime | None = None
+
+
 def _files(stored: list[dict[str, Any]] | None) -> tuple[SessionFile, ...]:
     return tuple(SessionFile(**file) for file in stored or ())
 
@@ -163,22 +172,22 @@ class StepRecord:
 class StepSummary:
     """What a Session's state and agents need of a Step: no prompt or reply."""
 
+    step_id: str
     agent_id: str | None
     agent_name: str | None
     state: StepState
     error_code: str | None
     rule_id: str | None
-    seq: int
 
     @classmethod
     def from_doc(cls, document: dict[str, Any]) -> StepSummary:
         return cls(
+            step_id=document["step_id"],
             agent_id=document["agent_id"],
             agent_name=document.get("agent_name"),
             state=document["state"],
             error_code=(document.get("error") or {}).get("code"),
             rule_id=document.get("rule_id"),
-            seq=int(document["seq"]),
         )
 
 
@@ -192,4 +201,11 @@ class OpenStep:
     state: StepState
 
 
-__all__ = ["OpenStep", "SessionRecord", "StepRecord", "StepState", "StepSummary"]
+__all__ = [
+    "OpenStep",
+    "SessionFilter",
+    "SessionRecord",
+    "StepRecord",
+    "StepState",
+    "StepSummary",
+]

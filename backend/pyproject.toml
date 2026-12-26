@@ -38,6 +38,8 @@ dependencies = [
     "cachetools>=5.5.2",
     "pypdf>=5.0.0,<7",
     "gunicorn>=25.3.0",
+    # The time zones for zoneinfo: the image's system has none
+    "tzdata>=2025.2",
 ]
 
 [project.scripts]

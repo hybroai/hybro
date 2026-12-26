@@ -26,6 +26,16 @@ export interface SessionClient {
   has_token: boolean
 }
 
+/** One message of a session in the owner's list. */
+export interface SessionSummaryStep {
+  step_id: string
+  /** Its place in the session, from 1; a gap is the messages left out. */
+  number: number
+  agent_id: string | null
+  state: SessionState
+  reason: string | null
+}
+
 export interface SessionSummary {
   session_id: string
   /** The caller's label; null when a client token opened the session without one. */
@@ -35,17 +45,27 @@ export interface SessionSummary {
   title?: string | null
   agents: SessionAgent[]
   state: SessionState
+  /** The error code, `canceled:<who>`, or the rule's text. */
+  reason: string | null
   paused_agent_id: string | null
   conversation_id: string | null
   opened_at: string
   last_activity_at: string
   closed_at: string | null
+  /** Every message of the session. */
+  total_steps: number
+  /** Oldest first: all up to 10; above that the ones that matter, at most 20. */
+  steps: SessionSummaryStep[]
 }
 
 export interface SessionListResponse {
   sessions: SessionSummary[]
   /** True when more sessions match than the 100 most recently active listed. */
   has_more: boolean
+  /** Every session that fits the filters. */
+  total: number
+  /** Send it as `before` for the next older sessions; null when there are none. */
+  next_cursor: string | null
 }
 
 /** A check rule's question that waits for the owner: its text, then the prompt. */

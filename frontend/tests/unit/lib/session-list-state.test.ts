@@ -18,11 +18,14 @@ const session = (id: string, overrides: Partial<SessionSummary> = {}): SessionSu
   title: `Request ${id}`,
   agents: [{ agent_id: 'travel', name: 'Travel Planner Agent' }],
   state: 'completed',
+  reason: null,
   paused_agent_id: null,
   conversation_id: `conv-${id}`,
   opened_at: '2026-10-15T09:00:00Z',
   last_activity_at: '2026-10-15T09:05:00Z',
   closed_at: null,
+  total_steps: 0,
+  steps: [],
   ...overrides,
 })
 

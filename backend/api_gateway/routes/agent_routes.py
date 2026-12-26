@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from agent.protocols import (
     AgentCapabilityIssueStore,
@@ -13,7 +13,7 @@ from api_gateway.dependencies import (
 from api_gateway.owner_session import get_current_user
 from api_gateway.registry import mark_declared_owner as _mark_declared_owner
 from common.auth import ClerkUser
-from common.dto import AgentRouteResponse
+from common.dto import AgentAddress, AgentRouteResponse
 from common.protocols import AgentRegistry
 from local_agents.models import DiscoveryTrigger, LocalAgentDiscoveryResult
 from local_agents.protocols import LocalAgentDiscovery
@@ -233,6 +233,26 @@ async def get_agent(
         agent_id=agent_id,
         user_id=user.user_id,
     )
+
+
+@router.get(
+    "/agent/{agent_id}/address", responses={404: {"description": "Agent not found"}}
+)
+async def get_agent_address(
+    agent_id: str,
+    response: Response,
+    user: ClerkUser = Depends(get_current_user),
+    catalog: AgentCatalog = Depends(get_agent_catalog),
+) -> AgentAddress:
+    """Get the address the agent is registered under.
+
+    No other read of the agent has it, and no client can read it.
+    """
+    address = await catalog.address(agent_id=agent_id, user_id=user.user_id)
+    if address is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    response.headers["Cache-Control"] = "no-store"
+    return address
 
 
 @router.get("/agent/getAllAgents")

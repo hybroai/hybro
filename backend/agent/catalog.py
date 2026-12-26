@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from agent.facade import AgentFacade, AgentRegistrationConflict
 from agent.views import agent_card_view, agent_view
-from common.dto import AgentInfo, AgentRouteResponse, AgentView
+from common.dto import AgentAddress, AgentInfo, AgentRouteResponse, AgentView
 from common.observability import events as E
 from common.observability import get_logger
 
@@ -100,13 +100,26 @@ class AgentCatalogService:
     async def get_visible(
         self, *, agent_id: str, user_id: str | None
     ) -> AgentRouteResponse:
+        info = await self._visible(agent_id, user_id)
+        if info is None:
+            return AgentRouteResponse(success=False, error=_NOT_FOUND, status_code=404)
+        info = await self._liveness_checker(info)
+        return AgentRouteResponse(success=True, agent=(await self._views([info]))[0])
+
+    async def _visible(self, agent_id: str, user_id: str | None) -> AgentInfo | None:
         info = await self._facade.get_agent(agent_id)
         if info is None or (
             not info.is_public and (user_id is None or info.provider_id != user_id)
         ):
-            return AgentRouteResponse(success=False, error=_NOT_FOUND, status_code=404)
-        info = await self._liveness_checker(info)
-        return AgentRouteResponse(success=True, agent=(await self._views([info]))[0])
+            return None
+        return info
+
+    async def address(
+        self, *, agent_id: str, user_id: str | None
+    ) -> AgentAddress | None:
+        """The address an agent this user sees is registered under; None without one."""
+        info = await self._visible(agent_id, user_id)
+        return AgentAddress(address=info.url) if info and info.url else None
 
     async def list_visible(
         self, *, user_id: str | None, active_only: bool = False

@@ -137,6 +137,39 @@ async def test_get_visible_returns_private_agent_to_owner_after_liveness():
     assert response.agent.status == "inactive"
 
 
+@pytest.mark.parametrize(
+    "info", [_info(is_public=False), _info(provider_id="someone-else")]
+)
+async def test_the_address_of_an_agent_the_owner_sees_is_read_without_a_probe(info):
+    facade = MagicMock(get_agent=AsyncMock(return_value=info))
+    liveness = AsyncMock()
+
+    address = await _catalog(facade, liveness).address(agent_id="a1", user_id="owner")
+
+    assert address.model_dump() == {"address": "https://private.example/a2a"}
+    facade.get_agent.assert_awaited_once_with("a1")
+    liveness.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        None,
+        _info(is_public=False, provider_id="someone-else"),
+        _info(url=None),
+        _info(url=""),
+    ],
+)
+async def test_there_is_no_address_of_a_hidden_agent_or_without_one(info):
+    facade = MagicMock(get_agent=AsyncMock(return_value=info))
+    liveness = AsyncMock()
+
+    assert (
+        await _catalog(facade, liveness).address(agent_id="a1", user_id="owner") is None
+    )
+    liveness.assert_not_awaited()
+
+
 async def test_list_visible_passes_scope_and_reports_errors():
     facade = MagicMock(list_visible_agents=AsyncMock(return_value=[_info()]))
 
