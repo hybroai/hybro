@@ -47,7 +47,7 @@ export function StructureView({ agents, networks, state, onChange, details }: {
         type="button"
         aria-current={active ? 'true' : undefined}
         onClick={() => onChange({ scope: item })}
-        className={cn('flex min-h-9 w-full items-center justify-between rounded-lg px-2.5 text-left text-sm hover:bg-muted', active && 'bg-muted font-medium')}
+        className={cn('flex min-h-9 w-full items-center justify-between rounded-lg px-2.5 text-left text-sm', active ? 'bg-secondary font-medium' : 'hover:bg-accent')}
       >
         <span className="truncate">{label}</span>
         <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
@@ -137,7 +137,7 @@ export function StructureView({ agents, networks, state, onChange, details }: {
                   tabIndex={row.tabbable ? 0 : -1}
                   aria-current={selected ? 'true' : undefined}
                   onClick={() => onChange({ select: { type: 'agent', id: row.agent.id } })}
-                  className={cn(COLUMNS, 'structure-row w-full rounded-lg px-2 py-2 text-left hover:bg-muted', selected && 'bg-primary/10')}
+                  className={cn(COLUMNS, 'structure-row w-full rounded-lg px-2 py-2 text-left hover:bg-accent', selected && 'bg-primary/10')}
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     <Avatar className="size-7 rounded-md">

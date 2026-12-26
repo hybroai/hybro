@@ -96,7 +96,7 @@ export function CookieBanner() {
       <div className="mt-2 flex shrink-0 gap-2 sm:mt-0">
         <button
           onClick={decline}
-          className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted transition-colors"
+          className="rounded-md border px-3 py-1.5 text-sm hover:bg-accent transition-colors"
         >
           Decline
         </button>

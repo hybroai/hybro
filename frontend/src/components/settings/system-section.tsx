@@ -71,7 +71,7 @@ export function SystemSection() {
           </p>
         </div>
         {running ? (
-          <span role="status" className="inline-flex items-center gap-2 text-sm text-icon-action">
+          <span role="status" className="inline-flex items-center gap-2 text-sm text-status-running">
             <Loader2 className="size-4 animate-spin" aria-hidden="true" />
             Restarting…
           </span>

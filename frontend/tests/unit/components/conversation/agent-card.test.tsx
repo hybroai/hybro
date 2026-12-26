@@ -5,7 +5,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render as renderWithoutProviders, waitFor } from '@testing-library/react'
 import { render, screen } from '../../../utils/test-utils'
 import { AgentCard } from '@/components/conversation/AgentCard'
-import { AGENT_THEMES } from '@/lib/selectors/conversation-types'
 import type { Agent } from '@/lib/types/agent'
 import { createAgent } from '../../../fixtures'
 
@@ -22,7 +21,6 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         display={{
           label: 'Completed',
           tone: 'done',
@@ -43,7 +41,6 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         display={{
           label: 'Completed',
           tone: 'done',
@@ -69,7 +66,6 @@ describe('AgentCard', () => {
         agentId="agent-abc"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
         onOpen={onOpen}
       />
@@ -92,7 +88,6 @@ describe('AgentCard', () => {
         <AgentCard
           agentName="Planner"
           taskDescription="Plan the trip"
-          theme={AGENT_THEMES[0]}
           display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
         />
       </QueryClientProvider>
@@ -117,7 +112,6 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         selected
         display={{
           label: 'Completed',
@@ -128,6 +122,7 @@ describe('AgentCard', () => {
     )
 
     expect(container.querySelector('.conversation-agent-card')?.getAttribute('data-selected')).toBe('true')
+    expect(container.querySelector('.conversation-agent-card')).toHaveClass('bg-secondary')
   })
 
   it('does not render helper copy for input-required cards', () => {
@@ -136,7 +131,6 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         display={{
           label: 'Needs Input',
           tone: 'question',
@@ -155,7 +149,6 @@ describe('AgentCard', () => {
         agentId="agent-abc"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
       />
     )
@@ -171,7 +164,6 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         agentSource="cloud"
         display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
       />
@@ -186,7 +178,6 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
       />
     )

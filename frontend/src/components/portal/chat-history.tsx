@@ -145,10 +145,10 @@ function HistoryRow({
         transition: sortable.transition,
       }}
       className={cn(
-        'group/history-row flex h-9 items-center rounded-md text-[0.9rem] outline-none transition-colors',
+        'group/history-row flex h-9 items-center rounded-md text-[0.9rem] transition-colors',
         active
-          ? 'bg-black/15 font-medium text-sidebar-accent-foreground dark:bg-white/15'
-          : 'hover:bg-black/10 dark:hover:bg-white/10',
+          ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+          : 'hover:bg-accent',
         sortable.isDragging && 'z-20 bg-sidebar-accent opacity-80 shadow-md',
       )}
       data-testid={`history-room-${room.conversation_id}`}
@@ -158,7 +158,7 @@ function HistoryRow({
           <span className="w-2 shrink-0 md:hidden" />
           <button
             type="button"
-            className="ml-1 hidden h-7 w-5 cursor-grab items-center justify-center rounded text-muted-foreground opacity-0 outline-none transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sidebar-ring active:cursor-grabbing group-hover/history-row:opacity-100 md:inline-flex"
+            className="ml-1 hidden h-7 w-5 cursor-grab items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 active:cursor-grabbing group-hover/history-row:opacity-100 md:inline-flex"
             aria-label={`Reorder ${room.title}`}
             {...sortable.attributes}
             {...sortable.listeners}
@@ -193,7 +193,7 @@ function HistoryRow({
           prefetch={false}
           scroll={false}
           aria-current={active ? 'page' : undefined}
-          className="flex min-w-0 flex-1 items-center self-stretch pl-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sidebar-ring"
+          className="flex min-w-0 flex-1 items-center self-stretch pl-2 focus-visible:-outline-offset-2"
           title={room.title}
         >
           <span className="truncate">{room.title}</span>
@@ -207,7 +207,7 @@ function HistoryRow({
           <DropdownMenuTrigger asChild>
             <button
               type="button"
-              className="mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-opacity hover:bg-black/10 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sidebar-ring data-[state=open]:opacity-100 group-hover/history-row:opacity-100 dark:hover:bg-white/10"
+              className="mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground focus-visible:opacity-100 data-[state=open]:opacity-100 group-hover/history-row:opacity-100"
               aria-label={`Actions for ${room.title}`}
             >
               <CircleEllipsis className="h-4 w-4" />
@@ -350,7 +350,7 @@ export function ChatHistory({ enabled, userId }: { enabled: boolean; userId: str
         <CollapsibleTrigger asChild>
           <button
             type="button"
-            className="flex h-9 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-sm font-medium outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+            className="flex h-9 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-sm font-medium hover:bg-accent focus-visible:-outline-offset-2"
           >
             <span>History</span>
             <span className="ml-auto flex items-center gap-1.5">

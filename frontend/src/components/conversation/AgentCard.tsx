@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
-import type { AgentDisplayProps, AgentTheme } from '@/lib/selectors/conversation-types'
+import type { AgentDisplayProps } from '@/lib/selectors/conversation-types'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { AgentSourceBadge } from '@/components/agent-source-badge'
 import { StatusIndicator } from '@/components/status-indicator'
@@ -16,7 +16,6 @@ interface AgentCardProps {
   agentName: string
   agentId?: string
   taskDescription: string
-  theme: AgentTheme
   display: AgentDisplayProps
   selected?: boolean
   interactive?: boolean
@@ -43,21 +42,18 @@ function useAgentFromCatalog(agentId: string | undefined, agentName: string): Ag
 function AgentAvatar({
   avatarId,
   iconUrl,
-  theme,
   isRunning,
   compact,
 }: {
   avatarId: string
   iconUrl?: string
-  theme: AgentTheme
   isRunning?: boolean
   compact?: boolean
 }) {
   return (
     <div className={cn('shrink-0 relative', compact ? 'w-6 h-6' : 'w-8 h-8', isRunning && 'conversation-avatar-working')}>
       <div
-        className="w-full h-full overflow-hidden"
-        style={{ backgroundColor: theme.avatarLightBg, borderRadius: 'var(--chat-input-radius)' }}
+        className="w-full h-full overflow-hidden rounded-[var(--chat-input-radius)] bg-secondary"
       >
         {iconUrl ? (
           <img
@@ -87,7 +83,6 @@ export function AgentCard({
   agentName,
   agentId,
   taskDescription,
-  theme,
   display,
   selected = false,
   interactive = true,
@@ -107,25 +102,12 @@ export function AgentCard({
   const canOpen = interactive && !!messageId && !!onOpen
   const className = cn(
     'conversation-agent-card relative border overflow-hidden',
+    selected ? 'bg-secondary' : 'bg-card',
     compact && 'conversation-agent-card-compact shrink-0',
-    canOpen && 'w-full text-left cursor-pointer transition-colors hover:border-cyan-300/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/35',
+    canOpen && 'w-full text-left cursor-pointer transition-colors',
+    canOpen && !selected && 'hover:bg-accent',
     !compact && isRunning && 'conversation-card-shimmer',
   )
-  const style = {
-    backgroundColor: selected
-      ? 'hsl(var(--color-primary) / 0.12)'
-      : theme.cardBg,
-    borderColor: selected
-      ? 'hsl(var(--color-primary) / 0.55)'
-      : display.tone === 'failed'
-        ? 'var(--conversation-danger-border)'
-        : display.tone === 'waiting' || display.tone === 'question'
-          ? '#854d0e'
-          : theme.cardBg,
-    boxShadow: selected
-      ? '0 0 0 1px hsl(var(--color-primary) / 0.28)'
-      : 'none',
-  }
   const content = (
     <div className={cn('relative z-[1]', canOpen && 'pointer-events-none')}>
       <div className={cn('flex items-center gap-2.5', compact && 'gap-2')}>
@@ -133,17 +115,17 @@ export function AgentCard({
           <Link
             href={routes.networkAgent(profileAgentId)}
             aria-label={`View ${agentName} profile`}
-            className="pointer-events-auto block shrink-0 rounded-[var(--chat-input-radius)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/35"
+            className="pointer-events-auto block shrink-0 rounded-[var(--chat-input-radius)]"
           >
-            <AgentAvatar avatarId={profileAgentId} iconUrl={iconUrl} theme={theme} isRunning={isRunning} compact={compact} />
+            <AgentAvatar avatarId={profileAgentId} iconUrl={iconUrl} isRunning={isRunning} compact={compact} />
           </Link>
         ) : (
-          <AgentAvatar avatarId={agentName} iconUrl={iconUrl} theme={theme} isRunning={isRunning} compact={compact} />
+          <AgentAvatar avatarId={agentName} iconUrl={iconUrl} isRunning={isRunning} compact={compact} />
         )}
         {profileAgentId ? (
           <Link
             href={routes.networkAgent(profileAgentId)}
-            className="pointer-events-auto text-[13px] font-medium hover:underline focus-visible:outline-none"
+            className="pointer-events-auto text-[13px] font-medium hover:underline"
             style={{ color: 'var(--conversation-text-primary)' }}
           >
             {agentName}
@@ -186,7 +168,7 @@ export function AgentCard({
       )}
       {!compact && taskDescription && (
         <div className="conversation-agent-task-row flex items-start gap-1.5 pl-[42px]">
-          <span className="text-sm leading-none mt-px shrink-0" style={{ color: 'var(--conversation-text-dim)' }}>&#x2514;</span>
+          <span className="text-sm leading-none mt-px shrink-0" style={{ color: 'var(--conversation-text-muted)' }}>&#x2514;</span>
           <span className="conversation-agent-task-text text-[13px] font-medium truncate" style={{ color: 'var(--conversation-text-primary)' }}>
             {taskDescription}
           </span>
@@ -201,13 +183,12 @@ export function AgentCard({
       data-status={lifecycleStatus}
       data-selected={selected ? 'true' : undefined}
       className={className}
-      style={style}
     >
       {canOpen && (
         <button
           type="button"
           aria-label={`${selected ? 'Close' : 'Open'} ${agentName} response`}
-          className="absolute inset-0 z-0 w-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-300/35"
+          className="absolute inset-0 z-0 w-full cursor-pointer rounded-[inherit] focus-visible:-outline-offset-2"
           onClick={() => onOpen?.(messageId!)}
         />
       )}

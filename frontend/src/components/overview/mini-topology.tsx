@@ -47,7 +47,7 @@ export function MiniTopology({ networks, agents }: { networks: readonly AgentGro
           cy={node.y}
           r={3}
           fill={node.offline ? 'none' : node.subnet ? 'hsl(var(--graph-subnet))' : 'hsl(var(--graph-agent))'}
-          stroke={node.offline ? 'hsl(var(--graph-agent-offline))' : 'none'}
+          stroke={node.offline ? 'hsl(var(--graph-agent))' : 'none'}
           strokeDasharray={node.offline ? '1.5 1.5' : undefined}
           strokeWidth={1}
         />

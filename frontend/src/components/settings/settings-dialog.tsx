@@ -45,7 +45,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
 
         {!isLoaded || !user ? (
           <div className="flex flex-col items-center justify-center gap-4 py-12">
-            <RefreshCw className="h-8 w-8 animate-spin text-icon-action" />
+            <RefreshCw className="h-8 w-8 animate-spin text-status-running" />
             <span className="text-base font-medium text-muted-foreground">
               Loading account...
             </span>
@@ -62,8 +62,8 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
                     aria-current={current ? "page" : undefined}
                     onClick={() => setPane(id)}
                     className={cn(
-                      "flex h-9 items-center gap-2 rounded-md px-3 text-left text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
-                      current ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+                      "flex h-9 items-center gap-2 rounded-md px-3 text-left text-sm",
+                      current ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
                     )}
                   >
                     <Icon className="size-4 shrink-0" aria-hidden="true" />

@@ -56,7 +56,7 @@ export const PortalHeader = () => {
                     "px-3 py-2.5 text-sm rounded-md transition-colors",
                     pathname === link.href
                       ? "text-foreground font-medium bg-muted/45"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted/25"
+                      : "text-muted-foreground hover:text-foreground hover:bg-accent"
                   )}
                 >
                   {link.label}

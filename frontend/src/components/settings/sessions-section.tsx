@@ -41,9 +41,9 @@ export function describeBrowser(userAgent: string): string {
 }
 
 function DeviceIcon({ userAgent }: { userAgent: string }) {
-  if (/iPhone|iPad|Android/.test(userAgent)) return <Smartphone className="h-5 w-5 text-icon-neutral" />
-  if (userAgent) return <Monitor className="h-5 w-5 text-icon-neutral" />
-  return <Globe className="h-5 w-5 text-icon-neutral" />
+  if (/iPhone|iPad|Android/.test(userAgent)) return <Smartphone className="h-5 w-5 text-muted-foreground" />
+  if (userAgent) return <Monitor className="h-5 w-5 text-muted-foreground" />
+  return <Globe className="h-5 w-5 text-muted-foreground" />
 }
 
 /** The browsers signed in as the owner; any but this one can be signed out. */
@@ -84,7 +84,7 @@ export function SessionsSection() {
     <SettingsCard
       title={
         <span className="flex items-center gap-2">
-          <Shield className="h-5 w-5 text-icon-action" />
+          <Shield className="h-5 w-5 text-muted-foreground" />
           Signed-in browsers
         </span>
       }
@@ -117,7 +117,7 @@ export function SessionsSection() {
                   {describeBrowser(browser.user_agent)}
                 </span>
                 {browser.current && (
-                  <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                  <span className="shrink-0 rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground">
                     Current
                   </span>
                 )}
@@ -131,13 +131,13 @@ export function SessionsSection() {
               <Button
                 variant="ghost"
                 size="sm"
-                className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                className="shrink-0 text-status-error hover:text-status-error"
                 onClick={() => handleRevoke(browser)}
                 disabled={revokingId !== null}
                 aria-label={revokingId === browser.id ? "Revoking" : "Revoke"}
               >
                 {revokingId === browser.id ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-icon-action" />
+                  <Loader2 className="h-4 w-4 animate-spin text-status-running" />
                 ) : (
                   "Revoke"
                 )}

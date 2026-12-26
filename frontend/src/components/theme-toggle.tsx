@@ -25,7 +25,7 @@ export function ThemeToggle() {
         className="h-8 w-8"
         disabled
       >
-        <Sun className="h-[1.2rem] w-[1.2rem] text-icon-sun" />
+        <Sun className="h-[1.2rem] w-[1.2rem] text-muted-foreground" />
         <span className="sr-only">Toggle theme</span>
       </Button>
     )
@@ -39,9 +39,9 @@ export function ThemeToggle() {
       className="h-8 w-8"
     >
       {resolvedTheme === "light" ? (
-        <Sun className="h-[1.2rem] w-[1.2rem] text-icon-sun" strokeWidth={2.25} />
+        <Sun className="h-[1.2rem] w-[1.2rem] text-muted-foreground" strokeWidth={2.25} />
       ) : (
-        <Moon className="h-[1.2rem] w-[1.2rem] text-icon-moon" /> 
+        <Moon className="h-[1.2rem] w-[1.2rem] text-muted-foreground" />
       )}
       <span className="sr-only">Toggle theme</span>
     </Button>

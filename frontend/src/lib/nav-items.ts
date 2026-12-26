@@ -4,7 +4,6 @@ export type NavAgentLink = {
   name: string
   url: string
   icon: typeof MessageCirclePlus
-  colorClass: string
   activePaths?: string[]
   /** Match only the exact URL (used for the Overview at `/`). */
   exact?: boolean

@@ -28,34 +28,20 @@
   --color-input: hsl(var(--color-input));
   --color-ring: hsl(var(--color-ring));
 
-  /* Chart colors */
-  --color-chart-1: hsl(var(--color-chart-1));
-  --color-chart-2: hsl(var(--color-chart-2));
-  --color-chart-3: hsl(var(--color-chart-3));
-  --color-chart-4: hsl(var(--color-chart-4));
-  --color-chart-5: hsl(var(--color-chart-5));
-
   /* Sidebar */
   --color-sidebar: hsl(var(--color-sidebar));
   --color-sidebar-foreground: hsl(var(--color-sidebar-foreground));
-  --color-sidebar-primary: hsl(var(--color-sidebar-primary));
-  --color-sidebar-primary-foreground: hsl(var(--color-sidebar-primary-foreground));
   --color-sidebar-accent: hsl(var(--color-sidebar-accent));
   --color-sidebar-accent-foreground: hsl(var(--color-sidebar-accent-foreground));
   --color-sidebar-border: hsl(var(--color-sidebar-border));
-  --color-sidebar-ring: hsl(var(--color-sidebar-ring));
 
   /* Brand */
   --color-hybro-hy: hsl(var(--color-hybro-hy));
-  --color-hybro-hy-strong: hsl(var(--color-hybro-hy-strong));
   --color-hybro-bro: hsl(var(--color-hybro-bro));
-  --color-hybro-bro-strong: hsl(var(--color-hybro-bro-strong));
 
-  /* Surfaces and status */
-  --color-surface-raised: hsl(var(--surface-raised));
+  /* States and links */
   --color-status-online: hsl(var(--color-status-online));
   --color-status-offline: hsl(var(--color-status-offline));
-  --color-status-unverified: hsl(var(--color-status-unverified));
   --color-status-warning: hsl(var(--color-status-warning));
   --color-status-error: hsl(var(--color-status-error));
   --color-status-running: hsl(var(--color-status-running));
@@ -64,26 +50,6 @@
   --color-link: hsl(var(--color-link));
   /* Behind windows. It holds its own alpha, so it is not a triplet. */
   --color-veil: var(--veil);
-
-  /* Semantic icon colors */
-  --color-icon-success: hsl(var(--color-icon-success));
-  --color-icon-warning: hsl(var(--color-icon-warning));
-  --color-icon-error: hsl(var(--color-icon-error));
-  --color-icon-neutral: hsl(var(--color-icon-neutral));
-  --color-icon-action: hsl(var(--color-icon-action));
-  --color-icon-navigation: hsl(var(--color-icon-navigation));
-  --color-icon-sun: hsl(var(--color-icon-sun));
-  --color-icon-moon: hsl(var(--color-icon-moon));
-  --color-icon-exclaim: hsl(var(--color-icon-exclaim));
-  --color-icon-exclaim-foreground: hsl(var(--color-icon-exclaim-foreground));
-
-  /* Category icon colors */
-  --color-icon-create: hsl(var(--color-icon-create));
-  --color-icon-network: hsl(var(--color-icon-network));
-  --color-icon-workflow: hsl(var(--color-icon-workflow));
-  --color-icon-collaboration: hsl(var(--color-icon-collaboration));
-  --color-icon-architecture: hsl(var(--color-icon-architecture));
-  --color-icon-contact: hsl(var(--color-icon-contact));
 
   /* Radius */
   --radius-sm: 4px;
@@ -148,47 +114,9 @@
   --color-sidebar-accent: var(--color-secondary);
   --color-sidebar-accent-foreground: var(--color-foreground);
 
-  /* LEGACY */
-  --agent-color-0: 215 40% 45%;
-  --agent-color-1: 265 35% 48%;
-  --agent-color-2: 340 38% 47%;
-  --agent-color-3: 25 45% 44%;
-  --agent-color-4: 45 40% 40%;
-  --agent-color-5: 170 35% 38%;
-  --agent-color-6: 145 32% 40%;
-  --agent-color-7: 195 38% 43%;
-  --color-chart-1: 192 75% 45%;
-  --color-chart-2: 158 65% 42%;
-  --color-chart-3: 270 55% 55%;
-  --color-chart-4: 42 80% 52%;
-  --color-chart-5: 320 60% 58%;
-  --color-sidebar-primary: 192 85% 35%;
-  --color-sidebar-primary-foreground: 0 0% 100%;
-  --color-sidebar-ring: 192 85% 35%;
-  --surface-raised: 0 0% 100%;
-  --color-status-unverified: 220 8% 62%;
-  --graph-agent-offline: 220 10% 62%;
-  --graph-highlight: 192 85% 35%;
+  /* Only for /about and /pricing */
   --color-hybro-hy: 192 85% 38%;
-  --color-hybro-hy-strong: 192 80% 48%;
   --color-hybro-bro: 270 55% 50%;
-  --color-hybro-bro-strong: 270 55% 58%;
-  --color-icon-success: 152 60% 32%;
-  --color-icon-warning: 38 85% 42%;
-  --color-icon-error: 4 70% 48%;
-  --color-icon-neutral: 220 25% 38%;
-  --color-icon-action: 192 85% 38%;
-  --color-icon-navigation: 220 35% 38%;
-  --color-icon-sun: 40 80% 45%;
-  --color-icon-moon: 212 75% 45%;
-  --color-icon-exclaim: 200 28% 55%;
-  --color-icon-exclaim-foreground: 220 16% 96%;
-  --color-icon-create: 152 60% 35%;
-  --color-icon-network: 192 80% 40%;
-  --color-icon-workflow: 158 65% 35%;
-  --color-icon-collaboration: 320 55% 48%;
-  --color-icon-architecture: 235 50% 45%;
-  --color-icon-contact: 220 35% 38%;
 }
 
 .dark {
@@ -233,47 +161,9 @@
 
   --veil: hsl(0 0% 3.9% / .5);
 
-  /* LEGACY */
-  --agent-color-0: 215 30% 76%;
-  --agent-color-1: 265 25% 78%;
-  --agent-color-2: 340 28% 77%;
-  --agent-color-3: 25 35% 75%;
-  --agent-color-4: 45 28% 73%;
-  --agent-color-5: 170 25% 72%;
-  --agent-color-6: 145 22% 74%;
-  --agent-color-7: 195 28% 75%;
+  /* Only for /about and /pricing */
   --color-hybro-hy: 186 62% 52%;
-  --color-hybro-hy-strong: 186 62% 45%;
   --color-hybro-bro: 270 80% 70%;
-  --color-hybro-bro-strong: 270 80% 62%;
-  --surface-raised: 220 14% 12%;
-  --color-status-unverified: 217 9% 46%;
-  --graph-agent-offline: 215 12% 45%;
-  --graph-highlight: 186 62% 52%;
-  --color-icon-success: 142 76% 60%;
-  --color-icon-warning: 45 93% 65%;
-  --color-icon-error: 0 84% 70%;
-  --color-icon-neutral: 215 20% 75%;
-  --color-icon-action: 180 100% 70%;
-  --color-icon-navigation: 210 30% 75%;
-  --color-icon-sun: 45 93% 65%;
-  --color-icon-moon: 217 91% 75%;
-  --color-icon-exclaim: 200 36% 72%;
-  --color-icon-exclaim-foreground: 230 25% 8%;
-  --color-icon-create: 142 70% 65%;
-  --color-icon-network: 180 100% 70%;
-  --color-icon-workflow: 160 80% 60%;
-  --color-icon-collaboration: 320 65% 75%;
-  --color-icon-architecture: 240 60% 75%;
-  --color-icon-contact: 210 30% 75%;
-  --color-chart-1: 186 62% 52%;
-  --color-chart-2: 152 50% 52%;
-  --color-chart-3: 270 40% 70%;
-  --color-chart-4: 38 85% 60%;
-  --color-chart-5: 330 45% 68%;
-  --color-sidebar-primary: 186 62% 52%;
-  --color-sidebar-primary-foreground: 216 15% 6%;
-  --color-sidebar-ring: 186 62% 52%;
 }
 
 /* Page titles, window titles and the wordmark. Not a rule on h1, because answers in Chat have their own. */
@@ -359,109 +249,6 @@
   .animate-collapsible-up {
     animation: none;
   }
-}
-
-/* Cursor-style "thinking" shimmer sweep over text */
-@keyframes shimmer-sweep {
-  0% {
-    background-position: 200% center;
-  }
-  100% {
-    background-position: -200% center;
-  }
-}
-
-.shimmer-text {
-  --shimmer-highlight: 0.75;
-  background: linear-gradient(
-    90deg,
-    currentColor 0%,
-    currentColor 35%,
-    hsl(0 0% 0% / var(--shimmer-highlight)) 50%,
-    currentColor 65%,
-    currentColor 100%
-  );
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: shimmer-sweep 2s ease-in-out infinite;
-}
-
-.dark .shimmer-text {
-  background-image: linear-gradient(
-    90deg,
-    currentColor 0%,
-    currentColor 35%,
-    hsl(0 0% 100% / 0.85) 50%,
-    currentColor 65%,
-    currentColor 100%
-  );
-}
-
-/* Shimmer sweep for small solid elements (dots, icons) */
-.shimmer-dot {
-  background: linear-gradient(
-    90deg,
-    hsl(var(--color-muted-foreground) / 0.35) 0%,
-    hsl(var(--color-muted-foreground) / 0.35) 35%,
-    hsl(var(--color-muted-foreground) / 0.85) 50%,
-    hsl(var(--color-muted-foreground) / 0.35) 65%,
-    hsl(var(--color-muted-foreground) / 0.35) 100%
-  );
-  background-size: 200% 100%;
-  animation: shimmer-sweep 2s ease-in-out infinite;
-}
-
-/* Blue/primary shimmer for orchestration rail — uses the theme primary
-   color hue for a branded sweep effect with strong contrast. */
-.shimmer-rail {
-  --shimmer-base: hsl(192 50% 25%);
-  --shimmer-highlight: hsl(192 95% 45%);
-  background: linear-gradient(
-    90deg,
-    var(--shimmer-base) 0%,
-    var(--shimmer-base) 25%,
-    var(--shimmer-highlight) 50%,
-    var(--shimmer-base) 75%,
-    var(--shimmer-base) 100%
-  );
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: shimmer-sweep 1.5s ease-in-out infinite;
-}
-
-.dark .shimmer-rail {
-  --shimmer-base: hsl(180 45% 35%);
-  --shimmer-highlight: hsl(180 100% 75%);
-}
-
-/* Yellow "Needs input" shimmer for HITL states */
-.shimmer-text-yellow {
-  --shimmer-dark: hsl(35, 85%, 25%);
-  --shimmer-mid: hsl(42, 95%, 45%);
-  --shimmer-bright: hsl(48, 100%, 60%);
-  background: linear-gradient(
-    90deg,
-    var(--shimmer-dark) 0%,
-    var(--shimmer-mid) 20%,
-    var(--shimmer-bright) 50%,
-    var(--shimmer-mid) 80%,
-    var(--shimmer-dark) 100%
-  );
-  background-size: 200% auto;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: shimmer-sweep 1.5s ease-in-out infinite;
-}
-
-.dark .shimmer-text-yellow {
-  --shimmer-dark: hsl(40, 80%, 35%);
-  --shimmer-mid: hsl(45, 95%, 55%);
-  --shimmer-bright: hsl(50, 100%, 70%);
 }
 
 /* ── Timeline event animations ── */
@@ -556,24 +343,14 @@
   }
 }
 
-/* Syntax highlighting — hljs base theme; dark mode overrides in .dark .hljs below */
-@import 'highlight.js/styles/atom-one-light.css';
-
-.hljs {
-  background: hsl(220 14% 96%) !important;
-  color: hsl(220 20% 20%) !important;
-  border-radius: var(--radius-md);
-  border: 1px solid hsl(220 14% 88%);
-}
-
-.dark .hljs {
-  background: hsl(235 20% 12%) !important;
-  color: hsl(var(--color-muted-foreground)) !important;
-  border-color: hsl(var(--color-border));
-  box-shadow:
-    inset 0 1px 0 0 rgba(0, 255, 255, 0.1),
-    0 0 15px rgba(0, 255, 255, 0.05);
-}
+/* Syntax highlighting. The `pre` in markdown-content.tsx draws the surface. */
+pre code.hljs { display: block; overflow-x: auto; padding: 1em; }
+.hljs-comment, .hljs-quote { color: hsl(var(--color-muted-foreground)); }
+.hljs-keyword, .hljs-literal, .hljs-selector-tag { color: hsl(var(--color-status-client)); }
+.hljs-string, .hljs-regexp, .hljs-addition { color: hsl(var(--color-status-online)); }
+.hljs-number, .hljs-attr, .hljs-attribute { color: hsl(var(--color-status-warning)); }
+.hljs-title, .hljs-name, .hljs-built_in, .hljs-type { color: hsl(var(--color-status-running)); }
+.hljs-deletion { color: hsl(var(--color-status-error)); }
 
 /* Auto-hiding scrollbars: hidden by default, visible on hover or while scrolling */
 ::-webkit-scrollbar {
@@ -618,42 +395,6 @@
 
 @layer components {
 
-/* Clean message bubble shadows — neutral tones, no colored glow */
-.message-bubble {
-  backdrop-filter: blur(12px);
-  box-shadow:
-    0 1px 3px rgb(0 0 0 / 0.06),
-    0 1px 2px rgb(0 0 0 / 0.04);
-  transition: all 0.2s ease;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-/* Tables inside bubbles: keep words intact, scroll horizontally instead */
-.message-bubble table {
-  overflow-wrap: normal;
-  word-break: normal;
-}
-
-.message-bubble:hover {
-  box-shadow:
-    0 4px 12px rgb(0 0 0 / 0.08),
-    0 1px 3px rgb(0 0 0 / 0.06);
-}
-
-.dark .message-bubble {
-  box-shadow:
-    0 1px 3px rgb(0 0 0 / 0.3),
-    0 1px 2px rgb(0 0 0 / 0.2);
-}
-
-.dark .message-bubble:hover {
-  box-shadow:
-    0 4px 12px rgb(0 0 0 / 0.4),
-    0 1px 3px rgb(0 0 0 / 0.2),
-    0 0 0 1px hsl(var(--color-border));
-}
-
 /* Brand gradient text — inline gradient applied to text only */
 .text-brand-gradient {
   background: linear-gradient(to right, hsl(var(--color-hybro-bro)), hsl(var(--color-hybro-hy)));
@@ -662,21 +403,10 @@
   -webkit-text-fill-color: transparent;
 }
 
-/* Brand gradient button — primary CTA with Hybro gradient */
-.btn-brand-gradient {
-  background: linear-gradient(to right, hsl(var(--color-hybro-bro-strong)), hsl(var(--color-hybro-hy-strong)));
-  color: white;
-  font-weight: 600;
-}
-
-.btn-brand-gradient:hover {
-  background: linear-gradient(to right, hsl(var(--color-hybro-bro)), hsl(var(--color-hybro-hy)));
-}
-
 /* Room Chat Input & Message Mention Styles */
 .room-mention {
   display: inline;
-  color: var(--mention-color, hsl(250 35% 78%));
+  color: hsl(var(--color-link));
   font-weight: 600;
   font-size: inherit;
   line-height: inherit;
@@ -748,35 +478,6 @@ a.room-mention {
   align-items: center;
   justify-content: center;
   min-height: 85vh;
-}
-
-/* Section divider (border-top + vertical padding) */
-.section-divider {
-  padding-top: 3rem;
-  padding-bottom: 3rem;
-  border-top: 1px solid hsl(var(--color-border) / 0.5);
-}
-
-/* Active tab — visible in both light and dark modes */
-.tab-active {
-  background-color: rgb(255 255 255 / 0.9);
-  color: hsl(var(--color-foreground));
-  font-weight: 500;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
-}
-.dark .tab-active {
-  background-color: rgb(255 255 255 / 0.15);
-  color: hsl(var(--color-foreground));
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
-}
-
-/* Card with hover lift effect */
-.card-lift {
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
-}
-.card-lift:hover {
-  box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
-  transform: translateY(-2px);
 }
 
 /* Entrance animation — use on sections/cards for scroll-triggered feel */
@@ -854,19 +555,6 @@ a.room-mention {
   animation: revealRight 1.15s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-/* Amber tip link styling */
-.tip-link {
-  font-weight: 500;
-  text-decoration-line: underline;
-  text-underline-offset: 2px;
-}
-.tip-link:hover {
-  color: rgb(120 53 15); /* amber-900 */
-}
-.dark .tip-link:hover {
-  color: rgb(253 230 138); /* amber-200 */
-}
-
 /* Push page content above the cookie banner on mobile so it isn't obscured */
 body[data-cookie-banner="visible"] {
   padding-bottom: 80px;
@@ -880,11 +568,6 @@ body[data-cookie-banner="visible"] {
 /* ── Timeline turn spacing ── */
 .timeline-turn + .timeline-turn {
   padding-top: 0.5rem;
-}
-
-/* Ensure timeline event rail is visible in dark mode */
-.dark .timeline-rail-line {
-  background-color: hsl(var(--color-border) / 0.4);
 }
 
 } /* end @layer components */

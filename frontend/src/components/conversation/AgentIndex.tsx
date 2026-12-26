@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import type { AgentResultViewModel, TurnViewModel } from '@/lib/room-timeline/types'
-import { getAgentTheme, type AgentDisplayProps } from '@/lib/selectors/conversation-types'
+import type { AgentDisplayProps } from '@/lib/selectors/conversation-types'
 import { mapResultDisplayProps } from '@/lib/room-timeline/map-result-display'
 import { OWNER_WAIT_LABEL } from '@/lib/turn-lifecycle/owner-wait'
 import {
@@ -64,7 +64,6 @@ function IndexRow({
         AgentDisplayProps
       >)[result.executionStatus]
     : undefined
-  const theme = getAgentTheme(result.agentId, result.agentName)
   const fileCount = countDurableArtifactFiles(artifacts)
   const hasUnavailable = hasUnavailableArtifactOutput(artifacts)
   const hasUsefulOutput = Boolean(content.trim()) || hasUsableArtifactOutput(artifacts)
@@ -88,7 +87,6 @@ function IndexRow({
       agentId={result.agentId}
       agentName={result.agentName}
       taskDescription={result.taskStatusMessage ?? ''}
-      theme={theme}
       display={display}
       agentSource={result.agentSource}
       selected={selected}
@@ -128,7 +126,7 @@ export function AgentIndex({
       style={{ overflowAnchor: 'none' }}
     >
       <CollapsibleTrigger
-        className="flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors hover:bg-muted/30"
+        className="flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors hover:bg-accent"
         style={{ borderColor: 'var(--conversation-border-subtle)', color: 'var(--conversation-text-secondary)' }}
         aria-label={`${summary}, expandable`}
       >

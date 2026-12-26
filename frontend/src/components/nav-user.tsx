@@ -100,10 +100,10 @@ export function NavUser() {
           <div
             className={`flex h-10 items-center gap-2 px-2 rounded-md ${SIDEBAR_ICON_BUTTON}`}
           >
-            <div className={`h-8 w-8 rounded-lg bg-muted animate-pulse shrink-0 ${SIDEBAR_ICON_CENTER}`} />
+            <div className={`h-8 w-8 rounded-lg bg-secondary animate-pulse shrink-0 ${SIDEBAR_ICON_CENTER}`} />
             <div className={`grid flex-1 text-left text-sm leading-tight ${SIDEBAR_ICON_HIDDEN}`}>
-              <div className="h-4 w-20 bg-muted animate-pulse rounded" />
-              <div className="h-3 w-16 bg-muted animate-pulse rounded mt-1" />
+              <div className="h-4 w-20 bg-secondary animate-pulse rounded" />
+              <div className="h-3 w-16 bg-secondary animate-pulse rounded mt-1" />
             </div>
           </div>
         </SidebarMenuItem>
@@ -130,25 +130,16 @@ export function NavUser() {
               data-testid="sidebar-sign-in"
               title={guestActionLabel}
               aria-label={guestActionLabel}
-              className={`flex min-w-0 flex-1 items-center gap-2 rounded-md border-0 bg-transparent p-0 text-left hover:bg-black/10 dark:hover:bg-white/15 hover:text-sidebar-accent-foreground cursor-pointer ${SIDEBAR_ICON_CENTER}`}
+              className={`flex min-w-0 flex-1 items-center gap-2 rounded-md border-0 bg-transparent p-0 text-left hover:bg-accent hover:text-accent-foreground cursor-pointer ${SIDEBAR_ICON_CENTER}`}
               onClick={handleGuestAction}
             >
               <div
-                className="flex h-8 w-8 items-center justify-center rounded-lg 
-                          bg-gradient-to-br from-[hsl(var(--color-hybro-hy))] 
-                          to-[hsl(var(--color-hybro-bro))] shadow-sm flex-shrink-0"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-secondary text-secondary-foreground flex-shrink-0"
               >
-                <UserPlus className="h-4 w-4 text-white" />
+                <UserPlus className="h-4 w-4" />
               </div>
               <div className={`grid flex-1 text-left text-sm leading-tight ${SIDEBAR_ICON_HIDDEN}`}>
-                <span
-                  className="truncate font-medium bg-gradient-to-r 
-                            from-[hsl(var(--color-hybro-hy))] 
-                            to-[hsl(var(--color-hybro-bro))]
-                            bg-clip-text text-transparent"
-                >
-                  {guestActionLabel}
-                </span>
+                <span className="truncate font-medium">{guestActionLabel}</span>
               </div>
             </button>
             <div className={SIDEBAR_ICON_HIDDEN}>

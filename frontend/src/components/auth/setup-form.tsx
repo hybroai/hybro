@@ -189,7 +189,7 @@ export function SetupForm() {
           </CardHeader>
           <CardContent className="space-y-4">
             <PlainHttpWarning />
-            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            {error && <p role="alert" className="text-sm text-status-error">{error}</p>}
             <p className="text-sm text-muted-foreground">
               Copy the setup link from the terminal where Hybro is running and paste it here. It ends
               with <code>/setup#…</code>.
@@ -262,7 +262,7 @@ export function SetupForm() {
               >
                 <PasswordInput id="confirm" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" required />
               </FormGroup>
-              {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+              {error && <p role="alert" className="text-sm text-status-error">{error}</p>}
               <LoadingButton type="submit" className="w-full" disabled={!canSubmit} loading={busy}>
                 Create account
               </LoadingButton>

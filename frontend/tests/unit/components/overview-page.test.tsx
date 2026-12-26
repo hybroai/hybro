@@ -43,13 +43,12 @@ describe('OverviewPage', () => {
     expect(tiles[3]).toHaveAttribute('href', '/connect/mcp')
   })
 
-  it('colors each tile number like its side-menu icon and keeps the gateway tile short', () => {
+  it('shows every tile number in the text color and keeps the gateway tile short', () => {
     render(<OverviewPage />)
     const number = (label: string) => screen.getByRole('link', { name: new RegExp(`^${label},`) }).querySelector('.text-2xl')
-    expect(number('Chats')).toHaveClass('text-icon-create')
-    expect(number('Inbox')).toHaveClass('text-icon-create')
-    expect(number('Agents')).toHaveClass('text-icon-network')
-    expect(number('MCP gateway')).toHaveClass('text-hybro-bro')
+    for (const label of ['Chats', 'Inbox', 'Agents', 'MCP gateway']) {
+      expect(number(label)?.className).toBe('text-2xl font-semibold tabular-nums')
+    }
     expect(number('MCP gateway')).toHaveTextContent('Ready')
     expect(screen.queryByText('Clients can connect')).toBeNull()
   })

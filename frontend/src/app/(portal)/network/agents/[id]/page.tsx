@@ -534,7 +534,7 @@ export default function ConsumerAgentProfilePage() {
                 <button
                   key={prompt}
                   onClick={() => navigateToChat(prompt)}
-                  className="text-xs px-3 py-1.5 rounded-full border border-border bg-muted/40 text-foreground/80 hover:bg-muted hover:text-foreground transition-colors cursor-pointer truncate max-w-[280px]"
+                  className="text-xs px-3 py-1.5 rounded-full border border-border bg-muted/40 text-foreground/80 hover:bg-accent hover:text-foreground transition-colors cursor-pointer truncate max-w-[280px]"
                 >
                   &ldquo;{prompt}&rdquo;
                 </button>
@@ -574,7 +574,7 @@ export default function ConsumerAgentProfilePage() {
                 <li key={network.group_id}>
                   <Link
                     href={routes.networkWith(new URLSearchParams({ select: `subnet:${network.group_id}` }).toString())}
-                    className="flex items-center justify-between gap-3 rounded-lg px-2 py-2 hover:bg-muted"
+                    className="flex items-center justify-between gap-3 rounded-lg px-2 py-2 hover:bg-accent"
                   >
                     <span className="min-w-0">
                       <span className="block text-sm font-medium">{network.name}</span>

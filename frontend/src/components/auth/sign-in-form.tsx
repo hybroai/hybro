@@ -47,7 +47,7 @@ export function SignInForm({ redirectUrl }: { redirectUrl: string }) {
           <FormGroup id="password" label="Password">
             <PasswordInput id="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
           </FormGroup>
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-sm text-status-error">{error}</p>}
           <LoadingButton type="submit" className="w-full" disabled={!email || !password} loading={busy}>
             Sign in
           </LoadingButton>

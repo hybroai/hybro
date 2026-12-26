@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'fs'
+import { readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 
 const css = readFileSync(join(process.cwd(), 'src/app/globals.css'), 'utf8')
@@ -97,5 +97,54 @@ describe('color tokens', () => {
 
   it('registers the sidebar color under the name the class bg-sidebar uses', () => {
     expect(css).toContain('--color-sidebar: hsl(var(--color-sidebar));')
+  })
+})
+
+/** Files that keep a look of their own: marketing pages, and the picture viewer, white on black in both themes. */
+const OWN_LOOK = ['app/(portal)/about/', 'app/(portal)/pricing/', 'components/portal/portal-footer.tsx', 'components/image-lightbox.tsx']
+
+const PALETTE = 'slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose'
+const REMOVED = [
+  'sidebar-background', 'sidebar-primary', 'sidebar-ring', 'surface-raised', 'status-unverified', 'agent-color-',
+  'graph-highlight', 'graph-agent-offline', 'spaceGrotesk', 'btn-brand-gradient',
+]
+const FIXED: [what: string, pattern: RegExp, allowed: string[]][] = [
+  ['a fixed color', /(?<![\w&])#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b|\brgba?\(|\bhsla?\(\s*\d/i, [
+    'app/globals.css',
+    // The shadow of a floating button, the same in both themes.
+    'hooks/useTextSelectionQuote.ts',
+  ]],
+  ['a Tailwind palette class', new RegExp(String.raw`-(?:(?:${PALETTE})-\d{2,3}|black|white)(?=[\s'"\`/\]!]|$)`), []],
+  ['red text in the color of a red fill', /\btext-destructive(?!-foreground)/, []],
+  ['a hidden focus outline', /\boutline-(?:none|hidden)\b|\boutline:\s*none/, [
+    // Code moves the focus here, or a parent shows it.
+    'components/composer/HitlResponseBar.tsx', 'components/rules/rules-page.tsx', 'components/sessions/session-record-view.tsx',
+    'components/ui/questionnaire.tsx', 'components/ui/dropdown-menu.tsx', 'components/room-chat-input.tsx', 'components/networks/networks.css',
+  ]],
+  ['its own focus ring', /\bfocus(?:-visible)?:(?:ring|border)\b/, []],
+  ['a hover that a card hides', /\bhover:bg-muted(?!-)/, []],
+  ['a removed token', new RegExp(String.raw`\b(?:color-)?(?:${REMOVED.join('|')})|\b(?:color|text|bg|border)-(?:chart-\d|icon-\w+)`), []],
+  ['the old brand', /\bhybro-(?:hy|bro)\b/, ['app/globals.css']],
+]
+
+function styleSources(): [file: string, text: string][] {
+  const root = join(process.cwd(), 'src')
+  return readdirSync(root, { recursive: true, encoding: 'utf8' })
+    .filter((file) => /\.(ts|tsx|css)$/.test(file) && !/\.test\.tsx?$/.test(file) && !OWN_LOOK.some((own) => file.startsWith(own)))
+    .map((file) => [file, readFileSync(join(root, file), 'utf8')])
+}
+
+describe('components take every color from the tokens', () => {
+  it.each(FIXED)('finds no file with %s', (_what, pattern, allowed) => {
+    const files = styleSources()
+    // Zero files means the scan is broken, not that the code is clean.
+    expect(files.length).toBeGreaterThan(100)
+    const offenders = files
+      .filter(([file]) => !allowed.includes(file))
+      .flatMap(([file, text]) => text.split('\n').flatMap((line, index) => {
+        const found = pattern.exec(line)
+        return found ? [`${file}:${index + 1}: ${found[0].trim()}`] : []
+      }))
+    expect(offenders.join('\n')).toBe('')
   })
 })

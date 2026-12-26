@@ -23,13 +23,11 @@ const SELECTABLE_MODE_CONFIG = {
   [CHAT_MODE.ULTIMATE]: {
     label: 'Ultimate',
     icon: Sparkles,
-    iconColor: 'text-primary',
     description: 'For big tasks that need planning',
   },
   [CHAT_MODE.FAST]: {
     label: 'Fast',
     icon: Zap,
-    iconColor: 'text-yellow-500',
     description: 'For quick and simple questions',
   },
 } as const
@@ -106,12 +104,12 @@ export function ModeSelector({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-8 min-h-8 min-w-0 max-w-full px-3 gap-1.5 font-normal hover:bg-muted/50 flex items-center border-none shadow-none focus-visible:ring-0 focus-visible:border-transparent"
+                  className="h-8 min-h-8 min-w-0 max-w-full px-3 gap-1.5 font-normal flex items-center"
                   onMouseLeave={() => {
                     ignoreTooltipRef.current = false
                   }}
                 >
-                  <CurrentIcon className={cn('h-3.5 w-3.5 shrink-0', current.iconColor)} />
+                  <CurrentIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 truncate font-medium">{current.label}</span>
                   <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
                 </Button>
@@ -140,7 +138,7 @@ export function ModeSelector({
                         readOnly && 'cursor-default',
                       )}
                     >
-                      <Icon className={cn('h-4 w-4', config.iconColor)} />
+                      <Icon className="h-4 w-4 text-muted-foreground" />
                       <span className="font-medium">{config.label}</span>
                     </DropdownMenuItem>
                   </TooltipTrigger>

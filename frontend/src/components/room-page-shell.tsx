@@ -24,7 +24,6 @@ import { useStreamBuffer } from '@/hooks/useStreamBuffer'
 import { useRoomUiStore, useSelectedAgentMessageId } from '@/stores/room-ui-store'
 import { selectAgentResponseDetail } from '@/lib/selectors/select-agent-response-detail'
 import {
-  getAgentTheme,
   type AgentResponseDetail,
 } from '@/lib/selectors/conversation-types'
 import { mapResultDisplayProps } from '@/lib/room-timeline/map-result-display'
@@ -192,7 +191,6 @@ export function RoomPageShell({ adapter }: RoomPageShellProps) {
           isEphemeral: false,
         }, false),
         taskDescription: item.requestSummary,
-        theme: getAgentTheme(undefined, agentName),
         content: '',
         isStreaming: item.status === 'running',
         artifacts: [],

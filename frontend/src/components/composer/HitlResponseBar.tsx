@@ -214,7 +214,7 @@ function RecoveryState({
     <Card role="status" aria-live="polite" className="gap-0 overflow-hidden rounded-xl py-0 shadow-none">
       <CardContent className="flex flex-col gap-4 py-5 sm:flex-row sm:items-start">
         <Icon
-          className={state === 'applying' ? 'size-5 shrink-0 animate-spin text-primary motion-reduce:animate-none' : 'size-5 shrink-0 text-primary'}
+          className={state === 'applying' ? 'size-5 shrink-0 animate-spin text-status-running motion-reduce:animate-none' : 'size-5 shrink-0 text-primary'}
           aria-hidden="true"
         />
         <div className="min-w-0 flex-1">
@@ -223,7 +223,7 @@ function RecoveryState({
             {message || copy.body}
           </p>
           {actionError ? (
-            <p className="mt-2 text-sm text-destructive" role="alert">
+            <p className="mt-2 text-sm text-status-error" role="alert">
               {actionError}
             </p>
           ) : null}
@@ -638,10 +638,10 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, keepOuts
           </div>
           <p tabIndex={0} className="max-h-[40vh] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed">{current.prompt}</p>
           {submissionError ? (
-            <p className="text-sm text-destructive" role="alert">{submissionError}</p>
+            <p className="text-sm text-status-error" role="alert">{submissionError}</p>
           ) : null}
           <div className="flex items-center justify-end gap-2">
-            <Button type="button" variant="destructive" className="font-semibold" disabled={submitting} onClick={event => decide(event, decline)}>
+            <Button type="button" variant="destructive" disabled={submitting} onClick={event => decide(event, decline)}>
               {decline}
             </Button>
             <Button type="button" disabled={submitting} onClick={event => decide(event, accept)}>
@@ -713,8 +713,8 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, keepOuts
                     aria-selected={selected}
                     onClick={() => goTo(index)}
                     className={cn(
-                      'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50',
-                      selected ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
+                      'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors',
+                      selected ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
                     )}
                   >
                     {answered ? <Check className="size-3 text-status-online" aria-hidden="true" /> : null}
@@ -746,14 +746,14 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, keepOuts
             </QuestionnaireItem>
           ))}
           {submissionError ? (
-            <p className="text-sm text-destructive" role="alert">{submissionError}</p>
+            <p className="text-sm text-status-error" role="alert">{submissionError}</p>
           ) : null}
 
           <div className="flex flex-wrap items-center gap-2">
             {onCancel ? (
               <AlertDialog>
                 <AlertDialogTrigger asChild>
-                  <Button type="button" variant="destructive" className="font-semibold" disabled={submitting}>
+                  <Button type="button" variant="destructive" disabled={submitting}>
                     Reject
                   </Button>
                 </AlertDialogTrigger>

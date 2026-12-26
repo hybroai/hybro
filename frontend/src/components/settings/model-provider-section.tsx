@@ -69,13 +69,13 @@ export function providerPhase(status: SetupStatus, login: OAuthLogin | null): Pr
 /** Text color of each phase, shared with the dot on the Settings tabs. */
 export const PHASE_TEXT: Record<ProviderPhase, string> = {
   not_set_up: "text-status-warning",
-  signing_in: "text-icon-action",
+  signing_in: "text-status-running",
   connected: "text-status-online",
   expired: "text-status-error",
 }
 const PHASE_FRAME: Record<ProviderPhase, string> = {
   not_set_up: "border-status-warning/35 bg-status-warning/[0.07]",
-  signing_in: "border-icon-action/35 bg-icon-action/[0.06]",
+  signing_in: "border-status-running/35 bg-status-running/[0.06]",
   connected: "bg-card",
   expired: "border-status-error/40 bg-status-error/[0.07]",
 }
@@ -336,9 +336,9 @@ export function ModelProviderSection() {
   if (auth === "oauth") {
     if (login?.state === "pending") {
       connect = (
-        <div className="flex flex-col gap-3 rounded-[10px] border border-icon-action/35 bg-icon-action/[0.06] p-4" data-testid="oauth-pending">
+        <div className="flex flex-col gap-3 rounded-[10px] border border-status-running/35 bg-status-running/[0.06] p-4" data-testid="oauth-pending">
           <div className="flex flex-wrap items-center gap-3">
-            <Loader2 className="size-[18px] animate-spin text-icon-action" aria-hidden="true" />
+            <Loader2 className="size-[18px] animate-spin text-status-running" aria-hidden="true" />
             <span className="flex-[1_1_200px] text-sm">Waiting for you to finish signing in on chatgpt.com…</span>
             <LoadingButton variant="outline" loading={busy === "oauth-cancel"} disabled={busy !== null} onClick={() => { void cancelLogin(login.login_id) }}>
               Cancel
@@ -441,13 +441,13 @@ export function ModelProviderSection() {
                 key={option.value}
                 className={cn(
                   "flex cursor-pointer items-start gap-2.5 rounded-[10px] border p-3",
-                  selected ? "border-icon-action bg-icon-action/[0.06]" : "bg-background",
+                  selected ? "border-primary bg-primary/[0.06]" : "bg-background",
                 )}
               >
                 <input
                   type="radio"
                   name="setup-provider"
-                  className="mt-0.5 accent-[hsl(var(--color-icon-action))]"
+                  className="mt-0.5 accent-[hsl(var(--color-primary))]"
                   checked={selected}
                   aria-label={option.label}
                   onChange={() => choose({ provider: option.value })}

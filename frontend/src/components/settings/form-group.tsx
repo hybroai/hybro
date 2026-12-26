@@ -15,7 +15,7 @@ export function FormGroup({ id, label, hint, error, children }: FormGroupProps) 
     <div className="space-y-2">
       <Label htmlFor={id}>{label}</Label>
       {children}
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      {error && <p className="text-xs text-status-error">{error}</p>}
       {!error && hint && <p className="text-xs text-muted-foreground">{hint}</p>}
     </div>
   )

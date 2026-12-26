@@ -6,7 +6,7 @@ export type NoticeTone = 'warning' | 'error' | 'progress' | 'neutral' | 'success
 const FRAMES: Record<NoticeTone, { frame: string; title: string; dot: string }> = {
   warning: { frame: 'border-status-warning/35 bg-status-warning/[0.07]', title: 'text-status-warning', dot: 'bg-status-warning' },
   error: { frame: 'border-status-error/40 bg-status-error/[0.07]', title: 'text-status-error', dot: 'bg-status-error' },
-  progress: { frame: 'border-icon-action/35 bg-icon-action/[0.06]', title: 'text-icon-action', dot: 'bg-icon-action animate-pulse' },
+  progress: { frame: 'border-status-running/35 bg-status-running/[0.06]', title: 'text-status-running', dot: 'bg-status-running animate-pulse' },
   neutral: { frame: 'bg-card', title: 'text-foreground', dot: 'bg-muted-foreground' },
   success: { frame: 'bg-card', title: 'text-foreground', dot: 'bg-status-online' },
 }

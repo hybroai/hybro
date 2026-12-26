@@ -82,7 +82,7 @@ export function AgentPicker({
               aria-label={`Remove ${agent.name}`}
               disabled={busy}
               onClick={() => toggle(agent, false)}
-              className="rounded-sm p-0.5 hover:bg-muted hover:text-foreground"
+              className="rounded-sm p-0.5 hover:bg-accent hover:text-foreground"
             >
               <X className="size-3" aria-hidden="true" />
             </button>
@@ -124,7 +124,7 @@ export function AgentPicker({
               className={cn(
                 'flex min-h-12 cursor-pointer items-center gap-3 border-b px-3 py-2 last:border-b-0',
                 checked && !added && 'bg-primary/5',
-                choiceDisabled ? 'cursor-not-allowed opacity-60' : 'hover:bg-muted/60',
+                choiceDisabled ? 'cursor-not-allowed opacity-60' : 'hover:bg-accent',
               )}
             >
               <Avatar className={cn('size-8 rounded-md', unavailable && 'grayscale')}>

@@ -98,7 +98,7 @@ function AgentDetailAvatar({
         detail.isStreaming && 'conversation-avatar-working',
       )}
     >
-      <div className="conversation-detail-agent-avatar-inner relative" style={{ backgroundColor: detail.theme.avatarLightBg }}>
+      <div className="conversation-detail-agent-avatar-inner relative bg-secondary">
         {iconUrl ? (
           <img
             src={iconUrl}
@@ -131,15 +131,14 @@ function AgentResponseDetailHeader({
 
   return (
     <div
-      className="conversation-detail-agent-header"
+      className="conversation-detail-agent-header bg-card"
       data-testid="agent-response-detail-header"
-      style={{ backgroundColor: detail.theme.cardBg }}
     >
       {profileAgentId ? (
         <Link
           href={routes.networkAgent(profileAgentId)}
           aria-label={`View ${detail.agentName} profile`}
-          className="block shrink-0 rounded-[var(--chat-input-radius)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/35"
+          className="block shrink-0 rounded-[var(--chat-input-radius)]"
         >
           <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={profileAgentId} />
         </Link>
@@ -152,7 +151,7 @@ function AgentResponseDetailHeader({
           {profileAgentId ? (
             <Link
               href={routes.networkAgent(profileAgentId)}
-              className="hover:underline focus-visible:outline-none truncate"
+              className="hover:underline truncate"
             >
               {detail.agentName}
             </Link>

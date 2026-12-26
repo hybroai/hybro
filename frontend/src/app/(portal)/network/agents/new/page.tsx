@@ -386,10 +386,10 @@ export default function RegisterAgentPage() {
                   loadAgent()
                 }
               }}
-              className={urlError ? "border-destructive" : ""}
+              aria-invalid={!!urlError}
             />
             {urlError && (
-              <p className="text-sm text-destructive">{urlError}</p>
+              <p className="text-sm text-status-error">{urlError}</p>
             )}
           </div>
 

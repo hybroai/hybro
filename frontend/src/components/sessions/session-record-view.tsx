@@ -147,7 +147,7 @@ function Avatar({ actor, agentId }: { actor: Actor; agentId?: string }) {
       <span
         data-avatar="owner"
         aria-hidden="true"
-        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-status-online/15 text-xs font-semibold text-status-online"
+        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-foreground"
       >
         You
       </span>
@@ -229,7 +229,7 @@ function Reply({ text }: { text: string }) {
 function FileButton({ file }: { file: SessionFile }) {
   const { download } = useRoomFile(file.file_id, false)
   const [downloading, setDownloading] = useState(false)
-  const { icon: Icon, color } = getFileIcon(file.mime_type, file.name)
+  const { icon: Icon } = getFileIcon(file.mime_type, file.name)
   return (
     <Button
       variant="outline"
@@ -249,7 +249,7 @@ function FileButton({ file }: { file: SessionFile }) {
     >
       {downloading
         ? <Loader2 className="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-        : <Icon className={cn('size-4 shrink-0', color)} aria-hidden="true" />}
+        : <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />}
       <span className="truncate">{file.name}</span>
     </Button>
   )
@@ -426,11 +426,11 @@ function StepEntries({ step, lineId, client, answeredBelow }: {
         <Entry actor="agent" agentId={agentId} name={agent} action={`stopped${after}; the request was canceled`} at={step.finished_at} />
       ) : step.state === 'failed' && step.reason === 'run_not_started' ? (
         <Entry actor="agent" agentId={agentId} name={agent} action="never started" at={null}>
-          <p className="text-destructive">The request never started.</p>
+          <p className="text-status-error">The request never started.</p>
         </Entry>
       ) : step.state === 'failed' ? (
         <Entry actor="agent" agentId={agentId} name={agent} action={`couldn't finish${after}`} at={step.finished_at}>
-          <p className="text-destructive">{failureText(step) ?? 'The request failed.'}</p>
+          <p className="text-status-error">{failureText(step) ?? 'The request failed.'}</p>
           {step.agent_message ? <p className="whitespace-pre-wrap text-muted-foreground">{`${agent} said: ${step.agent_message}`}</p> : null}
         </Entry>
       ) : step.state === 'closed' ? (
@@ -810,7 +810,7 @@ export function SessionRecordView({ sessionId }: { sessionId: string }) {
           {steps.isLoading ? (
             <Skeleton className="h-24 w-full" />
           ) : steps.isError && !steps.data ? (
-            <p className="text-sm text-destructive">The record couldn&apos;t load. It refreshes automatically.</p>
+            <p className="text-sm text-status-error">The record couldn&apos;t load. It refreshes automatically.</p>
           ) : sessionSteps.length === 0 ? (
             <p className="text-sm text-muted-foreground">No requests yet.</p>
           ) : (

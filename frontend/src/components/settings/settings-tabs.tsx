@@ -46,8 +46,8 @@ export function SettingsTabs() {
             aria-current={current ? 'page' : undefined}
             aria-label={dot ? `${label} (${dot.label})` : undefined}
             className={cn(
-              '-mb-px flex h-10 items-center gap-2 border-b-2 px-3 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
-              current ? 'border-icon-action font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
+              '-mb-px flex h-10 items-center gap-2 border-b-2 px-3 text-sm',
+              current ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
             )}
           >
             <Icon className="size-4 shrink-0" aria-hidden="true" />

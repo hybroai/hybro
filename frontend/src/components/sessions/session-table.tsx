@@ -70,7 +70,7 @@ function ColumnHeader({ label, field, state, update, filter, filtered, className
         <button
           type="button"
           onClick={() => update({ sort: field, dir: sorted && state.dir === 'desc' ? 'asc' : 'desc' })}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md px-1.5 -ml-1.5 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="inline-flex h-7 items-center gap-1.5 rounded-md px-1.5 -ml-1.5 text-muted-foreground hover:text-foreground"
         >
           {label}
           <SortIcon className={cn('size-3.5', !sorted && 'opacity-50')} aria-hidden="true" />
@@ -81,7 +81,7 @@ function ColumnHeader({ label, field, state, update, filter, filtered, className
               variant="ghost"
               size="iconSm"
               aria-label={`Filter by ${label.toLowerCase()}`}
-              className={cn('size-7', filtered && 'text-primary hover:text-primary')}
+              className={cn('size-7', filtered && 'text-link hover:text-link')}
             >
               <ListFilter className="size-3.5" aria-hidden="true" />
             </Button>
@@ -114,13 +114,13 @@ function SessionRow({ session }: { session: SessionSummary }) {
   return (
     <tr
       onClick={() => router.push(href)}
-      className="cursor-pointer border-t transition-colors duration-150 hover:bg-muted/50"
+      className="cursor-pointer border-t transition-colors duration-150 hover:bg-accent"
     >
       <td className="max-w-0 py-3 pl-4 pr-3">
         <Link
           href={href}
           onClick={event => event.stopPropagation()}
-          className="block truncate font-medium outline-none hover:underline focus-visible:underline"
+          className="block truncate font-medium hover:underline"
         >
           {sessionName(session)}
         </Link>

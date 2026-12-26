@@ -45,11 +45,11 @@ function MenuLink({ item, pathname, badge }: { item: NavAgentLink; pathname: str
         onClick={() => setOpenMobile(false)}
         className="relative"
       >
-        <item.icon className={cn('transition-colors', item.colorClass || (isActive ? 'text-primary' : 'text-sidebar-foreground/70'), SIDEBAR_ICON_CENTER)} />
+        <item.icon className={SIDEBAR_ICON_CENTER} />
         <span className={`leading-7 ${SIDEBAR_ICON_HIDDEN}`}>{item.name}</span>
         {badge ? (
           <>
-            <span aria-hidden="true" className={`ml-auto rounded-full bg-status-warning/15 px-1.5 text-xs font-medium text-status-warning ${SIDEBAR_ICON_HIDDEN}`}>{badge}</span>
+            <span aria-hidden="true" className={`ml-auto rounded-md bg-status-warning-soft px-1.5 text-xs font-medium text-status-warning ${SIDEBAR_ICON_HIDDEN}`}>{badge}</span>
             <span aria-hidden="true" className="absolute right-2 top-2 hidden size-2 rounded-full bg-status-warning group-data-[collapsible=icon]:block" />
           </>
         ) : null}
@@ -75,7 +75,7 @@ function MenuGroup({ item, pathname }: { item: NavAgentGroup; pathname: string }
       <SidebarMenuItem>
         <CollapsibleTrigger asChild>
           <SidebarMenuButton isActive={isActive} tooltip={item.name} aria-label={item.name}>
-            <item.icon className={`transition-colors ${item.colorClass} ${SIDEBAR_ICON_CENTER}`} />
+            <item.icon className={SIDEBAR_ICON_CENTER} />
             <span className={`flex-1 leading-7 ${SIDEBAR_ICON_HIDDEN}`}>{item.name}</span>
             <ChevronRight className={`ml-auto transition-transform group-data-[state=open]/menu-group:rotate-90 ${SIDEBAR_ICON_HIDDEN}`} />
           </SidebarMenuButton>

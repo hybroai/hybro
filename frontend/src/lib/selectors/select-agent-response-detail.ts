@@ -8,7 +8,6 @@ import {
   resolveStreamText,
 } from '@/lib/streaming/display'
 import type { AgentResponseDetail } from './conversation-types'
-import { getAgentTheme, UNRESOLVED_THEME } from './conversation-types'
 import { mapAgentDisplayProps } from './map-agent-display'
 import { buildClientRequestUserMessageIndex, routeAgentToTurn } from './route-agent'
 
@@ -68,10 +67,6 @@ export function selectAgentResponseDetail(
   const agent = entities[messageId]
   if (!agent || agent.conversationId !== conversationId || agent.messageType !== 'agent') return null
 
-  const theme = agent.relatedMessageId || agent.clientRequestId
-    ? getAgentTheme(agent.agentId, agent.senderName)
-    : UNRESOLVED_THEME
-
   const isTerminal = agent.taskStatus != null && isTerminalState(agent.taskStatus)
   const effectiveBuffer = isTerminal ? undefined : buffer
 
@@ -103,7 +98,6 @@ export function selectAgentResponseDetail(
     agentName: agent.senderName,
     display,
     taskDescription,
-    theme,
     content,
     isStreaming,
     artifacts,

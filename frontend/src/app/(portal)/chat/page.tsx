@@ -210,7 +210,7 @@ function ChatPageContent() {
     if (!isLoaded) {
         return (
             <div className="flex items-center justify-center h-full">
-                <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                <Loader2 className="h-8 w-8 animate-spin text-status-running" />
             </div>
         )
     }
@@ -221,9 +221,9 @@ function ChatPageContent() {
                 <Card className="w-full max-w-md">
                     <CardHeader className="text-center">
                         <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10">
-                            <AlertCircle className="h-6 w-6 text-destructive" />
+                            <AlertCircle className="h-6 w-6 text-status-error" />
                         </div>
-                        <CardTitle className="text-destructive">Something went wrong</CardTitle>
+                        <CardTitle className="text-status-error">Something went wrong</CardTitle>
                         <CardDescription>
                             Failed to start chat. Please try again.
                         </CardDescription>
@@ -275,7 +275,7 @@ function ChatPageContent() {
                     {(creating || settingUpTemplate) && (
                         <div className="w-full max-w-3xl flex items-center justify-center mb-6" role="status" aria-live="polite">
                             <div className="flex items-center gap-3 px-4 py-2 bg-primary/10 rounded-lg border border-primary/20">
-                                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                                <Loader2 className="h-4 w-4 animate-spin text-status-running" />
                                 <span className="text-sm">
                                     {settingUpTemplate ? 'Preparing your preset subnet...' : 'Finding the best agents for you...'}
                                 </span>

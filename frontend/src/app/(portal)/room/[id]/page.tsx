@@ -231,7 +231,7 @@ export default function RoomChatPage() {
   if (!room) {
     return (
       <div className="flex items-center justify-center h-full">
-        <div className="text-destructive">Room not found</div>
+        <div className="text-status-error">Room not found</div>
       </div>
     )
   }

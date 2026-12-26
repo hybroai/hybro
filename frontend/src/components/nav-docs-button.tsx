@@ -21,7 +21,6 @@ export function DocsButton() {
           size="default"
           onClick={handleDocsClick}
           tooltip="Documentation"
-          className="hover:text-primary"
         >
           <BookOpen className={`h-4 w-4 transition-colors ${SIDEBAR_ICON_CENTER}`} />
           <span className={SIDEBAR_ICON_HIDDEN}>

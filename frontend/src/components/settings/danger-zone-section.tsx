@@ -53,13 +53,13 @@ export function DangerZoneSection({ user }: { user: UserResource }) {
   return (
     <SettingsCard
       title={
-        <span className="flex items-center gap-2 text-destructive">
-          <AlertTriangle className="h-5 w-5 text-icon-error" />
+        <span className="flex items-center gap-2 text-status-error">
+          <AlertTriangle className="h-5 w-5 text-status-error" />
           Danger zone
         </span>
       }
       description="Irreversible and destructive actions"
-      className="border-destructive/30 dark:border-destructive/50"
+      className="border-status-error/40"
     >
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
@@ -82,7 +82,7 @@ export function DangerZoneSection({ user }: { user: UserResource }) {
 
             <AlertDialogContent>
               <AlertDialogHeader>
-                <AlertDialogTitle className="text-destructive">Delete account</AlertDialogTitle>
+                <AlertDialogTitle className="text-status-error">Delete account</AlertDialogTitle>
                 <AlertDialogDescription>
                   This action is permanent and cannot be undone. All your data will be deleted.
                 </AlertDialogDescription>

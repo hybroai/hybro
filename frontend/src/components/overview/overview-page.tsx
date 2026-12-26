@@ -27,23 +27,21 @@ import { overviewMetrics, recentRooms, recentSessions, topAgentsByCalls } from '
 
 const RECENT = 5
 
-// Each tile's number takes the color of its side-menu icon.
-function Tile({ label, value, detail, attention, href, tone }: {
+function Tile({ label, value, detail, attention, href }: {
   label: string
   value: ReactNode
   detail?: string
   attention: boolean
   href: string
-  tone: string
 }) {
   return (
     <Link
       href={href}
       aria-label={[label, value, detail].filter(part => typeof part === 'string' || typeof part === 'number').join(', ')}
-      className="flex flex-col gap-1 rounded-xl border bg-card p-4 outline-none transition-colors duration-150 hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      className="flex flex-col gap-1 rounded-xl border bg-card p-4 transition-colors duration-150 hover:bg-accent"
     >
       <span className="text-xs text-muted-foreground">{label}</span>
-      <span className={cn('text-2xl font-semibold tabular-nums', tone)}>{value}</span>
+      <span className="text-2xl font-semibold tabular-nums">{value}</span>
       {detail ? <span className={cn('text-xs', attention ? 'font-medium text-status-warning' : 'text-muted-foreground')}>{detail}</span> : null}
     </Link>
   )
@@ -69,7 +67,7 @@ function ViewAll({ href, children }: { href: string; children: ReactNode }) {
   )
 }
 
-const ROW = 'flex min-h-14 items-center justify-between gap-3 border-t px-4 py-3 outline-none transition-colors duration-150 first:border-t-0 hover:bg-muted/50 focus-visible:bg-muted/50'
+const ROW = 'flex min-h-14 items-center justify-between gap-3 border-t px-4 py-3 transition-colors duration-150 first:border-t-0 hover:bg-accent focus-visible:-outline-offset-2 [li:first-child>&]:rounded-t-xl [li:last-child>&]:rounded-b-xl'
 
 // One row design for sessions and chats: title, a grey line of who and when,
 // and the status on the right.
@@ -152,7 +150,6 @@ export function OverviewPage() {
                 value={metrics.rooms.total}
                 detail={metrics.rooms.needsInput ? `${metrics.rooms.needsInput} need input` : `${metrics.rooms.running} running`}
                 attention={metrics.rooms.needsInput > 0}
-                tone="text-icon-create"
                 href={routes.chat}
               />
               <Tile
@@ -160,7 +157,6 @@ export function OverviewPage() {
                 value={metrics.sessions.open}
                 detail={metrics.sessions.waiting ? `${metrics.sessions.waiting} need you` : 'Open'}
                 attention={metrics.sessions.waiting > 0}
-                tone="text-icon-create"
                 href={metrics.sessions.waiting ? `${routes.sessions}?status=waiting_on_owner` : routes.sessions}
               />
               <Tile
@@ -168,7 +164,6 @@ export function OverviewPage() {
                 value={metrics.agents.total}
                 detail={metrics.agents.offline ? `${metrics.agents.offline} offline` : `${metrics.agents.online} online`}
                 attention={metrics.agents.offline > 0}
-                tone="text-icon-network"
                 href={routes.network}
               />
               <Tile
@@ -176,7 +171,6 @@ export function OverviewPage() {
                 value={gatewayStatusView(gateway.status).label}
                 detail={gateway.status === 'ready' || gateway.status === 'checking' ? undefined : 'Check the connection'}
                 attention={gateway.status !== 'ready' && gateway.status !== 'checking'}
-                tone="text-hybro-bro"
                 href={routes.connectMcp}
               />
             </>
@@ -212,7 +206,7 @@ export function OverviewPage() {
         </Section>
 
         <Section id="network-heading" title="Network" action={<ViewAll href={routes.network}>Open network</ViewAll>}>
-          <Link href={routes.network} aria-label="Open the network map" className="rounded-xl border bg-card p-3 transition-colors duration-150 hover:bg-muted/50">
+          <Link href={routes.network} aria-label="Open the network map" className="rounded-xl border bg-card p-3 transition-colors duration-150 hover:bg-accent">
             <MiniTopology networks={data.networks} agents={data.agents} />
           </Link>
         </Section>

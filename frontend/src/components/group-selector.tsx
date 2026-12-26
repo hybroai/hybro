@@ -116,7 +116,7 @@ export function GroupSelector({
 
     if (selectedGroup === BUILTIN_GROUP_ALL_AGENTS) {
       return {
-        icon: <Globe className="h-3.5 w-3.5 text-icon-network" />,
+        icon: <Globe className="h-3.5 w-3.5 text-muted-foreground" />,
         label: 'All agents',
         description: 'All currently available agents',
       }
@@ -126,7 +126,7 @@ export function GroupSelector({
     const customGroup = groups.find(g => g.group_id === selectedGroup)
     if (customGroup) {
       return {
-        icon: <Waypoints className="h-3.5 w-3.5 text-hybro-bro" />,
+        icon: <Waypoints className="h-3.5 w-3.5 text-muted-foreground" />,
         label: customGroup.name,
         description: `${customGroup.agents.length} agents`,
       }
@@ -135,14 +135,14 @@ export function GroupSelector({
     // Preserve persisted provenance while the team catalog is loading or unavailable.
     if (selectedGroupName) {
       return {
-        icon: <Waypoints className="h-3.5 w-3.5 text-hybro-bro" />,
+        icon: <Waypoints className="h-3.5 w-3.5 text-muted-foreground" />,
         label: selectedGroupName,
         description: 'Room subnet',
       }
     }
 
     return {
-      icon: <Globe className="h-3.5 w-3.5 text-icon-network" />,
+      icon: <Globe className="h-3.5 w-3.5 text-muted-foreground" />,
       label: 'All agents',
       description: 'All currently available agents',
     }
@@ -207,7 +207,7 @@ export function GroupSelector({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-8 min-h-8 min-w-0 max-w-full flex-1 px-3 gap-1.5 font-normal hover:bg-muted/50 flex items-center border-none shadow-none focus-visible:ring-0 focus-visible:border-transparent"
+                  className="h-8 min-h-8 min-w-0 max-w-full flex-1 px-3 gap-1.5 font-normal flex items-center"
                   onMouseLeave={() => {
                     ignoreTooltipRef.current = false
                   }}
@@ -275,7 +275,7 @@ export function GroupSelector({
                       readOnly && 'cursor-default',
                     )}
                   >
-                    <Globe className="h-4 w-4 mt-0.5 text-icon-network" />
+                    <Globe className="h-4 w-4 mt-0.5 text-muted-foreground" />
                     <div className="flex-1">
                       <div className="font-medium">All agents</div>
                     </div>
@@ -307,7 +307,7 @@ export function GroupSelector({
                             readOnly && 'cursor-default',
                           )}
                         >
-                          <Waypoints className="h-4 w-4 mt-0.5 text-hybro-bro" />
+                          <Waypoints className="h-4 w-4 mt-0.5 text-muted-foreground" />
                           <div className="flex-1 min-w-0">
                             <div className="font-medium truncate">{group.name}</div>
                             <div className="text-xs text-muted-foreground truncate">
@@ -336,7 +336,7 @@ export function GroupSelector({
                                 <Button
                                   variant="ghost"
                                   size="icon"
-                                  className="h-7 w-7 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                  className="h-7 w-7 text-status-error hover:text-status-error"
                                   title={`Delete ${group.name}`}
                                   onClick={(e) => {
                                     e.preventDefault()

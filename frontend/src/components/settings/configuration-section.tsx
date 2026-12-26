@@ -46,11 +46,11 @@ export function SettingsQueryState({ query }: { query: ReturnType<typeof useInst
 
 function FieldTag({ field }: { field: SettingsField }) {
   const [label, tone] = field.restart_pending
-    ? ['Restart pending', 'bg-status-warning/15 text-status-warning']
+    ? ['Restart pending', 'bg-status-warning-soft text-status-warning']
     : field.apply === 'live'
-      ? ['Live', 'bg-status-online/15 text-status-online']
+      ? ['Live', 'bg-status-online/10 text-status-online']
       : ['Restart', 'bg-muted text-muted-foreground']
-  return <span className={cn('inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium', tone)}>{label}</span>
+  return <span className={cn('inline-flex h-5 items-center rounded-md px-2 text-[11px] font-medium', tone)}>{label}</span>
 }
 
 function FieldRow({ field, draft, dirty, error, disabled, onChange, onReset }: {
@@ -91,7 +91,7 @@ function FieldRow({ field, draft, dirty, error, disabled, onChange, onReset }: {
         value={String(shown)}
         disabled={disabled}
         onChange={event => onChange(event.target.value)}
-        className={cn(field.kind !== 'url' && 'text-right tabular-nums', dirty && !error && 'border-icon-action/60')}
+        className={cn(field.kind !== 'url' && 'text-right tabular-nums', dirty && !error && 'border-ring')}
         {...described}
       />
     )
@@ -103,7 +103,7 @@ function FieldRow({ field, draft, dirty, error, disabled, onChange, onReset }: {
         <div className="flex flex-wrap items-center gap-2">
           <label htmlFor={id} className="text-sm font-medium">{field.label}</label>
           <FieldTag field={field} />
-          {dirty ? <span aria-hidden="true" className="size-1.5 rounded-full bg-icon-action" /> : null}
+          {dirty ? <span aria-hidden="true" className="size-1.5 rounded-full bg-ring" /> : null}
         </div>
         <p className="text-[13px] leading-[18px] text-muted-foreground">{field.description}</p>
         {meta ? (
@@ -112,7 +112,7 @@ function FieldRow({ field, draft, dirty, error, disabled, onChange, onReset }: {
             {!dirty && field.source === 'config' ? (
               <button
                 type="button"
-                className="cursor-pointer text-icon-action hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                className="cursor-pointer text-link hover:underline disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label={`Reset ${field.label} to default`}
                 disabled={disabled}
                 onClick={onReset}
