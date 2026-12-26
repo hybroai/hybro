@@ -7,7 +7,7 @@ real MongoDB, which returns times without a zone.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from itertools import pairwise
 from typing import Any
 from zoneinfo import ZoneInfo, reset_tzpath
@@ -218,7 +218,12 @@ async def test_each_filter_and_all_together(rig):
     assert await listed(rule_id="r1", agent_id="a1") == ["both"]
     assert await listed(client_id="c1", agent_id="a1") == ["both"]
     since = (NOW - 2 * DAY).isoformat()
-    assert await listed(active_since=since) == ["a", "b", "both"]
+    for text in (
+        since,
+        since.replace("+00:00", "Z"),
+        (NOW - 2 * DAY).astimezone(timezone(timedelta(hours=2))).isoformat(),
+    ):
+        assert await listed(active_since=text) == ["a", "b", "both"]
     later = (NOW - 2 * DAY + timedelta(milliseconds=1)).isoformat()
     assert await listed(active_since=later) == ["a", "b"]
     assert await listed(
@@ -297,6 +302,12 @@ async def test_older_pages_repeat_and_miss_no_row(rig, limit_two):
         ("active_since", "2026-01-01T00:00:00"),
         ("active_since", "1999-12-31T23:59:59Z"),
         ("active_since", "2100-01-01T00:00:01Z"),
+        # A number is not read as a Unix time.
+        ("active_since", "1735689600"),
+        ("active_since", "1735689600000"),
+        ("active_since", "+1735689600"),
+        ("active_since", "1735689600.5"),
+        ("active_since", "1.7e9"),
         ("agent_id", ""),
         ("agent_id", "secret-word" * 30),
         ("agent_id", ["secret-word"] * 101),
