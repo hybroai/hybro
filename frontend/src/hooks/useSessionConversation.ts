@@ -157,8 +157,9 @@ export function useSessionConversation(sessionId: string, { removing = false, al
           response = older
           mode = 'anchored'
         } catch (error) {
-          if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500) throw error
-          missingRef.current.add(wanted)
+          if (signal.aborted) throw error
+          // After any other error, the next read asks again.
+          if (error instanceof ApiError && error.status >= 400 && error.status < 500) missingRef.current.add(wanted)
         }
       }
       if (!signal.aborted && mode !== 'all' && response.steps.length > 0) {

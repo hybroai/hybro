@@ -118,6 +118,8 @@ describe('messages the page must show', () => {
       .mockImplementationOnce(async () => read({ limit: 50 }))
       .mockRejectedValueOnce(new ApiError(503, 'unavailable'))
     const { loaded } = open()
+    // The messages that did come are kept.
+    await waitFor(() => expect(loaded()).toHaveLength(50))
     await poll()
 
     await waitFor(() => expect(loaded()[0]).toBe(id(60)))

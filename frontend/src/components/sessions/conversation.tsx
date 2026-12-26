@@ -213,7 +213,7 @@ const Message = memo(function Message({ step, number, only, sessionId, client, t
       }}
       tabIndex={-1}
       aria-label={`Message ${number}, ${sessionClientName({ client })} to ${(sent.kind === 'box' && sent.to) || 'an agent'}`}
-      className="flex scroll-mt-(--strip-height) flex-col gap-[18px] outline-none [&_:is(a,button,pre)]:scroll-mt-(--strip-height)"
+      className="flex flex-col gap-[18px] outline-none"
     >
       {entries.map((entry, index) => {
         if (kept && !kept.includes(index)) return null

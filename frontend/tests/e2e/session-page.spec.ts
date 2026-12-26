@@ -43,12 +43,12 @@ function session(text: string, overrides: Record<string, unknown> = {}) {
   }
 }
 
-async function openSession(page: Page, record: unknown, steps: unknown[]) {
+async function openSession(page: Page, record: unknown, steps: unknown[], query = '') {
   await mockApi(page, {
     'sessions/session-1/record': record,
     'sessions/session-1/steps': { session_id: 'session-1', steps, total_steps: steps.length },
   })
-  await page.goto('/sessions/session-1')
+  await page.goto(`/sessions/session-1${query}`)
   await expect(page.getByRole('list', { name: 'Session record' })).toBeVisible()
   await stopAnimations(page)
 }
@@ -161,6 +161,51 @@ test('the strip sticks under the top bar, and what is jumped to or focused stays
   await page.keyboard.press('Shift+Tab')
   await expect(page.getByRole('button', { name: 'Refuse' })).toBeFocused()
   expect((await page.getByRole('button', { name: 'Refuse' }).boundingBox())!.y).toBeGreaterThanOrEqual(bottom - 1)
+
+  // Already inside the window, but under the strip: here the browser does not scroll.
+  await page.getByRole('button', { name: 'Approve' }).focus()
+  await page.evaluate(by => window.scrollBy(0, by), (await page.getByRole('button', { name: 'Refuse' }).boundingBox())!.y - bottom + 60)
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.getByRole('button', { name: 'Refuse' })).toBeFocused()
+  expect((await page.getByRole('button', { name: 'Refuse' }).boundingBox())!.y).toBeGreaterThanOrEqual(bottom - 1)
+})
+
+test('wide code and tables that get the focus stay clear of the strip', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const steps = longSession()
+  Object.assign(steps[10], { result: REPLY, reply_files: [file('f1', 'after.txt')] })
+  await openSession(page, session('Release'), steps)
+  const strip = page.getByRole('searchbox', { name: 'Find in session' }).locator('xpath=../../..')
+  const list = page.getByRole('list', { name: 'Session record' })
+  // Each with the stop after it.
+  const wide = [
+    [list.locator('table').locator('xpath=..'), list.getByRole('button', { name: /after\.txt/ })],
+    [list.locator('pre code'), list.getByRole('button', { name: 'Copy', exact: true })],
+  ]
+
+  for (const [element, next] of wide) {
+    await next.focus()
+    // Inside the window, but with its top under the strip.
+    const { y, height } = (await strip.boundingBox())!
+    await element.evaluate((node, bottom) => window.scrollBy(0, node.getBoundingClientRect().top - bottom + 30), y + height)
+    await page.keyboard.press('Shift+Tab')
+    await expect(element).toBeFocused()
+    expect((await element.boundingBox())!.y).toBeGreaterThanOrEqual(y + height - 1)
+  }
+})
+
+test('coming back to the window does not scroll to the control that has the focus', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openSession(page, session('Release'), longSession())
+  await page.getByRole('button', { name: 'Refuse' }).focus()
+  await page.keyboard.press('Tab')
+  const approve = page.getByRole('button', { name: 'Approve' })
+  await expect(approve).toBeFocused()
+  await page.evaluate(() => window.scrollBy(0, 1_000))
+  const before = await page.evaluate(() => window.scrollY)
+  // What the browser sends again when its window becomes active.
+  await approve.evaluate(node => node.dispatchEvent(new FocusEvent('focusin', { bubbles: true })))
+  expect(await page.evaluate(() => window.scrollY)).toBe(before)
 })
 
 test('on a phone the strip scrolls away', async ({ page }) => {
@@ -177,4 +222,14 @@ test('a click on a block goes to its message', async ({ page }) => {
   await page.locator('[data-block="step-30"]').click()
   await expect(page.getByRole('listitem', { name: /^Message 31, / })).toBeFocused()
   await expect(page.getByRole('listitem', { name: /^Message 31, / }).getByText('Message 30')).toBeInViewport()
+})
+
+test('a link to a message opens the page at it', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openSession(page, session('Release'), longSession(), '?message=step-30')
+  await expect(page.getByRole('listitem', { name: /^Message 31, / })).toBeFocused()
+  const strip = (await page.getByRole('searchbox', { name: 'Find in session' }).locator('xpath=../../..').boundingBox())!
+  const reached = (await page.getByRole('listitem', { name: /^Message 31, / }).boundingBox())!.y
+  expect(reached).toBeGreaterThanOrEqual(strip.y + strip.height - 1)
+  expect(reached).toBeLessThan(strip.y + strip.height + 40)
 })

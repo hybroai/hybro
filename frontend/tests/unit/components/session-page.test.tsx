@@ -564,8 +564,30 @@ describe('find, lanes and files', () => {
     find('nowhere')
     expect(screen.getByText('No messages match.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
+    expect(screen.getByRole('searchbox', { name: 'Find in session' })).toHaveFocus()
     expect(screen.getByText('Day one')).toBeInTheDocument()
     expect(screen.getByRole('searchbox', { name: 'Find in session' })).toHaveValue('')
+
+    // A tap must not open a phone's keyboard over the messages.
+    find('nowhere')
+    screen.getByRole('searchbox', { name: 'Find in session' }).blur()
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }), { detail: 1 })
+    expect(screen.getByRole('searchbox', { name: 'Find in session' })).not.toHaveFocus()
+  })
+
+  it('leaves the focus in the find box when the linked message comes while someone types', async () => {
+    api.steps = numbered(60)
+    api.getSessionSteps
+      .mockImplementationOnce(async (id: string) => stepsPage(id, { limit: 50 }))
+      .mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+    show('cr-2')
+    await waitFor(async () => expect(await messages()).toHaveLength(50))
+    const box = screen.getByRole('searchbox', { name: 'Find in session' })
+    box.focus()
+    const { agent_name } = api.steps[2]
+    find(String(agent_name))
+    await waitFor(async () => expect(await messages()).toHaveLength(60))
+    expect(box).toHaveFocus()
   })
 
   it('reads every message first, and never says that none matches before', async () => {

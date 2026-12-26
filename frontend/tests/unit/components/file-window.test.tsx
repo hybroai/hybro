@@ -72,6 +72,20 @@ describe('FileWindow', () => {
     await waitFor(() => expect(downloads).toEqual(['out.txt']))
   })
 
+  it('saves a file once however often it is clicked while it downloads', async () => {
+    let arrive: (blob: Blob) => void = () => undefined
+    files.fetchRoomFileBlob.mockReturnValue(new Promise<Blob>(resolve => { arrive = resolve }))
+    const button = within(await open('application/pdf')).getByRole('button', { name: 'Download' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(files.fetchRoomFileBlob).toHaveBeenCalledTimes(1)
+    // The native attribute would drop the focus; jsdom does not show that.
+    expect(button).toBeEnabled()
+    arrive(new Blob(['hello']))
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'))
+    expect(downloads).toEqual(['out.txt'])
+  })
+
   it.each(['text/plain', 'image/png'])('says when %s cannot be read, and keeps Download', async mime => {
     files.fetchRoomFileBlob.mockRejectedValue(new Error('File not found'))
     const dialog = await open(mime)

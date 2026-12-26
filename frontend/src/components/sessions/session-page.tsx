@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -48,12 +48,13 @@ function listHref(): string {
   }
 }
 
-const count = (value: number, word: string) => `${value} ${word}${value === 1 ? '' : 's'}`
-
-/** The strip's height in px, from its parts below: what is focused or jumped to must stay clear of it. */
-function stripHeight(lanes: number): number {
-  return 2 + 34 + (lanes ? 12 + Math.min(200, lanes * 34 - 4) : 0) + 20
+/** Scrolls so that `element` is not hidden under the sticky strip. */
+function keepClear(element: HTMLElement, strip: HTMLElement | null) {
+  const hidden = strip ? strip.getBoundingClientRect().bottom - element.getBoundingClientRect().top : 0
+  if (hidden > 0) window.scrollBy(0, -hidden)
 }
+
+const count = (value: number, word: string) => `${value} ${word}${value === 1 ? '' : 's'}`
 
 function PageShell({ backHref, title, children }: { backHref: string; title?: string; children: ReactNode }) {
   return (
@@ -112,6 +113,8 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
     record, steps, sessionSteps, state, canLoadEarlier, loadingEarlier, loadEarlier, allLoaded, allFailed, retryAll, refresh,
   } = useSessionConversation(sessionId, { removing, all: needsAll, message })
 
+  const strip = useRef<HTMLDivElement>(null)
+
   // Keep the reader's place when earlier messages are added above: find the one
   // that was first, and scroll by how far it moved. Messages are found through a
   // map, never a selector built from a client's free-text id. While something is
@@ -142,14 +145,29 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
     if (!targetLoaded || reached.current === target) return
     reached.current = target
     const element = elements.current.get(target!.id)
-    element?.scrollIntoView({ block: 'start' })
-    element?.focus({ preventScroll: true })
-  }, [target, targetLoaded])
+    // Someone who is finding something by then keeps the place and the focus.
+    if (!element || filtered) return
+    element.scrollIntoView({ block: 'start' })
+    keepClear(element, strip.current)
+    element.focus({ preventScroll: true })
+  }, [target, targetLoaded, filtered])
 
   const showAll = useCallback(() => {
     setWords('')
     setAgent(null)
   }, [])
+  const clearFind = (event: MouseEvent) => {
+    showAll()
+    // The button goes away, so the keyboard focus goes to the box beside it. Not
+    // after a tap (`detail` is 0 for a key), which would open a phone's keyboard.
+    if (event.detail === 0) strip.current?.querySelector('input')?.focus()
+  }
+  // The browser does not scroll to what is inside the window but under the strip.
+  const onFocus = ({ target, currentTarget, relatedTarget }: FocusEvent<HTMLElement>) => {
+    // A file window is a child in React only.
+    // Without `relatedTarget` the focus did not move: the browser's window became active again.
+    if (relatedTarget && currentTarget.contains(target) && target.matches(':focus-visible')) keepClear(target, strip.current)
+  }
   const goTo = (id: string) => {
     showAll()
     setTarget({ id })
@@ -295,18 +313,16 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
       <div className="grid items-start gap-7 [overflow-anchor:none] min-[1000px]:grid-cols-[minmax(0,1fr)_minmax(300px,32%)]">
         <section
           aria-label="Conversation"
-          // On a phone nothing sticks, so nothing can be hidden under it.
-          className="min-w-0 max-md:[--strip-height:0px]!"
-          style={{ '--strip-height': `${stripHeight(lanes)}px` } as CSSProperties}
+          className="min-w-0"
         >
-          <div className="top-(--topbar-height) z-10 flex flex-col gap-3 bg-background pt-0.5 pb-5 md:sticky">
+          <div ref={strip} className="top-(--topbar-height) z-10 flex flex-col gap-3 bg-background pt-0.5 pb-5 md:sticky">
             <div className="flex items-center justify-between gap-2">
               <SearchBox label="Find in session" value={words} onChange={setWords} />
-              {filtered ? <Button variant="link" className="h-auto px-0 max-md:min-h-11" onClick={showAll}>Show all</Button> : null}
+              {filtered ? <Button variant="link" className="h-auto px-0 max-md:min-h-11" onClick={clearFind}>Show all</Button> : null}
             </div>
             {lanes ? <Lanes steps={sessionSteps} client={data.client} now={now} selected={agent} onSelect={setAgent} onJump={goTo} /> : null}
           </div>
-          <div className="flex flex-col gap-[18px]">
+          <div className="flex flex-col gap-[18px]" onFocus={onFocus}>
             {older ?? (canLoadEarlier && steps.data ? (
               <Button variant="secondary" size="sm" className="w-fit max-md:h-11" disabled={loadingEarlier} onClick={() => { void loadEarlier() }}>
                 {loadingEarlier ? <Loader2 className="animate-spin" data-icon="inline-start" aria-hidden="true" /> : null}

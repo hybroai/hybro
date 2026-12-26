@@ -1150,6 +1150,7 @@ segment.
     states disagree, and every 20 s otherwise; the status shown is that of a
     Step still active when an open session's record reads idle. A failed read
     keeps what is loaded and says "Couldn't refresh. Retrying."
+    When only the second `since` read fails, the next poll asks again.
   - *Conversation* (`Conversation`, over `messageEntries` in
     `src/lib/session-conversation.ts`): each Step becomes boxes (what the
     client sent, an agent's question, its answer, the reply or the failure) and
@@ -1169,11 +1170,10 @@ segment.
   - *Strip*: the find box and one lane for each agent (`Lanes`), from two
     messages on, stick under the top bar from 768 px. A lane's block runs from
     `sent_at` to `finished_at`, cut at the Questions; a stretch without an event
-    counts as at most 5 minutes. The strip's height follows from the number of
-    lanes (`--strip-height`) and is the scroll margin of the messages, so a jump
-    or the keyboard never leaves the focus under it. Earlier Steps load above the
-    reader without moving the page: it scrolls by how far the first Step moved,
-    with the browser's own scroll anchoring off.
+    counts as at most 5 minutes. A message that is jumped to and a control that
+    gets the keyboard focus are scrolled clear of the strip (`keepClear`).
+    Earlier Steps load above the reader without moving the page: it scrolls by
+    how far the first Step moved, with the browser's own scroll anchoring off.
   - *Details*: a side column from 1000 px, else below, with the session's data
     and its files, each once. A file opens in `FileWindow`: pictures, sound and
     film as in Chat, text kinds up to 1 MB as plain text, never as a page, and
