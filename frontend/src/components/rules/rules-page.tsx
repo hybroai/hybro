@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDown, ArrowUp, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
-import { SELECT_CLASS } from '@/components/settings/model-provider-section'
+import { SELECT_CLASS } from '@/components/ui/native-select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,

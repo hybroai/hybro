@@ -26,6 +26,7 @@ export const routes = {
   connectClients: '/connect/clients',
   connectMcp: '/connect/mcp',
   connectApi: '/connect/api',
+  account: '/account',
   settings: '/settings',
   settingsModelProvider: '/settings/model-provider',
   settingsConfiguration: '/settings/configuration',

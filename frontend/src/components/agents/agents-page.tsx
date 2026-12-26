@@ -19,6 +19,7 @@ import { routes } from '@/lib/routes'
 import { formatAgo } from '@/lib/session-format'
 import type { Agent } from '@/lib/types/agent'
 import { cn } from '@/lib/utils'
+import { useNotificationsStore } from '@/stores/notifications-store'
 import { AddAgentDialog } from './add-agent-dialog'
 import { AgentAvatar } from './agent-avatar'
 import { AgentPane, agentRowId, NOT_USED } from './agent-pane'
@@ -148,6 +149,8 @@ export function AgentsPage() {
                   showUsed={showUsed}
                   selected={row.agent.agent_id === open}
                   onQuickview={() => {
+                    // Notifications would lie under or over this pane.
+                    useNotificationsStore.getState().setOpen(false)
                     setOpen(row.agent.agent_id)
                     // An open pane takes the focus; after an arrow, the arrow keeps it.
                     sidePane.current?.focus()

@@ -18,6 +18,7 @@ vi.mock('@/hooks/useSessions', () => ({
 vi.mock('@/components/setup/setup-banner', () => ({ OverviewSetupBanner: () => <p>Setup banner</p> }))
 vi.mock('@/components/connect/token-requirement', () => ({ TokenRequirementNotice: () => <p>Token notice</p> }))
 
+import { useNotificationsStore } from '@/stores/notifications-store'
 import { OverviewPage } from '@/components/overview/overview-page'
 
 const DAYS = Array.from({ length: 30 }, (_, index) => new Date(Date.UTC(2026, 10, 27 + index)).toISOString().slice(0, 10))
@@ -78,12 +79,14 @@ describe('OverviewPage', () => {
     expect(screen.getByRole('link', { name: 'All agents' })).toHaveAttribute('href', '/agents')
   })
 
-  it('opens the side pane of an agent', async () => {
+  it('opens the side pane of an agent, and closes Notifications', async () => {
+    useNotificationsStore.setState({ open: true })
     render(<OverviewPage />)
     await userEvent.click(screen.getByRole('button', { name: 'Quickview of Build Agent' }))
     const pane = await screen.findByRole('dialog', { name: 'Agent Build Agent' })
     expect(pane).toHaveTextContent('3 of 4')
     expect(pane).toHaveTextContent('46 in the last 30 days')
+    expect(useNotificationsStore.getState().open).toBe(false)
   })
 
   it('changes the chart and its link with the agent, not the figures', async () => {

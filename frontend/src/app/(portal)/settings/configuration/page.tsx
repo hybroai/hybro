@@ -1,10 +1,13 @@
 import type { Metadata } from 'next'
-import { PageHeader } from '@/components/page-header'
+import { ConfigurationSection } from '@/components/settings/configuration-section'
+import { SettingsPage } from '@/components/settings/settings-page'
 
 export const metadata: Metadata = { title: 'Configuration · Settings – Hybro' }
 
-// The section renders in the Settings layout (SettingsPanes), so it stays mounted across pages.
-// The title is here because Next.js scrolls to the top only for a page that draws something.
 export default function ConfigurationSettingsPage() {
-  return <PageHeader title="Settings" />
+  return (
+    <SettingsPage title="Configuration" description="How Hybro runs on this machine.">
+      <ConfigurationSection />
+    </SettingsPage>
+  )
 }

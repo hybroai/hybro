@@ -1,9 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import { ChevronsUpDown, LogOut, Monitor, Moon, Sun, UserRound } from 'lucide-react'
 import { useTheme } from 'next-themes'
-import { useSettingsDialog } from '@/components/settings/settings-dialog-provider'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useAuthClient, useUser } from '@/lib/auth'
+import { routes } from '@/lib/routes'
 import { initials } from '@/lib/utils'
 
 const THEMES = [
@@ -25,41 +27,58 @@ const THEMES = [
   { value: 'system', label: 'System', icon: Monitor },
 ]
 
-/** `onClose` closes the phone menu, so the account window does not open above it. */
+/** `onClose` closes the phone menu. */
 export function NavUser({ onClose }: { onClose: () => void }) {
   const { user } = useUser()
   const { signOut } = useAuthClient()
-  const { openSettings } = useSettingsDialog()
+  const pathname = usePathname()
   const { theme, setTheme } = useTheme()
+  const [open, setOpen] = useState(false)
+  const leaving = useRef(false)
   const [themesOpen, setThemesOpen] = useState(false)
   const ThemeIcon = THEMES.find(({ value }) => value === theme)?.icon ?? Monitor
 
   if (!user) return null
 
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className="flex w-full cursor-pointer items-center gap-[11px] rounded-lg p-2 text-left transition-colors hover:bg-accent data-[state=open]:bg-accent"
+          aria-current={pathname === routes.account ? 'page' : undefined}
+          className="flex min-h-[52px] w-full cursor-pointer items-center gap-[11px] rounded-lg p-2 text-left transition-colors hover:bg-accent data-[state=open]:bg-accent aria-[current=page]:bg-accent"
         >
           <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-medium text-foreground">
             {initials(user.fullName)}
           </span>
           <span className="min-w-0 flex-1 text-xs leading-[18px] text-muted-foreground">
-            <span className="block truncate">{user.fullName}</span>{' '}
+            {user.fullName.trim().toLowerCase() === 'owner' ? null : <span className="block truncate">{user.fullName}</span>}{' '}
             Owner <span className="sr-only">Account menu</span>
           </span>
           <ChevronsUpDown className="size-[15px] shrink-0 text-muted-foreground" strokeWidth={1.6} />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-(--radix-dropdown-menu-trigger-width)">
-        <DropdownMenuItem onSelect={() => {
-          onClose()
-          openSettings()
-        }}>
-          <UserRound />
-          Account
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        className="w-(--radix-dropdown-menu-trigger-width)"
+        // The phone menu closes only once this one is gone: when both close at
+        // the same moment, Radix leaves the whole page without mouse and touch.
+        onCloseAutoFocus={() => {
+          if (leaving.current) onClose()
+          leaving.current = false
+        }}
+      >
+        <DropdownMenuItem asChild>
+          {/* Closes the menu itself: Radix leaves it open when something else stops the click. */}
+          <Link href={routes.account} onClick={() => {
+            leaving.current = true
+            setOpen(false)
+          }}>
+            <UserRound />
+            Account
+          </Link>
         </DropdownMenuItem>
         <DropdownMenuSub open={themesOpen} onOpenChange={setThemesOpen}>
           <DropdownMenuSubTrigger className="gap-2">

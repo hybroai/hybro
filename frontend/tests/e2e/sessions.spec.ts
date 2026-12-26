@@ -1,6 +1,6 @@
 // tests/e2e/sessions.spec.ts
-// A client opens a session through the API. The owner finds it in Sessions and
-// approves a check rule's question on the session page. An agent's question is
+// A client opens a session through the API. The owner approves a check rule's
+// question on the session page or in Notifications. An agent's question is
 // answered by the client over the API, and the page shows it with the answer.
 // Requires the live stack (./scripts/hybro start).
 import { type APIRequestContext, type Page } from '@playwright/test'
@@ -74,7 +74,7 @@ async function sessionState(request: APIRequestContext, sessionId: string): Prom
 
 async function approveOnTheSessionPage(page: Page, request: APIRequestContext, sessionId: string, label: string) {
   await page.goto('/sessions')
-  await expect(page.getByRole('link', { name: /^Sessions, \d+ need input/ })).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: /^Notifications, \d+ waiting/ })).toBeVisible({ timeout: 30_000 })
   // The list: filter by status, search, and open the session.
   await page.getByRole('combobox', { name: 'Status' }).selectOption('Needs approval')
   await page.getByRole('searchbox', { name: 'Search sessions' }).fill(label)
@@ -109,31 +109,48 @@ async function approveOnTheSessionPage(page: Page, request: APIRequestContext, s
   expect((await record.json()).conversation_id).toBeNull()
 }
 
+async function approveInNotifications(page: Page, request: APIRequestContext, sessionId: string) {
+  await page.goto('/')
+  const bell = page.getByRole('button', { name: /^Notifications, \d+ waiting/ })
+  await expect(bell).toBeVisible({ timeout: 30_000 })
+  await bell.click()
+  const card = page.getByRole('dialog', { name: 'Notifications' }).getByRole('listitem')
+    .filter({ has: page.locator(`a[href^="/sessions/${sessionId}?message="]`) })
+  await expect(card.getByText(/^Allow this call to Travel Planner Agent/)).toBeVisible()
+  await expect(card.getByText('Generate a travel plan', { exact: true })).toHaveCount(2)
+  await card.getByRole('button', { name: 'Approve' }).click()
+  await expect(card.getByRole('status')).toHaveText('You approved this message.')
+  await expect.poll(async () => (await sessionState(request, sessionId)).state, { timeout: 60_000 })
+    .toBe('waiting_on_client')
+}
+
 test.describe('Sessions', () => {
   test.setTimeout(180_000)
 
-  test("the owner approves a rule's question on the session page", async ({ page, request }) => {
-    const agentId = await travelPlannerId(request)
-    await expectNoRuleFor(request, agentId)
-    const label = `E2E client ${Date.now()}`
-    const created = await request.post(`${BACKEND_URL}/rules`, { data: { agent_id: agentId, answer: 'ask', enabled: true } })
-    expect(created.ok()).toBeTruthy()
-    const rule = await created.json()
-    let sessionId = ''
-    try {
+  for (const [place, approve] of [['on the session page', approveOnTheSessionPage], ['in Notifications', approveInNotifications]] as const) {
+    test(`the owner approves a rule's question ${place}`, async ({ page, request }) => {
+      const agentId = await travelPlannerId(request)
+      await expectNoRuleFor(request, agentId)
+      const label = `E2E client ${Date.now()}`
+      const created = await request.post(`${BACKEND_URL}/rules`, { data: { agent_id: agentId, answer: 'ask', enabled: true } })
+      expect(created.ok()).toBeTruthy()
+      const rule = await created.json()
+      let sessionId = ''
       try {
-        sessionId = await sendRequest(request, agentId, label)
-        await expect.poll(async () => (await sessionState(request, sessionId)).state, { timeout: 60_000 })
-          .toBe('waiting_on_owner')
+        try {
+          sessionId = await sendRequest(request, agentId, label)
+          await expect.poll(async () => (await sessionState(request, sessionId)).state, { timeout: 60_000 })
+            .toBe('waiting_on_owner')
+        } finally {
+          await request.delete(`${BACKEND_URL}/rules/${rule.rule_id}`)
+        }
+        await approve(page, request, sessionId, label)
       } finally {
-        await request.delete(`${BACKEND_URL}/rules/${rule.rule_id}`)
+        // The agent's question stays pending: close the session, ending its call.
+        if (sessionId) await request.post(`${BACKEND_URL}/sessions/${sessionId}/close`)
       }
-      await approveOnTheSessionPage(page, request, sessionId, label)
-    } finally {
-      // The agent's question stays pending: close the session, ending its call.
-      if (sessionId) await request.post(`${BACKEND_URL}/sessions/${sessionId}/close`)
-    }
-  })
+    })
+  }
 
   test("an agent's question is answered by the client and shown to the owner", async ({ page, request }) => {
     const agentId = await travelPlannerId(request)

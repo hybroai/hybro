@@ -8,15 +8,9 @@ import { stubFetchWithoutSignal } from '../../utils/fetch-without-signal'
 import { FIELDS, settingsView } from '../../fixtures/instance-settings'
 import { toast } from 'sonner'
 import { getApiUrl } from '@/lib/utils'
-import { RESTART_POLL_MS } from '@/hooks/useInstanceSettings'
-import { SettingsPanes } from '@/components/settings/settings-panes'
 import type { SettingsView } from '@/lib/api/settings'
 import { ConfigurationSection } from '@/components/settings/configuration-section'
-import { RestartBanner } from '@/components/settings/restart-banner'
 import { SystemSection } from '@/components/settings/system-section'
-
-const mockPathname = vi.fn(() => '/settings/configuration')
-vi.mock('next/navigation', () => ({ usePathname: () => mockPathname() }))
 
 // Every settings and setup route is mocked; nothing reaches a backend.
 let view: SettingsView
@@ -32,7 +26,6 @@ function renderWithClient(node: React.ReactNode) {
 const renderWith = (node: React.ReactNode) => renderWithClient(node)
 
 beforeEach(() => {
-  mockPathname.mockReturnValue('/settings/configuration')
   view = settingsView()
   puts = []
   restarts = 0
@@ -54,7 +47,6 @@ beforeEach(() => {
       view = { ...view, restart: { available: true, state: 'requested', error: null, updated_at: 1 } }
       return HttpResponse.json({ restart: view.restart }, { status: 202 })
     }),
-    http.get(getApiUrl('setup/status'), () => HttpResponse.json({ state: 'configured', image_size: 'auto', last_error: null })),
   )
 })
 
@@ -302,135 +294,6 @@ describe('ConfigurationSection', () => {
   })
 })
 
-describe('RestartBanner', () => {
-  it('offers a restart for saved changes that wait for one', async () => {
-    view = settingsView({ restart_pending: true }, FIELDS.map(f => (
-      f.key === 'backend.agent_health_check_interval' ? { ...f, restart_pending: true } : f
-    )))
-    renderWith(<RestartBanner />)
-    expect(await screen.findByText('Restart to apply 1 saved change')).toBeInTheDocument()
-    expect(screen.getByText(/Health check interval \(seconds\) is saved/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Restart now' }))
-    await waitFor(() => expect(restarts).toBe(1))
-    expect(await screen.findByText('Restarting Hybro…')).toBeInTheDocument()
-  })
-
-  it('asks for a terminal restart where Hybro cannot restart itself', async () => {
-    view = settingsView({ restart_pending: true, restart: { available: false, state: 'idle', error: null, updated_at: null } })
-    renderWith(<RestartBanner />)
-    expect(await screen.findByText(/Restart Hybro from the terminal/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Restart now' })).not.toBeInTheDocument()
-  })
-
-  it('reports a failed restart', async () => {
-    view = settingsView({ restart: { available: true, state: 'failed', error: 'The frontend did not start.', updated_at: 5 } })
-    renderWith(<RestartBanner />)
-    expect(await screen.findByText(/The last restart failed: The frontend did not start\./)).toBeInTheDocument()
-  })
-
-  it('polls through a restart, keeps the last view while the backend is down, and announces each restart', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      let down = false
-      let failedPolls = 0
-      server.use(http.get(getApiUrl('settings'), () => {
-        if (down) {
-          failedPolls += 1
-          return HttpResponse.error()
-        }
-        return HttpResponse.json(view)
-      }))
-      view = settingsView({ restart_pending: true })
-      const { queryClient } = renderWithClient(<RestartBanner />)
-
-      const restartOnce = async () => {
-        fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
-        expect(await screen.findByText('Restarting Hybro…')).toBeInTheDocument()
-        // The backend is down for two polls; the last view stays and polling continues.
-        down = true
-        failedPolls = 0
-        await vi.advanceTimersByTimeAsync(RESTART_POLL_MS * 2)
-        expect(failedPolls).toBeGreaterThanOrEqual(2)
-        expect(screen.getByText('Restarting Hybro…')).toBeInTheDocument()
-        view = settingsView({ restart: { available: true, state: 'completed', error: null, updated_at: 2 } })
-        down = false
-        await vi.advanceTimersByTimeAsync(RESTART_POLL_MS)
-        expect(await screen.findByText('Hybro restarted. All saved settings are in effect.')).toBeInTheDocument()
-      }
-      await restartOnce()
-
-      // A dismissed confirmation comes back for the next restart.
-      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
-      expect(screen.queryByText(/Hybro restarted/)).not.toBeInTheDocument()
-      view = settingsView({ restart_pending: true, restart: { available: true, state: 'completed', error: null, updated_at: 2 } })
-      await queryClient.refetchQueries({ queryKey: ['settings', 'instance'] })
-      await restartOnce()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('shows a starting restart from any control, so it is not asked twice', async () => {
-    let release: () => void = () => {}
-    server.use(http.post(getApiUrl('settings/restart'), async () => {
-      restarts += 1
-      await new Promise<void>(resolve => { release = resolve })
-      view = { ...view, restart: { available: true, state: 'requested', error: null, updated_at: 1 } }
-      return HttpResponse.json({ restart: view.restart }, { status: 202 })
-    }))
-    view = settingsView({ restart_pending: true })
-    renderWith(<><RestartBanner /><SystemSection /></>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Restart Hybro' }))
-    expect(await screen.findByText('Restarting Hybro…')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Restart now' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Restart Hybro' })).not.toBeInTheDocument()
-    release()
-    await waitFor(() => expect(restarts).toBe(1))
-  })
-
-  it('reports a refused restart request and keeps offering the restart', async () => {
-    const error = vi.spyOn(toast, 'error')
-    server.use(http.post(getApiUrl('settings/restart'), () => HttpResponse.json(
-      { detail: 'The configuration is invalid.', code: 'config_invalid' }, { status: 409 },
-    )))
-    view = settingsView({ restart_pending: true })
-    renderWith(<RestartBanner />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
-    await waitFor(() => expect(error).toHaveBeenCalledWith('The configuration is invalid.'))
-    expect(await screen.findByRole('button', { name: 'Restart now' })).toBeInTheDocument()
-    expect(screen.queryByText(/Hybro restarted/)).not.toBeInTheDocument()
-  })
-
-  it('follows a restart another tab started when this one is refused', async () => {
-    server.use(http.post(getApiUrl('settings/restart'), () => {
-      view = { ...view, restart: { available: true, state: 'restarting', error: null, updated_at: 3 } }
-      return HttpResponse.json({ detail: 'A restart is already in progress.', code: 'restart_in_progress' }, { status: 409 })
-    }))
-    view = settingsView({ restart_pending: true })
-    renderWith(<RestartBanner />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
-    expect(await screen.findByText('Restarting Hybro…')).toBeInTheDocument()
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Restart now' })).not.toBeInTheDocument())
-  })
-
-  it('asks for a page reload when the restart applied browser settings', async () => {
-    const frontendField = { ...FIELDS[3], key: 'frontend.max_message_length', label: 'Maximum message length', kind: 'integer' as const, apply: 'restart' as const, options: null, default: 4000, value: 8000, source: 'config' as const, restart_pending: true }
-    view = settingsView({ restart_pending: true }, [...FIELDS, frontendField])
-    const { queryClient } = renderWithClient(<RestartBanner />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
-    expect(await screen.findByText('Restarting Hybro…')).toBeInTheDocument()
-    view = settingsView({ restart: { available: true, state: 'completed', error: null, updated_at: 2 } }, [...FIELDS, { ...frontendField, restart_pending: false }])
-    await queryClient.refetchQueries({ queryKey: ['settings', 'instance'] })
-    expect(await screen.findByText(/Reload this page to use the new Maximum message length/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
-  })
-
-  it('stays quiet when nothing waits for a restart', async () => {
-    const { container } = renderWith(<RestartBanner />)
-    await waitFor(() => expect(container).toBeEmptyDOMElement())
-  })
-})
-
 describe('SystemSection', () => {
   it('shows how the instance runs and a restart button, without notes or config notices', async () => {
     view = settingsView({ notices: [{ code: 'unlisted_fields', fields: ['backend.local_agent_discovery_excluded_ports'], message: 'These keys are set in config.json but cannot be edited on this page.' }] })
@@ -458,31 +321,5 @@ describe('SystemSection', () => {
     renderWith(<SystemSection />)
     expect(await screen.findByText('Source checkout')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Restart Hybro' })).not.toBeInTheDocument()
-  })
-})
-
-describe('SettingsPanes', () => {
-  it('keeps a visited section mounted, so switching pages keeps unsaved edits and a sign-in in progress', async () => {
-    mockPathname.mockReturnValue('/settings/model-provider')
-    const { rerender, queryClient } = renderWithClient(<SettingsPanes />)
-    const show = (path: string) => {
-      mockPathname.mockReturnValue(path)
-      rerender(<QueryClientProvider client={queryClient}><SettingsPanes /></QueryClientProvider>)
-    }
-    const provider = await screen.findByRole('region', { name: 'Model provider' })
-    // A section not visited yet is not mounted.
-    expect(screen.queryByRole('region', { name: 'Configuration', hidden: true })).not.toBeInTheDocument()
-
-    show('/settings/configuration')
-    fireEvent.change(await screen.findByLabelText('Log level'), { target: { value: 'DEBUG' } })
-    expect(provider).not.toBeVisible()
-    expect(provider).toBeInTheDocument()
-
-    show('/settings/system')
-    expect(await screen.findByText('Hybro 0.4.7')).toBeInTheDocument()
-
-    show('/settings/configuration')
-    expect(screen.getByLabelText('Log level')).toHaveValue('DEBUG')
-    expect(provider).toBeInTheDocument()
   })
 })

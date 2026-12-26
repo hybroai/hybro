@@ -478,7 +478,8 @@ task is left to its runner or `accept`, which read the request, and an
 open turn not held here is recovered once; it answers a `CancellationAck`
 read from the stored turn after up to 10 s),
 `active_turns` (the rooms' open turns as `RunInfo`: `awaiting_input` while
-a shown card is all the turn waits on, the card's own Step aside), and the
+it shows a card and every Step with no end has an open card, shown or
+queued), and the
 card port `pending_questions`, `answer_question` and `cancel_question`
 (see `questions` and `choices` below), plus `holds_question` (whether a
 chat turn of the room holds a card id). The rooms routes call them:

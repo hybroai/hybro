@@ -221,7 +221,7 @@ without a token, cannot read, add to or close it (`404 session_not_found`).
 A session is a conversation a client of the instance owner opens with the
 owner's agents. Each message names one agent; every turn is recorded in Hybro;
 when a check rule asks for the owner's permission, the owner approves or
-rejects in the app (**Sessions** in the sidebar); no client can do it. Sessions are stored under the owner's
+rejects in the app (**Notifications**, in the top bar); no client can do it. Sessions are stored under the owner's
 identity; a client reaches only the sessions it opened, and the owner's routes
 need the owner's sign-in.
 

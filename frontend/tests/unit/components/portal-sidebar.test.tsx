@@ -3,19 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react'
 import { PortalSidebar } from '@/components/portal/portal-sidebar'
 
-const mocks = vi.hoisted(() => ({
-  pathname: '/',
-  rooms: [] as { status: string }[],
-  sessions: [] as { state: string }[],
-}))
+const mocks = vi.hoisted(() => ({ pathname: '/' }))
 
 vi.mock('next/navigation', () => ({ usePathname: () => mocks.pathname }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'owner', fullName: 'Alex Morgan' } }) }))
-vi.mock('@/hooks/useRoomHistory', () => ({ useRoomHistory: () => ({ data: { items: mocks.rooms } }) }))
-vi.mock('@/hooks/useSessions', async importOriginal => ({
-  ...await importOriginal<typeof import('@/hooks/useSessions')>(),
-  useSessions: () => ({ data: { sessions: mocks.sessions } }),
-}))
 vi.mock('@/components/nav-user', () => ({ NavUser: () => <button type="button">Account menu</button> }))
 vi.mock('@/components/portal/chat-history', () => ({
   ChatHistory: ({ onClose }: { onClose?: () => void }) => (
@@ -56,11 +47,7 @@ vi.mock('next/link', () => ({
   ),
 }))
 
-beforeEach(() => {
-  vi.clearAllMocks()
-  mocks.rooms = []
-  mocks.sessions = []
-})
+beforeEach(() => { vi.clearAllMocks() })
 afterEach(cleanup)
 
 describe('PortalSidebar', () => {
@@ -94,14 +81,6 @@ describe('PortalSidebar', () => {
   it('marks nothing at a page without an entry', () => {
     openAt('/about')
     expect(current()).toEqual([])
-  })
-
-  it('names the entries by what waits for the owner', () => {
-    mocks.rooms = [{ status: 'awaiting_input' }, { status: 'awaiting_input' }, { status: 'idle' }]
-    mocks.sessions = [{ state: 'waiting_on_owner' }, { state: 'working' }]
-    openAt('/')
-    expect(link('Chat, 2 need input')).toHaveTextContent('Chat2')
-    expect(link('Sessions, 1 need input')).toHaveTextContent('Sessions1')
   })
 
   it('links the documentation and the community, each in a new tab', () => {

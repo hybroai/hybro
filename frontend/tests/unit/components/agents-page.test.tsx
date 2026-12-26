@@ -25,6 +25,7 @@ vi.mock('@/hooks/useSessions', () => ({
 }))
 
 import { AgentsPage } from '@/components/agents/agents-page'
+import { useNotificationsStore } from '@/stores/notifications-store'
 import { useRoomUiStore } from '@/stores/room-ui-store'
 
 const AGENTS: Agent[] = [
@@ -173,8 +174,10 @@ describe('the side pane of an agent', () => {
   const detail = (pane: HTMLElement, term: string) => within(pane).getByText(term).nextElementSibling
 
   it('shows the same figures as the row, and reads only its sessions', async () => {
+    useNotificationsStore.setState({ open: true })
     render(<AgentsPage />)
     const pane = await open()
+    expect(useNotificationsStore.getState().open).toBe(false)
     expect(within(pane).getByText('Compares invoices.')).toBeInTheDocument()
     expect(within(pane).getByText('Online')).toBeInTheDocument()
     expect(detail(pane, 'Origin')).toHaveTextContent('Remote')

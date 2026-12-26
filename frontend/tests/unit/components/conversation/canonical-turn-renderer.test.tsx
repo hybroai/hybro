@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '../../../utils/test-utils'
 import { CanonicalTurnRenderer } from '@/components/conversation/CanonicalTurnRenderer'
 import type { TurnActivityItem, TurnProjection } from '@/lib/turn-lifecycle/types'
 import { useMessageStore } from '@/stores/message-store'
+import { useNotificationsStore } from '@/stores/notifications-store'
 import { useTurnPresentationStore } from '@/stores/turn-presentation-store'
 import { fetchCanonicalAgentCallDetail } from '@/lib/api/agent-call-detail'
 import { ApiError } from '@/lib/api-client'
@@ -396,7 +397,7 @@ describe('canonical Turn renderer', () => {
     expect(screen.queryByRole('link', { name: /sessions/i })).not.toBeInTheDocument()
   })
 
-  it('shows a call that waits for the owner, with a link to Sessions', () => {
+  it('shows a call that waits for the owner, with a button that opens Notifications', () => {
     const value = turn({
       activity: [toolItem('inv_weather_0001', {
         executionKind: 'agent', targetName: 'Weather Agent', status: 'suspended',
@@ -416,8 +417,9 @@ describe('canonical Turn renderer', () => {
     expect(card).toHaveTextContent('Waiting for your decision')
     expect(card?.querySelector('.lucide-clock')).toBeInTheDocument()
     expect(screen.queryByText('Waiting for input')).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Open Sessions' }))
-      .toHaveAttribute('href', '/sessions?status=waiting_on_owner')
+    fireEvent.click(screen.getByRole('button', { name: 'Open Notifications' }))
+    expect(useNotificationsStore.getState().open).toBe(true)
+    useNotificationsStore.getState().setOpen(false)
 
     const item = value.activity[0] as Extract<TurnActivityItem, { kind: 'tool' }>
     rerender(<CanonicalTurnRenderer
@@ -425,7 +427,7 @@ describe('canonical Turn renderer', () => {
       isLastTurn
     />)
     expect(screen.queryByText('Waiting for your decision')).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Open Sessions' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open Notifications' })).not.toBeInTheDocument()
   })
 
   it.each(['shutdown', 'policy', 'owner_refused', 'room_closed'])('keeps Finished for a Run canceled by %s, not by a stop', (terminalCode) => {

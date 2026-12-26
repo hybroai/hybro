@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import Link from 'next/link'
 import {
   Bot,
   ChevronRight,
@@ -14,7 +13,7 @@ import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
 import { cn } from '@/lib/utils'
 import type { TurnActivityItem, TurnProjection } from '@/lib/turn-lifecycle/types'
 import { awaitsOwner, OWNER_WAIT_LABEL } from '@/lib/turn-lifecycle/owner-wait'
-import { routes } from '@/lib/routes'
+import { useNotificationsStore } from '@/stores/notifications-store'
 import { useTurnPresentationStore } from '@/stores/turn-presentation-store'
 import { useTurnDurationLabel } from './turn-trace-time'
 
@@ -124,12 +123,13 @@ function ToolMarker({
         <span className="conversation-trace-action-label">{action}</span>
         <span className="conversation-trace-action-status">{state}</span>
         {waitsForOwner ? (
-          <Link
-            href={`${routes.sessions}?status=waiting_on_owner`}
-            className="conversation-trace-action-status underline underline-offset-4"
+          <button
+            type="button"
+            onClick={() => useNotificationsStore.getState().setOpen(true)}
+            className="conversation-trace-action-status cursor-pointer underline underline-offset-4"
           >
-            Open Sessions
-          </Link>
+            Open Notifications
+          </button>
         ) : null}
       </MarkerContent>
     </Marker>

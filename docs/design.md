@@ -549,7 +549,7 @@ answers:
 
 | Who asked | Example | Who answers | Where |
 |---|---|---|---|
-| A check rule that answered "ask" | "May this step go to the coder agent?" | The owner | The Panel's Inbox |
+| A check rule that answered "ask" | "May this step go to the coder agent?" | The owner | The Panel's Notifications |
 | The agent, during its call | "Which branch should I fix?", "May I push to `main`?", "Sign in to the airline." | The client that sent the Step | The Client API |
 
 Why the two differ:
@@ -557,7 +557,7 @@ Why the two differ:
 - **A check rule is the owner's control over what clients send.** A client
   never answers a rule's ask: a gate that the gated client can open is not a
   gate.
-  In Room chat the Chat page says that the call waits and links to the Inbox;
+  In Room chat the Chat page says that the call waits and opens Notifications;
   the orchestrator goes on after the answer.
 - **An agent's question is part of the work the client asked for.** The
   client wrote the prompt, so it has the context. The owner does not answer it
@@ -565,6 +565,8 @@ Why the two differ:
 - **This is how A2A works.** An agent that needs input is answered by its
   caller's next message. Hybro carries the question to the client and the
   answer back.
+- **Room chat's client is the person who chats.** They answer its questions in
+  the chat, or in the Panel's Notifications.
 
 How a client answers an agent's question:
 
@@ -683,6 +685,8 @@ conditional write.
 
 The Panel has one page for each concept. A page's layout is decided when the
 work on it starts. This list fixes which pages exist and what belongs on each.
+Notifications is not a page: it opens over every page, and there the owner
+answers a check rule's asks and the questions from Room chat.
 
 | Page | What it shows | Today |
 |---|---|---|
@@ -696,8 +700,8 @@ work on it starts. This list fixes which pages exist and what belongs on each.
 | Connect | The owner's clients and their tokens, and how a client connects, over the API or MCP. | Exists under the name Access, without clients |
 | Settings | Model provider, configuration and system. | Exists |
 
-The owner's account is not a page. It sits in the user menu: profile, password,
-signed-in browsers, and sign out.
+The owner's account is a page of its own, reached from the user menu: profile,
+password and signed-in browsers. Sign out is in the user menu.
 
 ## Community and enterprise
 

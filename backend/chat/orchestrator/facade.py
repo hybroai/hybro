@@ -288,8 +288,8 @@ class ChatOrchestrator:
 
     async def active_turns(self, room_ids: list[str]) -> list[RunInfo]:
         """The open turns of ``room_ids``, as the canonical reader maps Runs
-        (plan 2.9); ``awaiting_input`` while a shown card is all that waits
-        (B5 plan 4.13)."""
+        (plan 2.9); ``awaiting_input`` while all that has not ended waits for
+        the person, one card shown and the others queued (B5 plan 4.13)."""
 
         return [
             RunInfo(

@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Menu } from 'lucide-react'
 import { Logo } from '@/components/logo'
+import { NotificationsBell } from '@/components/notifications/notifications-bell'
 import { PortalSidebar } from '@/components/portal/portal-sidebar'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
@@ -34,6 +35,7 @@ export function PortalFrame({ children }: { children: ReactNode }) {
           >
             <Logo />
           </Link>
+          <NotificationsBell />
         </header>
         <div className="flex flex-1">
           <div className="sticky top-(--topbar-height) hidden h-[calc(100dvh-var(--topbar-height)-var(--cookie-banner-height,0px))] w-53 shrink-0 md:flex lg:w-62">

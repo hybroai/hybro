@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
@@ -14,10 +14,11 @@ import {
 } from 'lucide-react'
 import { ApiError } from '@/lib/api-client'
 import { useHitlInteractionController } from '@/hooks/useHitlInteractionController'
-import type { HitlDraftValue } from '@/lib/hitl/interaction-controller'
+import { forgetHitlDrafts, type HitlDraftValue } from '@/lib/hitl/interaction-controller'
 import type { HITLPromptType } from '@/lib/types/sse'
 import type { HitlLifecycleState } from '@/lib/selectors/conversation-types'
 import type { HitlQuestionPresentation } from '@/lib/hitl/presentation'
+import { visibleText } from '@/lib/session-conversation'
 import { cn } from '@/lib/utils'
 import {
   AlertDialog,
@@ -43,7 +44,6 @@ import {
   QuestionnaireItem,
   QuestionnaireNext,
   QuestionnairePrevious,
-  QuestionnaireSkip,
   QuestionnaireSubmit,
   QuestionnaireTextarea,
   QuestionnaireTitle,
@@ -79,6 +79,8 @@ interface HitlResponseBarProps {
   ) => Promise<void>
   onCancel?: (requestId: string, interactionId?: string) => Promise<void>
   onRefresh?: () => Promise<void>
+  /** Shows an approval's text in full height, where the owner scrolls past all of it to the buttons. */
+  whole?: boolean
 }
 
 type DraftValue = HitlDraftValue
@@ -114,10 +116,6 @@ function otherDraftKey(requestId: string): string {
   return `${requestId}:other`
 }
 
-function isRequired(hitl: HitlPromptView): boolean {
-  return hitl.presentation?.required !== false
-}
-
 function answerText(hitl: HitlPromptView, drafts: Record<string, DraftValue>): string {
   const value = drafts[hitl.hitlId]
   const selected = Array.isArray(value) ? value : value ? [value] : []
@@ -137,6 +135,16 @@ function hasAnswer(hitl: HitlPromptView, drafts: Record<string, DraftValue>): bo
 function choiceLabel(hitl: HitlPromptView, value: string): { label: string; description?: string } {
   const option = hitl.presentation?.choiceOptions?.find(item => item.value === value)
   return { label: option?.label ?? value, description: option?.description }
+}
+
+/** Nobody approves or confirms a text that hides something. */
+function promptText(hitl: HitlPromptView): string {
+  return hitl.promptType === 'approval' || hitl.promptType === 'confirmation' ? visibleText(hitl.prompt) : hitl.prompt
+}
+
+/** Whether the owner is busy elsewhere: in a text box or a dialog. */
+function holdsFocus(element: Element | null): boolean {
+  return Boolean(element?.closest('input, textarea, [contenteditable="true"], [role="dialog"], [role="alertdialog"]'))
 }
 
 function sortHitls(hitls: HitlPromptView[]): HitlPromptView[] {
@@ -394,7 +402,9 @@ function PromptQuestion({
   )
 }
 
-export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlResponseBarProps) {
+export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = false }: HitlResponseBarProps) {
+  const headingId = useId()
+  const sectionRef = useRef<HTMLElement>(null)
   const ordered = useMemo(() => sortHitls(hitls), [hitls])
   const interactionId = ordered[0]?.interactionId
   const interactionKey = `${interactionId ?? 'none'}:${ordered.map(hitl => hitl.hitlId).join(',')}`
@@ -431,8 +441,8 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
 
   const currentIndex = Math.max(0, ordered.findIndex(hitl => hitl.hitlId === currentId))
   const current = ordered[currentIndex] ?? ordered[0]
-  // Optional questions may be left blank; they are left out of the answers.
-  const allAnswered = ordered.every(hitl => !isRequired(hitl) || hasAnswer(hitl, drafts))
+  // The backend takes only a full set of answers, also when the agent marks a question optional.
+  const allAnswered = ordered.every(hitl => hasAnswer(hitl, drafts))
 
   // Authoritative lifecycle reconciliation: local submit/recovery state must
   // never override a fresher store lifecycle (e.g. SSE/refresh reporting
@@ -465,12 +475,12 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
     try {
       await onSubmit(
         interactionId,
-        decided ?? ordered
-          .filter(hitl => hasAnswer(hitl, drafts))
-          .map(hitl => ({ requestId: hitl.hitlId, answer: answerText(hitl, drafts) })),
+        decided ?? ordered.map(hitl => ({ requestId: hitl.hitlId, answer: answerText(hitl, drafts) })),
         ordered.find(hitl => hitl.clientRequestId)?.clientRequestId,
       )
       dispatch({ type: 'submit_succeeded' })
+      // Here too: the card can be gone before the controller does it.
+      forgetHitlDrafts(draftKey)
     } catch (error) {
       const apiDetail = error instanceof ApiError && error.details && typeof error.details === 'object'
         ? (error.details as { detail?: unknown }).detail
@@ -499,18 +509,17 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
           type: 'submit_failed',
           message: 'This request changed before submission. Check its latest status before trying again.',
         })
-      } else if (error instanceof ApiError && error.status === 502) {
-        dispatch({
-          type: 'submit_failed',
-          lifecycle: 'routing_failed',
-          message: 'Your answers were saved, but Hybro could not continue the run.',
-        })
       } else if (error instanceof Error && error.name === 'AbortError') {
         dispatch({
           type: 'submit_failed',
           lifecycle: 'delivery_uncertain',
           message: 'The connection ended before receipt was confirmed.',
         })
+      } else if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) {
+        // Nobody knows whether it was saved. The backend takes only the same answers again.
+        dispatch({ type: 'submit_failed', message: "Hybro couldn't confirm your answers. Send them again." })
+      } else if (error instanceof ApiError) {
+        dispatch({ type: 'submit_failed', message: 'Hybro did not accept these answers.' })
       } else {
         dispatch({
           type: 'submit_failed',
@@ -518,7 +527,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
         })
       }
     }
-  }, [allAnswered, dispatch, drafts, interactionId, onSubmit, ordered, submitting])
+  }, [allAnswered, dispatch, draftKey, drafts, interactionId, onSubmit, ordered, submitting])
 
   const lifecycleState = errorState ?? current?.lifecycleState
   const invalidPrompt = !current?.prompt.trim()
@@ -537,6 +546,8 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
   useEffect(() => {
     if (!answerSurfaceReady) return
     const frame = window.requestAnimationFrame(() => {
+      const focused = document.activeElement
+      if (!sectionRef.current?.contains(focused) && holdsFocus(focused)) return
       const acceptsTextInput = currentPromptType === 'text'
         || currentPromptType === 'textarea'
         || currentPromptType === 'date'
@@ -546,10 +557,11 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
         )
         : null
       const target = activeControl ?? headingRef.current
-      target?.focus()
+      // Among others: the owner can be at another card by now.
+      target?.focus({ preventScroll: whole })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [answerSurfaceReady, currentId, currentPromptType, submissionError, interactionKey])
+  }, [answerSurfaceReady, currentId, currentPromptType, submissionError, interactionKey, whole])
 
   useEffect(() => {
     if (!showApplying || !onRefresh) return
@@ -602,7 +614,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
     : current.source === 'system' ? 'Your check rule' : 'HYBRO AI'
   const heading = (text: string) => (
     <h2
-      id="hitl-heading"
+      id={headingId}
       ref={headingRef}
       tabIndex={-1}
       className="flex items-center gap-2 text-sm text-muted-foreground outline-none"
@@ -625,7 +637,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
       void handleSubmit([{ requestId: current.hitlId, answer }])
     }
     return (
-      <section data-testid="hitl-response-bar" aria-labelledby="hitl-heading">
+      <section ref={sectionRef} data-testid="hitl-response-bar" aria-labelledby={headingId}>
         <div className="flex flex-col gap-4 rounded-xl border bg-card p-4 text-card-foreground">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
             {heading(`${sourceLabel} needs your ${current.promptType === 'approval' ? 'approval' : 'answer'}`)}
@@ -633,7 +645,12 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
               <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">{current.presentation.header}</span>
             ) : null}
           </div>
-          <p tabIndex={0} className="max-h-[40vh] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed">{current.prompt}</p>
+          <p
+            tabIndex={whole ? undefined : 0}
+            className={cn('whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed', !whole && 'max-h-[40vh] overflow-y-auto')}
+          >
+            {promptText(current)}
+          </p>
           {submissionError ? (
             <p className="text-sm text-status-error" role="alert">{submissionError}</p>
           ) : null}
@@ -655,7 +672,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
 
   const items = ordered.map(hitl => ({
     name: hitl.hitlId,
-    required: isRequired(hitl),
+    required: true,
     choices: [
       ...choiceOptions(hitl),
       ...(hitl.presentation?.allowOther ? [OTHER_CHOICE] : []),
@@ -663,7 +680,6 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
   }))
   const isLast = currentIndex === ordered.length - 1
   const currentAnswered = hasAnswer(current, drafts)
-  const currentOptional = !isRequired(current)
   const singleHeader = ordered.length === 1 ? current.presentation?.header : undefined
 
   const handleFormSubmit = (event: React.FormEvent<HTMLFormElement>) => {
@@ -672,11 +688,11 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
       if (allAnswered) void handleSubmit()
       return
     }
-    if (currentAnswered || currentOptional) goTo(currentIndex + 1)
+    if (currentAnswered) goTo(currentIndex + 1)
   }
 
   return (
-    <section data-testid="hitl-response-bar" aria-labelledby="hitl-heading">
+    <section ref={sectionRef} data-testid="hitl-response-bar" aria-labelledby={headingId}>
       <Questionnaire
         ref={questionnaireRef}
         items={items}
@@ -726,11 +742,11 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
             <QuestionnaireItem
               key={hitl.hitlId}
               name={hitl.hitlId}
-              required={isRequired(hitl)}
+              required
               multiple={hitl.promptType === 'multi_choice'}
               className="gap-3"
             >
-              <QuestionnaireTitle className="mb-3 whitespace-pre-wrap text-sm leading-relaxed">{hitl.prompt}</QuestionnaireTitle>
+              <QuestionnaireTitle className="mb-3 whitespace-pre-wrap text-sm leading-relaxed">{promptText(hitl)}</QuestionnaireTitle>
               <PromptQuestion
                 hitl={hitl}
                 value={drafts[hitl.hitlId]}
@@ -779,18 +795,8 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
                   Back
                 </QuestionnairePrevious>
               ) : null}
-              {/* The primitive only counts an optional question as done once skipped. */}
-              {currentOptional && !currentAnswered ? (
-                <QuestionnaireSkip
-                  variant="ghost"
-                  disabled={submitting}
-                  onClick={() => setDraft(current.hitlId, '')}
-                >
-                  {isLast ? 'Skip and send' : 'Skip'}
-                </QuestionnaireSkip>
-              ) : null}
               {isLast ? (
-                <QuestionnaireSubmit disabled={submitting || !allAnswered || (currentOptional && !currentAnswered)}>
+                <QuestionnaireSubmit disabled={submitting || !allAnswered}>
                   {submitting ? (
                     <LoaderCircle
                       data-icon="inline-start"
@@ -801,7 +807,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
                   {submitting ? 'Sending…' : 'Send'}
                 </QuestionnaireSubmit>
               ) : (
-                <QuestionnaireNext disabled={submitting || !(currentAnswered || currentOptional)}>
+                <QuestionnaireNext disabled={submitting || !currentAnswered}>
                   Next
                   <ArrowRight data-icon="inline-end" aria-hidden="true" />
                 </QuestionnaireNext>

@@ -23,6 +23,7 @@ import { useUser } from '@/lib/auth'
 import { routes } from '@/lib/routes'
 import { formatAgo } from '@/lib/session-format'
 import { cn } from '@/lib/utils'
+import { useNotificationsStore } from '@/stores/notifications-store'
 import { SessionsChart } from './sessions-chart'
 
 const LINK = 'text-[13.5px] text-link underline-offset-[3px] hover:underline max-md:flex max-md:min-h-11 max-md:items-center'
@@ -167,6 +168,8 @@ function Agents({ rows, now, showFigures, failed, onRetry }: { rows?: AgentRow[]
                   note={newest ? <span className={cn('block truncate text-xs', NEWEST.note)}>{newest}</span> : null}
                   selected={agent.agent_id === open}
                   onQuickview={() => {
+                    // Notifications would lie under or over this pane.
+                    useNotificationsStore.getState().setOpen(false)
                     setOpen(agent.agent_id)
                     // An open pane takes the focus; after an arrow, the arrow keeps it.
                     sidePane.current?.focus()

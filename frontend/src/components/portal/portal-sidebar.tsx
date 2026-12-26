@@ -8,8 +8,6 @@ import { DiscordIcon, GithubIcon, LinkedInIcon, XIcon } from '@/components/icons
 import { NavUser } from '@/components/nav-user'
 import { ChatHistory } from '@/components/portal/chat-history'
 import { Button } from '@/components/ui/button'
-import { useRoomHistory } from '@/hooks/useRoomHistory'
-import { useSessions, waitingOnOwnerCount } from '@/hooks/useSessions'
 import { useUser } from '@/lib/auth'
 import { CONSUMER_NAV, type NavEntry } from '@/lib/consumer-nav'
 import { DOCS_URL } from '@/lib/docs'
@@ -31,12 +29,11 @@ function isIn(pathname: string, entry: NavEntry) {
   return [entry.url, ...(entry.paths ?? [])].some(path => pathname === path || pathname.startsWith(`${path}/`))
 }
 
-function EntryLink({ entry, current, open, count, onClick, ref }: {
+function EntryLink({ entry, current, open, onClick, ref }: {
   entry: NavEntry
   current: boolean
   /** Its pages show below it. */
   open?: boolean
-  count?: number
   onClick: (event: MouseEvent) => void
   ref?: Ref<HTMLAnchorElement>
 }) {
@@ -48,13 +45,11 @@ function EntryLink({ entry, current, open, count, onClick, ref }: {
       prefetch={false}
       aria-current={current ? 'page' : undefined}
       aria-expanded={entry.pages ? open : undefined}
-      aria-label={count ? `${entry.name}, ${count} need input` : undefined}
       onClick={onClick}
       className={cn(ROW, open && 'text-foreground', current && 'bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent')}
     >
       <entry.icon className="size-[17px]" strokeWidth={1.6} />
       <span className="flex-1 truncate">{entry.name}</span>
-      {count ? <span className="rounded-md bg-status-warning-soft px-1.5 text-xs font-medium text-status-warning">{count}</span> : null}
       {entry.pages || entry.ownMenu ? <Arrow className="size-3.5 opacity-70" strokeWidth={1.6} /> : null}
     </Link>
   )
@@ -63,7 +58,6 @@ function EntryLink({ entry, current, open, count, onClick, ref }: {
 /** The whole menu, from the pages to the user. `onClose` closes it where it is a sheet, on a phone. */
 export function PortalSidebar({ onClose }: { onClose: () => void }) {
   const { user } = useUser()
-  const userId = user?.id ?? ''
   const pathname = usePathname()
   const groupId = useId()
 
@@ -84,13 +78,6 @@ export function PortalSidebar({ onClose }: { onClose: () => void }) {
     if (askedFor.current === (showsChat ? 'chat' : 'main')) (showsChat ? backRef : chatRef).current?.focus()
     askedFor.current = null
   }, [showsChat, pathname])
-
-  const rooms = useRoomHistory({ userId, enabled: Boolean(user) })
-  const sessions = useSessions({ userId, enabled: Boolean(user) })
-  const counts: Record<string, number | undefined> = {
-    [routes.chat]: rooms.data?.items.filter(item => item.status === 'awaiting_input').length,
-    [routes.sessions]: waitingOnOwnerCount(sessions.data?.sessions),
-  }
 
   const onEntryClick = (event: MouseEvent, entry: NavEntry) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
@@ -126,7 +113,7 @@ export function PortalSidebar({ onClose }: { onClose: () => void }) {
             </div>
             <EntryLink entry={NEW_CHAT} current={pathname === routes.chat} onClick={event => onEntryClick(event, NEW_CHAT)} />
             <div className="mt-2.5">
-              <ChatHistory enabled={Boolean(user)} userId={userId} onClose={onClose} />
+              <ChatHistory enabled={Boolean(user)} userId={user?.id ?? ''} onClose={onClose} />
             </div>
           </>
         ) : CONSUMER_NAV.map(({ label, entries }) => (
@@ -143,7 +130,6 @@ export function PortalSidebar({ onClose }: { onClose: () => void }) {
                       entry={entry}
                       current={inSection && !open}
                       open={open}
-                      count={counts[entry.url]}
                       onClick={event => onEntryClick(event, entry)}
                     />
                     {open ? (

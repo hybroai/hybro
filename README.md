@@ -130,10 +130,10 @@ agents stay inactive until one is saved. Open **Settings**, **Model provider**:
 1. **Provider:** OpenAI, Anthropic, or DeepSeek.
 2. **Connect:** OpenAI takes a ChatGPT sign-in or an API key. Anthropic and
    DeepSeek take an API key. If ChatGPT sign-in finishes on a `localhost:1455`
-   address that does not load, paste that address into the waiting panel.
-3. **Models:** save the text model. Image Generator also needs an image model.
+   address that does not load, paste that address into the window.
+3. **Models:** choose the text model. Image Generator also needs an image model.
 
-The provider applies at once.
+The last button, such as **Use OpenAI**, saves it, and it applies at once.
 
 <p align="center">
   <img src="assets/screenshots/settings.png" alt="Settings on Model provider, before a provider is set up" width="800">
@@ -179,7 +179,7 @@ agents yet.
   <img src="assets/screenshots/chat-input-request.png" alt="A chat waiting for the user's answer" width="800">
 </p>
 
-**Rules:** Allow, Deny, or Ask. Ask waits in **Sessions**.
+**Rules:** Allow, Deny, or Ask. Ask waits in **Notifications**.
 
 Bundled agents: Echo, Weather, Story, Travel Planner, Image Generator. All but
 Echo need a model provider; Image Generator also needs an image model.
@@ -202,7 +202,7 @@ token:
 ```
 
 The client can then find agents, send a message, and read the session. If a
-check rule holds a step, approve it in **Sessions**. Setup snippets for common
+check rule holds a step, approve it in **Notifications**. Setup snippets for common
 assistants are under **Access**. Tool list:
 [MCP details](backend/README.md#local-mcp-access).
 

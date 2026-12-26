@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
   getSessionRecord,
@@ -73,6 +73,15 @@ function isStepNotFound(error: unknown): boolean {
 
 export const recordKey = (sessionId: string) => ['session-record', sessionId] as const
 export const stepsKey = (sessionId: string) => ['session-steps', sessionId] as const
+
+/** Reads a session again wherever it shows, and the lists it is in. */
+export async function refreshSession(queryClient: QueryClient, sessionId: string): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: recordKey(sessionId) }),
+    queryClient.invalidateQueries({ queryKey: stepsKey(sessionId) }),
+    queryClient.invalidateQueries({ queryKey: ['sessions'] }),
+  ])
+}
 
 interface Options {
   /** Stops the reads while the session is deleted. */
@@ -213,13 +222,7 @@ export function useSessionConversation(sessionId: string, { removing = false, al
     if (readAll) void readAllMessages()
   }, [readAll])
 
-  const refresh = useCallback(async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: recordKey(sessionId) }),
-      queryClient.invalidateQueries({ queryKey: stepsKey(sessionId) }),
-      queryClient.invalidateQueries({ queryKey: ['sessions'] }),
-    ])
-  }, [queryClient, sessionId])
+  const refresh = useCallback(() => refreshSession(queryClient, sessionId), [queryClient, sessionId])
 
   return {
     record,

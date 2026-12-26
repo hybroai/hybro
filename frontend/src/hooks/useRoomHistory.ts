@@ -13,7 +13,8 @@ export function useRoomHistory({ userId, enabled }: { userId: string; enabled: b
     enabled,
     staleTime: 10_000,
     refetchOnWindowFocus: true,
+    // Never off: a chat in another window can start, and then wait for the owner.
     refetchInterval: (query) =>
-      query.state.data?.items.some((item) => ACTIVE_ROOM_STATUSES.has(item.status)) ? 10_000 : false,
+      query.state.data?.items.some((item) => ACTIVE_ROOM_STATUSES.has(item.status)) ? 10_000 : 30_000,
   })
 }

@@ -201,13 +201,15 @@ The application exposes one unprefixed route tree with these destinations:
 - `/settings/model-provider`, `/settings/configuration`, and
   `/settings/system`: instance Settings; `/settings` redirects to Model
   provider.
+- `/account`: the owner's name, email, password and signed-in browsers, reached
+  from the user menu.
 
 There is no host-based route rewrite. `/manage`, `/manage/agents*`, `/agents/new`
 and `/network/agents/*` are page-level `redirect()` routes that go to their
 canonical equivalents in one step. They are
 deprecated and will be removed in a later release. `src/lib/routes.ts` is the canonical route vocabulary
 (`overview`, `network`, `networkWith(query)`, `agents`, `agent(id)`,
-`addAgent`, `sessionsWith(filters)`, `connectMcp`, `connectApi`, `settings`,
+`addAgent`, `sessionsWith(filters)`, `connectMcp`, `connectApi`, `account`, `settings`,
 `settingsModelProvider`, `settingsConfiguration`, `settingsSystem`, `chat`,
 `room(id)`).
 
@@ -232,8 +234,7 @@ cycle, and then refreshes the agent inventory. Directly discovered
 id, it asks for consent and loads the script only after the user accepts; the
 choice is kept in `localStorage` under `cookie_consent`.
 
-The portal layout composes `SettingsDialogProvider` and `PortalFrame`
-directly.
+The portal layout renders `PortalFrame` directly.
 
 Notifications: transient feedback, including platform and backend errors, uses
 Sonner `toast` from the root `Toaster`. Errors that must stay visible inside a
@@ -244,7 +245,7 @@ Every portal route, `/about` and `/pricing` included, is drawn inside
 `PortalFrame` (`src/components/portal/portal-frame.tsx`):
 
 - A fixed top bar, `--topbar-height` (54px) high, with the logo, which opens the
-  Overview. It is fixed and not sticky because `html` has a `scroll-padding-top`
+  Overview, and the Notifications bell. It is fixed and not sticky because `html` has a `scroll-padding-top`
   of the same height: the browser would scroll the page to reach a focused
   element of a sticky bar.
 - The menu, `PortalSidebar`, below the bar at the left: 248px wide from 1024px,
@@ -281,12 +282,13 @@ src/components/
 |-- agents/                   # agents list, page of one agent, their side pane, the window "Add agent"
 |-- overview/                 # Overview page and its chart
 |-- sessions/                 # Sessions list (SessionsPage, MessageDots), its side pane (SessionPane) and session page (SessionPage)
+|-- notifications/            # NotificationsBell in the top bar, and its pane
 |-- networks/                 # Network workspace: toolbar, SVG graph, structure view, details panel, add-to-subnet menu, Agent picker
 |-- subnets/                  # one subnet dialog (create/edit), delete confirmation, room/chat dialog host
 |-- connect/                  # Access pages, per-assistant setups, copyable access materials
 |-- rules/                    # Rules page: ordered check rules, add/edit/delete/reorder
 |-- providers/                # React Query provider
-|-- settings/                 # Settings page sections, restart banner; Account dialog sections
+|-- settings/                 # Settings page sections and form rows, restart banner
 |-- setup/                    # model provider banners
 |-- room-page-shell.tsx       # room workspace shell
 |-- room-chat-input.tsx       # composer input, mentions, uploads
@@ -341,14 +343,15 @@ src/hooks/
 |-- useNetworks.ts             # owner-scoped subnet queries, agent inventory and directory, and confirmed CRUD writes
 |-- useNetworkUrlState.ts      # Network workspace URL state bound to the router
 |-- useGraphDisplayPrefs.ts    # graph label switches persisted in localStorage
-|-- useRoomHistory.ts          # shared room history query (menu, Chat badge)
+|-- useRoomHistory.ts          # shared room history query (chat history, Notifications)
 |-- useRoomFile.ts             # authenticated room-file blob and preview lifecycle
 |-- useAgentRows.ts            # every agent with its groups and its figures of the last 30 days
 |-- useAgentSessions.ts        # the sessions an agent's figure counts
 |-- useAgentChat.ts            # opens a new chat with one agent
 |-- useSessionUsage.ts         # the figures of the last 30 days, one read for every page
 |-- useUrlState.ts             # the state of a page in its URL
-|-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (menu badge, Overview), useSessionList (/sessions, in pages)
+|-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (Notifications, empty Overview), useSessionList (/sessions, in pages)
+|-- useNotifications.ts        # what waits for the owner in both lists, and its number
 |-- useSessionListUrlState.ts  # Sessions list view state bound to the URL
 |-- useRules.ts               # the owner's check rules in order (/rules)
 |-- useHitlInteractionController.ts # HITL questionnaire state reducer (lib/hitl/interaction-controller)
@@ -595,8 +598,8 @@ Agent names. Both surfaces expose the same `data-call-id` and normalized
 `data-status`, including cancellation.
 A call that waits for a check rule's answer arrives as a
 `tool_execution_update` with status `suspended`. It has no card in the chat:
-both surfaces show "Waiting for your decision", and the Trace row links
-to Sessions (`src/lib/turn-lifecycle/owner-wait.ts`).
+both surfaces show "Waiting for your decision", and the Trace row has a button
+that opens Notifications (`src/lib/turn-lifecycle/owner-wait.ts`).
 
 Canonical `model_decision` events fold into `TurnProjection.activity` entries of
 `kind:"decision"` (validated in `contract.ts`, folded in `fold.ts`, rendered by
@@ -1141,7 +1144,7 @@ segment.
     A poll reads every open page again in order, from the new cursors, so a
     session that moved to the top shows once; it runs every 15 s times the number
     of open pages, and after "Show more" (`showMore`), whose cursor can be old. The first page also holds older sessions
-    that wait for the owner, so rows are made unique by id. The menu badge and
+    that wait for the owner, so rows are made unique by id. Notifications and
     the empty Overview read their own unfiltered first page (`useSessions`).
   - *Filters* live in the URL (`src/lib/session-list-state.ts`,
     `useSessionListUrlState`), which builds each change on the last requested
@@ -1227,8 +1230,7 @@ segment.
     returns to the list; any other error keeps the page.
 
   Times are formatted in English (`src/lib/session-format.ts`) whatever the
-  browser locale. The menu's **Sessions** entry carries its own
-  badge with the number of sessions in `waiting_on_owner`; `useSessions` polls
+  browser locale. `useSessions` polls
   unconditionally every 15 s because sessions are created outside the app.
   Chat history excludes session containers because
   the backend history filters them out.
@@ -1267,15 +1269,62 @@ is reconciled to the template's current Agent IDs before selection. The card the
 selects the saved subnet in the group selector and prefills the composer; room creation and
 navigation do not occur until the user sends the message. A failed create re-reads the saved groups once and selects a subnet a concurrent tab created.
 
+### Notifications
+
+`NotificationsBell` stands at the right end of the top bar. Its number is the
+sessions in `waiting_on_owner` plus the chats in `awaiting_input`
+(`useNotifications`), one for each card of the pane. Nothing counts twice: the
+session of a chat's question is `needs_answer`, and a chat whose message a rule
+holds is `processing`. A list that fails leaves the number of the other one.
+
+The pane (`NotificationsPane` in `SidePane`; open or not is in
+`notifications-store`) answers held messages with `RuleDecision` and chat
+questions with `HitlResponseBar`, each interaction with its `client_request_id`.
+It keeps what it opened with, so that no button moves or changes under the
+owner's hand:
+
+- It waits up to 5 s for both lists and the first read of each card, 10 of each
+  group. A card whose first read is empty is left out; one whose read fails shows
+  a line with Retry.
+- Later reads only end a card: it stays, dimmed, with its result, until the pane
+  closes or gets new content. New content comes with **Show more** and Retry,
+  which first take the old cards away, and by itself only while the pane has no
+  card.
+- "Nothing is waiting for you." shows only while both lists could be read.
+- It closes with ×, the bell, Escape, a link in it, a new page, or a session's
+  Quickview.
+
+| Read | Key | When |
+|---|---|---|
+| Sessions list | `['sessions', userId]` | every 15 s |
+| Chat list | `['room-history', userId]` | every 10 s while a chat is active, else every 30 s |
+| Held messages of a session | `[...recordKey(id), 'held', build]` | for its card, every 10 s |
+| Questions of a chat | `['hitl-pending', id, build]` | for its card, every 10 s |
+
+`build` is a number for each new content, so a read from before a click is never
+used for it. When a card's read loses something, its list is read again.
+
+An answer can also come from another window, the session page or the chat. The
+backend takes only the first one, and the pane never claims a result it does not
+know:
+
+| Case | Held message | Chat question |
+|---|---|---|
+| Answered here | "You approved this message." or "You refused this message." | "Answer sent." or "You rejected this request." |
+| Answered elsewhere, or its run or session ended | "This message no longer waits for you." with the next read | "This question no longer waits for you." The form stays and is `inert` |
+| 409 | The same at once | A read decides: gone, or it can be sent again |
+| Lost connection or 5xx | "Hybro couldn't confirm your answer. Try again." and a read | "Hybro couldn't confirm your answers. Send them again." and a read; a 503 keeps its own text |
+| The chat in the same tab sends an answer | | `acquireHitlSubmissionFence` stops the second one |
+
+### The menu
+
 The menu is `PortalSidebar`. It draws the entries of `CONSUMER_NAV`
 (`src/lib/consumer-nav.ts`) in three groups; the entry of the open page has
 `aria-current` and a filled row:
 
 - **Overview** opens `/`.
-- Work: **Sessions** opens `/sessions` and shows how many sessions are in
-  `waiting_on_owner`. **Chat** opens `/chat`, is current on Room routes too, and
-  shows how many rooms are in `awaiting_input`, from the shared `useRoomHistory`
-  query. The count is part of the accessible name ("Chat, N need input").
+- Work: **Sessions** opens `/sessions`. **Chat** opens `/chat` and is current on
+  Room routes too. The menu has no numbers; the bell has (see Notifications).
 - Manage: **Agents**, **Network**, **Access** (`/connect/clients`, current on `/connect/*`),
   **Rules**, and **Settings**.
 
@@ -1297,7 +1346,7 @@ details use a side pane from 1024px and a bottom Sheet below that.
 
 Chat history uses the lightweight authenticated `GET /rooms`
 resource through the shared `useRoomHistory` TanStack Query hook (also used by
-the Chat badge). Each row shows the shared status indicator:
+Notifications). Each row shows the shared status indicator:
 `queued` is **Queued**, `processing` is **Running** (spinner only without
 reduced motion), `awaiting_input` is **Needs input** in the warning color,
 and `idle` shows nothing.
@@ -1310,7 +1359,8 @@ optimistically and roll back on failure. Active room states (`queued`,
 `processing`, and `awaiting_input`) are returned in the list payload, so rooms
 without active work remain unbadged and the menu does not issue per-room
 requests. The query refreshes on focus and
-polls every ten seconds only while an active state is present. Room creation
+polls every ten seconds while an active state is present, else every 30 seconds,
+because a chat in another window can start and then wait for the owner. Room creation
 cancels any in-flight history read and immediately upserts the new unpinned room
 with an activity value newer than the current cache. Auto-send navigation keeps
 that optimistic order until the first message succeeds; prefill-only creation
@@ -1580,46 +1630,56 @@ A status that cannot be read shows no notice.
 
 Every banner links to `/settings/model-provider`.
 
-`ModelProviderSection` (`src/components/settings/model-provider-section.tsx`)
-shows a status card and three numbered cards. `providerPhase` maps the status
-and the local login to the card: **Not set up** (amber), **Waiting for
-sign-in** (blue, a login is pending here), **Connected** (green), or **ChatGPT
-sign-in expired** (red, with **Sign in again**).
+`ProviderPage` (`src/components/settings/provider-page.tsx`) shows what is in
+use: the notice above without its link, the provider with "Connected with …",
+"Sign-in expired" or "Key needed", and the models. A choice in a model select
+saves at once with `api_key: null` or `login_id: null`, and the image size with
+`PUT /setup/image-size`, which applies after a restart. One save runs at a
+time; after a failure the old value comes back with the backend's `detail`
+below. Without a provider the page offers **Connect a provider**.
 
-1. Provider: radio cards for OpenAI, Anthropic, and DeepSeek.
-2. Connect: for OpenAI, a ChatGPT account / API key switch (ChatGPT account by
-   default).
-   - ChatGPT account: **Sign in with ChatGPT** opens a tab inside the click,
-     then `POST /setup/oauth/start` (a 409 `login_pending` resumes the pending
-     login) points it at the authorization URL; a blocked tab leaves a link.
-     The waiting panel polls `GET /setup/oauth/{id}` every 2 s, has **Cancel**
-     (`DELETE`), and a disclosure with the paste fallback for the
-     `localhost:1455` address (`POST /setup/oauth/complete`), open by default
-     when the listener is not bound. Once authenticated, the section posts the
-     recommended models with the login ID at once, so the login ends
-     connected. Connected shows **Sign in again**.
-   - API key: a password field and **Check and save** (`POST /setup/api-key`
-     with the Models card's values). The key is sent only in the request body
-     and cleared after a save. Connected shows "API key saved" and **Replace
-     key**; the backend exposes no part of the key.
-3. Models: disabled until the shown choice is connected. Text model on the
-   left (the first is marked recommended); image model and image size on the
-   right, disabled when the choice offers no image model. **Save models**
-   posts the models without a credential (`oauth/models` without a login ID,
-   or `api-key` with `api_key: null`), then `PUT /setup/image-size` when the
-   size changed, which applies after a restart.
+`ProviderDialog` (`provider-dialog.tsx`) changes the provider in two steps and
+exists only while it is open:
 
-A save writes the returned status into the query cache, so banners and composer
-gating update at once. Failures show the backend's safe `detail` under the card
-that failed.
+1. The provider, for OpenAI a ChatGPT account or an API key, and the key.
+   Another provider or method empties the key field, so a key goes only to the
+   provider it was typed for.
+2. The models: those in use when provider and method stay the same, else the
+   recommended ones.
+
+Nothing is saved before the last button (**Use OpenAI**, or **Save key** in the
+one-step window of **Replace key**), so what is in use stays until the backend
+has checked the new choice with a model call. The window copies the provider,
+method and models once when it opens; the 30-second status does not change an
+open window. The key lives only in the state of the window and goes out once,
+in a request body. The saves are plain calls and not `useMutation`, whose cache
+would keep the key.
+
+The two saves wait up to 90 s, longer than the backend checks. When an answer
+gets lost, `confirmSave` reads the status and counts the save as done if the
+status now shows it; a refusal of the backend always stands. A save writes the
+returned status into the query cache, so banners and composer gating update at
+once.
+
+`useChatGptLogin` (`src/hooks/useChatGptLogin.ts`) follows the ChatGPT sign-in.
+The backend holds it; the tab keeps only its id, in `sessionStorage`
+(`hybro.chatgpt-login`), so the sign-in goes on after the window was closed or
+the page reloaded. **Sign in with ChatGPT** opens a tab inside the click, then
+`POST /setup/oauth/start` (a 409 `login_pending` goes on with that sign-in)
+gives its address; while it waits, a link opens the same page again. While the window is open it
+reads `GET /setup/oauth/{id}` every 2 s, and offers the paste fallback for the
+`localhost:1455` address (`POST /setup/oauth/complete`), open when the listener
+is not bound. A finished sign-in leads to step 2 and saves nothing by itself.
+**Cancel** ends it with `DELETE`; ×, Escape and a click outside only close the
+window. The id is forgotten when the sign-in ends, and after a save in the
+window.
 
 ### Settings page
 
-`/settings/*` shares `src/app/(portal)/settings/layout.tsx`: the route page,
-then `RestartBanner` and `SettingsPanes`. The route pages draw the "Settings"
-title and set the window title; the menu lists them. `SettingsPanes` mounts a
-section on its first visit and hides it on the other pages, so a ChatGPT sign-in in progress and unsaved
-Configuration edits survive moving between them.
+`/settings/*` shares the page container in
+`src/app/(portal)/settings/layout.tsx`. Each route page draws `SettingsPage`:
+title, `RestartBanner`, content. `FormGroup2` and `Field` (`form-rows.tsx`) are
+the rows of the Model provider and Account pages.
 
 Configuration and System read `GET {api_prefix}/settings` through
 `useInstanceSettings` (`src/hooks/useInstanceSettings.ts`, key
@@ -1649,27 +1709,27 @@ during the restart.
   Hybro** card (`POST /settings/restart`, image only), and About links. The
   view's `notices` are not shown.
 - `RestartBanner` shows a restart in progress, a failed restart with its error,
-  saved changes waiting for a restart with **Restart now**, and, after each
-  restart this page saw finish, a dismissible confirmation. When that restart
-  applied `frontend.*` fields, which the browser reads once per page load, the
-  confirmation asks for a reload with **Reload page** instead. A provider save
-  invalidates the settings view, so an image size change shows here at once.
-  Saves and restart requests cancel in-flight settings fetches before writing
+  and saved changes waiting for a restart with **Restart now**. A toast says
+  when a restart that this page saw has ended. `frontend.*` fields are read
+  once per page load, so when a value in use differs from the page's
+  `publicConfig()`, the note offers **Reload page** (only where Hybro can
+  restart itself). A provider save invalidates the settings view, so an image
+  size change shows here at once. Saves and restart requests cancel in-flight settings fetches before writing
   their result; a refused restart rereads the view, so a restart another tab
   started shows here. Every restart
   control shares one mutation key, so while the request is open (the backend
   checks the configuration first) all of them show the restart as starting.
 
-### Account dialog
+### Account page
 
-The user menu's **Account** item opens `SettingsDialog` through
-`SettingsDialogProvider`, rendered outside the phone menu. It has Profile,
-Password, and Sessions panes, all kept mounted, and each calls the `/auth`
-routes. Profile changes the name and email (`PATCH /auth/profile`), then
-refreshes the session. Password needs the current password and signs out
-every other browser. Sessions lists the signed-in browsers, marks this one
-**Current**, and revokes the others. The danger zone stays hidden: the owner
-account cannot be deleted.
+The user menu's **Account** item links to `/account` (`AccountPage`,
+`src/components/account/`). Profile changes the name and email (`PATCH
+/auth/profile`), then refreshes the session. **Change password** opens a window
+that needs the current password; it signs out every other browser. Signed-in
+browsers lists them (`GET /auth/browsers`). This browser has no button there,
+so **Sign out** in the user menu is the one way to sign it out. **Sign out all
+others** asks first, then reads the list again and sends one `DELETE /auth/browsers/{id}` for each other
+browser; a 404 counts as done, and another error stops it.
 
 ### Sign-in and setup
 
@@ -1928,10 +1988,13 @@ question text and answer controls through the shadcn `Questionnaire` primitive c
 inside one flat bordered card (`HitlResponseBar`). Several
 questions in one interaction show as header tabs that mark answered questions; choices
 show their labels, descriptions, and number shortcuts; `allow_other` adds an Other row
-with its own text field; optional questions offer Skip (or Skip and send on the last
-one) and are left out of the submitted answers. A single approval or yes/no
+with its own text field. Every question needs an answer, also one an Agent marks
+optional: the backend refuses an interaction with one missing. A single approval or yes/no
 question is a decision card instead: the prompt with two buttons (Approve and a red
-Reject, or Confirm and Decline) that send the answer in one click. Presentation fields from the
+Reject, or Confirm and Decline) that send the answer in one click; its hidden
+characters show as "?". A question that appears takes the focus, but not from a text
+box or a dialog outside the card. After a lost connection or a 5xx other than 503 the
+card says that Hybro couldn't confirm the answers. Presentation fields from the
 `hitl_request` frame, snapshot requests, and pending rows are parsed once by
 `parseHitlPresentation` (`src/lib/hitl/presentation.ts`) into the message entity's
 `hitlPresentation`. On other cards the red Reject asks for confirmation before

@@ -183,22 +183,23 @@ def too_long(question: SessionQuestion, public_text: Callable[[str], str]) -> bo
 
 
 def awaiting_input(turn: ChatTurn) -> bool:
-    """Whether the turn shows a card and no Step other than the card's own
-    works."""
+    """Whether the turn shows a card and every Step with no end has an open
+    card, shown or queued: all of it waits for the person."""
 
-    shown = next((card for card in turn.questions if card.status == "shown"), None)
-    if shown is None or turn.loop_state is None:
+    if turn.loop_state is None or not any(
+        card.status == "shown" for card in turn.questions
+    ):
         return False
     # Entries carry the model's call id; a join shares its parent's Step.
     steps = {call.model_call_id: call.step_id for call in turn.calls}
+    asking = {card.step_id for card in turn.questions if card.open and card.step_id}
     for batch in turn.loop_state.tool_batches:
         for entry in batch.entries:
             if entry.state in ("terminal", "waiting_external", *PARKED_STATES):
                 continue
             if entry.tool_name == REQUEST_USER_INPUT_TOOL_NAME:
                 continue
-            step_id = steps.get(entry.call_id)
-            if shown.step_id is not None and step_id == shown.step_id:
+            if steps.get(entry.call_id) in asking:
                 continue
             return False
     return True
