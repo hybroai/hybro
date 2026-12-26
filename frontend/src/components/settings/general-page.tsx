@@ -250,7 +250,7 @@ export function GeneralPage() {
       className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
       onClick={() => submit(restartToo)}
     >
-      {main && save.isPending ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
+      {save.isPending && save.variables.restart === restartToo ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
       {label}
     </Button>
   )
