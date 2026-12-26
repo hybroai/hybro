@@ -13,6 +13,7 @@ import asyncio
 import hmac
 import json
 import logging
+import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
@@ -20,7 +21,7 @@ from datetime import datetime
 
 from bson import ObjectId
 
-from common.observability import sanitize_text
+from common.observability import is_sensitive_key, sanitize_text
 from common.observability.job_runs import job_runs
 from common.observability.sinks import LogEntry, RingBufferSink
 from common.utils.time import utcnow
@@ -56,6 +57,7 @@ AGENT_ITEMS_MAX = 200
 AGENT_NAME_LIMIT = 80
 # The smallest configured token ``token_matches`` accepts, in bytes.
 MIN_TOKEN_BYTES = 32
+_ADDRESS_PATTERN = re.compile(r"(?i)https?://[^\s\"]*")
 
 
 @dataclass(frozen=True)
@@ -127,12 +129,27 @@ def _record_filter(query: RecordQuery) -> RecordFilter:
     )
 
 
+def _without_addresses(value: object, key: str = "") -> object:
+    """A stored value as the writer hides it today, and no address in its texts."""
+    if is_sensitive_key(key, value):
+        return "[REDACTED]"
+    if isinstance(value, str):
+        return _ADDRESS_PATTERN.sub("[REDACTED]", value)
+    if isinstance(value, dict):
+        return {name: _without_addresses(child, name) for name, child in value.items()}
+    if isinstance(value, list):
+        return [_without_addresses(child, key) for child in value]
+    return value
+
+
 def _fields(fields_json: object) -> dict[str, object]:
     try:
         fields = json.loads(str(fields_json))
     except ValueError:
         return {}
-    return fields if isinstance(fields, dict) else {}
+    if not isinstance(fields, dict):
+        return {}
+    return {name: _without_addresses(value, name) for name, value in fields.items()}
 
 
 def _record(document: Mapping[str, object], record_id: str) -> DiagnosticRecord:

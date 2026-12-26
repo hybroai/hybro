@@ -392,6 +392,55 @@ async def test_documents_map_to_records():
     assert datetime.fromisoformat(rendered["items"][0]["timestamp"]).tzinfo
 
 
+ADDRESS = "https://agent.example:9001/k/PRIVATE_SENTINEL"
+
+
+async def _read(fields: dict) -> dict:
+    document = _document(1, fields_json=json.dumps(fields))
+    repository = _Repository([document])
+    [record] = (
+        await _service(repository=repository).logs(RecordQuery(), source="store")
+    ).items
+    return record.fields
+
+
+async def test_an_old_entry_shows_no_address():
+    fields = await _read(
+        {
+            "agent_url": ADDRESS,
+            "nested.agent_url": ADDRESS,
+            "nested": {"url": ADDRESS, "list": [ADDRESS, {"original_url": ADDRESS}]},
+            "message": f"Client error for url '{ADDRESS}' and HTTP://{ADDRESS[8:]}, 503",
+            "glued": f"url_{ADDRESS}'s",
+        }
+    )
+
+    assert fields["agent_url"] == "[REDACTED]"
+    assert fields["nested.agent_url"] == "[REDACTED]"
+    assert fields["nested"] == {
+        "url": "[REDACTED]",
+        "list": ["[REDACTED]", {"original_url": "[REDACTED]"}],
+    }
+    assert fields["message"] == ("Client error for url '[REDACTED] and [REDACTED] 503")
+    assert "agent.example" not in json.dumps(fields)
+    assert "PRIVATE_SENTINEL" not in json.dumps(fields)
+
+
+async def test_a_read_keeps_ordinary_words():
+    words = {
+        "note": "The url is missing: http and https",
+        "agent_card": "agent_card",
+        "tool": "curl",
+        "route": "/api/v1/sessions",
+        "llm_calls": 3,
+        "ok": True,
+        "none": None,
+        "list": ["a", 1.5],
+    }
+
+    assert await _read(words) == words
+
+
 async def test_next_before_is_set_only_on_a_full_page():
     documents = [_document(3), _document(2)]
     repository = _Repository(documents)
