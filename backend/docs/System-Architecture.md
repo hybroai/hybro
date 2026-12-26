@@ -4180,7 +4180,8 @@ waiting rows and the count, so they always agree.
   `active_since` (a date-time with an offset, from 2000-01-01 to 2100-01-01): last
   activity at or after it. `failed=true`: the Sessions the usage below counts as
   `failed`, by the same function, closed ones too. It is not stored: the states of
-  every Session that fits the rest are read first, so give `active_since` with it.
+  every Session that fits the rest are read first, as the usage reads them, so give
+  `active_since` with it.
   `client_id` reads `core_session_client_activity`.
 - `total` counts every Session that fits, whatever `before` is.
 - Paging. `next_cursor` is the last activity in milliseconds and the id of the last of
@@ -4193,9 +4194,10 @@ waiting rows and the count, so they always agree.
   counts them all.
 
 The owner's usage (`usage_for_owner`). It reads the Sessions last active since the first
-of 30 calendar days in the caller's time zone, on `core_session_activity`, then their
-Steps' summaries 500 Sessions at a time; `session/usage.py` adds them up. Nothing is
-stored, and it is not one snapshot. The time zones come from the `tzdata` package: the
+of 30 calendar days in the caller's time zone, with their Steps' summaries, 500
+Sessions at a time on `core_session_activity`; `session/usage.py` adds them up. The
+oldest activity comes first: it only rises, so a Session that changes meanwhile is met
+again later, and counts once. Nothing is stored, and it is not one snapshot. The time zones come from the `tzdata` package: the
 image's system has none.
 
 - A Session counts on the day of its last activity (one after today on the last day),

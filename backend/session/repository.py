@@ -146,7 +146,7 @@ class MongoSessionRepository:
         self,
         where: SessionFilter,
         *,
-        limit: int | None,
+        limit: int,
         before: tuple[datetime, str] | None = None,
     ) -> list[SessionRecord]:
         """The ``limit`` Sessions of latest activity, newest first; with ``before``,
@@ -162,6 +162,30 @@ class MongoSessionRepository:
         documents = await self._mongo.collection(SESSIONS_COLLECTION).find(
             query,
             sort=[("last_activity_at", -1), ("session_id", 1)],
+            limit=limit,
+        )
+        return [SessionRecord.from_doc(document) for document in documents]
+
+    async def oldest(
+        self,
+        where: SessionFilter,
+        *,
+        limit: int,
+        after: tuple[datetime, str] | None = None,
+    ) -> list[SessionRecord]:
+        """``newest`` from its other end: the ``limit`` Sessions of earliest activity,
+        oldest first; with ``after``, only those this order puts after that point."""
+        query = _query(where)
+        if after is not None:
+            at, session_id = after
+            query["last_activity_at"] = {"$gte": at}
+            query["$or"] = [
+                {"last_activity_at": {"$gt": at}},
+                {"session_id": {"$lt": session_id}},
+            ]
+        documents = await self._mongo.collection(SESSIONS_COLLECTION).find(
+            query,
+            sort=[("last_activity_at", 1), ("session_id", -1)],
             limit=limit,
         )
         return [SessionRecord.from_doc(document) for document in documents]
