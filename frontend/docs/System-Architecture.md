@@ -163,7 +163,7 @@ src/app/
     |-- rules/page.tsx           # Rules: the owner's check rules
     |-- connect/mcp/page.tsx
     |-- connect/api/page.tsx
-    |-- settings/layout.tsx      # Settings title, section tabs, restart banner
+    |-- settings/layout.tsx      # page content, restart banner, Settings sections
     |-- settings/page.tsx        # redirect -> /settings/model-provider
     |-- settings/model-provider/page.tsx
     |-- settings/configuration/page.tsx
@@ -196,7 +196,7 @@ The application exposes one unprefixed route tree with these destinations:
   error page. Search updates replace the history entry; other params push one.
 - `/network/agents/[id]` and `/network/agents/new`: agent detail and remote
   agent registration.
-- `/chat` and `/room/[id]`: Chats (chat home and room workspace).
+- `/chat` and `/room/[id]`: Chat (chat home and room workspace).
 - `/connect/mcp` and `/connect/api`: Access pages (MCP and API tabs).
 - `/settings/model-provider`, `/settings/configuration`, and
   `/settings/system`: instance Settings; `/settings` redirects to Model
@@ -231,7 +231,7 @@ cycle, and then refreshes the agent inventory. Directly discovered
 id, it asks for consent and loads the script only after the user accepts; the
 choice is kept in `localStorage` under `cookie_consent`.
 
-The portal layout composes `SidebarProvider` and `SettingsDialogProvider`
+The portal layout composes `SettingsDialogProvider` and `PortalFrame`
 directly.
 
 Notifications: transient feedback, including platform and backend errors, uses
@@ -239,8 +239,19 @@ Sonner `toast` from the root `Toaster`. Errors that must stay visible inside a
 page or dialog use the `Alert` primitive. Agent task failures and rejections are
 not toasted; they render in the conversation as part of the agent's turn.
 
-Every portal route shares `PortalSidebar` and `SidebarInset`; the inset contains `PortalHeader` and the route content.
-There is no separate workspace shell or route-classified navigation renderer.
+Every portal route, `/about` and `/pricing` included, is drawn inside
+`PortalFrame` (`src/components/portal/portal-frame.tsx`):
+
+- A fixed top bar, `--topbar-height` (54px) high, with the logo, which opens the
+  Overview. It is fixed and not sticky because `html` has a `scroll-padding-top`
+  of the same height: the browser would scroll the page to reach a focused
+  element of a sticky bar.
+- The menu, `PortalSidebar`, below the bar at the left: 248px wide from 1024px,
+  212px below that. It is sticky and always shown.
+- `main` with the page. The window scrolls, not `main`.
+- Below 768px the menu is a Radix `Sheet` under the bar, opened by the **Menu**
+  button, its trigger, which gets the focus back. It closes when a link opens a
+  page, and stays open for Settings and Chat, which open more of the menu.
 
 `(portal)/layout.tsx` wraps every portal route in `AuthProvider` and one
 `AuthGate`. The gate reads `GET /auth/status`: signed out, it replaces the
@@ -254,10 +265,9 @@ through `session-events.ts`; the provider reloads the status and the gate
 opens sign-in. A reload that fails after the first load keeps the portal as
 it is.
 
-Signed-out marketing pages
-use their public header; signed-in pages share the side menu. Desktop pages have
-no additional header, while mobile pages use the existing header and sidebar
-trigger. Individual pages own their sizing, scrolling, and business content.
+Next.js scrolls to the top on a page change only when the page segment draws
+something, so each Settings page draws its title. Individual pages own their
+sizing and business content.
 
 ## 6. Component Organization
 
@@ -266,7 +276,7 @@ src/components/
 |-- ui/                       # shadcn/ui primitives
 |-- conversation/             # turn/timeline rendering system
 |-- composer/                 # chat composer shell and HITL response bar
-|-- portal/                   # shared sidebar, header, footer, ChatHistory
+|-- portal/                   # frame (top bar and menu), footer, ChatHistory
 |-- overview/                 # Overview page and static mini topology
 |-- sessions/                 # Inbox list (SessionsTablePage) and ticket (SessionRecordView)
 |-- networks/                 # Network workspace: toolbar, SVG graph, structure view, details panel, add-to-subnet menu, Agent picker
@@ -274,7 +284,7 @@ src/components/
 |-- connect/                  # Access pages, per-assistant setups, copyable access materials
 |-- rules/                    # Rules page: ordered check rules, add/edit/delete/reorder
 |-- providers/                # React Query provider
-|-- settings/                 # Settings page sections, tabs, restart banner; Account dialog sections
+|-- settings/                 # Settings page sections, restart banner; Account dialog sections
 |-- setup/                    # model provider banners
 |-- room-page-shell.tsx       # room workspace shell
 |-- room-chat-input.tsx       # composer input, mentions, uploads
@@ -290,17 +300,13 @@ src/components/
 |-- markdown-content.tsx
 |-- part-renderer.tsx
 |-- mode-selector.tsx
-|-- nav-agent.tsx
-|-- nav-user.tsx
-|-- nav-docs-button.tsx
-|-- nav-discord-button.tsx
+|-- nav-user.tsx              # user menu: Account, Theme, Sign out
 |-- auth/                       # sign-in form, setup form, plain-HTTP warning
 |-- use-case-card.tsx
 |-- fade-in-section.tsx
 |-- cookie-banner.tsx
+|-- logo.tsx                  # "HYBRO" in its two colors: top bar, Chat start page
 |-- theme-provider.tsx
-|-- theme-toggle.tsx
-|-- logo.tsx
 `-- icons.tsx
 ```
 
@@ -333,9 +339,9 @@ src/hooks/
 |-- useNetworks.ts             # owner-scoped subnet queries, agent inventory and directory, and confirmed CRUD writes
 |-- useNetworkUrlState.ts      # Network workspace URL state bound to the router
 |-- useGraphDisplayPrefs.ts    # graph label switches persisted in localStorage
-|-- useRoomHistory.ts          # shared room history query (sidebar, Chats badge, Overview)
+|-- useRoomHistory.ts          # shared room history query (menu, Chat badge, Overview)
 |-- useRoomFile.ts             # authenticated room-file blob and preview lifecycle
-|-- useSessions.ts             # owner session list, polled every 15 s (sidebar badge, Overview, /sessions)
+|-- useSessions.ts             # owner session list, polled every 15 s (menu badge, Overview, /sessions)
 |-- useSessionListUrlState.ts  # Inbox list view state bound to the URL
 |-- useRules.ts               # the owner's check rules in order (/rules)
 |-- useHitlInteractionController.ts # HITL questionnaire state reducer (lib/hitl/interaction-controller)
@@ -1004,7 +1010,7 @@ Other library modules:
 - `log.ts`: browser logger, ring buffer, and `X-Request-ID` helpers.
 - `routes.ts`: canonical public and management route vocabulary.
 - `utils.ts`: `cn`, `getApiUrl`, and formatting helpers.
-- `consumer-nav.ts`, `nav-items.ts`: top-level navigation configuration.
+- `consumer-nav.ts`: the entries of the main menu.
 - `agent-inventory.ts`: shared registered/discovered inventory merge and visibility
   policy for the Agents page and Network graph.
 - `system-agents.ts`: system/supervisor agent classification.
@@ -1077,7 +1083,7 @@ The `(portal)` route group provides one shared shell without adding a URL
 segment.
 
 - `/`: Overview, stacked line by line: a visible title with **Add agent** and
-  **New chat**; four clickable tiles in the side-menu order Chats (how many
+  **New chat**; four clickable tiles, Chats (how many
   need input), Inbox (open sessions, and how many need you; opens `/sessions`
   filtered to Needs you when any do), Agents (offline count when any), and MCP
   gateway (its status, plus "Check the connection" only when it is not ready).
@@ -1089,7 +1095,7 @@ segment.
   provider setup). Derivation lives
   in `src/lib/overview.ts`. Call counts are the agent's `call_count`, which
   counts every orchestrator agent call from Chat and Sessions once it finishes.
-- The header logo links to the Overview at `/`. The public product page is not
+- The logo in the top bar links to the Overview at `/`. The public product page is not
   part of this app; `/core` has no route and returns 404.
 - `/chat` and `/room/[id]`: chat creation and real-time room workspace.
 - `/sessions` and `/sessions/[id]`: client sessions opened through MCP,
@@ -1125,7 +1131,7 @@ segment.
   active sessions plus those waiting on the owner. A client filter is asked
   of the backend (`client_id`, one per chosen client), so a client whose
   sessions are not among the 100 still lists them; the unfiltered list keeps
-  the query key the sidebar badge and the Overview share, and a filtered list
+  the query key the menu badge and the Overview share, and a filtered list
   is keyed by its sorted ids and keeps the previous rows on screen while it
   loads (showing loading rows, not an empty result, when none of them is the
   chosen clients'). The URL keeps each client id the backend accepts once, at
@@ -1206,7 +1212,7 @@ segment.
   while an open session's record reads idle but a loaded Step is still active, the
   status shown is that Step's. Times are formatted in English
   (`src/lib/session-format.ts`)
-  whatever the browser locale. The sidebar **Inbox** entry carries its own
+  whatever the browser locale. The menu's **Inbox** entry carries its own
   badge with the number of sessions in `waiting_on_owner`; `useSessions` polls
   unconditionally every 15 s because sessions are created outside the app.
   Chat history and the Overview Chats tile exclude session containers because
@@ -1255,65 +1261,48 @@ is reconciled to the template's current Agent IDs before selection. The card the
 selects the saved subnet in the group selector and prefills the composer; room creation and
 navigation do not occur until the user sends the message. A failed create re-reads the saved groups once and selects a subnet a concurrent tab created.
 
-The shared side menu is `PortalSidebar`, a 14.5rem Sidebar with a 4rem
-icon-only collapsed state. `NavAgent` renders the seven flat `CONSUMER_NAV`
-destinations; icons take the text color, and the active item is filled:
+The menu is `PortalSidebar`. It draws the entries of `CONSUMER_NAV`
+(`src/lib/consumer-nav.ts`) in three groups; the entry of the open page has
+`aria-current` and a filled row:
 
-- **Overview** opens `/` (exact match only).
-- **Network** opens `/network` and stays active on `/network/*`.
-- **Chats** opens `/chat` and remains active on Room routes. It shows a count
-  badge (a dot when collapsed) for rooms with `awaiting_input` status, read from
-  the shared `useRoomHistory` query; the accessible name becomes
-  "Chats, N need input".
-- **Inbox** opens `/sessions` and stays active on `/sessions/*`. It lists the
-  sessions that outside clients open through MCP or the Sessions API and shows
-  a count badge for sessions in `waiting_on_owner`. The table's columns appear by
-  the table's own width, so a name keeps its room beside an open sidebar.
-- **Rules** opens `/rules`, the owner's check rules.
-- **Access** opens `/connect/mcp` and stays active on `/connect/*`.
-- **Settings** opens `/settings/model-provider` and stays active on
-  `/settings/*`.
+- **Overview** opens `/`.
+- Work: **Inbox** opens `/sessions` and shows how many sessions are in
+  `waiting_on_owner`. **Chat** opens `/chat`, is current on Room routes too, and
+  shows how many rooms are in `awaiting_input`, from the shared `useRoomHistory`
+  query. The count is part of the accessible name ("Chat, N need input").
+- Manage: **Network**, **Access** (`/connect/clients`, current on `/connect/*`),
+  **Rules**, and **Settings**.
 
-The order tells the story in sequence: Chats is where a new user starts, the
-Inbox fills once a client is set up, Rules decide which agent calls go out,
-and Access is where that client is set up. Settings comes last because it configures the instance itself.
+Two entries open more of the menu:
 
-The same primary menu is used on `/about`, the other existing portal pages, and
-the feature pages. Chat and Room routes add a separate History column
-immediately to its right on desktop. That column has no collapse control and
-stays visible when the primary sidebar collapses. It starts with a secondary
-**New chat** action button that opens `/chat`; it is a page action rather than a
-navigation item, so it never mirrors the primary menu's active styling.
-Network, Inbox, and Access do not add a second column. The Logo, primary collapse control,
-Documentation, Discord/community, and full user panel retain their original
-shared components.
+- **Settings** (`pages`) shows Model provider, Configuration and System below it
+  while one of them is the open page.
+- **Chat** (`ownMenu`) replaces the main menu on `/chat` and Room routes with a
+  back arrow, **New chat**, and the chat history. The arrow shows the main menu
+  without leaving the chat. The focus moves to the arrow, or to **Chat** on the
+  way back.
 
-`NavAgentItem` supports grouped links (`Collapsible` and `SidebarMenuSub`), but
-`CONSUMER_NAV` uses only direct links. Link
-selection closes the mobile Sheet. The existing mobile header and Sidebar-owned
-Sheet are shared across routes rather than replaced by a workspace-specific drawer.
+A click on either entry inside its own section folds or opens that part again
+without leaving the page. The next page opens it again; nothing is stored.
 
-Opening an Agent response detail collapses only the primary sidebar; the History
-column remains visible. Closing the detail restores the primary sidebar state.
-On mobile, History is shown inside the existing navigation Sheet to avoid a
-two-column drawer, with the same list folding. Agent details use a bottom Sheet. Page content, Room workflows, and
-`client_request_id` correlation are independent of the navigation structure.
+Below the scrolling part are the documentation link, the community links and the
+user menu (`NavUser`). Opening an Agent response does not change the menu; the
+details use a side pane from 1024px and a bottom Sheet below that.
 
 Chat history uses the lightweight authenticated `GET /rooms`
 resource through the shared `useRoomHistory` TanStack Query hook (also used by
-the Chats badge and the Overview). Each row shows the shared status indicator:
+the Chat badge and the Overview). Each row shows the shared status indicator:
 `queued` is **Queued**, `processing` is **Running** (spinner only without
 reduced motion), `awaiting_input` is **Needs input** in the warning color,
 and `idle` shows nothing.
 Pinned rooms render above Recent rooms; desktop drag handles persist pinned order
 through the reorder mutation while Recent is derived from descending
 `last_activity_at`. The History header folds and unfolds the conversation list
-only; the column and its heading stay in place, so folding never hides the
-secondary navigation. Rename, pin/unpin, reorder, and delete mutations update
+only. Rename, pin/unpin, reorder, and delete mutations update
 the query cache
 optimistically and roll back on failure. Active room states (`queued`,
 `processing`, and `awaiting_input`) are returned in the list payload, so rooms
-without active work remain unbadged and the sidebar does not issue per-room
+without active work remain unbadged and the menu does not issue per-room
 requests. The query refreshes on focus and
 polls every ten seconds only while an active state is present. Room creation
 cancels any in-flight history read and immediately upserts the new unpinned room
@@ -1622,16 +1611,11 @@ that failed.
 
 ### Settings page
 
-`/settings/*` shares `src/app/(portal)/settings/layout.tsx`: the "Settings"
-title, `SettingsTabs` (a top tab bar, `nav` "Settings sections", the current
-tab marked `aria-current`), then `RestartBanner` and `SettingsPanes`. The route
-pages only set the title; `SettingsPanes` mounts a section on its first visit
-and hides it on other tabs, so a ChatGPT sign-in in progress and unsaved
-Configuration edits survive switching tabs. The Model
-provider tab carries a dot in the provider status color; the Configuration tab
-carries an amber dot while saved changes wait for a restart. A tab with a dot
-names its state in its accessible name, for example "Configuration (restart
-pending)".
+`/settings/*` shares `src/app/(portal)/settings/layout.tsx`: the route page,
+then `RestartBanner` and `SettingsPanes`. The route pages draw the "Settings"
+title and set the window title; the menu lists them. `SettingsPanes` mounts a
+section on its first visit and hides it on the other pages, so a ChatGPT sign-in in progress and unsaved
+Configuration edits survive moving between them.
 
 Configuration and System read `GET {api_prefix}/settings` through
 `useInstanceSettings` (`src/hooks/useInstanceSettings.ts`, key
@@ -1675,7 +1659,7 @@ during the restart.
 ### Account dialog
 
 The user menu's **Account** item opens `SettingsDialog` through
-`SettingsDialogProvider`, rendered outside the sidebar tree. It has Profile,
+`SettingsDialogProvider`, rendered outside the phone menu. It has Profile,
 Password, and Sessions panes, all kept mounted, and each calls the `/auth`
 routes. Profile changes the name and email (`PATCH /auth/profile`), then
 refreshes the session. Password needs the current password and signs out
@@ -1764,6 +1748,7 @@ tests/
 |   |-- error-handling.spec.ts
 |   |-- functional-hitl-workflow.spec.ts
 |   |-- mcp-connection.spec.ts
+|   |-- keyboard-focus.spec.ts
 |   |-- networks.spec.ts
 |   |-- portal-routing.spec.ts
 |   |-- room.spec.ts

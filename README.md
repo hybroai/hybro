@@ -164,7 +164,7 @@ Open **Network** and **Add agent** to register an A2A agent you already run.
   <img src="assets/screenshots/network.png" alt="The Network page with two agent teams" width="800">
 </p>
 
-Then open **Chats**, select **New chat**, and ask once. Type `@` to mention an
+Then open **Chat**, select **New chat**, and ask once. Type `@` to mention an
 agent, or keep **All agents**.
 
 <p align="center">
