@@ -6,15 +6,17 @@ import { roomStatusView, agentStatusView } from '@/lib/status'
 afterEach(cleanup)
 
 describe('StatusIndicator', () => {
-  it('renders a neutral label next to the dot', () => {
-    render(<StatusIndicator view={agentStatusView('active')} />)
-    const label = screen.getByText('Online')
-    expect(label.className).not.toContain('text-status')
+  it('draws the icon and the label in the color of the state', () => {
+    const { container } = render(<StatusIndicator view={agentStatusView('active')} />)
+    expect(screen.getByText('Online').parentElement).toHaveClass('text-status-online')
+    expect(container.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('colors only the Needs input label', () => {
-    render(<StatusIndicator view={roomStatusView('awaiting_input')!} />)
-    expect(screen.getByText('Needs input').className).toContain('text-status-warning')
+  it('turns the icon of a running state only, and never with reduced motion', () => {
+    const running = render(<StatusIndicator view={roomStatusView('processing')!} />)
+    expect(running.container.querySelector('svg')).toHaveClass('motion-safe:animate-spin')
+    const waiting = render(<StatusIndicator view={roomStatusView('awaiting_input')!} />)
+    expect(waiting.container.querySelector('svg')).not.toHaveClass('motion-safe:animate-spin')
   })
 
   it('keeps an accessible label when hidden visually', () => {

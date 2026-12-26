@@ -92,7 +92,7 @@ export function selectAgentResponseDetail(
 
   const baseDisplay = mapAgentDisplayProps(agent)
   const display = isBufferStreaming(effectiveBuffer)
-    ? { ...baseDisplay, label: 'Streaming' }
+    ? { ...baseDisplay, label: 'Streaming', tone: 'running' as const }
     : baseDisplay
 
   return {

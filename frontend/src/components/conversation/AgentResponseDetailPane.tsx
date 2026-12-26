@@ -10,9 +10,10 @@ import { PartRenderer } from '@/components/part-renderer'
 import { filterDuplicateTextArtifacts } from '@/lib/artifacts/filter-display-artifacts'
 import { AgentSourceBadge } from '@/components/agent-source-badge'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
+import { StatusIndicator } from '@/components/status-indicator'
 import { cn } from '@/lib/utils'
 import { routes } from '@/lib/routes'
-import type { AgentDisplayProps, AgentResponseDetail } from '@/lib/selectors/conversation-types'
+import type { AgentResponseDetail } from '@/lib/selectors/conversation-types'
 import type { Agent } from '@/lib/types/agent'
 import { useDetailPaneScroll } from '@/hooks/useDetailPaneScroll'
 
@@ -128,14 +129,6 @@ function AgentResponseDetailHeader({
   const iconUrl = catalogAgent?.icon_url || undefined
   const [taskExpanded, setTaskExpanded] = useState(false)
 
-  const toneColors: Record<AgentDisplayProps['tone'], string> = {
-    accent: 'hsl(var(--color-primary))',
-    muted: 'var(--conversation-agent-green)',
-    neutral: 'var(--conversation-text-muted)',
-    danger: 'var(--conversation-danger)',
-    warning: 'var(--conversation-agent-yellow)',
-  }
-
   return (
     <div
       className="conversation-detail-agent-header"
@@ -176,9 +169,8 @@ function AgentResponseDetailHeader({
             className="conversation-detail-status-pill ml-auto"
             role="status"
             aria-label={detail.display.ariaLabel}
-            style={{ color: toneColors[detail.display.tone] }}
           >
-            {detail.display.label}
+            <StatusIndicator view={detail.display} />
           </span>
           <button
             type="button"

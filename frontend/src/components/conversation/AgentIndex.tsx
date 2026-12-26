@@ -40,23 +40,23 @@ function IndexRow({
   const canonicalDisplay: AgentDisplayProps | undefined = result.executionStatus
     ? ({
         running: {
-          label: 'Running', tone: 'accent', isAnimated: true,
+          label: 'Running', tone: 'running',
           ariaLabel: `${result.agentName} — Running`,
         },
         awaiting_input: {
-          label: waitingLabel, tone: 'warning', isAnimated: true,
+          label: waitingLabel, tone: result.awaitsOwner ? 'waiting' : 'question',
           ariaLabel: `${result.agentName} — ${waitingLabel}`,
         },
         completed: {
-          label: 'Completed', tone: 'muted', isAnimated: false,
+          label: 'Completed', tone: 'done',
           ariaLabel: `${result.agentName} — Completed`,
         },
         failed: {
-          label: 'Failed', tone: 'danger', isAnimated: false,
+          label: 'Failed', tone: 'failed',
           ariaLabel: `${result.agentName} — Failed`,
         },
         canceled: {
-          label: 'Canceled', tone: 'neutral', isAnimated: false,
+          label: 'Canceled', tone: 'stopped',
           ariaLabel: `${result.agentName} — Canceled`,
         },
       } satisfies Record<
@@ -72,8 +72,7 @@ function IndexRow({
   const display = outputUnavailable
     ? {
         label: 'Output unavailable',
-        tone: 'danger' as const,
-        isAnimated: false,
+        tone: 'failed' as const,
         ariaLabel: `${result.agentName} — Output unavailable`,
       }
     : (canonicalDisplay ?? baseDisplay)

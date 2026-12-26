@@ -414,6 +414,7 @@ describe('canonical Turn renderer', () => {
     const card = container.querySelector('.conversation-agent-card')
     expect(traceCall).toHaveTextContent('Waiting for your decision')
     expect(card).toHaveTextContent('Waiting for your decision')
+    expect(card?.querySelector('.lucide-clock')).toBeInTheDocument()
     expect(screen.queryByText('Waiting for input')).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open the Inbox' }))
       .toHaveAttribute('href', '/sessions?status=waiting_on_owner')
@@ -466,7 +467,7 @@ describe('canonical Turn renderer', () => {
     expect(screen.getAllByText('Canceled').length).toBeGreaterThanOrEqual(2)
     expect(container.querySelector('.conversation-trace-run-state')).toHaveAttribute('data-status', 'stopped')
     expect(traceCall).toHaveClass('conversation-trace-action-neutral')
-    expect(card!.querySelector('[role="status"]')).toHaveStyle({ color: 'var(--conversation-text-muted)' })
+    expect(card!.querySelector('[role="status"] .text-status-offline')).toHaveTextContent('Canceled')
   })
 
   it('shows agent executions as orchestrator log lines without input/output details', () => {

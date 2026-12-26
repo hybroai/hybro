@@ -58,6 +58,8 @@
   --color-status-unverified: hsl(var(--color-status-unverified));
   --color-status-warning: hsl(var(--color-status-warning));
   --color-status-error: hsl(var(--color-status-error));
+  --color-status-running: hsl(var(--color-status-running));
+  --color-status-client: hsl(var(--color-status-client));
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Semantic icon colors */
@@ -156,6 +158,8 @@
   --color-status-unverified: 220 8% 62%;
   --color-status-warning: 38 85% 38%;
   --color-status-error: 4 70% 46%;
+  --color-status-running: 215.2 70.8% 41.6%;
+  --color-status-client: 246.6 36% 50.4%;
   --graph-subnet: 192 85% 35%;
   --graph-agent: 220 14% 52%;
   --graph-agent-offline: 220 10% 62%;
@@ -243,6 +247,8 @@
   --color-status-unverified: 217 9% 46%;
   --color-status-warning: 38 85% 60%;
   --color-status-error: 4 75% 64%;
+  --color-status-running: 215.2 91.6% 76.7%;
+  --color-status-client: 247.2 55.6% 82.4%;
   --graph-subnet: 186 62% 52%;
   --graph-agent: 215 16% 62%;
   --graph-agent-offline: 215 12% 45%;

@@ -25,8 +25,7 @@ describe('AgentCard', () => {
         theme={AGENT_THEMES[0]}
         display={{
           label: 'Completed',
-          tone: 'muted',
-          isAnimated: false,
+          tone: 'done',
           ariaLabel: 'Completed',
         }}
       />
@@ -47,8 +46,7 @@ describe('AgentCard', () => {
         theme={AGENT_THEMES[0]}
         display={{
           label: 'Completed',
-          tone: 'muted',
-          isAnimated: false,
+          tone: 'done',
           ariaLabel: 'Completed',
         }}
         onOpen={onOpen}
@@ -72,7 +70,7 @@ describe('AgentCard', () => {
         agentName="Planner"
         taskDescription="Plan the trip"
         theme={AGENT_THEMES[0]}
-        display={{ label: 'Completed', tone: 'muted', isAnimated: false, ariaLabel: 'Completed' }}
+        display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
         onOpen={onOpen}
       />
     )
@@ -95,7 +93,7 @@ describe('AgentCard', () => {
           agentName="Planner"
           taskDescription="Plan the trip"
           theme={AGENT_THEMES[0]}
-          display={{ label: 'Completed', tone: 'muted', isAnimated: false, ariaLabel: 'Completed' }}
+          display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
         />
       </QueryClientProvider>
     )
@@ -123,8 +121,7 @@ describe('AgentCard', () => {
         selected
         display={{
           label: 'Completed',
-          tone: 'muted',
-          isAnimated: false,
+          tone: 'done',
           ariaLabel: 'Completed',
         }}
       />
@@ -142,8 +139,7 @@ describe('AgentCard', () => {
         theme={AGENT_THEMES[0]}
         display={{
           label: 'Needs Input',
-          tone: 'warning',
-          isAnimated: true,
+          tone: 'question',
           ariaLabel: 'Planner needs input',
         }}
       />
@@ -160,7 +156,7 @@ describe('AgentCard', () => {
         agentName="Planner"
         taskDescription="Plan the trip"
         theme={AGENT_THEMES[0]}
-        display={{ label: 'Completed', tone: 'muted', isAnimated: false, ariaLabel: 'Completed' }}
+        display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
       />
     )
 
@@ -177,12 +173,11 @@ describe('AgentCard', () => {
         taskDescription="Plan the trip"
         theme={AGENT_THEMES[0]}
         agentSource="cloud"
-        display={{ label: 'Completed', tone: 'muted', isAnimated: false, ariaLabel: 'Completed' }}
+        display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
       />
     )
 
-    // AgentSourceBadge renders a Cloud SVG icon for 'cloud' source
-    expect(container.querySelector('svg')).not.toBeNull()
+    expect(container.querySelector('svg.lucide-cloud')).not.toBeNull()
   })
 
   it('does not render AgentSourceBadge when agentSource is absent', () => {
@@ -192,11 +187,10 @@ describe('AgentCard', () => {
         agentName="Planner"
         taskDescription="Plan the trip"
         theme={AGENT_THEMES[0]}
-        display={{ label: 'Completed', tone: 'muted', isAnimated: false, ariaLabel: 'Completed' }}
+        display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
       />
     )
 
-    // Without agentSource, no source badge icon SVG should appear
-    expect(container.querySelector('svg')).toBeNull()
+    expect(container.querySelector('svg.lucide-cloud')).toBeNull()
   })
 })

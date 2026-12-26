@@ -1,21 +1,33 @@
+import {
+  Circle, CircleCheck, CircleMinus, CircleSlash, CircleX, Clock, LoaderCircle, MessageCircleQuestionMark, type LucideIcon,
+} from 'lucide-react'
 import type { McpStatus } from '@/lib/mcp'
 import type { RoomHistoryStatus } from '@/lib/api/room'
 import type { SessionState } from '@/lib/api/session'
 import type { NetworkAgent } from '@/components/networks/types'
 import type { AgentInactiveReason } from '@/lib/types/agent'
 
-export type StatusTone = 'online' | 'offline' | 'unverified' | 'warning' | 'error'
-export type StatusDot = 'filled' | 'hollow' | 'spinner'
+/** How each kind of state looks, everywhere: one icon and one color for the icon and its label. */
+export const STATUS_LOOK = {
+  done: { icon: CircleCheck, text: 'text-status-online' },
+  running: { icon: LoaderCircle, text: 'text-status-running' },
+  waiting: { icon: Clock, text: 'text-status-warning' },
+  question: { icon: MessageCircleQuestionMark, text: 'text-status-warning' },
+  client: { icon: MessageCircleQuestionMark, text: 'text-status-client' },
+  failed: { icon: CircleX, text: 'text-status-error' },
+  stopped: { icon: CircleSlash, text: 'text-status-offline' },
+  offline: { icon: CircleMinus, text: 'text-status-offline' },
+  idle: { icon: Circle, text: 'text-status-offline' },
+} satisfies Record<string, { icon: LucideIcon; text: string }>
+
+export type StatusTone = keyof typeof STATUS_LOOK
 
 export interface StatusView {
   label: string
   tone: StatusTone
-  dot: StatusDot
-  colorLabel: boolean
 }
 
-const view = (label: string, tone: StatusTone, dot: StatusDot, colorLabel = false): StatusView =>
-  ({ label, tone, dot, colorLabel })
+const view = (label: string, tone: StatusTone): StatusView => ({ label, tone })
 
 const INACTIVE_REASONS: Record<AgentInactiveReason, { label: string; text: string }> = {
   provider_not_configured: {
@@ -34,13 +46,13 @@ export function inactiveReasonText(reason: AgentInactiveReason | null | undefine
 }
 
 export function agentStatusView(status: NetworkAgent['status'], inactiveReason?: AgentInactiveReason | null): StatusView {
-  if (status === 'inactive' && inactiveReason) return view(INACTIVE_REASONS[inactiveReason].label, 'warning', 'hollow')
+  if (status === 'inactive' && inactiveReason) return view(INACTIVE_REASONS[inactiveReason].label, 'waiting')
   switch (status) {
-    case 'active': return view('Online', 'online', 'filled')
+    case 'active': return view('Online', 'done')
     case 'inactive':
-    case 'unavailable': return view('Offline', 'offline', 'hollow')
-    case 'deleted': return view('Removed', 'error', 'hollow')
-    default: return view('Unverified', 'unverified', 'hollow')
+    case 'unavailable': return view('Offline', 'offline')
+    case 'deleted': return view('Removed', 'failed')
+    default: return view('Unverified', 'idle')
   }
 }
 
@@ -50,32 +62,32 @@ export function agentStatusRank(status: NetworkAgent['status']): number {
 
 export function gatewayStatusView(status: McpStatus | 'checking' | 'error'): StatusView {
   switch (status) {
-    case 'ready': return view('Ready', 'online', 'filled')
-    case 'checking': return view('Checking', 'offline', 'spinner')
-    case 'error': return view("Can't check", 'error', 'filled')
-    default: return view('Unavailable', 'offline', 'hollow')
+    case 'ready': return view('Ready', 'done')
+    case 'checking': return view('Checking', 'running')
+    case 'error': return view("Can't check", 'failed')
+    default: return view('Unavailable', 'offline')
   }
 }
 
 export function roomStatusView(status: RoomHistoryStatus): StatusView | null {
   switch (status) {
-    case 'queued': return view('Queued', 'offline', 'filled')
-    case 'processing': return view('Running', 'offline', 'spinner')
-    case 'awaiting_input': return view('Needs input', 'warning', 'filled', true)
+    case 'queued': return view('Queued', 'idle')
+    case 'processing': return view('Running', 'running')
+    case 'awaiting_input': return view('Needs input', 'question')
     default: return null
   }
 }
 
 export function sessionStateView(state: SessionState): StatusView {
   switch (state) {
-    case 'waiting_on_owner': return view('Needs you', 'warning', 'filled', true)
-    case 'waiting_on_client': return view('With client', 'warning', 'hollow')
-    case 'working': return view('Working', 'offline', 'spinner')
-    case 'open': return view('Open', 'offline', 'hollow')
-    case 'completed': return view('Completed', 'online', 'filled')
-    case 'rejected': return view('Rejected', 'offline', 'hollow')
-    case 'denied': return view('Denied', 'offline', 'hollow')
-    case 'failed': return view('Failed', 'error', 'filled')
-    case 'closed': return view('Closed', 'offline', 'hollow')
+    case 'waiting_on_owner': return view('Needs you', 'waiting')
+    case 'waiting_on_client': return view('With client', 'client')
+    case 'working': return view('Working', 'running')
+    case 'open': return view('Open', 'idle')
+    case 'completed': return view('Completed', 'done')
+    case 'rejected': return view('Rejected', 'stopped')
+    case 'denied': return view('Denied', 'stopped')
+    case 'failed': return view('Failed', 'failed')
+    case 'closed': return view('Closed', 'stopped')
   }
 }

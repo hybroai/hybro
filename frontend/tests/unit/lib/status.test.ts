@@ -1,18 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { agentStatusRank, agentStatusView, gatewayStatusView, inactiveReasonText, roomStatusView } from '@/lib/status'
+import {
+  agentStatusRank, agentStatusView, gatewayStatusView, inactiveReasonText, roomStatusView, sessionStateView, STATUS_LOOK,
+} from '@/lib/status'
 
 describe('status mapping (spec 7.2)', () => {
   it('maps agent states', () => {
-    expect(agentStatusView('active')).toEqual({ label: 'Online', tone: 'online', dot: 'filled', colorLabel: false })
-    expect(agentStatusView('inactive')).toMatchObject({ label: 'Offline', tone: 'offline', dot: 'hollow' })
-    expect(agentStatusView('unavailable')).toMatchObject({ label: 'Offline', tone: 'offline', dot: 'hollow' })
-    expect(agentStatusView('unknown')).toMatchObject({ label: 'Unverified', tone: 'unverified', dot: 'hollow' })
-    expect(agentStatusView('deleted')).toMatchObject({ label: 'Removed', tone: 'error', dot: 'hollow' })
+    expect(agentStatusView('active')).toEqual({ label: 'Online', tone: 'done' })
+    expect(agentStatusView('inactive')).toEqual({ label: 'Offline', tone: 'offline' })
+    expect(agentStatusView('unavailable')).toEqual({ label: 'Offline', tone: 'offline' })
+    expect(agentStatusView('unknown')).toEqual({ label: 'Unverified', tone: 'idle' })
+    expect(agentStatusView('deleted')).toEqual({ label: 'Removed', tone: 'failed' })
   })
 
   it('names the setup an inactive agent waits for', () => {
-    expect(agentStatusView('inactive', 'provider_not_configured')).toEqual({ label: 'Needs model provider', tone: 'warning', dot: 'hollow', colorLabel: false })
-    expect(agentStatusView('inactive', 'image_model_not_configured')).toMatchObject({ label: 'Needs image model', tone: 'warning' })
+    expect(agentStatusView('inactive', 'provider_not_configured')).toEqual({ label: 'Needs model provider', tone: 'waiting' })
+    expect(agentStatusView('inactive', 'image_model_not_configured')).toEqual({ label: 'Needs image model', tone: 'waiting' })
     // A stale reason never overrides an active or removed status.
     expect(agentStatusView('active', 'provider_not_configured').label).toBe('Online')
     expect(inactiveReasonText('provider_not_configured')).toBe('Needs a model provider. Set one up in Settings, Model provider.')
@@ -20,23 +22,44 @@ describe('status mapping (spec 7.2)', () => {
     expect(inactiveReasonText(null)).toBeNull()
   })
 
-  it('never maps offline to the error tone', () => {
-    expect(agentStatusView('inactive').tone).not.toBe('error')
-    expect(gatewayStatusView('unavailable').tone).not.toBe('error')
+  it('never shows offline in red', () => {
+    expect(agentStatusView('inactive').tone).not.toBe('failed')
+    expect(gatewayStatusView('unavailable').tone).not.toBe('failed')
+    expect(STATUS_LOOK.offline.text).not.toBe(STATUS_LOOK.failed.text)
   })
 
   it('maps gateway states', () => {
-    expect(gatewayStatusView('ready')).toMatchObject({ label: 'Ready', tone: 'online', dot: 'filled' })
-    expect(gatewayStatusView('unsupported_auth')).toMatchObject({ label: 'Unavailable', tone: 'offline' })
-    expect(gatewayStatusView('error')).toMatchObject({ label: "Can't check", tone: 'error', dot: 'filled' })
-    expect(gatewayStatusView('checking')).toMatchObject({ label: 'Checking', dot: 'spinner' })
+    expect(gatewayStatusView('ready')).toEqual({ label: 'Ready', tone: 'done' })
+    expect(gatewayStatusView('unsupported_auth')).toEqual({ label: 'Unavailable', tone: 'offline' })
+    expect(gatewayStatusView('error')).toEqual({ label: "Can't check", tone: 'failed' })
+    expect(gatewayStatusView('checking')).toEqual({ label: 'Checking', tone: 'running' })
   })
 
-  it('maps room states, with only Needs input coloring its label', () => {
+  it('maps room states', () => {
     expect(roomStatusView('idle')).toBeNull()
-    expect(roomStatusView('queued')).toMatchObject({ label: 'Queued', tone: 'offline', colorLabel: false })
-    expect(roomStatusView('processing')).toMatchObject({ label: 'Running', tone: 'offline', dot: 'spinner' })
-    expect(roomStatusView('awaiting_input')).toEqual({ label: 'Needs input', tone: 'warning', dot: 'filled', colorLabel: true })
+    expect(roomStatusView('queued')).toEqual({ label: 'Queued', tone: 'idle' })
+    expect(roomStatusView('processing')).toEqual({ label: 'Running', tone: 'running' })
+    expect(roomStatusView('awaiting_input')).toEqual({ label: 'Needs input', tone: 'question' })
+  })
+
+  it('maps session states', () => {
+    expect(sessionStateView('waiting_on_owner')).toEqual({ label: 'Needs you', tone: 'waiting' })
+    expect(sessionStateView('waiting_on_client')).toEqual({ label: 'With client', tone: 'client' })
+    expect(sessionStateView('working')).toEqual({ label: 'Working', tone: 'running' })
+    expect(sessionStateView('open')).toEqual({ label: 'Open', tone: 'idle' })
+    expect(sessionStateView('completed')).toEqual({ label: 'Completed', tone: 'done' })
+    expect(sessionStateView('rejected')).toEqual({ label: 'Rejected', tone: 'stopped' })
+    expect(sessionStateView('denied')).toEqual({ label: 'Denied', tone: 'stopped' })
+    expect(sessionStateView('failed')).toEqual({ label: 'Failed', tone: 'failed' })
+    expect(sessionStateView('closed')).toEqual({ label: 'Closed', tone: 'stopped' })
+  })
+
+  it('gives every tone an icon and a text color', () => {
+    expect(Object.keys(STATUS_LOOK)).toHaveLength(9)
+    for (const { icon, text } of Object.values(STATUS_LOOK)) {
+      expect(icon).toBeTruthy()
+      expect(text).toMatch(/^text-status-/)
+    }
   })
 
   it('exposes a status sort rank', () => {

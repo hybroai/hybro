@@ -18,8 +18,7 @@ const detail: AgentResponseDetail = {
   agentName: 'Researcher Alex',
   display: {
     label: 'Completed',
-    tone: 'muted',
-    isAnimated: false,
+    tone: 'done',
     ariaLabel: 'Researcher Alex completed',
   },
   taskDescription: 'Research a2a agents',

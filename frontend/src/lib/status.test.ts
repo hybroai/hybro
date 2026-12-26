@@ -22,6 +22,6 @@ describe('session state labels', () => {
   })
 
   it('shows a session opened without a step as Open', () => {
-    expect(sessionStateView('open')).toMatchObject({ label: 'Open', tone: 'offline' })
+    expect(sessionStateView('open')).toMatchObject({ label: 'Open', tone: 'idle' })
   })
 })

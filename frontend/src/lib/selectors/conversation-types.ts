@@ -1,5 +1,6 @@
 import type { HitlQuestionPresentation } from '@/lib/hitl/presentation'
 import type { MessageEntity, ArtifactData, ArtifactPart } from '@/stores/message-store/types'
+import type { StatusView } from '@/lib/status'
 import type { HITLPromptType } from '@/lib/types/sse'
 import { AGENT_PALETTE, agentColorIndex } from '@/lib/mention-color'
 
@@ -34,10 +35,7 @@ export function getAgentTheme(agentId: string | undefined, agentName: string): A
 
 // ── Agent display props ─────────────────────────────────────
 
-export interface AgentDisplayProps {
-  label: string
-  tone: 'accent' | 'muted' | 'neutral' | 'danger' | 'warning'
-  isAnimated: boolean
+export interface AgentDisplayProps extends StatusView {
   ariaLabel: string
 }
 

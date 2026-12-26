@@ -5,6 +5,7 @@ import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
 import type { AgentDisplayProps, AgentTheme } from '@/lib/selectors/conversation-types'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { AgentSourceBadge } from '@/components/agent-source-badge'
+import { StatusIndicator } from '@/components/status-indicator'
 import { cn } from '@/lib/utils'
 import { routes } from '@/lib/routes'
 import type { ReactNode } from 'react'
@@ -43,17 +44,17 @@ function AgentAvatar({
   avatarId,
   iconUrl,
   theme,
-  isAnimated,
+  isRunning,
   compact,
 }: {
   avatarId: string
   iconUrl?: string
   theme: AgentTheme
-  isAnimated?: boolean
+  isRunning?: boolean
   compact?: boolean
 }) {
   return (
-    <div className={cn('shrink-0 relative', compact ? 'w-6 h-6' : 'w-8 h-8', isAnimated && 'conversation-avatar-working')}>
+    <div className={cn('shrink-0 relative', compact ? 'w-6 h-6' : 'w-8 h-8', isRunning && 'conversation-avatar-working')}>
       <div
         className="w-full h-full overflow-hidden"
         style={{ backgroundColor: theme.avatarLightBg, borderRadius: 'var(--chat-input-radius)' }}
@@ -102,20 +103,13 @@ export function AgentCard({
   const profileAgentId = agentId ?? catalogAgent?.agent_id
   const iconUrl = catalogAgent?.icon_url || undefined
 
-  const toneColors: Record<AgentDisplayProps['tone'], string> = {
-    accent: 'hsl(var(--color-primary))',
-    muted: 'var(--conversation-agent-green)',
-    neutral: 'var(--conversation-text-muted)',
-    danger: 'var(--conversation-danger)',
-    warning: 'var(--conversation-agent-yellow)',
-  }
-
+  const isRunning = display.tone === 'running'
   const canOpen = interactive && !!messageId && !!onOpen
   const className = cn(
     'conversation-agent-card relative border overflow-hidden',
     compact && 'conversation-agent-card-compact shrink-0',
     canOpen && 'w-full text-left cursor-pointer transition-colors hover:border-cyan-300/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/35',
-    !compact && display.isAnimated && 'conversation-card-shimmer',
+    !compact && isRunning && 'conversation-card-shimmer',
   )
   const style = {
     backgroundColor: selected
@@ -123,9 +117,9 @@ export function AgentCard({
       : theme.cardBg,
     borderColor: selected
       ? 'hsl(var(--color-primary) / 0.55)'
-      : display.tone === 'danger'
+      : display.tone === 'failed'
         ? 'var(--conversation-danger-border)'
-        : display.tone === 'warning'
+        : display.tone === 'waiting' || display.tone === 'question'
           ? '#854d0e'
           : theme.cardBg,
     boxShadow: selected
@@ -141,10 +135,10 @@ export function AgentCard({
             aria-label={`View ${agentName} profile`}
             className="pointer-events-auto block shrink-0 rounded-[var(--chat-input-radius)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/35"
           >
-            <AgentAvatar avatarId={profileAgentId} iconUrl={iconUrl} theme={theme} isAnimated={display.isAnimated} compact={compact} />
+            <AgentAvatar avatarId={profileAgentId} iconUrl={iconUrl} theme={theme} isRunning={isRunning} compact={compact} />
           </Link>
         ) : (
-          <AgentAvatar avatarId={agentName} iconUrl={iconUrl} theme={theme} isAnimated={display.isAnimated} compact={compact} />
+          <AgentAvatar avatarId={agentName} iconUrl={iconUrl} theme={theme} isRunning={isRunning} compact={compact} />
         )}
         {profileAgentId ? (
           <Link
@@ -172,10 +166,8 @@ export function AgentCard({
           className="conversation-agent-status ml-auto font-medium"
           role="status"
           aria-label={display.ariaLabel}
-          style={{ color: toneColors[display.tone], position: 'relative', zIndex: 1 }}
         >
-          {display.label}
-          {compact && statusSuffix ? ` · ${statusSuffix}` : null}
+          <StatusIndicator view={compact && statusSuffix ? { ...display, label: `${display.label} · ${statusSuffix}` } : display} />
         </span>
         {rightAction && (
           <span className="conversation-agent-card-action pointer-events-auto">
