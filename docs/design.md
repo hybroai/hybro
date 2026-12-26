@@ -696,7 +696,8 @@ answers a check rule's asks and the questions from Room chat.
 | Network | Agents and Groups. | Exists |
 | Rules | The ordered route rules, and the check rules. | Exists, with the check rules; route rules are new |
 | Evaluation | Standards, and checking one against a run. | New |
-| Connect | The owner's clients and their tokens, and how a client connects, over the API or MCP. | Exists under the name Access, without clients |
+| Clients | The owner's clients: their tokens, their sessions and the agents they use. | Exists |
+| Connect | How a client connects, over the API or MCP. | Exists |
 | Settings | Model provider, configuration and system. | Exists |
 
 The owner's account is not a page. It sits in the user menu: profile, password,

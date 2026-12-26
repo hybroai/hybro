@@ -106,7 +106,9 @@ does not change.
 **Carried forward.** Each item is done at the point named.
 
 - After the next release, in one removal change:
-  - the seven deprecated redirect pages under `/agents` and `/manage`
+  - the seven deprecated redirect pages under `/agents` and `/manage`, and the
+    three of the old Access page: `/connect/clients`, `/connect/mcp` and
+    `/connect/api`
   - the room SSE status route, `GET /sse/room/{conversation_id}/status`
   - the three agent capability-issue routes, with their service code and the
     `capability_issue_threshold` setting; nothing records a capability issue

@@ -69,8 +69,8 @@ runtime architecture.
 
 These read-only endpoints let an authenticated client discover visible
 registered agents and choose one. Work is sent to an agent through a session
-(see [Sessions](docs/System-Architecture.md#sessions)). The frontend's **Access > API**
-(`/connect/api`) page provides copyable request examples; existing room chat continues to use its
+(see [Sessions](docs/System-Architecture.md#sessions)). The frontend's **Connect** page
+(`/connect?with=http`) provides copyable request examples; existing room chat continues to use its
 authenticated REST/SSE workflow.
 
 **Security boundary:** these routes are part of the Client API and act for
@@ -78,7 +78,7 @@ the instance owner on behalf of a client (see [Clients and
 tokens](#clients-and-tokens)). Until the owner account exists every Client
 API request is refused with `503 no_account`. A fresh install requires a
 client token: add `-H "Authorization: Bearer <client token>"` to the curl
-examples below, with a token from **Access > Clients** or
+examples below, with a token from the **Clients** page or
 `hybro client create --name <name>`. While the owner has turned the
 requirement off (an install upgraded with data starts with it off), a request
 without a token is accepted as the built-in "No token" client, so Hybro must
@@ -208,7 +208,7 @@ optional
   with `401 unknown_client_token`.
 - No header: the request is the built-in "No token" client. It is refused with
   `401 client_token_required` when a token is required (the owner's switch
-  under **Access > Clients**, on for a fresh install and always with
+  on the **Clients** page, on for a fresh install and always with
   `backend.auth_mode="clerk"`), and with `403 cross_site_request` when it
   comes from a browser page on another site. `GET /sessions/mine` always
   refuses it with `401 client_token_required`: all callers without a token are
@@ -431,10 +431,9 @@ http://localhost:3000/mcp
 From a checkout, use `http://localhost:3100/mcp`.
 
 The `localhost` URL is for clients on the machine running Hybro, not a remote
-browser's machine. **Access** (`/connect/mcp`) in the app copies the URL and per-assistant
-setup snippets, such as the Claude Code `mcpServers` configuration
-(`type: "http"`); the snippets can also be selected and copied manually. It does
-not check status, control services, relay tool calls, or automatically
+browser's machine. The **Connect** page (`/connect`) in the app copies the URL
+and per-program setup snippets, such as the `claude mcp add` command of Claude
+Code; the snippets can also be selected and copied manually. It does not check status, control services, relay tool calls, or automatically
 discover/register clients. The Overview **Gateway** tile shows MCP status.
 
 Native manual startup remains supported from the repository root, with a backend
