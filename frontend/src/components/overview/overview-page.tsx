@@ -1,244 +1,196 @@
 'use client'
 
+import { useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import type { ReactNode } from 'react'
-import { ChevronRight, Plus, RefreshCw } from 'lucide-react'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { ChartColumn } from 'lucide-react'
+import { AgentAvatar } from '@/components/agents/agent-avatar'
+import { AgentPane, agentRowId } from '@/components/agents/agent-pane'
+import { TokenRequirementNotice } from '@/components/connect/token-requirement'
+import { ColumnHeader, DataRow } from '@/components/data-table'
+import { errorRate, FigureCard, finishedNote, InfoTip } from '@/components/figure-card'
+import { FilterBox } from '@/components/filter-box'
+import { LoadError } from '@/components/load-error'
+import { PageHeader } from '@/components/page-header'
+import { OverviewSetupBanner } from '@/components/setup/setup-banner'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { StatusIndicator } from '@/components/status-indicator'
-import { MiniTopology } from './mini-topology'
-import { OverviewSetupBanner } from '@/components/setup/setup-banner'
-import { TokenRequirementNotice } from '@/components/connect/token-requirement'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
-import { cn } from '@/lib/utils'
-import { useNetworks } from '@/hooks/useNetworks'
-import { useRoomHistory } from '@/hooks/useRoomHistory'
+import { useAgentRows } from '@/hooks/useAgentRows'
 import { useSessions } from '@/hooks/useSessions'
-import { useMcpStatus } from '@/hooks/useMcpStatus'
 import { useSetupStatus } from '@/hooks/useSetupStatus'
+import { agentName, byName, type AgentRow } from '@/lib/agent-list-state'
+import type { SessionUsage } from '@/lib/api/session'
 import { useUser } from '@/lib/auth'
 import { routes } from '@/lib/routes'
-import { formatSessionTime, sessionAgentNames, sessionClientName } from '@/lib/session-format'
-import { sessionName } from '@/lib/session-list-state'
-import { gatewayStatusView, roomStatusView, sessionStateView, type StatusView } from '@/lib/status'
-import { overviewMetrics, recentRooms, recentSessions, topAgentsByCalls } from '@/lib/overview'
+import { formatAgo } from '@/lib/session-format'
+import { cn } from '@/lib/utils'
+import { useNotificationsStore } from '@/stores/notifications-store'
+import { SessionsChart } from './sessions-chart'
 
-const RECENT = 5
+const LINK = 'text-[13.5px] text-link underline-offset-[3px] hover:underline max-md:flex max-md:min-h-11 max-md:items-center'
+const TITLE = 'text-[15px] font-medium'
+// As in the other tables: a column without room is in the line below the name.
+const NEWEST = { cell: 'hidden w-[22%] pl-10! @min-[620px]:table-cell', note: '@min-[620px]:hidden' }
+const NUMBER = 'text-right tabular-nums'
 
-// Each tile's number takes the color of its side-menu icon.
-function Tile({ label, value, detail, attention, href, tone }: {
-  label: string
-  value: ReactNode
-  detail?: string
-  attention: boolean
-  href: string
-  tone: string
-}) {
+export function OverviewPage() {
+  const { rows, failed, retry, usage } = useAgentRows()
+  const setup = useSetupStatus()
+  const agents = useMemo(() => rows?.toSorted((a, b) => (b.usage?.sessions ?? 0) - (a.usage?.sessions ?? 0) || byName(a, b)), [rows])
+  const figures = usage.data
+
   return (
-    <Link
-      href={href}
-      aria-label={[label, value, detail].filter(part => typeof part === 'string' || typeof part === 'number').join(', ')}
-      className="flex flex-col gap-1 rounded-xl border bg-card p-4 outline-none transition-colors duration-150 hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50"
-    >
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className={cn('text-2xl font-semibold tabular-nums', tone)}>{value}</span>
-      {detail ? <span className={cn('text-xs', attention ? 'font-medium text-status-warning' : 'text-muted-foreground')}>{detail}</span> : null}
-    </Link>
+    <div className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-3.5 max-md:pt-5">
+      <PageHeader title="Overview" description="What your agents did in the last 30 days." />
+      <OverviewSetupBanner />
+      <TokenRequirementNotice />
+      {usage.isError && !figures ? (
+        // While Hybro starts both reads fail, and the setup status does not ask again by itself.
+        <LoadError onRetry={() => { void usage.refetch(); void setup.refetch() }}>The figures couldn&apos;t load.</LoadError>
+      ) : (
+        <div className="@container flex flex-col gap-6">
+          <div className="grid gap-4 @min-[640px]:grid-cols-3">
+            {!figures ? Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-[122px] rounded-xl" />) : (
+              <>
+                <FigureCard title="Sessions" info="Sessions that had activity in the last 30 days." value={figures.sessions} note="Last 30 days" />
+                <FigureCard
+                  title="Error rate"
+                  info="The share of finished sessions that failed. Sessions that still run, wait, or were refused or denied do not count."
+                  value={errorRate(figures.finished, figures.failed) ?? '—'}
+                  note={finishedNote(figures.finished, figures.failed)}
+                  href={figures.failed ? routes.sessionsWith({ updated: '30d', failed: true }) : undefined}
+                />
+                {agents
+                  ? <FigureCard title="Agents" value={agents.filter(row => row.usage).length} note="With sessions in the last 30 days" />
+                  : failed ? null : <Skeleton className="h-[122px] rounded-xl" />}
+              </>
+            )}
+          </div>
+          {figures ? <SessionsOverTime figures={figures} agents={agents ?? []} /> : <Skeleton className="h-[340px] rounded-xl" />}
+        </div>
+      )}
+      <Agents rows={agents && (figures || usage.isError) ? agents : undefined} now={usage.dataUpdatedAt} showFigures={Boolean(figures) || !usage.isError} failed={failed} onRetry={() => { void retry() }} />
+    </div>
   )
 }
 
-function Section({ id, title, action, children }: { id: string; title: string; action?: ReactNode; children: ReactNode }) {
+function SessionsOverTime({ figures, agents }: { figures: SessionUsage; agents: AgentRow[] }) {
+  const { user } = useUser()
+  const [asked, setAsked] = useState('')
+  const chosen = agents.find(({ agent }) => agent.agent_id === asked)
+  const shown = chosen ? chosen.usage : figures
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-3">
-        <h2 id={id} className="text-[15px] font-semibold">{title}</h2>
-        {action}
+    <section aria-labelledby="sessions-over-time">
+      <div className="mb-1.5 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <div>
+          <h2 id="sessions-over-time" className={TITLE}>Sessions over time</h2>
+          <p className="mt-[3px] text-[13px] text-muted-foreground">Sessions per day in the last 30 days.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <FilterBox
+            label="Agent"
+            value={chosen ? [asked] : []}
+            options={agents.toSorted(byName).map(({ agent }) => ({ value: agent.agent_id, label: agentName(agent) }))}
+            onChange={([value = '']) => setAsked(value)}
+            anyLabel="All"
+          />
+          <Link href={routes.sessionsWith({ agent: chosen?.agent.agent_id, updated: '30d' })} className={LINK}>View sessions</Link>
+        </div>
       </div>
-      {children}
+      {shown?.sessions ? (
+        <SessionsChart days={figures.days} sessions={shown.sessions_by_day} failed={shown.failed_by_day} />
+      ) : (
+        <div className="flex h-[270px] flex-col items-center justify-center gap-2.5 text-center text-[13.5px]">
+          <ChartColumn aria-hidden="true" className="size-6 text-muted-foreground" />
+          {chosen ? 'No sessions for this agent' : <NoSessions userId={user?.id ?? ''} />}
+        </div>
+      )}
     </section>
   )
 }
 
-function ViewAll({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <Button variant="ghost" size="sm" asChild>
-      <Link href={href}>{children}<ChevronRight aria-hidden="true" /></Link>
-    </Button>
-  )
-}
-
-const ROW = 'flex min-h-14 items-center justify-between gap-3 border-t px-4 py-3 outline-none transition-colors duration-150 first:border-t-0 hover:bg-muted/50 focus-visible:bg-muted/50'
-
-// One row design for sessions and chats: title, a grey line of who and when,
-// and the status on the right.
-function ActivityRow({ href, title, meta, status }: { href: string; title: string; meta: string; status: StatusView | null }) {
-  return (
-    <li>
-      <Link href={href} className={ROW}>
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="truncate text-sm font-medium">{title}</span>
-          <span className="truncate text-xs text-muted-foreground">{meta}</span>
-        </span>
-        <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-          {status ? <StatusIndicator view={status} /> : null}
-          <ChevronRight className="size-4" aria-hidden="true" />
-        </span>
-      </Link>
-    </li>
-  )
-}
-
-function ListCard({ loading, empty, children }: { loading: boolean; empty: string; children: ReactNode[] }) {
-  if (loading) return <Skeleton className="h-40 rounded-xl" />
-  if (children.length === 0) return <p className="rounded-xl border bg-card px-4 py-6 text-sm text-muted-foreground">{empty}</p>
-  return <ul className="overflow-hidden rounded-xl border bg-card">{children}</ul>
-}
-
-export function OverviewPage() {
-  const { user, isLoaded, isSignedIn } = useUser()
-  const signedIn = Boolean(isLoaded && isSignedIn && user?.id)
-  const data = useNetworks()
-  const history = useRoomHistory({ userId: user?.id ?? '', enabled: signedIn })
-  const sessionList = useSessions({ userId: user?.id ?? '', enabled: signedIn })
-  const gateway = useMcpStatus()
-  const setupStatus = useSetupStatus()
-  const rooms = history.data?.items ?? []
-  const sessions = sessionList.data?.sessions ?? []
-  const loading = data.loading || data.agentsLoading || history.isLoading
-  const metrics = overviewMetrics({ agents: data.agents, networks: data.networks, rooms, sessions })
-  const failed = data.error || data.agentsError || (history.isError ? "Chats couldn't load." : null)
-  const topAgents = topAgentsByCalls(data.agents, RECENT)
-  // A load during startup fails every check at once, and the setup status
-  // stops polling after an error, so Retry runs them all again.
-  const retry = () => {
-    void data.refresh()
-    void history.refetch()
-    void setupStatus.refetch()
-    gateway.refresh()
+/** Without a session in the last 30 days: were there older ones, or is this a new Hybro? */
+function NoSessions({ userId }: { userId: string }) {
+  const { data } = useSessions({ userId, enabled: Boolean(userId) })
+  if (data?.total === 0) {
+    return (
+      <>
+        No sessions yet
+        <p className="text-muted-foreground">Connect a client, such as Claude Code, and its work shows up here.</p>
+        <Button asChild variant="secondary" size="console" className="mt-1.5"><Link href={routes.connect}>Connect a client</Link></Button>
+      </>
+    )
   }
+  return <>No sessions in the last 30 days{data ? <Link href={routes.sessions} className={LINK}>All sessions</Link> : null}</>
+}
 
+function Agents({ rows, now, showFigures, failed, onRetry }: { rows?: AgentRow[]; now: number; showFigures: boolean; failed: boolean; onRetry: () => void }) {
+  const [open, setOpen] = useState<string | null>(null)
+  const shown = open === null ? undefined : rows?.find(({ agent }) => agent.agent_id === open)
+  const sidePane = useRef<HTMLDivElement>(null)
+  const all = useRef<HTMLAnchorElement>(null)
   return (
-    <div className="page-container">
-      <div className="page-content flex flex-col gap-8">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
-          <div className="flex gap-2">
-            <Button variant="secondary" asChild>
-              <Link href={routes.registerAgent}><Plus data-icon="inline-start" aria-hidden="true" />Add agent</Link>
-            </Button>
-            <Button asChild><Link href={routes.chat}>New chat</Link></Button>
-          </div>
-        </header>
-
-        <OverviewSetupBanner />
-        <TokenRequirementNotice />
-
-        {failed ? (
-          <Alert variant="destructive">
-            <AlertDescription className="flex flex-wrap items-center gap-2">
-              <span>{failed}</span>
-              <Button variant="secondary" size="sm" onClick={retry}><RefreshCw data-icon="inline-start" aria-hidden="true" />Retry</Button>
-            </AlertDescription>
-          </Alert>
-        ) : null}
-
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {loading ? Array.from({ length: 4 }, (_, index) => <Skeleton key={index} className="h-[100px] rounded-xl" />) : (
-            <>
-              <Tile
-                label="Chats"
-                value={metrics.rooms.total}
-                detail={metrics.rooms.needsInput ? `${metrics.rooms.needsInput} need input` : `${metrics.rooms.running} running`}
-                attention={metrics.rooms.needsInput > 0}
-                tone="text-icon-create"
-                href={routes.chat}
-              />
-              <Tile
-                label="Inbox"
-                value={metrics.sessions.open}
-                detail={metrics.sessions.waiting ? `${metrics.sessions.waiting} need you` : 'Open'}
-                attention={metrics.sessions.waiting > 0}
-                tone="text-icon-create"
-                href={metrics.sessions.waiting ? `${routes.sessions}?status=waiting_on_owner` : routes.sessions}
-              />
-              <Tile
-                label="Agents"
-                value={metrics.agents.total}
-                detail={metrics.agents.offline ? `${metrics.agents.offline} offline` : `${metrics.agents.online} online`}
-                attention={metrics.agents.offline > 0}
-                tone="text-icon-network"
-                href={routes.network}
-              />
-              <Tile
-                label="MCP gateway"
-                value={gatewayStatusView(gateway.status).label}
-                detail={gateway.status === 'ready' || gateway.status === 'checking' ? undefined : 'Check the connection'}
-                attention={gateway.status !== 'ready' && gateway.status !== 'checking'}
-                tone="text-hybro-bro"
-                href={routes.connectMcp}
-              />
-            </>
-          )}
-        </div>
-
-        <Section id="chats-heading" title="Recent chats" action={<ViewAll href={routes.chat}>All chats</ViewAll>}>
-          <ListCard loading={history.isLoading} empty="Start a chat to try several agents at once.">
-            {recentRooms(rooms, RECENT).map(room => (
-              <ActivityRow
-                key={room.conversation_id}
-                href={routes.room(room.conversation_id)}
-                title={room.title}
-                meta={formatSessionTime(room.last_activity_at)}
-                status={roomStatusView(room.status)}
-              />
-            ))}
-          </ListCard>
-        </Section>
-
-        <Section id="inbox-heading" title="Inbox" action={<ViewAll href={routes.sessions}>Open inbox</ViewAll>}>
-          <ListCard loading={sessionList.isLoading} empty="No sessions yet. A client opens one through MCP or the Sessions API.">
-            {recentSessions(sessions, RECENT).map(session => (
-              <ActivityRow
-                key={session.session_id}
-                href={routes.session(session.session_id)}
-                title={sessionName(session)}
-                meta={[sessionClientName(session), sessionAgentNames(session.agents), formatSessionTime(session.last_activity_at)].filter(Boolean).join(' · ')}
-                status={sessionStateView(session.state)}
-              />
-            ))}
-          </ListCard>
-        </Section>
-
-        <Section id="network-heading" title="Network" action={<ViewAll href={routes.network}>Open network</ViewAll>}>
-          <Link href={routes.network} aria-label="Open the network map" className="rounded-xl border bg-card p-3 transition-colors duration-150 hover:bg-muted/50">
-            <MiniTopology networks={data.networks} agents={data.agents} />
-          </Link>
-        </Section>
-
-        <Section id="agents-heading" title="Most-called agents">
-          <ListCard loading={loading} empty="No agent calls yet.">
-            {topAgents.map(agent => (
-              <li key={agent.id}>
-                <Link href={routes.networkAgent(agent.id)} className={ROW}>
-                  <span className="flex min-w-0 items-center gap-3">
-                    <Avatar className="size-8 rounded-lg">
-                      <AvatarImage src={agent.iconUrl || getAgentAvatarUri(agent.id)} alt="" />
-                      <AvatarFallback className="rounded-lg bg-muted text-[11px]">{agent.name.slice(0, 2).toUpperCase()}</AvatarFallback>
-                    </Avatar>
-                    <span className="truncate text-sm font-medium">{agent.name}</span>
-                  </span>
-                  <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
-                    {agent.roomCalls === 1 ? '1 call' : `${agent.roomCalls} calls`}
-                    <ChevronRight className="size-4" aria-hidden="true" />
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ListCard>
-        </Section>
+    <section>
+      <div className="mb-1.5 flex items-center justify-between gap-3">
+        <h2 className={TITLE}>Agents</h2>
+        <Link ref={all} href={routes.agents} className={LINK}>All agents</Link>
       </div>
-    </div>
+      <div className="@container -mx-3 max-md:-mx-2">
+        <table aria-label="Agents" className="w-full table-fixed border-separate border-spacing-0 text-[13.5px]">
+          <thead>
+            <tr>
+              <ColumnHeader className="@min-[620px]:w-[46%]">Name</ColumnHeader>
+              {showFigures ? (
+                <>
+                  <ColumnHeader className="w-20 text-right @min-[620px]:w-[15%]">Sessions</ColumnHeader>
+                  <ColumnHeader className="w-[108px] text-right @min-[620px]:w-[17%]">
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                      Error rate
+                      <InfoTip about="Error rate of an agent">The share of the sessions an agent finished work in where one of its messages failed.</InfoTip>
+                    </span>
+                  </ColumnHeader>
+                  <ColumnHeader className={NEWEST.cell}>Newest session</ColumnHeader>
+                </>
+              ) : null}
+            </tr>
+          </thead>
+          <tbody>
+            {!rows && !failed ? Array.from({ length: 5 }, (_, index) => (
+              <tr key={index}><td colSpan={4} className="h-12 px-3 max-md:px-2"><Skeleton className="h-5" /></td></tr>
+            )) : rows?.map(({ agent, usage }) => {
+              const newest = usage ? <time dateTime={usage.last_session_at}>{formatAgo(usage.last_session_at, now)}</time> : null
+              return (
+                <DataRow
+                  key={agent.agent_id}
+                  id={agentRowId(agent.agent_id)}
+                  href={routes.agent(agent.agent_id)}
+                  name={agentName(agent)}
+                  icon={<AgentAvatar agentId={agent.agent_id} />}
+                  note={newest ? <span className={cn('block truncate text-xs', NEWEST.note)}>{newest}</span> : null}
+                  selected={agent.agent_id === open}
+                  onQuickview={() => {
+                    // Notifications would lie under or over this pane.
+                    useNotificationsStore.getState().setOpen(false)
+                    setOpen(agent.agent_id)
+                    // An open pane takes the focus; after an arrow, the arrow keeps it.
+                    sidePane.current?.focus()
+                  }}
+                >
+                  {showFigures ? (
+                    <>
+                      <td className={NUMBER}>{usage?.sessions ?? 0}</td>
+                      <td className={NUMBER}>{usage && errorRate(usage.finished, usage.failed) || '—'}</td>
+                      <td className={cn('truncate', NEWEST.cell)}>{newest ?? '—'}</td>
+                    </>
+                  ) : null}
+                </DataRow>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      {failed ? <LoadError onRetry={onRetry}>Agents couldn&apos;t load.</LoadError> : null}
+      {rows?.length === 0 ? <p className="py-6 text-[13.5px] text-muted-foreground">No agents yet.</p> : null}
+      {shown && rows ? <AgentPane ref={sidePane} row={shown} rows={rows} now={now} onOpen={setOpen} focusFallback={() => all.current} /> : null}
+    </section>
   )
 }

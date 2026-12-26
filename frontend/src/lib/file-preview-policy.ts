@@ -32,3 +32,12 @@ export function previewKind(
   if (INLINE_VIDEO_TYPES.has(normalized)) return 'video'
   return null
 }
+
+const MAX_TEXT_PREVIEW_BYTES = 1024 * 1024
+
+/** A file that can be shown as plain text; HTML too, as its source. */
+export function isTextFile(mimeType: string, sizeBytes: number): boolean {
+  if (sizeBytes > MAX_TEXT_PREVIEW_BYTES) return false
+  const normalized = normalizeMimeType(mimeType)
+  return normalized.startsWith('text/') || normalized === 'application/json' || normalized === 'application/xml'
+}

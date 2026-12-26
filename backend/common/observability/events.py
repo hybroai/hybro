@@ -662,6 +662,7 @@ STEP_CALL_ENDED = define(
     "step_call_ended",
     INFO,
     required={"session_id", "step_id", "call_id", "state", "code", "duration_ms"},
+    system=True,
 )
 # An exchange ended and left its task open, so Hybro reads the task: how it ended,
 # which the task's own end then replaces.

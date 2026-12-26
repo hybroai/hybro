@@ -69,15 +69,18 @@ export function revokeBrowser(browserId: string): Promise<void> {
   return apiClient<void>(url(`browsers/${encodeURIComponent(browserId)}`), { method: 'DELETE' })
 }
 
+function refusal(error: unknown): { code?: unknown; message?: unknown } {
+  const detail = error instanceof ApiError ? (error.details as { detail?: unknown } | null | undefined)?.detail : null
+  return typeof detail === 'object' && detail !== null ? detail : {}
+}
+
 /** The backend's message for a refused account request, else `fallback`. */
 export function accountErrorMessage(error: unknown, fallback: string): string {
-  if (!(error instanceof ApiError)) return fallback
-  const details = error.details
-  if (typeof details !== 'object' || details === null) return fallback
-  const detail = (details as { detail?: unknown }).detail
-  if (typeof detail === 'object' && detail !== null) {
-    const message = (detail as { message?: unknown }).message
-    if (typeof message === 'string' && message) return message
-  }
-  return fallback
+  const { message } = refusal(error)
+  return typeof message === 'string' && message ? message : fallback
+}
+
+/** The backend's name for a refusal, such as `invalid_credentials`. */
+export function accountErrorCode(error: unknown): unknown {
+  return refusal(error).code
 }

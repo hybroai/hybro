@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo, useCallback } from "react"
 import { useUser, useAuth } from "@/lib/auth"
+import { Logo } from "@/components/logo"
 import { RoomChatInput } from "@/components/room-chat-input"
 import { SubnetDialogHost } from "@/components/subnets/subnet-dialog-host"
 import { toast } from "sonner"
@@ -20,7 +21,6 @@ import type { PendingAttachment } from "@/lib/types/attachments"
 import type { Agent } from "@/lib/types/agent"
 import type { ChatMode } from "@/lib/types/chat-mode"
 import { DEFAULT_CHAT_MODE, chatModeToExecutionMode } from "@/lib/types/chat-mode"
-import { cn } from "@/lib/utils"
 import { useRoomUiStore } from "@/stores/room-ui-store"
 import { UseCaseCard } from "@/components/use-case-card"
 import { BLOCKED_COMPOSER_PLACEHOLDER, SetupBanner } from "@/components/setup/setup-banner"
@@ -210,21 +210,21 @@ function ChatPageContent() {
 
     if (!isLoaded) {
         return (
-            <div className="flex items-center justify-center h-full">
-                <Loader2 className="h-8 w-8 animate-spin text-primary" />
+            <div className="flex flex-1 items-center justify-center">
+                <Loader2 className="h-8 w-8 animate-spin text-status-running" />
             </div>
         )
     }
 
     if (hasError) {
         return (
-            <div className="flex items-center justify-center h-full p-4">
+            <div className="flex flex-1 items-center justify-center p-4">
                 <Card className="w-full max-w-md">
                     <CardHeader className="text-center">
                         <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10">
-                            <AlertCircle className="h-6 w-6 text-destructive" />
+                            <AlertCircle className="h-6 w-6 text-status-error" />
                         </div>
-                        <CardTitle className="text-destructive">Something went wrong</CardTitle>
+                        <CardTitle className="text-status-error">Something went wrong</CardTitle>
                         <CardDescription>
                             Failed to start chat. Please try again.
                         </CardDescription>
@@ -261,28 +261,12 @@ function ChatPageContent() {
     }
 
     return (
-        <div className="flex flex-col h-full bg-background">
+        <div className="flex flex-1 flex-col bg-background">
             <div className="flex-1 flex items-center justify-center p-4">
                 <div className="w-full flex flex-col items-center">
                     {/* Header */}
                     <div className="w-full max-w-3xl text-center mb-6 md:mb-8">
-                        <h1 className="text-3xl md:text-4xl font-bold mb-2">
-                            <span
-                                className={cn(
-                                    "font-bold font-spaceGrotesk text-[hsl(var(--color-hybro-hy))] mr-2",
-                                )}
-                            >
-                                HY
-                            </span>
-                            <span
-                                className={cn(
-                                    "font-bold font-spaceGrotesk text-[hsl(var(--color-hybro-bro-strong))] dark:text-[hsl(var(--color-hybro-bro))]",
-                                )}
-                            >
-                                BRO
-                            </span>
-                            <span className="ml-2 text-icon-exclaim inline-block text-3xl skew-x-150 scale-150 rotate-6">!</span>
-                        </h1>
+                        <h1 className="font-title text-[40px] leading-tight mb-2"><Logo />!</h1>
                         <p className="text-muted-foreground">
                             What would you like to work on today?
                         </p>
@@ -292,7 +276,7 @@ function ChatPageContent() {
                     {(creating || settingUpTemplate) && (
                         <div className="w-full max-w-3xl flex items-center justify-center mb-6" role="status" aria-live="polite">
                             <div className="flex items-center gap-3 px-4 py-2 bg-primary/10 rounded-lg border border-primary/20">
-                                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                                <Loader2 className="h-4 w-4 animate-spin text-status-running" />
                                 <span className="text-sm">
                                     {settingUpTemplate ? 'Preparing your preset subnet...' : 'Finding the best agents for you...'}
                                 </span>

@@ -71,38 +71,17 @@ test.describe('Page Content', () => {
   test('should render about page with main content area', async ({ page }) => {
     await page.goto('/about')
 
-    // The portal layout renders a single <main>: SidebarInset.
-    const contentMain = page.locator('main[data-slot="sidebar-inset"]')
-    await expect(contentMain).toBeVisible()
+    await expect(page.getByRole('main')).toBeVisible()
   })
 })
 
 test.describe('Theme Toggle', () => {
   test('should toggle between light and dark themes', async ({ page }) => {
-    // The sidebar (and theme toggle) only exists on /* routes, not the marketing homepage.
     await page.goto('/chat')
+    const accountMenu = page.getByRole('button', { name: /Account menu/ })
+    await expect(accountMenu).toBeVisible({ timeout: 15000 })
 
-    // ThemeToggle renders in two places depending on auth state:
-    //   - Unauthenticated: small button in the sidebar footer (always visible)
-    //   - Authenticated: inside the user dropdown menu (must be opened first)
-    // Wait for the owner's session so the sidebar finishes rendering.
-    const authReady = await page.waitForFunction(
-      () => {
-        const sidebar = document.querySelector('[data-slot="sidebar"]')
-        if (!sidebar) return false
-        const skeletons = sidebar.querySelectorAll('.animate-pulse')
-        return skeletons.length === 0
-      },
-      { timeout: 15000 },
-    ).then(() => true).catch(() => false)
-
-    if (!authReady) {
-      test.fail(true, 'Local identity did not render within 15s')
-      return
-    }
-
-    // Dismiss the cookie consent banner if present — it overlays the sidebar
-    // footer and blocks pointer events on the theme toggle button.
+    // Dismiss the cookie consent banner if present.
     const declineBtn = page.getByRole('button', { name: 'Decline' })
     if (await declineBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
       await declineBtn.click()
@@ -111,27 +90,9 @@ test.describe('Theme Toggle', () => {
     const htmlElement = page.locator('html')
     const initialClass = await htmlElement.getAttribute('class')
 
-    // Try the unauthenticated path: standalone toggle button in sidebar footer
-    const themeToggle = page.getByRole('button', { name: 'Toggle theme' })
-    const isDirectVisible = await themeToggle.isVisible({ timeout: 2000 }).catch(() => false)
-
-    if (isDirectVisible) {
-      await themeToggle.scrollIntoViewIfNeeded()
-      await themeToggle.click()
-    } else {
-      // Authenticated path: open user dropdown, navigate to Theme submenu
-      const userMenuTrigger = page.locator('[data-slot="sidebar"] button[title]').first()
-      await userMenuTrigger.click()
-      const themeMenuItem = page.getByRole('menuitem', { name: /theme/i })
-      await expect(themeMenuItem).toBeVisible({ timeout: 5000 })
-      await themeMenuItem.click()
-      // Click one of the explicit theme options (Light or Dark)
-      const htmlClass = await htmlElement.getAttribute('class')
-      const isDark = htmlClass?.includes('dark')
-      const targetOption = page.getByRole('menuitemradio', { name: isDark ? 'Light' : 'Dark' })
-      await expect(targetOption).toBeVisible({ timeout: 3000 })
-      await targetOption.click()
-    }
+    await accountMenu.click()
+    await page.getByRole('menuitem', { name: 'Theme' }).click()
+    await page.getByRole('menuitemradio', { name: initialClass?.includes('dark') ? 'Light' : 'Dark' }).click()
 
     await page.waitForTimeout(500)
 

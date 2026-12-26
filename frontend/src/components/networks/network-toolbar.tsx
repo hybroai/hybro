@@ -53,7 +53,7 @@ export function NetworkToolbar({ view, q, discovering, onViewChange, onSearch, o
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-72">
             <DropdownMenuItem asChild>
-              <Link href={routes.registerAgent}>
+              <Link href={routes.addAgent}>
                 <Link2 aria-hidden="true" />
                 <span className="flex flex-col">
                   <span>Add Remote Agent</span>

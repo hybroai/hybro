@@ -1,13 +1,13 @@
 import { Suspense } from 'react'
 import type { Metadata } from 'next'
-import { SessionsTablePage } from '@/components/sessions/session-table'
+import { SessionsPage } from '@/components/sessions/sessions-page'
 
-export const metadata: Metadata = { title: 'Inbox – Hybro' }
+export const metadata: Metadata = { title: 'Sessions – Hybro' }
 
 export default function SessionsRoute() {
   return (
     <Suspense fallback={null}>
-      <SessionsTablePage />
+      <SessionsPage />
     </Suspense>
   )
 }

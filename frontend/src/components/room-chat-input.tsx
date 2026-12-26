@@ -24,7 +24,6 @@ import type { ChatMode } from '@/lib/types/chat-mode'
 import { DEFAULT_CHAT_MODE } from '@/lib/types/chat-mode'
 import { AttachmentPreview } from './attachment-preview'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
-import { mentionColor } from '@/lib/mention-color'
 import { resolveTypedMentions } from '@/lib/typed-mentions'
 import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
 import { log } from '@/lib/log'
@@ -352,9 +351,8 @@ export function RoomChatInput({
       const name = match[2]
       const agent = agents.find(a => a.id === id)
       const avatarSrc = agent?.iconUrl || getAgentAvatarUri(id)
-      const color = mentionColor(id)
       parts.push(
-        `<span class="room-mention" data-id="${escapeHtml(id)}" data-name="${escapeHtml(name)}" contenteditable="false" style="--mention-color:${color};user-select:text;-webkit-user-select:text;"><img src="${escapeHtml(avatarSrc)}" alt="" class="room-mention-avatar" />${escapeHtml(name)}</span>`
+        `<span class="room-mention" data-id="${escapeHtml(id)}" data-name="${escapeHtml(name)}" contenteditable="false" style="user-select:text;-webkit-user-select:text;"><img src="${escapeHtml(avatarSrc)}" alt="" class="room-mention-avatar" />${escapeHtml(name)}</span>`
       )
 
       lastIndex = match.index + match[0].length
@@ -977,7 +975,7 @@ export function RoomChatInput({
           ref={suggestionsRef}
           className={cn(
             "absolute bottom-full left-[var(--conversation-body-inset)] right-[var(--conversation-body-inset)] -mb-px z-50",
-            "bg-popover backdrop-blur-xl",
+            "bg-popover",
             "border border-border/50 shadow-xl rounded-t-xl rounded-b-none",
             "animate-in fade-in slide-in-from-bottom-3 duration-300"
           )}
@@ -1004,8 +1002,8 @@ export function RoomChatInput({
                   className={cn(
                     "w-full text-left px-3 py-2.5 transition-all duration-100 flex items-center gap-3 mx-1 rounded-lg",
                     index === selectedAgentIndex
-                      ? 'bg-accent text-accent-foreground'
-                      : 'text-foreground hover:bg-muted'
+                      ? 'bg-secondary text-foreground'
+                      : 'text-foreground hover:bg-accent'
                   )}
                   onMouseEnter={() => setSelectedAgentIndex(index)}
                   style={{ width: 'calc(100% - 8px)' }}
@@ -1063,7 +1061,7 @@ export function RoomChatInput({
           "group/input relative flex flex-col rounded-xl transition-colors duration-200",
         )}>
         {/* Inner container with actual border */}
-        <div className="relative flex flex-col rounded-xl bg-muted backdrop-blur-sm shadow-sm overflow-hidden" style={{ border: '1px solid var(--conversation-border-light)' }}>
+        <div className="relative flex flex-col rounded-xl bg-muted border border-input focus-within:border-muted-foreground shadow-sm overflow-hidden">
           {/* Top slot (e.g. HITL Questions panel) */}
           {topSlot}
 
@@ -1133,7 +1131,7 @@ export function RoomChatInput({
             data-testid="composer-controls"
           >
             {/* Group selector + mode selector (left) */}
-            <div className="flex min-w-0 items-center gap-3 text-sm text-muted-foreground max-[520px]:w-full max-[520px]:gap-2 max-[520px]:overflow-hidden" data-testid="composer-selectors">
+            <div className="flex min-w-0 items-center gap-3 text-sm text-muted-foreground max-[520px]:w-full max-[520px]:gap-2" data-testid="composer-selectors">
               {showGroupSelector && (
                 <GroupSelector
                   className="w-36 min-w-0 shrink-0 max-[520px]:w-[calc(50%-0.25rem)] max-[520px]:max-w-36"
@@ -1167,7 +1165,7 @@ export function RoomChatInput({
             <div className="flex items-center justify-self-end" data-testid="composer-actions">
               {isStorageOverLimit && !isDisplayOverLimit && plainTextLength < COUNTER_VISIBLE_THRESHOLD ? (
                 <span
-                  className="text-xs font-medium text-red-600 dark:text-red-400 transition-colors duration-200 mr-2"
+                  className="text-xs font-medium text-status-error transition-colors duration-200 mr-2"
                   data-testid="char-counter"
                 >
                   Message too large (mentions)
@@ -1176,11 +1174,7 @@ export function RoomChatInput({
                 <span
                   className={cn(
                     "text-xs font-medium tabular-nums transition-colors duration-200 mr-2",
-                    isOverLimit
-                      ? "text-red-600 dark:text-red-400"
-                      : plainTextLength >= WARNING_THRESHOLD
-                        ? "text-red-500/80 dark:text-red-400/80"
-                        : "text-amber-600 dark:text-amber-400"
+                    isOverLimit || plainTextLength >= WARNING_THRESHOLD ? "text-status-error" : "text-status-warning"
                   )}
                   data-testid="char-counter"
                 >
@@ -1201,7 +1195,7 @@ export function RoomChatInput({
                           data-testid="expand-editor"
                           className={cn(
                             actionButtonClass,
-                            "text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors",
+                            "text-muted-foreground hover:text-foreground transition-colors",
                           )}
                         >
                           {isEditorExpanded ? (
@@ -1221,7 +1215,7 @@ export function RoomChatInput({
                   onFiles={addFiles}
                   disabled={disabled || sending || processing}
                   readOnly={disableAttachmentButton}
-                  className="hover:text-foreground hover:bg-muted/70"
+                  className="hover:text-foreground"
                 />
                 <TooltipProvider delayDuration={200}>
                   <Tooltip>
@@ -1233,7 +1227,7 @@ export function RoomChatInput({
                         aria-label="Mention an agent"
                         disabled={disabled || sending || processing}
                         className={cn(
-                          'h-8 w-8 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors',
+                          'h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground transition-colors',
                           disableMentionButton && 'cursor-default hover:text-muted-foreground hover:bg-transparent',
                         )}
                         onClick={() => {
@@ -1285,15 +1279,13 @@ export function RoomChatInput({
                         <span>
                           <Button
                             disabled
+                            variant="destructive"
                             size="icon"
                             aria-label="Stopping..."
                             data-testid="cancelling-button"
-                            className={cn(
-                              actionButtonClass,
-                              "bg-destructive/60",
-                            )}
+                            className={actionButtonClass}
                           >
-                            <div className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <div className="h-4 w-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                           </Button>
                         </span>
                       </TooltipTrigger>
@@ -1308,12 +1300,9 @@ export function RoomChatInput({
                       <TooltipTrigger asChild>
                         <Button
                           onClick={onCancel}
+                          variant="secondary"
                           size="icon"
-                          className={cn(
-                            actionButtonClass,
-                            "bg-muted text-muted-foreground",
-                            "hover:bg-muted/80 transition-colors duration-200",
-                          )}
+                          className={actionButtonClass}
                           aria-label="Stop"
                           data-testid="stop-processing"
                         >

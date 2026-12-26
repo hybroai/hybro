@@ -8,7 +8,7 @@ const OWNER_WAIT_TEXT = "Waiting for the owner's decision."
 
 export const OWNER_WAIT_LABEL = 'Waiting for your decision'
 
-/** Whether the call waits for the owner's decision in the Inbox, not for input in the chat. */
+/** Whether the call waits for the owner's decision in Sessions, not for input in the chat. */
 export function awaitsOwner(item: Extract<TurnActivityItem, { kind: 'tool' }>): boolean {
   return item.status === 'suspended' && item.partialResult === OWNER_WAIT_TEXT
 }

@@ -172,23 +172,6 @@ export const handlers = [
     return HttpResponse.json({ success: true })
   }),
 
-  http.post(`${agent}/getAgentCardFromUrl`, async () => {
-    const agent = createAgent()
-    const card = {
-      name: agent.name,
-      description: agent.description,
-      version: agent.version,
-      provider_organization: agent.provider_organization,
-      icon_url: agent.icon_url,
-      documentation_url: agent.documentation_url,
-      skills: agent.skills,
-      capabilities: agent.capabilities,
-      default_input_modes: agent.default_input_modes,
-      default_output_modes: agent.default_output_modes,
-    }
-    return HttpResponse.json({ success: true, card })
-  }),
-
   http.get(`${agent}/getAgent/:agentId`, async () => {
     return HttpResponse.json({ success: true, agent: createAgent() })
   }),

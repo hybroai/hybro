@@ -10,9 +10,11 @@ import { PartRenderer } from '@/components/part-renderer'
 import { filterDuplicateTextArtifacts } from '@/lib/artifacts/filter-display-artifacts'
 import { AgentSourceBadge } from '@/components/agent-source-badge'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
+import { StatusIndicator } from '@/components/status-indicator'
 import { cn } from '@/lib/utils'
 import { routes } from '@/lib/routes'
-import type { AgentDisplayProps, AgentResponseDetail } from '@/lib/selectors/conversation-types'
+import { isSystemAgent } from '@/lib/system-agents'
+import type { AgentResponseDetail } from '@/lib/selectors/conversation-types'
 import type { Agent } from '@/lib/types/agent'
 import { useDetailPaneScroll } from '@/hooks/useDetailPaneScroll'
 
@@ -97,7 +99,7 @@ function AgentDetailAvatar({
         detail.isStreaming && 'conversation-avatar-working',
       )}
     >
-      <div className="conversation-detail-agent-avatar-inner relative" style={{ backgroundColor: detail.theme.avatarLightBg }}>
+      <div className="conversation-detail-agent-avatar-inner relative bg-secondary">
         {iconUrl ? (
           <img
             src={iconUrl}
@@ -124,42 +126,35 @@ function AgentResponseDetailHeader({
   onClose,
 }: AgentResponseDetailPaneProps) {
   const catalogAgent = useAgentFromCatalog(detail.agentId, detail.agentName)
-  const profileAgentId = detail.agentId ?? catalogAgent?.agent_id
+  const avatarId = detail.agentId ?? catalogAgent?.agent_id ?? detail.agentName
+  // Hybro's own parts are no agents with a page.
+  const profileAgentId = isSystemAgent(avatarId) ? undefined : detail.agentId ?? catalogAgent?.agent_id
   const iconUrl = catalogAgent?.icon_url || undefined
   const [taskExpanded, setTaskExpanded] = useState(false)
 
-  const toneColors: Record<AgentDisplayProps['tone'], string> = {
-    accent: 'hsl(var(--color-primary))',
-    muted: 'var(--conversation-agent-green)',
-    neutral: 'var(--conversation-text-muted)',
-    danger: 'var(--conversation-danger)',
-    warning: 'var(--conversation-agent-yellow)',
-  }
-
   return (
     <div
-      className="conversation-detail-agent-header"
+      className="conversation-detail-agent-header bg-card"
       data-testid="agent-response-detail-header"
-      style={{ backgroundColor: detail.theme.cardBg }}
     >
       {profileAgentId ? (
         <Link
-          href={routes.networkAgent(profileAgentId)}
+          href={routes.agent(profileAgentId)}
           aria-label={`View ${detail.agentName} profile`}
-          className="block shrink-0 rounded-[var(--chat-input-radius)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/35"
+          className="block shrink-0 rounded-[var(--chat-input-radius)]"
         >
-          <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={profileAgentId} />
+          <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={avatarId} />
         </Link>
       ) : (
-        <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={detail.agentName} />
+        <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={avatarId} />
       )}
 
       <div className="conversation-detail-agent-main">
         <div className="conversation-detail-agent-name">
           {profileAgentId ? (
             <Link
-              href={routes.networkAgent(profileAgentId)}
-              className="hover:underline focus-visible:outline-none truncate"
+              href={routes.agent(profileAgentId)}
+              className="hover:underline truncate"
             >
               {detail.agentName}
             </Link>
@@ -176,9 +171,8 @@ function AgentResponseDetailHeader({
             className="conversation-detail-status-pill ml-auto"
             role="status"
             aria-label={detail.display.ariaLabel}
-            style={{ color: toneColors[detail.display.tone] }}
           >
-            {detail.display.label}
+            <StatusIndicator view={detail.display} />
           </span>
           <button
             type="button"

@@ -17,7 +17,9 @@ from common.observability.logging import (
     get_log_context,
     safe_exception_metadata,
 )
+from common.observability.sinks import LogEntry, SinkHandler
 from common.observability.tracing import traced_create_task
+from diagnostics.repository.mongo import to_document
 
 
 class _Outcome(StrEnum):
@@ -125,6 +127,53 @@ def test_formatter_redacts_secrets_content_and_url_credentials():
     assert parsed["base64"] == "[REDACTED]"
     assert parsed["endpoint"] == "https://example.com/path"
     assert parsed["malformed_endpoint"] == "https://example.com/path"
+
+
+def _stored_fields(record: logging.LogRecord) -> dict:
+    """The fields of the record as the diagnostics store keeps them."""
+    entries: list[LogEntry] = []
+    handler = SinkHandler(_formatter())
+    handler.add_sink(entries.append)
+    handler.emit(record)
+    return json.loads(to_document(entries[0])["fields_json"])
+
+
+@pytest.mark.parametrize("name", ["url", "agent_url", "original_url", "fallback_url"])
+def test_addresses_are_hidden_in_every_form(name):
+    address = "http://agent.example:9001/k/PRIVATE_SENTINEL"
+    record = _record(
+        **{name: address},
+        nested={name: address, "list": [{name: address}]},
+    )
+
+    text = _formatter("logfmt").format(record)
+    parsed = json.loads(_formatter().format(record))
+    stored = _stored_fields(record)
+
+    assert f"{name}=[REDACTED]" in text
+    for fields in (parsed, stored):
+        assert fields[name] == "[REDACTED]"
+        assert fields[f"nested.{name}"] == "[REDACTED]"
+        assert fields["nested.list"] == [{name: "[REDACTED]"}]
+    for rendered in (text, json.dumps(parsed), json.dumps(stored)):
+        assert "agent.example" not in rendered
+        assert "PRIVATE_SENTINEL" not in rendered
+
+
+def test_hiding_addresses_swallows_no_ordinary_word():
+    words = {
+        "note": "The url is missing",
+        "agent_card": "agent_card",
+        "tool": "curl",
+        "curl": "curl",
+        "route": "/api/v1/sessions",
+        "llm_calls": 3,
+        "url_count": 2,
+    }
+    record = _record(**words)
+
+    assert words.items() <= json.loads(_formatter().format(record)).items()
+    assert words.items() <= _stored_fields(record).items()
 
 
 def test_formatter_safely_renders_legacy_arguments_and_embedded_urls():

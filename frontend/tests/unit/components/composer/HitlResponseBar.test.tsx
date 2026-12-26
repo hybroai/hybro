@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { HitlResponseBar, type HitlPromptView } from '@/components/composer/HitlResponseBar'
 import { ApiError } from '@/lib/api-client'
 import { resetUnsentHitlDrafts } from '@/lib/hitl/interaction-controller'
+import { parseHitlPresentation } from '@/lib/hitl/presentation'
 
 const baseHitl: HitlPromptView = {
   hitlId: 'hitl-1',
@@ -274,7 +275,6 @@ describe('HitlResponseBar structured questions', () => {
     groupIndex: 0,
     presentation: {
       header: 'Destination',
-      required: true,
       allowOther: true,
       choiceOptions: [
         { value: 'Kyoto', description: 'Temples and food' },
@@ -288,7 +288,7 @@ describe('HitlResponseBar structured questions', () => {
     prompt: 'Any budget?',
     promptType: 'text',
     groupIndex: 1,
-    presentation: { header: 'Budget', required: false, allowOther: false },
+    presentation: { header: 'Budget', allowOther: false },
   }
 
   it('labels each question by its header and lets the owner jump between them', () => {
@@ -339,7 +339,7 @@ describe('HitlResponseBar structured questions', () => {
       ...destination,
       promptType: 'multi_choice',
       choices: ['Food', 'Temples'],
-      presentation: { header: 'Interests', required: true, allowOther: true },
+      presentation: { header: 'Interests', allowOther: true },
     }], onSubmit)
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Food' }))
@@ -354,18 +354,24 @@ describe('HitlResponseBar structured questions', () => {
     ))
   })
 
-  it('lets the owner skip an optional question and leaves it out of the answers', async () => {
+  it('wants an answer to a question that the agent marks optional, and offers no Skip', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
-    renderBar([{ ...budget, groupIndex: 0 }, { ...destination, groupIndex: 1 }], onSubmit)
+    const optional = { ...baseHitl, promptType: 'text' as const, presentation: parseHitlPresentation({ required: false }) }
+    renderBar([
+      { ...optional, hitlId: 'name', prompt: 'Name?', groupIndex: 0 },
+      { ...optional, hitlId: 'notes', prompt: 'Notes?', groupIndex: 1 },
+    ], onSubmit)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
-    fireEvent.click(screen.getByRole('radio', { name: /Kyoto/ }))
-    expect(screen.queryByRole('button', { name: /Skip/ })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    for (const [button, answer] of [['Next', 'Acme'], ['Send', 'No preference']]) {
+      expect(screen.queryByRole('button', { name: /Skip/ })).toBeNull()
+      expect(screen.getByRole('button', { name: button })).toBeDisabled()
+      fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: answer } })
+      fireEvent.click(screen.getByRole('button', { name: button }))
+    }
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(
       'interaction-1',
-      [{ requestId: 'destination', answer: 'Kyoto' }],
+      [{ requestId: 'name', answer: 'Acme' }, { requestId: 'notes', answer: 'No preference' }],
       undefined,
     ))
   })
@@ -467,35 +473,6 @@ describe('HitlResponseBar decisions', () => {
     fireEvent.click(reject)
     fireEvent.click(await screen.findByRole('button', { name: 'Reject request' }))
     await waitFor(() => expect(onCancel).toHaveBeenCalledWith('hitl-1', 'interaction-1'))
-  })
-})
-
-
-describe('HitlResponseBar optional last question', () => {
-
-  it('sends the earlier answers when the last optional question is skipped', async () => {
-    const onSubmit = vi.fn().mockResolvedValue(undefined)
-    renderBar([
-      { ...baseHitl, hitlId: 'name', prompt: 'Name?', promptType: 'text', groupIndex: 0 },
-      {
-        ...baseHitl,
-        hitlId: 'notes',
-        prompt: 'Notes?',
-        promptType: 'text',
-        groupIndex: 1,
-        presentation: { required: false, allowOther: false },
-      },
-    ], onSubmit)
-
-    fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'Acme' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Skip and send' }))
-
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(
-      'interaction-1',
-      [{ requestId: 'name', answer: 'Acme' }],
-      undefined,
-    ))
   })
 })
 
@@ -666,5 +643,126 @@ describe('HitlResponseBar 503 on an answer', () => {
     await answerWith(aborted)
 
     expect(await screen.findByText(UNCERTAIN_TITLE)).toBeDefined()
+  })
+})
+
+describe('HitlResponseBar after a failed answer', () => {
+  async function failWith(error: unknown) {
+    const onSubmit = vi.fn().mockRejectedValue(error)
+    renderBar([{ ...baseHitl, prompt: 'Where are you going?', promptType: 'text' }], onSubmit)
+    fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'Rome' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    return screen.findByRole('alert')
+  }
+
+  it.each([
+    ['a lost connection', new TypeError('Failed to fetch'), "Hybro couldn't confirm your answers. Send them again."],
+    ['a 500', new ApiError(500, 'HTTP error! status: 500'), "Hybro couldn't confirm your answers. Send them again."],
+    ['a 502', new ApiError(502, 'HTTP error! status: 502, message: <html>'), "Hybro couldn't confirm your answers. Send them again."],
+    ['a 422', new ApiError(422, 'HTTP error! status: 422', { detail: [] }), 'Hybro did not accept these answers.'],
+    ['a send that another view of it already started', new Error('This questionnaire is already being submitted.'), 'This questionnaire is already being submitted.'],
+  ])('says what it knows after %s, and can be sent again', async (_name, error, text) => {
+    expect(await failWith(error)).toHaveTextContent(text)
+    expect(screen.getByPlaceholderText('Type your answer…')).toHaveValue('Rome')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  })
+})
+
+describe('HitlResponseBar beside others', () => {
+  const question = { ...baseHitl, prompt: 'Where are you going?', promptType: 'text' as const }
+  const nextFrame = () => new Promise(resolve => window.requestAnimationFrame(resolve))
+
+  it('shares no id with another one, and each has its own name', () => {
+    renderBar([{ ...question, interactionId: 'one', agentName: 'First' }])
+    renderBar([{ ...question, interactionId: 'two', agentName: 'Second' }])
+    renderBar([{ ...baseHitl, interactionId: 'three', agentName: 'Third' }])
+    const ids = Array.from(document.querySelectorAll('[id]'), element => element.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(screen.getByRole('region', { name: 'First needs your input' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Second needs your input' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Third needs your approval' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a text box', <input key="x" aria-label="Elsewhere" />],
+    ['a dialog', <div key="x" role="dialog" aria-label="Elsewhere" tabIndex={-1} />],
+    ['a button in a dialog', <div key="x" role="dialog"><button type="button" aria-label="Elsewhere" /></div>],
+  ])('leaves the focus in %s when it appears', async (_name, elsewhere) => {
+    render(elsewhere)
+    const owner = screen.getByLabelText('Elsewhere')
+    owner.focus()
+    renderBar([question])
+    await nextFrame()
+    await nextFrame()
+    expect(owner).toHaveFocus()
+  })
+
+  it.each([
+    ['nothing', null],
+    ['a link', <a key="x" href="#chat" aria-label="Elsewhere">Chat</a>],
+  ])('takes the focus from %s when it appears', async (_name, elsewhere) => {
+    if (elsewhere) {
+      render(elsewhere)
+      screen.getByLabelText('Elsewhere').focus()
+    }
+    renderBar([question])
+    await waitFor(() => expect(screen.getByPlaceholderText('Type your answer…')).toHaveFocus())
+  })
+
+  it('goes on to its own next question inside a dialog', async () => {
+    render(
+      <div role="dialog">
+        <HitlResponseBar
+          hitls={[
+            { ...question, hitlId: 'a', prompt: 'Company?', groupIndex: 0 },
+            { ...question, hitlId: 'b', prompt: 'Budget?', groupIndex: 1 },
+          ]}
+          onSubmit={vi.fn()}
+        />
+      </div>,
+    )
+    const first = screen.getByPlaceholderText('Type your answer…')
+    first.focus()
+    fireEvent.change(first, { target: { value: 'Acme' } })
+    fireEvent.keyDown(first, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByPlaceholderText('Type your answer…')).toHaveFocus())
+    expect(screen.getByRole('tab', { name: 'Question 2' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it.each(['approval', 'confirmation'] as const)('shows the hidden characters of what an agent wants, as %s', promptType => {
+    renderBar([{ ...baseHitl, promptType, prompt: 'Push to main\u200b?\nNow' }])
+    const shown = screen.getByText(/Push to main/)
+    expect(shown.textContent).toBe('Push to main??\nNow')
+    // In Chat it scrolls in its own box.
+    expect(shown.className).toContain('max-h-[40vh]')
+    expect(shown).toHaveAttribute('tabindex', '0')
+  })
+
+  it('shows it whole where the owner can scroll past it', () => {
+    render(<HitlResponseBar whole hitls={[baseHitl]} onSubmit={vi.fn()} />)
+    const shown = screen.getByText('Human approval required.')
+    expect(shown.className).not.toMatch(/max-h|overflow-y/)
+    expect(shown).not.toHaveAttribute('tabindex')
+  })
+
+  it('takes the focus back there after a failed answer without a scroll', async () => {
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    render(<HitlResponseBar whole hitls={[baseHitl]} onSubmit={vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await screen.findByRole('alert')
+    await nextFrame()
+    await nextFrame()
+    expect(focus).toHaveBeenCalled()
+    for (const [options] of focus.mock.calls) expect(options).toEqual({ preventScroll: true })
+    focus.mockRestore()
+  })
+
+  it('forgets the draft of a saved answer, also when it goes at once', async () => {
+    const view = renderBar([question], vi.fn(async () => { view.unmount() }))
+    fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'Rome' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Send' })).toBeNull())
+    renderBar([question])
+    expect(screen.getByPlaceholderText('Type your answer…')).toHaveValue('')
   })
 })

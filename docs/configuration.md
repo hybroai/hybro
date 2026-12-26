@@ -70,12 +70,12 @@ source.
 
 Whether the Client API requires a client token is product state, not
 configuration: the backend stores it in its database, the owner changes it
-under Access, Clients without a restart, and no file or variable sets it.
+on the Clients page without a restart, and no file or variable sets it.
 
 ## Edit configuration
 
 Edit `~/.hybro/config.json` by hand, on the Settings page under
-**Configuration**, or through the [Settings API](#settings-api), then restart:
+**General**, or through the [Settings API](#settings-api), then restart:
 
 ```json
 {
@@ -127,12 +127,12 @@ starts after an upgrade.
 ## Settings API
 
 The backend serves the instance settings under `{api_prefix}/settings`
-(`/api/v1/settings` by default). The Settings page's Configuration and System
-sections are its client.
+(`/api/v1/settings` by default). The General and System pages under Settings are
+its client.
 
 | Route | Behavior |
 |---|---|
-| `GET /settings` | The editable fields with their value, default, bounds, group, whether each applies `live` or after a `restart`, and per-field `restart_pending`; a top-level `revision`, `restart_pending` and restart status; notices for retired, ignored, or unlisted keys (names only); and read-only system information. |
+| `GET /settings` | The editable fields with their value, default, bounds, group, whether each applies `live` or after a `restart`, `depends_on` (the switch that must be on for the field to matter), and per-field `restart_pending`; a top-level `revision`, `restart_pending` and restart status; notices for retired, ignored, or unlisted keys (names only); and read-only system information. |
 | `PUT /settings` | `{"revision": "<from GET>", "values": {"backend.log_level": "DEBUG", ...}}`. Saves the given fields; `null` removes a key, so it returns to its default. Returns the keys that changed, `restart_required`, and the new view. |
 | `POST /settings/restart` | 202. Body `{}` with `Content-Type: application/json` (otherwise 415 `json_required`, so another site cannot send it as a simple cross-site POST). Checks the saved configuration and restarts the services in place (image only). |
 
@@ -144,10 +144,12 @@ agent health check, local agent discovery, message length, log level and
 format, and the advanced orchestrator, passthrough, session and LLM gateway
 limits. Other keys, such as infrastructure URLs, internal tuning, and
 credentials, are never returned, and a write to one fails with
-`unknown_field`. A write to a retired key is dropped instead, so a form an older
-release rendered still saves. If `config.json` itself held a retired key, that
-form is out of date and must be reloaded first. `provider`, `models`, `image_size` and `auth.json` are never
-touched; the model provider keeps its own setup routes.
+`unknown_field`. The three fields that no longer have an effect are listed only
+while they have a value of their own; a write to them is still accepted. A write
+to a retired key is dropped instead, so a form an older release rendered still
+saves. If `config.json` itself held a retired key, that form is out of date and
+must be reloaded first. `provider`, `models`, `image_size` and `auth.json` are
+never touched; the model provider keeps its own setup routes.
 
 A write uses the startup validation rules. Values must have the field's JSON
 type (`"12"` is not an integer), and the normalized value is stored (for
@@ -164,8 +166,8 @@ values.
 
 `backend.log_level` applies live. Every other field applies after a restart,
 and `restart_pending` reports a saved change the running services do not use
-yet, including `image_size` and hand edits. The Settings page offers **Save**
-(`PUT` only) and **Save & restart** (`PUT`, then `POST /settings/restart`).
+yet, including `image_size` and hand edits. The General page offers **Save**
+(`PUT` only) and **Save and restart** (`PUT`, then `POST /settings/restart`).
 
 The restart re-runs the start's configuration check and, when it passes,
 restarts the backend, frontend, MCP and bundled agents through supervisord;
@@ -302,6 +304,12 @@ Logging:
 | `backend.log_level` | `INFO` | Lowest level the backend writes: `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`. |
 | `backend.log_format` | `auto` in a checkout, `json` in the image | `json`, `logfmt`, or `auto` (logfmt when `backend.app_env` is `development`, JSON otherwise). The image defaults to `json` so backend lines in `hybro logs` are machine-readable; a value in `config.json` wins. |
 | MCP server (not configurable) | `INFO`; JSON in the image | The MCP server logs JSON at level `info` in the image (logfmt from a checkout) and does not read `backend.log_level` or `backend.log_format`. |
+
+Hybro also keeps a log in its database, which the Logs tab under Settings,
+System shows: when it started, what happened to its agents, how each step's work
+ended, and every warning and error. It shows ids, codes and durations, and hides
+tokens and agent addresses. Only what passes `backend.log_level` is kept. When
+the log is full, Hybro drops the oldest entries.
 
 `hybro logs --service <name> --level <level> --trace <id>` filters the
 container's log stream on the host; these are command options, not

@@ -1,6 +1,6 @@
 import type React from "react"
 import type { Metadata } from "next"
-import { Space_Grotesk } from "next/font/google"
+import { Geist, Geist_Mono } from "next/font/google"
 import Script from "next/script"
 import "./globals.css"
 import "streamdown/styles.css"
@@ -9,7 +9,8 @@ import { QueryProvider } from "@/components/providers/query-provider"
 import { Toaster } from "@/components/ui/sonner"
 import { CookieBanner } from "@/components/cookie-banner"
 
-const spaceGrotesk = Space_Grotesk({ subsets: ["latin"], weight: ["700"], variable: "--font-space-grotesk" })
+const geist = Geist({ subsets: ["latin"], variable: "--font-geist" })
+const geistMono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" })
 
 // Pages render per request: server code reads the deployment's projection from
 // the container, which the image build does not have, so nothing is prerendered
@@ -42,7 +43,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" className={`${geist.variable} ${geistMono.variable}`} suppressHydrationWarning>
       <head>
         {/* The projection is deployment configuration, not build input: the tag
             is static but this route answers per request, so one image serves
@@ -76,12 +77,12 @@ export default function RootLayout({
           }}
         />
       </head>
-      <body className={`font-sans ${spaceGrotesk.variable}`}>
+      <body className="font-sans antialiased">
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
           <QueryProvider>
             {children}
           </QueryProvider>
-          <Toaster richColors closeButton />
+          <Toaster closeButton />
           <CookieBanner />
         </ThemeProvider>
       </body>

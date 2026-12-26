@@ -231,6 +231,54 @@ async def test_each_filter_and_all_together(rig):
     ) == ["both"]
 
 
+async def test_failed_lists_the_sessions_the_usage_counts_as_failed(
+    rig, limit_two, monkeypatch
+):
+    # The Steps are read for two Sessions at a time.
+    monkeypatch.setattr(session_service, "USAGE_CHUNK", 2)
+    failed = step("failed", "agent_failed", agent="a1", rule="r1")
+    await store(rig, "open", failed, at=NOW)
+    await store(rig, "closed", failed, at=NOW - DAY, status="closed", client="c1")
+    await store(rig, "again", step(agent="a2"), failed, at=NOW - 2 * DAY)
+    await store(rig, "old", failed, at=NOW - 40 * DAY)
+    for name, last in {
+        "worked": step(agent="a1"),
+        "runs": step("running", agent="a1"),
+        "asks": step("waiting_on_client", agent="a1"),
+        "waits": step("waiting_on_owner", agent="a1"),
+        "canceled": step("canceled", "client_canceled", agent="a1"),
+        "denied": step("denied", "denied_by_rule", agent="a1"),
+        "refused": step("denied", "refused_by_owner", agent="a1"),
+    }.items():
+        # Of these only the last message counts.
+        before = failed if name in {"worked", "runs", "asks", "waits"} else step()
+        await store(rig, name, before, last, at=NOW - DAY)
+    await store(rig, "empty", at=NOW)
+
+    usage = await get(rig, "/sessions/usage", time_zone="UTC")
+    where = {"failed": "true", "active_since": usage["since"]}
+    page = await get(rig, "/sessions", **where)
+    assert (ids(page), page["total"], page["has_more"]) == (["open", "closed"], 3, True)
+    assert page["total"] == usage["failed"]
+    assert [row["state"] for row in page["sessions"]] == ["failed", "closed"]
+    older = await get(rig, "/sessions", **where, before=page["next_cursor"])
+    assert (ids(older), older["total"], older["has_more"]) == (["again"], 3, False)
+
+    async def listed(**params: Any) -> list[str]:
+        answer = await get(rig, "/sessions", **where | params)
+        assert answer["total"] == len(answer["sessions"])
+        return ids(answer)
+
+    assert await listed(agent_id="a2") == ["again"]
+    assert await listed(client_id="c1") == ["closed"]
+    assert await listed(client_id="c1", agent_id="a1", rule_id="r1") == ["closed"]
+    assert await listed(client_id="gone") == []
+    everything = await get(rig, "/sessions", active_since=usage["since"])
+    assert everything["total"] == 11
+    without = await get(rig, "/sessions", active_since=usage["since"], failed="false")
+    assert without == everything
+
+
 async def test_a_waiting_session_shows_only_when_it_fits_the_filters(rig, limit_two):
     async with rig.client() as client:
         rule = await rig.rule(client, "ask")
@@ -313,6 +361,8 @@ async def test_older_pages_repeat_and_miss_no_row(rig, limit_two):
         ("agent_id", ["secret-word"] * 101),
         ("rule_id", ""),
         ("rule_id", "secret-word" * 30),
+        ("failed", "secret-word"),
+        ("failed", ""),
     ],
 )
 async def test_a_bad_list_parameter_is_422_without_an_echo(

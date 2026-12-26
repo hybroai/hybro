@@ -130,10 +130,10 @@ agents stay inactive until one is saved. Open **Settings**, **Model provider**:
 1. **Provider:** OpenAI, Anthropic, or DeepSeek.
 2. **Connect:** OpenAI takes a ChatGPT sign-in or an API key. Anthropic and
    DeepSeek take an API key. If ChatGPT sign-in finishes on a `localhost:1455`
-   address that does not load, paste that address into the waiting panel.
-3. **Models:** save the text model. Image Generator also needs an image model.
+   address that does not load, paste that address into the window.
+3. **Models:** choose the text model. Image Generator also needs an image model.
 
-The provider applies at once.
+The last button, such as **Use OpenAI**, saves it, and it applies at once.
 
 <p align="center">
   <img src="assets/screenshots/settings.png" alt="Settings on Model provider, before a provider is set up" width="800">
@@ -147,7 +147,7 @@ API. From a checkout, use the checkout address in the table above.
 
 ### Client token
 
-MCP and the API need a client token. Create one under **Access**, **Clients**,
+MCP and the API need a client token. Create one on the **Clients** page,
 or:
 
 ```bash
@@ -158,13 +158,13 @@ A new install requires the token.
 
 ### In the app
 
-Open **Network** and **Add agent** to register an A2A agent you already run.
+Open **Agents** and select **Add agent** to add an A2A agent you already run.
 
 <p align="center">
   <img src="assets/screenshots/network.png" alt="The Network page with two agent teams" width="800">
 </p>
 
-Then open **Chats**, select **New chat**, and ask once. Type `@` to mention an
+Then open **Chat**, select **New chat**, and ask once. Type `@` to mention an
 agent, or keep **All agents**.
 
 <p align="center">
@@ -179,7 +179,7 @@ agents yet.
   <img src="assets/screenshots/chat-input-request.png" alt="A chat waiting for the user's answer" width="800">
 </p>
 
-**Rules:** Allow, Deny, or Ask. Ask waits in the **Inbox**.
+**Rules:** Allow, Deny, or Ask. Ask waits in **Notifications**.
 
 Bundled agents: Echo, Weather, Story, Travel Planner, Image Generator. All but
 Echo need a model provider; Image Generator also needs an image model.
@@ -202,12 +202,12 @@ token:
 ```
 
 The client can then find agents, send a message, and read the session. If a
-check rule holds a step, approve it in the **Inbox**. Setup snippets for common
-assistants are under **Access**. Tool list:
+check rule holds a step, approve it in **Notifications**. Setup snippets for common
+programs are on the **Connect** page, under **Clients**. Tool list:
 [MCP details](backend/README.md#local-mcp-access).
 
 <p align="center">
-  <img src="assets/screenshots/connect.png" alt="The Access page with the MCP address and client setup commands" width="800">
+  <img src="assets/screenshots/connect.png" alt="The Connect page with the MCP address and the setup of a program" width="800">
 </p>
 
 ### Over the API

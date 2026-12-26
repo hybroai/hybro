@@ -22,6 +22,7 @@ flowchart LR
 | 4 | Move out | The model loop leaves the core and becomes the bundled orchestrator, a client. | Done |
 | 5 | Replace the step path | The code that runs a step is replaced by a small one on the design's records, and stored Sessions move to them with a data migration. | Done |
 | 5-6 | Room chat gets its agents through the Client API | Room chat no longer reads agents and groups inside the process. A step of its own, not a phase. | Done |
+| 5-6 | The Hybro Console | The Panel gets a new look and new pages: a console for agents, sessions, clients and rules. A step of its own, not a phase. | In progress |
 | 6 | Build what does not exist yet | Routing without a named agent, and evaluation by hand. | Later |
 | 7 | The enterprise edition | The `enterprise/` folders, the license key, and the features a team or a company adds. | Later |
 
@@ -79,7 +80,7 @@ does not change.
 2. **Removal.** Done. Dead code, stale tests, most test doubles in production
    packages, unused dependencies and legacy configuration aliases are removed.
    Following the deprecation rule, these are marked as deprecated: the redirect
-   pages under `/agents` and `/manage`,
+   pages at the old addresses of the Agents pages,
    `GET /sse/room/{conversation_id}/status`, and the three agent
    capability-issue routes. What remains is carried forward below.
 3. **The split of `execution`.** Done. `execution` was about 30,000 lines,
@@ -105,7 +106,11 @@ does not change.
 **Carried forward.** Each item is done at the point named.
 
 - After the next release, in one removal change:
-  - the seven deprecated redirect pages under `/agents` and `/manage`
+  - the ten deprecated redirect pages: `/manage`, `/manage/agents`,
+    `/manage/agents/[id]`, `/manage/agents/new`, `/agents/new`,
+    `/network/agents/[id]`, `/network/agents/new`, and the three of the old
+    Access page, `/connect/clients`, `/connect/mcp` and `/connect/api`.
+    `/agents` and `/agents/[id]` are pages again and stay
   - the room SSE status route, `GET /sse/room/{conversation_id}/status`
   - the three agent capability-issue routes, with their service code and the
     `capability_issue_threshold` setting; nothing records a capability issue
@@ -175,7 +180,7 @@ Nothing depends on an authentication mode or on how the instance was started.
      requests that carry a token.
    - Sessions from before this phase keep their stored label, shown as not
      verified. No stored data is rewritten.
-2. **The Clients tab.** The Connect page (named Access in today's UI) gains a
+2. **The Clients tab.** The Connect page (then named Access) gains a
    Clients tab before MCP and API.
    - It lists each client: name, how it connects, last use, creation date and
      the last four characters of its token. Hybro stores those four
@@ -1107,6 +1112,30 @@ in no client's list.
 At start, 0.5.1 deletes what 0.2.19 to 0.4.10 stored of their Sessions (see "Stored
 data" in phase 5). A user who wants to go back to 0.4.x with them needs a copy of the
 volume from before the upgrade.
+
+## Between phases 5 and 6: The Hybro Console
+
+**Goal.** The Panel becomes a console: the owner sees at a glance which agents work, who
+uses them, and what waits for a decision (#341). It comes before phase 6, so that the
+evaluation page and the route rules are built once, in the new look.
+
+In this order, one pull request each unless noted:
+
+1. The look: new colors for dark and light, new fonts, one icon and color for each state.
+   No page changes its layout or name.
+2. The frame: top bar, and a sidebar that always shows the main menu. The pages of Agents,
+   Clients and Settings open below their parent; only Chat has a menu of its own.
+3. The owner's reads behind the new pages, such as the figures of the last 30 days.
+4. Sessions: the list and the session page.
+5. Notifications: what waits for the owner, opened from any page.
+6. Overview and Agents, then Groups and the map.
+7. Clients and Connect, and the Rules page without an order.
+8. Settings and Account.
+9. Search, and a last pass over all pages.
+
+Public API routes and MCP tools keep their names. An old page address redirects for at
+least one release. The route rules of phase 6 need an order, which the new Rules page does
+not show; phase 6 adds it back for them.
 
 ## Phase 6: Build what does not exist yet
 

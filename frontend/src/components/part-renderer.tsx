@@ -124,7 +124,7 @@ function FilePartView({ file }: { file: NonNullable<ArtifactPart['file']> }) {
     )
   }
 
-  const { icon: Icon, color } = getFileIcon(mime, displayName)
+  const { icon: Icon } = getFileIcon(mime, displayName)
   if (!file.fileId || error || downloadError) {
     return <ResourceExpiredBanner icon={Icon} />
   }
@@ -135,9 +135,9 @@ function FilePartView({ file }: { file: NonNullable<ArtifactPart['file']> }) {
         setDownloadError(false)
         void download(displayName || 'download').catch(() => setDownloadError(true))
       }}
-      className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-2 text-sm hover:bg-muted transition-colors"
+      className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-2 text-sm hover:bg-accent transition-colors"
     >
-      <Icon className={`h-4 w-4 shrink-0 ${color}`} />
+      <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
       <span>{displayName || 'Download file'}</span>
     </button>
   )
@@ -164,7 +164,7 @@ export function CollapsibleJsonBlock({ data, open, onOpenChange }: {
         />
         <Code2 className="h-3.5 w-3.5" />
         <span>JSON</span>
-        <span className="text-muted-foreground/60">· {lineCount} {lineCount === 1 ? 'line' : 'lines'}</span>
+        <span className="text-muted-foreground">· {lineCount} {lineCount === 1 ? 'line' : 'lines'}</span>
       </CollapsibleTrigger>
       <CollapsibleContent className="data-[state=open]:animate-collapsible-down overflow-hidden">
         {open ? (
@@ -191,7 +191,7 @@ function DataPartView({ data }: { data: NonNullable<ArtifactPart['data']> }) {
     return (
       <div
         role="alert"
-        className="my-1 flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+        className="my-1 flex items-center gap-2 rounded-md border border-status-error/30 bg-status-error/5 px-3 py-2 text-sm text-status-error"
       >
         <AlertCircle className="h-4 w-4 shrink-0" />
         <span>{reason}</span>

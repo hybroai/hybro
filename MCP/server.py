@@ -824,7 +824,7 @@ def create_server(
             "delete_session stops a session's running steps and permanently "
             "deletes it and all its data, its messages, replies and questions "
             "included; call it only when the user asks. "
-            "5) waiting_on_owner is decided by the owner in Hybro's Inbox; no "
+            "5) waiting_on_owner is decided by the owner in Hybro's Sessions list; no "
             "client can answer it. Tell the user when one waits. "
             "6) waiting_on_client is an agent's question to you, shown in history: "
             "answer it with answer_question, and the same step goes on. "

@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDown, ArrowUp, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
-import { SELECT_CLASS } from '@/components/settings/model-provider-section'
+import { SELECT_CLASS } from '@/components/ui/native-select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -17,7 +17,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -124,8 +124,8 @@ function RulesHelp() {
         <li>A rule you change later does not touch a step that was already sent.</li>
         <li>Allow sends the call. Deny refuses it: in Room chat the model is told, and through the Client API the step ends as denied.</li>
         <li>
-          Ask holds the call until you approve or reject it in the{' '}
-          <Link href={`${routes.sessions}?status=waiting_on_owner`} className="underline underline-offset-4 hover:text-foreground">Inbox</Link>.
+          Ask holds the call until you approve or reject it in{' '}
+          <Link href={`${routes.sessions}?status=waiting_on_owner`} className="underline underline-offset-4 hover:text-foreground">Sessions</Link>.
           {' '}If the work stops first, the call is not sent.
         </li>
       </ul>
@@ -276,7 +276,7 @@ function DeleteRuleDialog({ rule, position, agents, onClose, returnFocus, onRefu
           <AlertDialogCancel disabled={remove.isPending}>Cancel</AlertDialogCancel>
           <AlertDialogAction
             aria-disabled={remove.isPending}
-            className={buttonVariants({ variant: 'destructive' })}
+            variant="destructive"
             // Keep the dialog open until the backend answers; aria-disabled keeps the focus.
             onClick={event => { event.preventDefault(); if (!remove.isPending) remove.mutate() }}
           >
@@ -354,7 +354,7 @@ function RuleRow({ rule, position, count, agents, editBlocked, moveBlocked, onCh
           <Label htmlFor={`${id}-agent`} className="sr-only">{`Agent for rule ${position}`}</Label>
           <select
             id={`${id}-agent`}
-            className={cn(SELECT_CLASS, LOCKED, missing && 'border-destructive')}
+            className={cn(SELECT_CLASS, LOCKED, missing && 'border-status-error')}
             value={rule.agent_id ?? ANY}
             aria-describedby={missing ? `${id}-missing` : undefined}
             aria-invalid={missing || undefined}
@@ -395,7 +395,7 @@ function RuleRow({ rule, position, count, agents, editBlocked, moveBlocked, onCh
           <Button
             variant="ghost"
             size="iconSm"
-            className={cn('size-8 text-destructive hover:text-destructive', LOCKED)}
+            className={cn('size-8 text-status-error hover:text-status-error', LOCKED)}
             ref={element => buttonRef(`${rule.rule_id}:delete`, element)}
             aria-label={`Delete rule ${position}`}
             aria-disabled={editBlocked}
@@ -406,7 +406,7 @@ function RuleRow({ rule, position, count, agents, editBlocked, moveBlocked, onCh
         </div>
       </div>
       {missing ? (
-        <p id={`${id}-missing`} className="flex items-start gap-1.5 pl-9 text-xs text-destructive">
+        <p id={`${id}-missing`} className="flex items-start gap-1.5 pl-9 text-xs text-status-error">
           <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 wrap-anywhere">{`This agent is no longer in your agents (id ${rule.agent_id}). The rule matches only calls to that id; choose another agent or delete the rule.`}</span>
         </p>

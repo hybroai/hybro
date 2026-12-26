@@ -23,7 +23,7 @@ export function AgentSourceBadge({
     return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <House aria-label="Sample agent" className={cn('shrink-0 text-emerald-500', className)} />
+          <House aria-label="Sample agent" className={cn('shrink-0 text-muted-foreground', className)} />
         </TooltipTrigger>
         <TooltipContent side="top">Sample agent included with Hybro</TooltipContent>
       </Tooltip>
@@ -39,7 +39,7 @@ export function AgentSourceBadge({
             className={cn(
               'shrink-0',
               online
-                ? 'text-emerald-500'
+                ? 'text-muted-foreground'
                 : 'text-muted-foreground/50',
               className
             )}
@@ -59,7 +59,7 @@ export function AgentSourceBadge({
       <TooltipTrigger asChild>
         <Cloud
           aria-label="Remote agent"
-          className={cn('shrink-0 text-sky-500', className)}
+          className={cn('shrink-0 text-muted-foreground', className)}
         />
       </TooltipTrigger>
       <TooltipContent side="top">

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { render, screen, within } from '../../../utils/test-utils'
 import { AgentResponseDetailPane } from '@/components/conversation/AgentResponseDetailPane'
-import { AGENT_THEMES, type AgentResponseDetail } from '@/lib/selectors/conversation-types'
+import type { AgentResponseDetail } from '@/lib/selectors/conversation-types'
 import { TASK_STATE } from '@/lib/types/sse'
 
 vi.mock('next/link', () => ({
@@ -18,12 +18,10 @@ const detail: AgentResponseDetail = {
   agentName: 'Researcher Alex',
   display: {
     label: 'Completed',
-    tone: 'muted',
-    isAnimated: false,
+    tone: 'done',
     ariaLabel: 'Researcher Alex completed',
   },
   taskDescription: 'Research a2a agents',
-  theme: AGENT_THEMES[0],
   content: '# Report\n\nA2A findings.',
   isStreaming: false,
   taskStatus: TASK_STATE.COMPLETED,

@@ -19,12 +19,12 @@ describe('NetworkDetailsPanel', () => {
     expect(screen.getByText('Local')).toBeInTheDocument()
     expect(screen.getByText('4 room calls')).toBeInTheDocument()
     expect(screen.getByText('Research')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Open details' })).toHaveAttribute('href', '/network/agents/a')
+    expect(screen.getByRole('link', { name: 'Open details' })).toHaveAttribute('href', '/agents/a')
   })
 
-  it('shows subnet actions including scoped Access and Delete', () => {
+  it('shows subnet actions including Connect and Delete', () => {
     render(<NetworkDetailsPanel selection={{ type: 'network', network: research }} networks={[research]} agents={[agent]} {...handlers} />)
-    expect(screen.getByRole('link', { name: 'Access' })).toHaveAttribute('href', '/connect/mcp')
+    expect(screen.getByRole('link', { name: 'Connect' })).toHaveAttribute('href', '/connect')
     expect(screen.getByRole('button', { name: 'Manage members' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete subnet' })).toBeInTheDocument()
   })

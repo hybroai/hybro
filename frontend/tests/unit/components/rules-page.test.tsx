@@ -6,13 +6,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '../../utils
 import { server } from '../../setup/msw-server'
 import { stubFetchWithoutSignal } from '../../utils/fetch-without-signal'
 import { getApiUrl } from '@/lib/utils'
-import { placeholderAgent } from '@/lib/network-agent'
 import type { RuleView } from '@/lib/api/rules'
 
 const agents = {
   list: [
-    { ...placeholderAgent('writer', '', 'active'), name: 'Writer' },
-    { ...placeholderAgent('reviewer', '', 'inactive'), name: 'Reviewer' },
+    { id: 'writer', name: 'Writer', status: 'active' },
+    { id: 'reviewer', name: 'Reviewer', status: 'inactive' },
   ],
   loading: false,
   error: null as string | null,
@@ -44,8 +43,8 @@ beforeEach(() => {
   state.gets = 0
   state.writes = []
   agents.list = [
-    { ...placeholderAgent('writer', '', 'active'), name: 'Writer' },
-    { ...placeholderAgent('reviewer', '', 'inactive'), name: 'Reviewer' },
+    { id: 'writer', name: 'Writer', status: 'active' },
+    { id: 'reviewer', name: 'Reviewer', status: 'inactive' },
   ]
   agents.loading = false
   agents.error = null
@@ -113,8 +112,8 @@ describe('Rules page', () => {
     expect(help).toHaveTextContent('in Room chat and through the Client API alike')
     expect(help).toHaveTextContent('Rules are checked when a step is sent')
     expect(help).toHaveTextContent('A rule you change later does not touch a step that was already sent')
-    expect(help).toHaveTextContent('Ask holds the call until you approve or reject it in the Inbox')
-    expect(within(help).getByRole('link', { name: 'Inbox' })).toHaveAttribute('href', '/sessions?status=waiting_on_owner')
+    expect(help).toHaveTextContent('Ask holds the call until you approve or reject it in Sessions')
+    expect(within(help).getByRole('link', { name: 'Sessions' })).toHaveAttribute('href', '/sessions?status=waiting_on_owner')
   })
 
   it('says every call is allowed when there are no rules', async () => {

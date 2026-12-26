@@ -12,13 +12,11 @@ import { StatusIndicator } from '@/components/status-indicator'
 import { agentStatusView, inactiveReasonText } from '@/lib/status'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { routes } from '@/lib/routes'
-import { cn } from '@/lib/utils'
+import { cn, initials } from '@/lib/utils'
 import { AddToSubnetMenu } from './add-to-subnet-menu'
 import type { NetworkDetailsPanelProps } from './types'
 
 const SOURCE_LABEL = { cloud: 'Remote', local: 'Local', hub: 'Hub', bundled: 'Sample' } as const
-const initials = (name: string) =>
-  name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join('')
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -153,7 +151,7 @@ export function NetworkDetailsPanel({
         {isAgent ? (
           <>
             <Button variant="secondary" size="sm" asChild>
-              <Link href={routes.networkAgent(selection.agent.id)}><ExternalLink data-icon="inline-start" aria-hidden="true" />Open details</Link>
+              <Link href={routes.agent(selection.agent.id)}><ExternalLink data-icon="inline-start" aria-hidden="true" />Open details</Link>
             </Button>
             <AddToSubnetMenu
               agentId={selection.agent.id}
@@ -169,9 +167,9 @@ export function NetworkDetailsPanel({
               <Pencil data-icon="inline-start" aria-hidden="true" />Manage members
             </Button>
             <Button variant="secondary" size="sm" asChild>
-              <Link href={routes.connectMcp}><Plug data-icon="inline-start" aria-hidden="true" />Access</Link>
+              <Link href={routes.connect}><Plug data-icon="inline-start" aria-hidden="true" />Connect</Link>
             </Button>
-            <Button variant="danger" size="sm" onClick={onDelete} disabled={pending}>
+            <Button variant="destructive" size="sm" onClick={onDelete} disabled={pending}>
               <Trash2 data-icon="inline-start" aria-hidden="true" />Delete subnet
             </Button>
           </>

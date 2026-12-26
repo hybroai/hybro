@@ -64,7 +64,7 @@ export function AddToSubnetMenu({ agentId, networks, pending, onSetMembers, onCr
           )
         })}
         {failed && failedNetwork ? (
-          <DropdownMenuItem onSelect={() => { void toggle(failed.networkId, failed.add) }} className="text-destructive">
+          <DropdownMenuItem onSelect={() => { void toggle(failed.networkId, failed.add) }} className="text-status-error">
             <RefreshCw aria-hidden="true" />
             {`Couldn't update ${failedNetwork.name}. Retry`}
           </DropdownMenuItem>

@@ -1,15 +1,13 @@
 .networks-page {
   --network-background: hsl(var(--color-background));
-  --network-accent: hsl(var(--graph-highlight));
   --network-subnet: hsl(var(--graph-subnet));
   --network-node: hsl(var(--graph-agent));
-  --network-node-offline: hsl(var(--graph-agent-offline));
   --network-label: hsl(var(--graph-label));
   --network-edge: hsl(var(--graph-edge));
   display: flex;
   flex-direction: column;
   flex: 0 0 auto;
-  height: calc(100dvh - var(--cookie-banner-height, 0px));
+  height: calc(100dvh - var(--topbar-height) - var(--cookie-banner-height, 0px));
   width: 100%;
   min-width: 0;
   min-height: 0;
@@ -53,7 +51,7 @@
 }
 
 .networks-page .network-graph:focus-visible {
-  outline: 2px solid var(--network-accent);
+  outline: 2px solid var(--network-subnet);
   outline-offset: -3px;
 }
 
@@ -93,7 +91,7 @@
 .networks-page .network-hub.related .network-hub-dot,
 .networks-page .network-hub:hover .network-hub-dot,
 .networks-page .network-hub:focus-visible .network-hub-dot {
-  stroke: var(--network-accent);
+  stroke: hsl(var(--color-foreground));
   stroke-width: 2;
 }
 
@@ -112,7 +110,7 @@
 }
 
 .networks-page .network-edge.selected {
-  stroke: var(--network-accent);
+  stroke: var(--network-subnet);
   stroke-opacity: 1;
   stroke-width: 1.5;
 }
@@ -124,7 +122,7 @@
 
 .networks-page .network-agent.inactive .network-agent-dot {
   fill: none;
-  stroke: var(--network-node-offline);
+  stroke: var(--network-node);
   stroke-width: 1.5;
   stroke-dasharray: 2 2;
 }
@@ -133,7 +131,7 @@
 .networks-page .network-agent.related .network-agent-dot,
 .networks-page .network-agent:hover .network-agent-dot,
 .networks-page .network-agent:focus-visible .network-agent-dot {
-  stroke: var(--network-accent);
+  stroke: var(--network-subnet);
   stroke-width: 2;
   stroke-dasharray: none;
 }
@@ -176,7 +174,7 @@
   display: flex;
   flex-direction: column;
   width: 320px;
-  max-height: calc(100dvh - 160px);
+  max-height: calc(100dvh - var(--topbar-height) - 160px);
   min-height: 0;
   overflow: hidden;
 }
@@ -215,7 +213,7 @@
 .structure-scope-select { display: none; }
 .structure-main { min-width: 0; overflow-x: auto; container-type: inline-size; }
 
-/* A narrow table (a small window or an open sidebar) drops the Subnets and
+/* A narrow table (a small window, or the menu beside it) drops the Subnets and
    Origin columns, so the fixed columns cannot squeeze agent names to a letter. */
 @container (max-width: 40rem) {
   :is(.structure-head, .structure-row) { grid-template-columns: minmax(0, 1fr) 6rem 5rem; }
@@ -231,7 +229,7 @@
   .structure-view:has(> .network-details) .structure-scope { grid-column: 1 / -1; }
   .structure-view:has(> .network-details) .structure-scope > :not(.structure-scope-select) { display: none; }
   .structure-view:has(> .network-details) .structure-scope-select { display: block; max-width: 24rem; }
-  .structure-view:has(> .network-details) .structure-scope-select select { width: 100%; height: 36px; border: 1px solid hsl(var(--color-input)); border-radius: 8px; background: hsl(var(--surface-raised)); padding: 0 12px; }
+  .structure-view:has(> .network-details) .structure-scope-select select { width: 100%; height: 36px; border: 1px solid hsl(var(--color-input)); border-radius: 8px; background: hsl(var(--color-muted)); padding: 0 12px; }
 }
 
 @media (min-width: 901px) and (max-width: 1440px) {
@@ -257,16 +255,10 @@
   .structure-view { grid-template-columns: minmax(0, 1fr); padding: 0 12px 12px; }
   .structure-scope > :not(.structure-scope-select) { display: none; }
   .structure-scope-select { display: block; }
-  .structure-scope-select select { width: 100%; height: 44px; border: 1px solid hsl(var(--color-input)); border-radius: 8px; background: hsl(var(--surface-raised)); padding: 0 12px; }
+  .structure-scope-select select { width: 100%; height: 44px; border: 1px solid hsl(var(--color-input)); border-radius: 8px; background: hsl(var(--color-muted)); padding: 0 12px; }
   .structure-head { display: none; }
   .structure-row { grid-template-columns: minmax(0, 1fr) auto; min-height: 44px; }
   .structure-row > :nth-child(n + 3) { display: none; }
-}
-
-@media (max-width: 767px) {
-  .networks-page {
-    height: calc(100dvh - 3.5rem - var(--cookie-banner-height, 0px));
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -17,13 +17,14 @@ Use the built-in browser (`mcp__Claude_Browser__*`). Prefer `read_page` and `get
 
 ## 1. Flows (skip ones outside the focus area, say which)
 - **Overview `/`**: loads without errors; provider banner present only when no provider is configured; banner is dismissible here.
-- **Network `/network`**: sample agents listed (Echo always; LLM-backed ones show "needs model" when unconfigured); health state visible; agent detail `/network/agents/<id>` opens; graph renders registered and discovered agents; search, scope and selection survive reload.
+- **Agents `/agents`**: sample agents listed (Echo always; LLM-backed ones show "Needs model provider" when unconfigured); health state visible; Quickview and `/agents/<id>` open; **Add agent** opens its window.
+- **Network `/network`**: graph renders registered and discovered agents; search, scope and selection survive reload.
 - **Chat `/chat`**: quick-start templates render; submitting creates a room and navigates without a sign-in redirect. If no provider is configured: permanent banner and disabled composer.
 - **Room**: send a message, a turn appears; multi-agent reply grouped in one turn; activity strip collapses and expands; agent details open with history column still visible; no internal dispatch prompt ever shown in the stream; cancel in-flight works.
 - **HITL**: when an agent asks for input, the reply control appears, the answer is accepted, and the resolved interaction stays visible after reload.
 - **Files**: attach a small file and send; artifact shows a download control.
 - **Sessions `/sessions`**: list renders; owner can approve a client session.
-- **Connect `/connect/mcp` and `/connect/api`**: readable and copyable at 1280px and 375px; deprecated legacy addresses (`/agents`, `/manage`) redirect.
+- **Clients `/clients` and Connect `/connect` (also `?with=http`)**: readable and copyable at 1280px and 375px; deprecated addresses (`/manage`, `/network/agents/<id>`, `/connect/clients`, `/connect/mcp`, `/connect/api`) redirect.
 - **Model provider settings**: banner opens settings; saving a key clears the banner (use a dummy key only if the UI validates format, not a live call).
 - **Errors**: unknown route gives a 404 page; `/rooms/<id>/anything` returns 404, not a settings route.
 - **Responsive**: repeat Overview, Chat and a Room at 375x812 and 1280x800; no horizontal scroll, controls reachable.

@@ -5,7 +5,6 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Button } from '@/components/ui/button'
 import type { AgentGroup } from '@/lib/types/agent-group'
 
 export interface SubnetDeleteDialogProps {
@@ -29,10 +28,8 @@ export function SubnetDeleteDialog({ subnet, pending, error, onCancel, onConfirm
         {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
-          <AlertDialogAction asChild>
-            <Button variant="dangerSolid" disabled={pending} onClick={event => { event.preventDefault(); onConfirm() }}>
-              {pending ? 'Deleting…' : 'Delete subnet'}
-            </Button>
+          <AlertDialogAction variant="destructive" disabled={pending} onClick={event => { event.preventDefault(); onConfirm() }}>
+            {pending ? 'Deleting…' : 'Delete subnet'}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

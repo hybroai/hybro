@@ -18,16 +18,15 @@ function AttachmentItem({ attachment, onRemove }: { attachment: PendingAttachmen
   const isImg = isImage(attachment.file)
   const isAudio = attachment.file.type.startsWith('audio/')
   const isVideo = attachment.file.type.startsWith('video/')
-  const mediaIcon = isAudio ? { icon: Volume2, color: 'text-muted-foreground' }
-    : isVideo ? { icon: Film, color: 'text-muted-foreground' }
-    : null
-  const { icon: FallbackIcon, color: fallbackColor } = mediaIcon ?? getFileIcon(attachment.file.type, attachment.file.name)
+  const { icon: FallbackIcon } = isAudio ? { icon: Volume2 }
+    : isVideo ? { icon: Film }
+    : getFileIcon(attachment.file.type, attachment.file.name)
 
   return (
     <div
       className={cn(
         'relative group flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2',
-        attachment.status === 'error' && 'border-destructive/50 bg-destructive/5',
+        attachment.status === 'error' && 'border-status-error/50 bg-status-error/5',
       )}
     >
       {isImg && attachment.previewUrl ? (
@@ -38,7 +37,7 @@ function AttachmentItem({ attachment, onRemove }: { attachment: PendingAttachmen
           className="h-8 w-8 rounded object-cover"
         />
       ) : (
-        <FallbackIcon className={`h-5 w-5 shrink-0 ${fallbackColor}`} />
+        <FallbackIcon className="h-5 w-5 shrink-0 text-muted-foreground" />
       )}
 
       <div className="min-w-0 flex-1">
@@ -49,10 +48,10 @@ function AttachmentItem({ attachment, onRemove }: { attachment: PendingAttachmen
       </div>
 
       {attachment.status === 'uploading' && (
-        <Loader2 className="h-4 w-4 animate-spin text-primary shrink-0" />
+        <Loader2 className="h-4 w-4 animate-spin text-status-running shrink-0" />
       )}
       {attachment.status === 'error' && (
-        <AlertCircle className="h-4 w-4 text-destructive shrink-0" />
+        <AlertCircle className="h-4 w-4 text-status-error shrink-0" />
       )}
 
       <button
@@ -60,7 +59,7 @@ function AttachmentItem({ attachment, onRemove }: { attachment: PendingAttachmen
         onClick={onRemove}
         aria-label={`Remove ${attachment.file.name}`}
         // Hidden only where a mouse can uncover it; `after` widens the target to 24 px.
-        className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors after:absolute after:-inset-1 hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+        className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors after:absolute after:-inset-1 hover:bg-destructive hover:text-destructive-foreground [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
       >
         <X className="h-2.5 w-2.5" />
       </button>

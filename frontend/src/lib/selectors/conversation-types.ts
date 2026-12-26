@@ -1,43 +1,11 @@
 import type { HitlQuestionPresentation } from '@/lib/hitl/presentation'
 import type { MessageEntity, ArtifactData, ArtifactPart } from '@/stores/message-store/types'
+import type { StatusView } from '@/lib/status'
 import type { HITLPromptType } from '@/lib/types/sse'
-import { AGENT_PALETTE, agentColorIndex } from '@/lib/mention-color'
-
-// ── Agent theme ─────────────────────────────────────────────
-
-export interface AgentTheme {
-  name: string
-  accent: string
-  border: string
-  avatarBg: string
-  avatarLightBg: string
-  cardBg: string
-}
-
-export const AGENT_THEMES: AgentTheme[] = AGENT_PALETTE.map(({ name }, i) => ({
-  name,
-  accent: `hsl(var(--agent-color-${i}))`,
-  border: `hsl(var(--agent-color-${i}) / 0.18)`,
-  avatarBg: `hsl(var(--agent-color-${i}) / 0.06)`,
-  avatarLightBg: `hsl(var(--agent-color-${i}) / 0.12)`,
-  cardBg: `hsl(var(--agent-color-${i}) / 0.08)`,
-}))
-
-export const UNRESOLVED_THEME: AgentTheme = {
-  name: 'muted', accent: 'var(--conversation-text-muted)', border: 'var(--conversation-border)', avatarBg: '#27272a', avatarLightBg: 'rgba(113, 113, 122, 0.15)', cardBg: 'hsl(var(--color-card))',
-}
-
-export function getAgentTheme(agentId: string | undefined, agentName: string): AgentTheme {
-  const key = agentId ?? agentName
-  return AGENT_THEMES[agentColorIndex(key)]
-}
 
 // ── Agent display props ─────────────────────────────────────
 
-export interface AgentDisplayProps {
-  label: string
-  tone: 'accent' | 'muted' | 'neutral' | 'danger' | 'warning'
-  isAnimated: boolean
+export interface AgentDisplayProps extends StatusView {
   ariaLabel: string
 }
 
@@ -90,7 +58,6 @@ export interface AgentResponseDetail {
   agentName: string
   display: AgentDisplayProps
   taskDescription: string
-  theme: AgentTheme
   content: string
   /** Ordered A2A response parts. Undefined means the legacy flattened contract. */
   parts?: ArtifactPart[]

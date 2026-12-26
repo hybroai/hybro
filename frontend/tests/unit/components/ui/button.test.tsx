@@ -5,23 +5,16 @@ import { Button } from '@/components/ui/button'
 afterEach(cleanup)
 
 describe('Button variants', () => {
-  it('renders danger as ghost with destructive text', () => {
-    render(<Button variant="danger">Delete subnet</Button>)
-    const button = screen.getByRole('button', { name: 'Delete subnet' })
-    expect(button.className).toContain('text-destructive')
-    expect(button.className).not.toMatch(/(^|\s)bg-destructive(\s|$)/)
+  it('fills destructive with red under white text', () => {
+    render(<Button variant="destructive">Delete</Button>)
+    expect(screen.getByRole('button', { name: 'Delete' })).toHaveClass('bg-destructive', 'text-destructive-foreground')
   })
 
-  it('renders dangerSolid with a destructive fill for confirmation dialogs', () => {
-    render(<Button variant="dangerSolid">Delete</Button>)
-    expect(screen.getByRole('button', { name: 'Delete' }).className).toMatch(/(^|\s)bg-destructive(\s|$)/)
-  })
-
-  it('renders secondary on the raised surface with a control border', () => {
+  it('fills secondary without a line around it', () => {
     render(<Button variant="secondary">Add agent</Button>)
-    const className = screen.getByRole('button', { name: 'Add agent' }).className
-    expect(className).toContain('bg-surface-raised')
-    expect(className).toContain('border-input')
+    const button = screen.getByRole('button', { name: 'Add agent' })
+    expect(button).toHaveClass('bg-secondary')
+    expect(button.className).not.toMatch(/(^|\s)border(\s|-)/)
   })
 
   it('offers a 32px icon size', () => {

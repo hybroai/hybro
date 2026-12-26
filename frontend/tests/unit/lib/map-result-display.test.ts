@@ -24,8 +24,7 @@ describe('mapResultDisplayProps', () => {
     })
     expect(mapResultDisplayProps(result, true, 'partial synthesis')).toEqual({
       label: 'Synthesizing',
-      tone: 'accent',
-      isAnimated: true,
+      tone: 'running',
       ariaLabel: 'HYBRO AI — Synthesizing',
     })
   })
@@ -40,15 +39,15 @@ describe('mapResultDisplayProps', () => {
     expect(mapResultDisplayProps(result, true, '').label).toBe('Working')
   })
 
-  it('gives a canceled call a neutral tone, apart from a completed one', () => {
-    expect(mapResultDisplayProps(makeResult({ status: 'canceled' }), false)).toMatchObject({ label: 'Canceled', tone: 'neutral' })
-    expect(mapResultDisplayProps(makeResult({ status: 'completed' }), false).tone).toBe('muted')
+  it('shows a canceled call as stopped, apart from a completed one', () => {
+    expect(mapResultDisplayProps(makeResult({ status: 'canceled' }), false)).toMatchObject({ label: 'Canceled', tone: 'stopped' })
+    expect(mapResultDisplayProps(makeResult({ status: 'completed' }), false).tone).toBe('done')
   })
 
   it('names a call that waits for the owner apart from one that needs input', () => {
     const result = makeResult({ status: 'awaiting_input' })
-    expect(mapResultDisplayProps(result, false).label).toBe('Needs Input')
-    expect(mapResultDisplayProps({ ...result, awaitsOwner: true }, false).label)
-      .toBe('Waiting for your decision')
+    expect(mapResultDisplayProps(result, false)).toMatchObject({ label: 'Needs Input', tone: 'question' })
+    expect(mapResultDisplayProps({ ...result, awaitsOwner: true }, false))
+      .toMatchObject({ label: 'Waiting for your decision', tone: 'waiting' })
   })
 })

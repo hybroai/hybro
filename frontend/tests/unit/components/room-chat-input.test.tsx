@@ -85,7 +85,7 @@ describe('RoomChatInput', () => {
       expect(shell.className).not.toContain('hover:shadow-2xl')
       expect(shell.className).not.toContain('rgba(0,255,255')
       expect(shell.className).not.toContain('shadow-[0_8px')
-      expect(panel.style.border).toContain('var(--conversation-border-light)')
+      expect(panel).toHaveClass('border-input', 'focus-within:border-muted-foreground')
       expect(panel.className).toContain('bg-muted')
       expect(panel.className).not.toContain('bg-background')
     })
@@ -361,7 +361,7 @@ describe('RoomChatInput', () => {
       const text = 'a'.repeat(MAX_MESSAGE_LENGTH + 1)
       setEditorText(container, text)
       const counter = screen.getByTestId('char-counter')
-      expect(counter.className).toContain('text-red-600')
+      expect(counter.className).toContain('text-status-error')
     })
 
     it('should apply amber styling when near but under warning threshold', () => {
@@ -369,7 +369,7 @@ describe('RoomChatInput', () => {
       const text = 'a'.repeat(MAX_MESSAGE_LENGTH - 400)
       setEditorText(container, text)
       const counter = screen.getByTestId('char-counter')
-      expect(counter.className).toContain('text-amber-600')
+      expect(counter.className).toContain('text-status-warning')
     })
   })
 

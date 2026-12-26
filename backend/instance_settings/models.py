@@ -65,6 +65,8 @@ class SettingsField(_SettingsDTO):
     minimum: float | None
     maximum: float | None
     exclusive_minimum: float | None
+    # Key of the switch that must be on for this setting to matter.
+    depends_on: str | None
     default: FieldValue
     value: FieldValue
     source: Literal["config", "default"]
