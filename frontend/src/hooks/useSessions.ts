@@ -9,7 +9,7 @@ import { listSessions, type SessionListFilters, type SessionListResponse, type S
 // without a remount.
 export const SESSIONS_POLL_MS = 15_000
 
-// The menu badge and the Overview share it, so they make one request.
+// Notifications and the Overview share it, so they make one request.
 export function sessionsQueryKey(userId: string) {
   return ['sessions', userId] as const
 }
