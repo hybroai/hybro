@@ -7,7 +7,7 @@ import { ChevronDown, ChevronUp, Maximize2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-const ICON = 'max-md:size-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 [&_svg]:size-[17px]'
+const ICON = 'max-md:size-11 aria-disabled:opacity-40 [&_svg]:size-[17px]'
 
 /**
  * A pane over the right side of the page, which can still be used: the details

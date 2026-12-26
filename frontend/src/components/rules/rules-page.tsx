@@ -304,7 +304,7 @@ interface RowProps {
   buttonRef: (key: string, element: HTMLButtonElement | null) => void
 }
 
-// How a locked control looks; it stays focusable, so `disabled:` never applies.
+// How a locked select or switch looks; it stays focusable, so `disabled:` never applies.
 const LOCKED = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
 
 // Keys that open a select or change its value: arrows, paging, Space, Enter, typeahead.
@@ -337,7 +337,6 @@ function RuleRow({ rule, position, count, agents, editBlocked, moveBlocked, onCh
         ref={element => buttonRef(`${rule.rule_id}:${direction}`, element)}
         variant="ghost"
         size="iconSm"
-        className={cn('size-8', LOCKED)}
         aria-label={`Move rule ${position} ${direction}`}
         aria-disabled={blocked || moveBlocked}
         onClick={() => { if (!blocked && !moveBlocked) onMove(rule, direction) }}
@@ -395,7 +394,7 @@ function RuleRow({ rule, position, count, agents, editBlocked, moveBlocked, onCh
           <Button
             variant="ghost"
             size="iconSm"
-            className={cn('size-8 text-status-error hover:text-status-error', LOCKED)}
+            className="text-status-error hover:text-status-error"
             ref={element => buttonRef(`${rule.rule_id}:delete`, element)}
             aria-label={`Delete rule ${position}`}
             aria-disabled={editBlocked}
