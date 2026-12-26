@@ -72,9 +72,8 @@ interface Content {
   /** In the keys of its reads, so that they never start with an older answer. */
   build: number
   limit: number
-  /** When its reads started, and when it was there. */
+  /** When its reads started. */
   from: number
-  at: number
   approvals: Group<SessionSummary, HeldMessage>
   questions: Group<RoomHistoryItem, PendingQuestion>
 }
@@ -210,7 +209,7 @@ function CardFrame({ title, picture, line, dots, over = false, children }: {
           <p className={cn('truncate font-medium text-foreground', over && DIMMED)}>{title}</p>
           <div className="truncate text-[13px] text-muted-foreground">{line}</div>
         </div>
-        {dots ? <div className={cn(over && DIMMED)}>{dots}</div> : null}
+        {dots}
       </div>
       {children}
     </li>
@@ -262,7 +261,8 @@ function ApprovalCard({ row: session, first, latest, now, resultOf, onSending, o
         </Avatar>
       )}
       line={`${sessionClientName(session)}, ${formatAgo(session.last_activity_at, now)}`}
-      dots={<MessageDots session={session} />}
+      // They show the session as the pane opened with it.
+      dots={first !== 'failed' && first.some(message => resultOf(message.id, latest)) ? null : <MessageDots session={session} />}
       over={first !== 'failed' && first.every(message => resultOf(message.id, latest))}
     >
       {first === 'failed' ? (
@@ -475,7 +475,7 @@ export function NotificationsPane({ userId, approvals, questions, readAt, count,
     ])
     if (controller.signal.aborted) return
     running.current = null
-    setContent({ build: ++builds, limit, from, at: Date.now(), approvals: newApprovals, questions: newQuestions })
+    setContent({ build: ++builds, limit, from, approvals: newApprovals, questions: newQuestions })
   }
   const start = useEffectEvent(() => { void build(PAGE) })
   useEffect(() => {
@@ -510,7 +510,7 @@ export function NotificationsPane({ userId, approvals, questions, readAt, count,
   // Also for one card: what it brings would move the others.
   const retryAll = () => { void build(content?.limit ?? PAGE) }
 
-  const now = Math.max(content?.at ?? 0, ...[...held.reads, ...asked.reads].map(read => read.dataUpdatedAt))
+  const now = Math.max(content?.from ?? 0, ...[...held.reads, ...asked.reads].map(read => read.dataUpdatedAt))
   const shared = { now, resultOf, onSending, onEnd }
   return (
     <SidePane

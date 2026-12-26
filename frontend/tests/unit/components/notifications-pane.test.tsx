@@ -268,6 +268,15 @@ describe('a held message', () => {
     expect(approve('Restart')).toBe(next)
   })
 
+  it('shows its dots only until its first result: they would go on to say "Needs approval"', async () => {
+    sessions = [session('s1', 'Release', 1, ['Build', 'Deploy'])]
+    await open()
+    expect(card('Release')).toHaveTextContent('Needs approval')
+    fireEvent.click(within(card('Release')).getAllByRole('button', { name: 'Approve' })[0])
+    await pass(0)
+    expect(card('Release')).not.toHaveTextContent('Needs approval')
+  })
+
   it('says that it no longer waits after an answer elsewhere, and the number follows', async () => {
     sessions = [session('s1', 'Release', 1), session('s2', 'Restart', 2)]
     await open()
@@ -564,6 +573,7 @@ describe('a question from a chat', () => {
     await reject('Draft')
     expect(toast.error).toHaveBeenCalledWith("Hybro couldn't confirm the rejection. Try again.")
     expect(within(card('Draft')).queryByRole('status')).toBeNull()
+    expect(within(card('Draft')).getByTestId('hitl-response-bar').closest('[inert]')).toBeNull()
     await reject('Draft')
     expect(api.cancelHitl.mock.calls[1][2]).toBe(8)
   })

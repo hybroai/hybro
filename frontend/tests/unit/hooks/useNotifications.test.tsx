@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -14,8 +14,8 @@ const room = (id: string, status: string, at = '2026-12-26T09:00:00Z') => ({ con
 const setSessions = (...sessions: unknown[]) => api.listSessions.mockImplementation(async () => ({ sessions }))
 const setRooms = (...items: unknown[]) => api.listRoomHistory.mockImplementation(async () => ({ items }))
 
-function show() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function show(retry: false | number = false) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry } } })
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
   return { client, ...renderHook(() => useNotifications({ userId: 'u', enabled: true }), { wrapper }) }
 }
@@ -72,6 +72,28 @@ describe('useNotifications', () => {
     api.listSessions.mockRejectedValue(new Error('down'))
     await act(async () => { await client.refetchQueries() })
     expect(result.current.count).toBe(1)
+  })
+
+  it('does not know the lists from the first failure on, while the read is tried again', async () => {
+    const { client, result } = show(3)
+    await waitFor(() => expect(result.current.readAt).toBeGreaterThan(0))
+    api.listSessions.mockRejectedValue(new Error('down'))
+    act(() => { void client.refetchQueries() })
+    await waitFor(() => expect(result.current.readAt).toBe(0))
+  })
+
+  it('does not know the lists while the browser is offline', async () => {
+    const { client, result } = show()
+    await waitFor(() => expect(result.current.readAt).toBeGreaterThan(0))
+    try {
+      act(() => {
+        onlineManager.setOnline(false)
+        void client.refetchQueries()
+      })
+      await waitFor(() => expect(result.current.readAt).toBe(0))
+    } finally {
+      onlineManager.setOnline(true)
+    }
   })
 
   it('knows when both lists were last read, and forgets it when a read fails', async () => {

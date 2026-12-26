@@ -21,7 +21,7 @@ export function useNotifications({ userId, enabled }: { userId: string; enabled:
   const [sessions, chats] = [lists[0].data, lists[1].data]
   const approvals = useMemo(() => waitingSessions(sessions), [sessions])
   const questions = useMemo(() => waitingChats(chats), [chats])
-  /** Since when both lists are known; 0 when the last try to read one failed. */
-  const readAt = Math.min(...lists.map(list => list.isError || list.failureCount ? 0 : list.dataUpdatedAt))
+  /** Since when both lists are known; 0 when the last try to read one failed or waits for a connection. */
+  const readAt = Math.min(...lists.map(list => list.isError || list.failureCount || list.isPaused ? 0 : list.dataUpdatedAt))
   return { approvals, questions, readAt, count: waitingOnOwnerCount(sessions?.sessions) + (questions?.length ?? 0) }
 }
