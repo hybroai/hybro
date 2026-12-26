@@ -1,5 +1,5 @@
 'use client'
-import { useState, useRef } from 'react'
+import { useState, useRef, type MouseEvent } from 'react'
 import { ChevronDown, Globe, Users, Loader2, Pencil, Trash2, Plus, Waypoints } from 'lucide-react'
 import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { Button } from '@/components/ui/button'
@@ -50,6 +50,9 @@ interface GroupSelectorProps {
   readOnly?: boolean
 }
 
+/** The id of its button, which gets the focus back from the window of a group. */
+export const GROUP_PICKER_ID = 'group-picker'
+
 export function GroupSelector({
   selectedGroup,
   selectedGroupName,
@@ -92,6 +95,14 @@ export function GroupSelector({
     setTimeout(() => {
       ignoreTooltipRef.current = false
     }, 500)
+  }
+
+  /** For an entry that opens a window, which gives the focus back to the picker's button. */
+  const closeThen = (open: () => void) => (event: MouseEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setMenuOpen(false)
+    open()
   }
 
   // Get the display info for current selection.
@@ -137,7 +148,7 @@ export function GroupSelector({
       return {
         icon: <Waypoints className="h-3.5 w-3.5 text-muted-foreground" />,
         label: selectedGroupName,
-        description: 'Room subnet',
+        description: 'Room group',
       }
     }
 
@@ -157,7 +168,7 @@ export function GroupSelector({
     return (
       <div className={cn("flex items-center gap-2 px-3 py-1.5 text-sm text-muted-foreground", className)}>
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        <span>Loading subnets…</span>
+        <span>Loading groups…</span>
       </div>
     )
   }
@@ -205,6 +216,7 @@ export function GroupSelector({
             <TooltipTrigger asChild>
               <DropdownMenuTrigger asChild disabled={disabled}>
                 <Button
+                  id={GROUP_PICKER_ID}
                   variant="ghost"
                   size="sm"
                   className="h-8 min-h-8 min-w-0 max-w-full flex-1 px-3 gap-1.5 font-normal flex items-center"
@@ -322,11 +334,7 @@ export function GroupSelector({
                                   size="icon"
                                   className="h-7 w-7"
                                   title={`Edit ${group.name}`}
-                                  onClick={(e) => {
-                                    e.preventDefault()
-                                    e.stopPropagation()
-                                    onEditGroup(group)
-                                  }}
+                                  onClick={closeThen(() => onEditGroup(group))}
                                   onMouseDown={(e) => e.stopPropagation()}
                                 >
                                   <Pencil className="h-4 w-4" />
@@ -338,11 +346,7 @@ export function GroupSelector({
                                   size="icon"
                                   className="h-7 w-7 text-status-error hover:text-status-error"
                                   title={`Delete ${group.name}`}
-                                  onClick={(e) => {
-                                    e.preventDefault()
-                                    e.stopPropagation()
-                                    onDeleteGroup(group)
-                                  }}
+                                  onClick={closeThen(() => onDeleteGroup(group))}
                                   onMouseDown={(e) => e.stopPropagation()}
                                 >
                                   <Trash2 className="h-4 w-4" />
@@ -360,7 +364,7 @@ export function GroupSelector({
                         className="max-w-xs w-fit whitespace-normal wrap-break-word"
                       >
                         {group.agents.length === 0 ? (
-                          <div className="text-xs text-muted-foreground">No agents in this subnet</div>
+                          <div className="text-xs text-muted-foreground">No agents in this group</div>
                         ) : (
                           <div className="space-y-0.5 max-h-40 overflow-y-auto">
                             {group.agents.map(agentId => (
@@ -382,14 +386,11 @@ export function GroupSelector({
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
-                  onClick={(e) => {
-                    e.preventDefault()
-                    onCreateGroup()
-                  }}
+                  onClick={closeThen(onCreateGroup)}
                   className="text-foreground font-medium gap-2 py-2.5 px-3"
                 >
                   <Plus className="h-4 w-4" />
-                  Create subnet
+                  Create group
                 </DropdownMenuItem>
               </>
             )}

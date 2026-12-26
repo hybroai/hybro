@@ -29,6 +29,8 @@ describe('canonical portal routes', () => {
     expect(routes.overview).toBe('/')
     expect(routes.network).toBe('/network')
     expect(routes.agents).toBe('/agents')
+    expect(routes.groups).toBe('/groups')
+    expect(routes.group('group/1')).toBe('/groups/group%2F1')
     expect(routes.addAgent).toBe('/agents?add=1')
     expect(routes.clients).toBe('/clients')
     expect(routes.client('client/1')).toBe('/clients/client%2F1')

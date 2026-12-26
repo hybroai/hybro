@@ -1,5 +1,5 @@
 import { createElement, type ReactNode } from 'react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useNetworks } from '@/hooks/useNetworks'
@@ -106,6 +106,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  onlineManager.setOnline(true)
   for (const client of clients) client.clear()
   clients.length = 0
 })
@@ -434,5 +435,94 @@ describe('useNetworks', () => {
     expect(result.current.networks).toEqual([nextGroup])
     unmount()
     expect(catalogAborted).toBe(true)
+  })
+
+  it('reads and writes also when the browser reports no network', async () => {
+    onlineManager.setOnline(false)
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    expect(result.current.records).toHaveLength(1)
+    await act(async () => { await result.current.update(baseGroup.group_id, { name: 'Renamed' }) })
+    await act(async () => { await result.current.remove(baseGroup.group_id) })
+    await waitFor(() => expect(result.current.networks).toEqual([]))
+  })
+
+  it('sends only the fields it is given', async () => {
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    await act(async () => { await result.current.update(baseGroup.group_id, { description: 'New' }) })
+    expect(vi.mocked(updateAgentGroup).mock.lastCall?.[0]).toEqual({ group_id: baseGroup.group_id, description: 'New' })
+  })
+
+  it('says for the groups alone when they are read and when that failed', async () => {
+    const read = deferred<AgentGroupListResponse>()
+    vi.mocked(listAgentGroups).mockReturnValueOnce(read.promise)
+    vi.mocked(getAllAgents).mockRejectedValue(new Error('x'))
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.agentsError).not.toBeNull())
+    expect([result.current.groupsReading, result.current.groupsFailed]).toEqual([true, false])
+    await act(async () => { read.resolve({ success: false }) })
+    await waitFor(() => expect([result.current.groupsReading, result.current.groupsFailed]).toEqual([false, true]))
+    await act(async () => { await result.current.refresh() })
+    await waitFor(() => expect([result.current.groupsReading, result.current.groupsFailed]).toEqual([false, false]))
+  })
+
+  it('reads the groups again on every page', async () => {
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    serverGroups.push({ ...baseGroup, group_id: 'other-tab' })
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: clients[0] }, children)
+    const { result: next } = renderHook(() => useNetworks(), { wrapper })
+    expect(next.current.groupsReading).toBe(true)
+    await waitFor(() => expect(next.current.networks).toHaveLength(2))
+  })
+
+  it('counts a change as saved when only the answer got lost', async () => {
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    vi.mocked(updateAgentGroup).mockImplementationOnce(async () => {
+      serverGroups = [{ ...baseGroup, name: 'Renamed', agents: ['new', 'agent-1'] }]
+      throw new Error('lost')
+    })
+    await act(async () => {
+      await expect(result.current.update(baseGroup.group_id, { name: 'Renamed', agents: ['agent-1', 'new', 'new'] })).resolves.toMatchObject({ name: 'Renamed' })
+    })
+    await waitFor(() => expect(result.current.networks[0].name).toBe('Renamed'))
+    // Another value there is not what was asked.
+    vi.mocked(updateAgentGroup).mockRejectedValueOnce(new Error('lost'))
+    await act(async () => { await expect(result.current.update(baseGroup.group_id, { name: 'Renamed', agents: ['agent-1'] })).rejects.toThrow('lost') })
+  })
+
+  it('shows a new group whose answer got lost, and does not call it saved', async () => {
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    vi.mocked(createAgentGroup).mockImplementationOnce(async (request) => {
+      serverGroups.push({ ...request, group_id: 'made', type: 'user' })
+      throw new Error('lost')
+    })
+    await act(async () => { await expect(result.current.create({ name: 'New', description: '', agentIds: [] })).rejects.toThrow('lost') })
+    await waitFor(() => expect(result.current.networks.map(group => group.group_id)).toEqual(['network-1', 'made']))
+  })
+
+  it('counts a group that is not there as deleted', async () => {
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    vi.mocked(deleteAgentGroup).mockResolvedValueOnce({ success: false, error: 'Agent group not found', status_code: 404 })
+    await act(async () => { await result.current.remove(baseGroup.group_id) })
+    await waitFor(() => expect(result.current.networks).toEqual([]))
+    // Deleted, and only the answer got lost.
+    vi.mocked(deleteAgentGroup).mockImplementationOnce(async () => {
+      serverGroups = []
+      throw new Error('lost')
+    })
+    await act(async () => { await result.current.remove(baseGroup.group_id) })
+  })
+
+  it('makes no list of one group out of a write, but reads it', async () => {
+    const first = deferred<AgentGroupListResponse>()
+    vi.mocked(listAgentGroups).mockReturnValueOnce(first.promise)
+    const { result } = mountNetworks()
+    await act(async () => { await result.current.create({ name: 'New', description: '', agentIds: [] }) })
+    await waitFor(() => expect(result.current.networks.map(group => group.group_id)).toEqual(['network-1', 'created-network']))
   })
 })

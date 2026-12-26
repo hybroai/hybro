@@ -18,6 +18,8 @@ export const routes = {
   rules: '/rules',
   agents: '/agents',
   agent: (id: string) => withId('/agents', id),
+  groups: '/groups',
+  group: (id: string) => withId('/groups', id),
   /** The agents list with the window "Add agent". */
   addAgent: '/agents?add=1',
   network: '/network',

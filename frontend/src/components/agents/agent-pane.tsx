@@ -1,6 +1,7 @@
 'use client'
 
-import type { ReactNode, RefObject } from 'react'
+import { Fragment, type ReactNode, type RefObject } from 'react'
+import Link from 'next/link'
 import { ChevronRight } from 'lucide-react'
 import { DetailList } from '@/components/detail-list'
 import { errorRate } from '@/components/figure-card'
@@ -58,7 +59,11 @@ function Details({ row: { agent, groups, usage }, now }: { row: AgentRow; now: n
   const chat = useAgentChat()
   const sessions = useRecentSessions({ agentIds: [agent.agent_id] })
   const rows: [string, ReactNode][] = [['Origin', AGENT_ORIGIN[agent.source]]]
-  if (groups) rows.push(['Groups', groups.map(group => group.name).join(', ') || 'None'])
+  if (groups) {
+    rows.push(['Groups', groups.length ? groups.map(({ group_id: groupId, name }, index) => (
+      <Fragment key={groupId}>{index ? ', ' : null}<Link href={routes.group(groupId)} className="text-link underline-offset-[3px] hover:underline">{name}</Link></Fragment>
+    )) : 'None'])
+  }
   if (usage !== undefined) {
     rows.push(
       ['Sessions', `${usage?.sessions || 'None'} in the last 30 days`],

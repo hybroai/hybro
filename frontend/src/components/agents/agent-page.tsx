@@ -130,7 +130,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
             <p className="flex flex-wrap gap-x-3 gap-y-0.5">
               <span>{ORIGIN[agent.source]}</span>
               {memberOf.map(({ group_id: id, name: groupName }) => (
-                <Link key={id} href={routes.networkWith(new URLSearchParams({ select: `subnet:${id}` }).toString())} className={LINK}>{groupName}</Link>
+                <Link key={id} href={routes.group(id)} className={LINK}>{groupName}</Link>
               ))}
               {/* The card's own text: only a web address is a link. */}
               {docs && /^https?:\/\//i.test(docs) ? <a href={docs} target="_blank" rel="noopener noreferrer" className={LINK}>Documentation</a> : null}

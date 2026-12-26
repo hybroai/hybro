@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import Link from 'next/link'
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
@@ -21,5 +21,16 @@ export function PageShell({ parent, title, children }: { parent: { name: string;
       </Breadcrumb>
       {children}
     </div>
+  )
+}
+
+/** One part of such a page, under its title. */
+export function PageSection({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId()
+  return (
+    <section aria-labelledby={id} className="max-w-[820px]">
+      <h2 id={id} className="mb-2 text-[15px] font-medium">{title}</h2>
+      {children}
+    </section>
   )
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useRef, useState, type Ref } from 'react'
 import Link from 'next/link'
 import { Ban, Ellipsis, Pencil, RefreshCw } from 'lucide-react'
 import { AgentAvatar } from '@/components/agents/agent-avatar'
@@ -9,7 +9,7 @@ import { useCopy } from '@/components/connect/use-copy'
 import { errorRate, FigureCard, finishedNote } from '@/components/figure-card'
 import { LineTabs } from '@/components/line-tabs'
 import { LoadError } from '@/components/load-error'
-import { PageShell } from '@/components/page-shell'
+import { PageSection, PageShell } from '@/components/page-shell'
 import { SessionsTable } from '@/components/sessions/sessions-table'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
@@ -27,19 +27,8 @@ import { aboutClient, clientFigures, clientName, clientVia, TechnicalDetails, us
 import { ClientActionWindow, type ClientAction } from './client-windows'
 
 const LINK = 'text-link underline-offset-[3px] hover:underline'
-const TITLE = 'mb-2 text-[15px] font-medium'
 
 const PARENT = { name: 'Clients', href: routes.clients }
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  const id = useId()
-  return (
-    <section aria-labelledby={id} className="max-w-[820px]">
-      <h2 id={id} className={TITLE}>{title}</h2>
-      {children}
-    </section>
-  )
-}
 
 function ClientMenu({ button, client, onAction }: { button: Ref<HTMLButtonElement>; client: ClientView; onAction: (action: ClientAction) => void }) {
   return (
@@ -112,7 +101,7 @@ function Overview({ client, now }: { client: ClientView; now: number }) {
         </div>
       </div>
       {failed ? null : (
-        <Section title="Agents it uses">
+        <PageSection title="Agents it uses">
           {!figures ? <Skeleton className="h-[46px]" /> : figures.agents.length ? (
             <ul className="divide-y">{figures.agents.map(agent => <AgentRow key={agent.agent_id} usage={agent} agent={agentName(agent.agent_id)} now={usage.dataUpdatedAt} />)}</ul>
           ) : (
@@ -120,16 +109,16 @@ function Overview({ client, now }: { client: ClientView; now: number }) {
               {used ? 'No agents in the last 30 days.' : 'No agents yet. They show up here when this client sends its first message.'}
             </p>
           )}
-        </Section>
+        </PageSection>
       )}
       {client.has_token && !client.managed ? (
-        <Section title="Connect this client">
+        <PageSection title="Connect this client">
           <ProgramSetup copy={copy} program={program} onProgram={setProgram} />
           <p className="mt-2.5 text-[13px] text-muted-foreground">Replace &lt;client token&gt; with its token. A token is shown only once. If you lost it, rotate it.</p>
           <Link href={routes.connectWith(program)} className={`mt-2.5 inline-block text-[13px] ${LINK}`}>More on Connect</Link>
-        </Section>
+        </PageSection>
       ) : null}
-      <Section title="Technical details"><TechnicalDetails client={client} now={now} className={WIDE_DETAILS} /></Section>
+      <PageSection title="Technical details"><TechnicalDetails client={client} now={now} className={WIDE_DETAILS} /></PageSection>
     </>
   )
 }
