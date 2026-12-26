@@ -645,3 +645,103 @@ describe('HitlResponseBar 503 on an answer', () => {
     expect(await screen.findByText(UNCERTAIN_TITLE)).toBeDefined()
   })
 })
+
+describe('HitlResponseBar after a failed answer', () => {
+  async function failWith(error: unknown) {
+    const onSubmit = vi.fn().mockRejectedValue(error)
+    renderBar([{ ...baseHitl, prompt: 'Where are you going?', promptType: 'text' }], onSubmit)
+    fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'Rome' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    return screen.findByRole('alert')
+  }
+
+  it.each([
+    ['a lost connection', new TypeError('Failed to fetch'), "Hybro couldn't confirm your answers. Send them again."],
+    ['a 500', new ApiError(500, 'HTTP error! status: 500'), "Hybro couldn't confirm your answers. Send them again."],
+    ['a 502', new ApiError(502, 'HTTP error! status: 502, message: <html>'), "Hybro couldn't confirm your answers. Send them again."],
+    ['a 422', new ApiError(422, 'HTTP error! status: 422', { detail: [] }), 'Hybro did not accept these answers.'],
+    ['a send that another view of it already started', new Error('This questionnaire is already being submitted.'), 'This questionnaire is already being submitted.'],
+  ])('says what it knows after %s, and can be sent again', async (_name, error, text) => {
+    expect(await failWith(error)).toHaveTextContent(text)
+    expect(screen.getByPlaceholderText('Type your answer…')).toHaveValue('Rome')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  })
+})
+
+describe('HitlResponseBar beside others', () => {
+  const question = { ...baseHitl, prompt: 'Where are you going?', promptType: 'text' as const }
+  const nextFrame = () => new Promise(resolve => window.requestAnimationFrame(resolve))
+
+  it('shares no id with another one, and each has its own name', () => {
+    renderBar([{ ...question, interactionId: 'one', agentName: 'First' }])
+    renderBar([{ ...question, interactionId: 'two', agentName: 'Second' }])
+    renderBar([{ ...baseHitl, interactionId: 'three', agentName: 'Third' }])
+    const ids = Array.from(document.querySelectorAll('[id]'), element => element.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(screen.getByRole('region', { name: 'First needs your input' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Second needs your input' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Third needs your approval' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a text box', <input key="x" aria-label="Elsewhere" />],
+    ['a dialog', <div key="x" role="dialog" aria-label="Elsewhere" tabIndex={-1} />],
+    ['a button in a dialog', <div key="x" role="dialog"><button type="button" aria-label="Elsewhere" /></div>],
+  ])('leaves the focus in %s when it appears', async (_name, elsewhere) => {
+    render(elsewhere)
+    const owner = screen.getByLabelText('Elsewhere')
+    owner.focus()
+    renderBar([question])
+    await nextFrame()
+    await nextFrame()
+    expect(owner).toHaveFocus()
+  })
+
+  it.each([
+    ['nothing', null],
+    ['a link', <a key="x" href="#chat" aria-label="Elsewhere">Chat</a>],
+  ])('takes the focus from %s when it appears', async (_name, elsewhere) => {
+    if (elsewhere) {
+      render(elsewhere)
+      screen.getByLabelText('Elsewhere').focus()
+    }
+    renderBar([question])
+    await waitFor(() => expect(screen.getByPlaceholderText('Type your answer…')).toHaveFocus())
+  })
+
+  it('goes on to its own next question inside a dialog', async () => {
+    render(
+      <div role="dialog">
+        <HitlResponseBar
+          hitls={[
+            { ...question, hitlId: 'a', prompt: 'Company?', groupIndex: 0 },
+            { ...question, hitlId: 'b', prompt: 'Budget?', groupIndex: 1 },
+          ]}
+          onSubmit={vi.fn()}
+        />
+      </div>,
+    )
+    const first = screen.getByPlaceholderText('Type your answer…')
+    first.focus()
+    fireEvent.change(first, { target: { value: 'Acme' } })
+    fireEvent.keyDown(first, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByPlaceholderText('Type your answer…')).toHaveFocus())
+    expect(screen.getByRole('tab', { name: 'Question 2' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it.each(['approval', 'confirmation'] as const)('shows the hidden characters of what an agent wants, as %s', promptType => {
+    renderBar([{ ...baseHitl, promptType, prompt: 'Push to main\u200b?\nNow' }])
+    const shown = screen.getByText(/Push to main/)
+    expect(shown.textContent).toBe('Push to main??\nNow')
+    // In Chat it scrolls in its own box.
+    expect(shown.className).toContain('max-h-[40vh]')
+    expect(shown).toHaveAttribute('tabindex', '0')
+  })
+
+  it('shows it whole where the owner can scroll past it', () => {
+    render(<HitlResponseBar whole hitls={[baseHitl]} onSubmit={vi.fn()} />)
+    const shown = screen.getByText('Human approval required.')
+    expect(shown.className).not.toMatch(/max-h|overflow-y/)
+    expect(shown).not.toHaveAttribute('tabindex')
+  })
+})

@@ -46,7 +46,7 @@ function EventLine({ line, today }: { line: Pick<Line, 'text' | 'tone' | 'at'>; 
   )
 }
 
-function ContentPart({ part }: { part: Content }) {
+export function ContentPart({ part }: { part: Content }) {
   switch (part.type) {
     // What a client or an agent wrote, as it was sent.
     case 'text': return <p className="whitespace-pre-wrap">{part.text}</p>
@@ -67,7 +67,7 @@ function ContentPart({ part }: { part: Content }) {
   }
 }
 
-function FileChip({ entry }: { entry: FileEntry }) {
+export function FileChip({ entry }: { entry: FileEntry }) {
   const { file } = entry
   const { icon: Icon } = getFileIcon(file.mime_type, file.name)
   return (
@@ -81,11 +81,15 @@ function FileChip({ entry }: { entry: FileEntry }) {
   )
 }
 
-function RuleDecision({ sessionId, questionId, onAnswer, refresh }: {
+/** Refuse and Approve for the question of a rule. */
+export function RuleDecision({ sessionId, questionId, onAnswer, onEnd, refresh }: {
   sessionId: string
   questionId: string
-  /** Called before the answer is sent, and with false when it was not saved. */
-  onAnswer: (given: boolean) => void
+  /** Called before the answer is sent. */
+  onAnswer: () => void
+  /** Called when the question is over: answered here, or gone because of something else. */
+  onEnd?: (result: 'approve' | 'refuse' | 'gone') => void
+  /** Reads the session again, after every answer. */
   refresh: () => Promise<void>
 }) {
   const { getToken } = useAuth()
@@ -98,18 +102,21 @@ function RuleDecision({ sessionId, questionId, onAnswer, refresh }: {
     if (off || event.detail > 1) return
     setOff(true)
     setFailed(false)
-    onAnswer(true)
+    onAnswer()
     try {
       await answerSessionQuestion(sessionId, questionId, answer, getToken)
+      onEnd?.(answer)
       // The buttons stay off until a read shows the result.
       await refresh()
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         // Decided elsewhere: the read says how.
+        onEnd?.('gone')
         await refresh()
       } else {
-        onAnswer(false)
+        // Nobody knows whether it was saved: a read tells, or a second click.
         setFailed(true)
+        void refresh()
       }
       setOff(false)
     }
@@ -119,7 +126,7 @@ function RuleDecision({ sessionId, questionId, onAnswer, refresh }: {
   const button = 'w-[104px] aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
   return (
     <>
-      {failed ? <p role="alert" className="mt-2 text-status-error">The answer couldn&apos;t be saved. Try again.</p> : null}
+      {failed ? <p role="alert" className="mt-2 text-status-error">Hybro couldn&apos;t confirm your answer. Try again.</p> : null}
       <div className="mt-2.5 flex flex-wrap justify-end gap-2">
         <Button variant="destructive" size="console" className={button} aria-disabled={off} onClick={event => { void decide(event, 'refuse') }}>
           <X aria-hidden="true" />Refuse
@@ -169,7 +176,7 @@ function MessageBox({ box, today, short, marked, sessionId, onAnswer, refresh }:
   short: boolean
   marked: boolean
   sessionId: string
-  onAnswer: (given: boolean) => void
+  onAnswer: () => void
   refresh: () => Promise<void>
 }) {
   const content = (
@@ -263,7 +270,7 @@ const Message = memo(function Message({ step, number, only, sessionId, client, t
             short={short}
             marked={marked && index === 0}
             sessionId={sessionId}
-            onAnswer={given => { answeredHere.current = given }}
+            onAnswer={() => { answeredHere.current = true }}
             refresh={refresh}
           />
         )

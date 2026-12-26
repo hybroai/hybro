@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
@@ -18,6 +18,7 @@ import type { HitlDraftValue } from '@/lib/hitl/interaction-controller'
 import type { HITLPromptType } from '@/lib/types/sse'
 import type { HitlLifecycleState } from '@/lib/selectors/conversation-types'
 import type { HitlQuestionPresentation } from '@/lib/hitl/presentation'
+import { visibleText } from '@/lib/session-conversation'
 import { cn } from '@/lib/utils'
 import {
   AlertDialog,
@@ -78,6 +79,8 @@ interface HitlResponseBarProps {
   ) => Promise<void>
   onCancel?: (requestId: string, interactionId?: string) => Promise<void>
   onRefresh?: () => Promise<void>
+  /** Shows an approval's text in full height, where the owner scrolls past all of it to the buttons. */
+  whole?: boolean
 }
 
 type DraftValue = HitlDraftValue
@@ -132,6 +135,16 @@ function hasAnswer(hitl: HitlPromptView, drafts: Record<string, DraftValue>): bo
 function choiceLabel(hitl: HitlPromptView, value: string): { label: string; description?: string } {
   const option = hitl.presentation?.choiceOptions?.find(item => item.value === value)
   return { label: option?.label ?? value, description: option?.description }
+}
+
+/** Nobody approves or confirms a text that hides something. */
+function promptText(hitl: HitlPromptView): string {
+  return hitl.promptType === 'approval' || hitl.promptType === 'confirmation' ? visibleText(hitl.prompt) : hitl.prompt
+}
+
+/** Whether the owner is busy elsewhere: in a text box or a dialog. */
+function holdsFocus(element: Element | null): boolean {
+  return Boolean(element?.closest('input, textarea, [contenteditable="true"], [role="dialog"], [role="alertdialog"]'))
 }
 
 function sortHitls(hitls: HitlPromptView[]): HitlPromptView[] {
@@ -389,7 +402,9 @@ function PromptQuestion({
   )
 }
 
-export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlResponseBarProps) {
+export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = false }: HitlResponseBarProps) {
+  const headingId = useId()
+  const sectionRef = useRef<HTMLElement>(null)
   const ordered = useMemo(() => sortHitls(hitls), [hitls])
   const interactionId = ordered[0]?.interactionId
   const interactionKey = `${interactionId ?? 'none'}:${ordered.map(hitl => hitl.hitlId).join(',')}`
@@ -492,18 +507,17 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
           type: 'submit_failed',
           message: 'This request changed before submission. Check its latest status before trying again.',
         })
-      } else if (error instanceof ApiError && error.status === 502) {
-        dispatch({
-          type: 'submit_failed',
-          lifecycle: 'routing_failed',
-          message: 'Your answers were saved, but Hybro could not continue the run.',
-        })
       } else if (error instanceof Error && error.name === 'AbortError') {
         dispatch({
           type: 'submit_failed',
           lifecycle: 'delivery_uncertain',
           message: 'The connection ended before receipt was confirmed.',
         })
+      } else if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) {
+        // Nobody knows whether it was saved. The backend takes only the same answers again.
+        dispatch({ type: 'submit_failed', message: "Hybro couldn't confirm your answers. Send them again." })
+      } else if (error instanceof ApiError) {
+        dispatch({ type: 'submit_failed', message: 'Hybro did not accept these answers.' })
       } else {
         dispatch({
           type: 'submit_failed',
@@ -530,6 +544,8 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
   useEffect(() => {
     if (!answerSurfaceReady) return
     const frame = window.requestAnimationFrame(() => {
+      const focused = document.activeElement
+      if (!sectionRef.current?.contains(focused) && holdsFocus(focused)) return
       const acceptsTextInput = currentPromptType === 'text'
         || currentPromptType === 'textarea'
         || currentPromptType === 'date'
@@ -595,7 +611,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
     : current.source === 'system' ? 'Your check rule' : 'HYBRO AI'
   const heading = (text: string) => (
     <h2
-      id="hitl-heading"
+      id={headingId}
       ref={headingRef}
       tabIndex={-1}
       className="flex items-center gap-2 text-sm text-muted-foreground outline-none"
@@ -618,7 +634,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
       void handleSubmit([{ requestId: current.hitlId, answer }])
     }
     return (
-      <section data-testid="hitl-response-bar" aria-labelledby="hitl-heading">
+      <section ref={sectionRef} data-testid="hitl-response-bar" aria-labelledby={headingId}>
         <div className="flex flex-col gap-4 rounded-xl border bg-card p-4 text-card-foreground">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
             {heading(`${sourceLabel} needs your ${current.promptType === 'approval' ? 'approval' : 'answer'}`)}
@@ -626,7 +642,12 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
               <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">{current.presentation.header}</span>
             ) : null}
           </div>
-          <p tabIndex={0} className="max-h-[40vh] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed">{current.prompt}</p>
+          <p
+            tabIndex={whole ? undefined : 0}
+            className={cn('whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed', !whole && 'max-h-[40vh] overflow-y-auto')}
+          >
+            {promptText(current)}
+          </p>
           {submissionError ? (
             <p className="text-sm text-status-error" role="alert">{submissionError}</p>
           ) : null}
@@ -668,7 +689,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
   }
 
   return (
-    <section data-testid="hitl-response-bar" aria-labelledby="hitl-heading">
+    <section ref={sectionRef} data-testid="hitl-response-bar" aria-labelledby={headingId}>
       <Questionnaire
         ref={questionnaireRef}
         items={items}
@@ -722,7 +743,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh }: HitlRe
               multiple={hitl.promptType === 'multi_choice'}
               className="gap-3"
             >
-              <QuestionnaireTitle className="mb-3 whitespace-pre-wrap text-sm leading-relaxed">{hitl.prompt}</QuestionnaireTitle>
+              <QuestionnaireTitle className="mb-3 whitespace-pre-wrap text-sm leading-relaxed">{promptText(hitl)}</QuestionnaireTitle>
               <PromptQuestion
                 hitl={hitl}
                 value={drafts[hitl.hitlId]}

@@ -480,19 +480,40 @@ describe('a held message', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it.each([
+  describe.each([
     ['a 503', new ApiError(503, 'Service Unavailable')],
     ['a 404', new ApiError(404, 'Not Found')],
     ['a network error', new TypeError('Failed to fetch')],
-  ])('can be answered again after %s', async (_name, error) => {
-    answers()
-    api.answerSessionQuestion.mockImplementationOnce(async () => { throw error })
-    show()
-    fireEvent.click(await button(0, 'Approve'))
-    expect(await screen.findByRole('alert')).toHaveTextContent("The answer couldn't be saved. Try again.")
-    fireEvent.click(await button(0, 'Approve'))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull())
-    expect(api.answerSessionQuestion).toHaveBeenCalledTimes(2)
+  ])('after %s', (_name, error) => {
+    it('says that nobody knows, and can be answered again', async () => {
+      answers()
+      api.answerSessionQuestion.mockImplementationOnce(async () => { throw error })
+      show()
+      const approve = await button(0, 'Approve')
+      api.getSessionSteps.mockClear()
+      fireEvent.click(approve)
+      expect(await screen.findByRole('alert')).toHaveTextContent("Hybro couldn't confirm your answer. Try again.")
+      await waitFor(() => expect(api.getSessionSteps).toHaveBeenCalledTimes(1))
+      expect(approve).toHaveAttribute('aria-disabled', 'false')
+      fireEvent.click(approve)
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull())
+      expect(api.answerSessionQuestion).toHaveBeenCalledTimes(2)
+    })
+
+    it('shows a saved answer with the read, and gives the focus to the message', async () => {
+      answers(() => { throw error })
+      api.answerSessionQuestion.mockImplementationOnce(async () => {
+        api.steps = [step({ state: 'working', questions: [approved()] })]
+        throw error
+      })
+      show()
+      const approve = await button(0, 'Approve')
+      approve.focus()
+      fireEvent.click(approve)
+      expect(await screen.findByText('You approved this message')).toBeInTheDocument()
+      expect(approve).not.toBeInTheDocument()
+      expect((await messages())[0]).toHaveFocus()
+    })
   })
 
   it('is where Review request goes: to the oldest one, without its filter', async () => {
