@@ -14,7 +14,6 @@ import type { SettingsView } from '@/lib/api/settings'
 import { ConfigurationSection } from '@/components/settings/configuration-section'
 import { RestartBanner } from '@/components/settings/restart-banner'
 import { SystemSection } from '@/components/settings/system-section'
-import { SettingsTabs } from '@/components/settings/settings-tabs'
 
 const mockPathname = vi.fn(() => '/settings/configuration')
 vi.mock('next/navigation', () => ({ usePathname: () => mockPathname() }))
@@ -463,7 +462,7 @@ describe('SystemSection', () => {
 })
 
 describe('SettingsPanes', () => {
-  it('keeps a visited section mounted, so switching tabs keeps unsaved edits and a sign-in in progress', async () => {
+  it('keeps a visited section mounted, so switching pages keeps unsaved edits and a sign-in in progress', async () => {
     mockPathname.mockReturnValue('/settings/model-provider')
     const { rerender, queryClient } = renderWithClient(<SettingsPanes />)
     const show = (path: string) => {
@@ -485,26 +484,5 @@ describe('SettingsPanes', () => {
     show('/settings/configuration')
     expect(screen.getByLabelText('Log level')).toHaveValue('DEBUG')
     expect(provider).toBeInTheDocument()
-  })
-})
-
-describe('SettingsTabs', () => {
-  it('links the three sections and marks the current one', async () => {
-    renderWith(<SettingsTabs />)
-    const tabs = screen.getByRole('navigation', { name: 'Settings sections' })
-    const links = within(tabs).getAllByRole('link')
-    expect(links.map(link => link.getAttribute('href'))).toEqual(['/settings/model-provider', '/settings/configuration', '/settings/system'])
-    expect(links[1]).toHaveAccessibleName('Configuration')
-    expect(links[2]).toHaveAccessibleName('System')
-    expect(links[1]).toHaveAttribute('aria-current', 'page')
-    expect(links[0]).not.toHaveAttribute('aria-current')
-  })
-
-  it('names the status dots for screen readers', async () => {
-    view = settingsView({ restart_pending: true })
-    server.use(http.get(getApiUrl('setup/status'), () => HttpResponse.json({ state: 'unconfigured', image_size: 'auto', last_error: null })))
-    renderWith(<SettingsTabs />)
-    expect(await screen.findByRole('link', { name: 'Model provider (not set up)' })).toBeInTheDocument()
-    expect(await screen.findByRole('link', { name: 'Configuration (restart pending)' })).toBeInTheDocument()
   })
 })

@@ -58,16 +58,16 @@ export const SELECT_CLASS = cn(
 )
 
 /** What the status card says, from the saved status and any sign-in in progress here. */
-export type ProviderPhase = "not_set_up" | "signing_in" | "connected" | "expired"
+type ProviderPhase = "not_set_up" | "signing_in" | "connected" | "expired"
 
-export function providerPhase(status: SetupStatus, login: OAuthLogin | null): ProviderPhase {
+function providerPhase(status: SetupStatus, login: OAuthLogin | null): ProviderPhase {
   if (login?.state === "pending") return "signing_in"
   if (isSignInExpired(status)) return "expired"
   return status.state === "configured" ? "connected" : "not_set_up"
 }
 
-/** Text color of each phase, shared with the dot on the Settings tabs. */
-export const PHASE_TEXT: Record<ProviderPhase, string> = {
+/** Text color of each phase. */
+const PHASE_TEXT: Record<ProviderPhase, string> = {
   not_set_up: "text-status-warning",
   signing_in: "text-status-running",
   connected: "text-status-online",

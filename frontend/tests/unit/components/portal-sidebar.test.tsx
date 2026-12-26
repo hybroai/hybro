@@ -84,7 +84,7 @@ describe('PortalSidebar', () => {
     ['/network/agents/agent-1', 'Network'],
     ['/connect/mcp', 'Access'],
     ['/rules', 'Rules'],
-    ['/settings/configuration', 'Settings'],
+    ['/settings/configuration', 'Configuration'],
   ])('at %s marks only %s', (pathname, name) => {
     openAt(pathname)
     expect(current()).toEqual([name])
@@ -118,10 +118,39 @@ describe('PortalSidebar', () => {
   })
 })
 
-it('leaves a click with a modifier key to the browser', () => {
-  openAt('/settings/system')
-  expect(click(link('Rules'), { ctrlKey: true })).toBe(false)
-  expect(onClose).not.toHaveBeenCalled()
+describe('Settings in the menu', () => {
+  it('opens from another page like a link', () => {
+    const goTo = openAt('/rules')
+    expect(link('Settings')).toHaveAttribute('aria-expanded', 'false')
+    expect(click(link('Settings'))).toBe(false)
+    goTo('/settings/model-provider')
+    expect(link('Settings')).toHaveAttribute('aria-expanded', 'true')
+    expect(names(screen.getByRole('list', { name: 'Manage' })).slice(-3)).toEqual(['Model provider', 'Configuration', 'System'])
+    expect(['Model provider', 'Configuration', 'System'].map(name => link(name).getAttribute('href')))
+      .toEqual(['/settings/model-provider', '/settings/configuration', '/settings/system'])
+  })
+
+  it('folds and unfolds its pages on its own pages, and stays there', () => {
+    const goTo = openAt('/settings/system')
+    expect(click(link('Settings'))).toBe(true)
+    expect(screen.queryByRole('link', { name: 'System' })).toBeNull()
+    expect(link('Settings')).toHaveAttribute('aria-expanded', 'false')
+    expect(current()).toEqual(['Settings'])
+    expect(click(link('Settings'))).toBe(true)
+    expect(current()).toEqual(['System'])
+
+    click(link('Settings'))
+    goTo('/settings/configuration')
+    expect(current()).toEqual(['Configuration'])
+  })
+
+  it('leaves a click with a modifier key to the browser', () => {
+    openAt('/settings/system')
+    expect(click(link('Settings'), { metaKey: true })).toBe(false)
+    expect(click(link('Rules'), { ctrlKey: true })).toBe(false)
+    expect(current()).toEqual(['System'])
+    expect(onClose).not.toHaveBeenCalled()
+  })
 })
 
 describe("Chat's own menu", () => {
@@ -165,11 +194,17 @@ describe('closing the phone menu', () => {
     expect(onClose).toHaveBeenCalledTimes(2)
     click(link('An older chat'))
     expect(onClose).toHaveBeenCalledTimes(3)
+    goTo('/settings/system')
+    click(link('Configuration'))
+    expect(onClose).toHaveBeenCalledTimes(4)
   })
 
-  it('stays open after Chat', () => {
+  it('stays open after Settings, a fold and Chat', () => {
     const goTo = openAt('/')
+    click(link('Settings'))
     click(link('Chat'))
+    goTo('/settings/system')
+    click(link('Settings'))
     goTo('/chat')
     fireEvent.click(screen.getByRole('button', { name: 'Back to the main menu' }))
     click(link('Chat'))

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { settingsView } from '../fixtures/instance-settings'
 import { mockApi } from './fixtures/mock-api'
 
 test.describe('Unified portal routing', () => {
@@ -88,6 +89,7 @@ test.describe('Unified portal routing', () => {
         sessions: { sessions: [], has_more: false },
         clients: { clients: [] },
         'clients/token-requirement': { required: true, started_off: false, updated_at: '2026-12-23T22:48:00Z' },
+        settings: settingsView(),
         'setup/status': { state: 'configured', provider: 'deepseek', auth: 'api_key', text_model: 'deepseek-flash', image_model: null, image_size: '1024x1024', last_error: null },
       })
       const menu = page.getByRole('navigation', { name: 'Console' })
@@ -120,6 +122,38 @@ test.describe('Unified portal routing', () => {
         await expectFrame()
         if (name === 'Network') expect(await fitsWindow()).toBe(true)
       }
+
+      // Settings opens its pages below it, and folds them without leaving.
+      await openMenu()
+      await entry('Settings').click()
+      await expect(page).toHaveURL('/settings/model-provider')
+      await expect(entry('Model provider')).toHaveAttribute('aria-current', 'page')
+      await entry('Settings').click()
+      await expect(entry('Model provider')).toHaveCount(0)
+      await expect(entry('Settings')).toHaveAttribute('aria-current', 'page')
+      await expect(page).toHaveURL('/settings/model-provider')
+      await entry('Settings').click()
+      await entry('Configuration').click()
+      await expect(page).toHaveURL('/settings/configuration')
+
+      // A new page starts at its top, and Back finds the old place.
+      await expect(page.getByRole('textbox', { name: 'Health check interval (seconds)' })).toBeVisible()
+      await page.setViewportSize({ width, height: 400 })
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+      const place = await page.evaluate(() => window.scrollY)
+      expect(place).toBeGreaterThan(100)
+      expect((await page.getByRole('banner').boundingBox())!.y).toBe(0)
+      if (!phone) expect((await menu.boundingBox())!.y).toBeCloseTo(54, 0)
+      await page.getByRole('link', { name: 'Hybro, go to Overview' }).focus()
+      expect(await page.evaluate(() => window.scrollY)).toBe(place)
+      await openMenu()
+      await entry('System').click()
+      await expect(page.getByRole('region', { name: 'System', exact: true })).toBeVisible()
+      expect(await page.evaluate(() => window.scrollY)).toBe(0)
+      await page.goBack()
+      await expect(page).toHaveURL('/settings/configuration')
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(place)
+      await page.setViewportSize({ width, height: 900 })
 
       // Chat has its own menu; the arrow shows the main menu without leaving the chat.
       await openMenu()

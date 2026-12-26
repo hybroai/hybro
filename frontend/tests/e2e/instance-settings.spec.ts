@@ -41,8 +41,10 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     const { puts } = await mockSettings(page)
     await page.goto('/settings/configuration')
 
-    const tabs = page.getByRole('navigation', { name: 'Settings sections' })
-    await expect(tabs.getByRole('link', { name: 'Configuration' })).toHaveAttribute('aria-current', 'page')
+    // On a phone the menu is closed.
+    if (viewport.width >= 768) {
+      await expect(page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'Configuration' })).toHaveAttribute('aria-current', 'page')
+    }
     const interval = page.getByRole('textbox', { name: 'Health check interval (seconds)' })
     await expect(interval).toHaveValue('1800')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)

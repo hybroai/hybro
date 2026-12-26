@@ -44,7 +44,7 @@ describe('PortalFrame', () => {
     expect(button).toHaveAttribute('aria-expanded', 'true')
     const menu = within(screen.getByRole('dialog', { name: 'Menu' }))
 
-    await user.click(menu.getByRole('link', { name: 'Chat' }))
+    await user.click(menu.getByRole('link', { name: 'Settings' }))
     expect(button).toHaveAttribute('aria-expanded', 'true')
     await user.click(menu.getByRole('link', { name: 'Rules' }))
     expect(button).toHaveAttribute('aria-expanded', 'false')

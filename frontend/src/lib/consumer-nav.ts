@@ -1,4 +1,4 @@
-import { Globe, House, Inbox, MessageCircle, Plug, Settings, ShieldCheck, type LucideIcon } from 'lucide-react'
+import { Cpu, Globe, House, Inbox, MessageCircle, Plug, Server, Settings, ShieldCheck, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { routes } from '@/lib/routes'
 
 export interface NavEntry {
@@ -38,6 +38,11 @@ export const CONSUMER_NAV: NavGroup[] = [
         url: routes.settingsModelProvider,
         paths: [routes.settings],
         icon: Settings,
+        pages: [
+          { name: 'Model provider', url: routes.settingsModelProvider, icon: Cpu },
+          { name: 'Configuration', url: routes.settingsConfiguration, icon: SlidersHorizontal },
+          { name: 'System', url: routes.settingsSystem, icon: Server },
+        ],
       },
     ],
   },

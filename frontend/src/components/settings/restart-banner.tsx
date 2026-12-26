@@ -10,7 +10,7 @@ function joinLabels(labels: string[]): string {
   return `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`
 }
 
-/** Restart state on every Settings tab: pending changes, a running restart, and its result. */
+/** Restart state on every Settings page: pending changes, a running restart, and its result. */
 export function RestartBanner() {
   const { data: view } = useInstanceSettings()
   const restart = useRestartServices()

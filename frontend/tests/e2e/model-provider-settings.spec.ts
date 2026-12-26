@@ -71,7 +71,9 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await expect(page).toHaveURL(/\/settings\/model-provider$/)
 
     const dialog = page.getByRole('region', { name: 'Model provider' })
-    await expect(page.getByRole('link', { name: 'Model provider' })).toHaveAttribute('aria-current', 'page')
+    if (viewport.width >= 768) {
+      await expect(page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'Model provider' })).toHaveAttribute('aria-current', 'page')
+    }
     await expect(dialog.getByTestId('model-provider-status')).toContainText('Not set up')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath(`model-provider-${viewport.width}.png`), fullPage: true })

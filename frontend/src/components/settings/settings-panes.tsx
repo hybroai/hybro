@@ -17,8 +17,8 @@ const PATHS: Record<Pane, string> = {
 
 /**
  * The Settings sections. A section stays mounted once visited and is hidden
- * while another tab is open, so a ChatGPT sign-in in progress and unsaved
- * Configuration edits survive switching tabs.
+ * while another page is open, so a ChatGPT sign-in in progress and unsaved
+ * Configuration edits survive moving between the pages.
  */
 export function SettingsPanes() {
   const pathname = usePathname()

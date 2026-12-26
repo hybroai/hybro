@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { settingsView } from '../fixtures/instance-settings'
 import { mockApi } from './fixtures/mock-api'
 
 // Where the keyboard focus goes, with mocked API answers: it needs no backend
@@ -241,7 +242,7 @@ const pinnedChat = (number: number) => ({
 async function openFrame(page: Page, path: string, size: 'phone' | 'wide') {
   if (size === 'phone') await page.setViewportSize({ width: 390, height: 844 })
   await mockApi(page, {
-    rooms: { items: [1, 2, 3].map(pinnedChat) }, 'rooms/pinned-order': { success: true },
+    rooms: { items: [1, 2, 3].map(pinnedChat) }, 'rooms/pinned-order': { success: true }, settings: settingsView(),
   })
   await page.goto(path)
   const menu = page.getByRole('navigation', { name: 'Console' })
@@ -281,10 +282,10 @@ for (const size of ['phone', 'wide'] as const) {
 }
 
 test('Tab goes through the bar, then the menu from top to bottom, then the page', async ({ page }) => {
-  await openFrame(page, '/rules', 'wide')
-  await expect(page.getByRole('main').getByRole('link').first()).toBeVisible()
+  await openFrame(page, '/settings/system', 'wide')
+  await expect(page.getByRole('region', { name: 'System', exact: true }).getByRole('button').first()).toBeVisible()
   const order: string[] = []
-  for (let presses = 0; presses < 15; presses++) {
+  for (let presses = 0; presses < 18; presses++) {
     await page.keyboard.press('Tab')
     order.push(await page.evaluate(() => {
       const element = document.activeElement!
@@ -292,7 +293,7 @@ test('Tab goes through the bar, then the menu from top to bottom, then the page'
     }))
   }
   expect(order).toEqual([
-    'Hybro, go to Overview', 'Overview', 'Inbox', 'Chat', 'Network', 'Access', 'Rules', 'Settings',
+    'Hybro, go to Overview', 'Overview', 'Inbox', 'Chat', 'Network', 'Access', 'Rules', 'Settings', 'Model provider', 'Configuration', 'System',
     ...['Documentation', 'Discord', 'X', 'LinkedIn', 'GitHub'].map(name => `${name}, opens in a new tab`),
     expect.stringMatching(/Owner Account menu$/), 'page',
   ])
