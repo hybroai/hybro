@@ -17,6 +17,7 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     JsonValue,
@@ -49,10 +50,20 @@ SessionIdentifier = Annotated[
 # A client id in the owner's list filter: every client id (``client_`` and 24
 # hex, ``no_token``, ``hybro_orchestrator``) matches.
 ClientIdFilter = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
+
+
+def _not_a_number(value: str) -> str:
+    # Pydantic reads a number as a Unix time. Only a date-time has a colon.
+    if ":" not in value:
+        raise ValueError("not a date-time")
+    return value
+
+
 # The limits keep a time inside what a date and MongoDB hold.
 ActiveSince = Annotated[
     AwareDatetime,
     Field(ge=datetime(2000, 1, 1, tzinfo=UTC), le=datetime(2100, 1, 1, tzinfo=UTC)),
+    BeforeValidator(_not_a_number),
 ]
 # A row's last activity in milliseconds, which 13 digits keep inside a date, and
 # its session id.
