@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2](https://github.com/hybroai/hybro/compare/v0.5.1...v0.5.2) (2026-12-26)
+
+
+### Features
+
+* **agent:** let the owner read an agent's address ([c6d2635](https://github.com/hybroai/hybro/commit/c6d2635426431ddd090ddc3a11f8bcf64a76c9be))
+* **session:** add the backend reads for the Hybro Console ([8305d64](https://github.com/hybroai/hybro/commit/8305d64c877b325dff325bc3e063812aa6f4097f))
+* **session:** add the owner's 30-day usage read ([c1139bd](https://github.com/hybroai/hybro/commit/c1139bdd6af7e89fcb56d700a39ddc23c782c855))
+* **session:** filter, page and count the owner's session list ([99fae24](https://github.com/hybroai/hybro/commit/99fae24349a55954b4408725f09da9b51b94b1c5))
+
+
+### Bug Fixes
+
+* **session:** refuse a plain number as active_since ([30b2ad5](https://github.com/hybroai/hybro/commit/30b2ad53048047aafed5d8bf55a6b0994f6caac9))
+
 ## [0.5.1](https://github.com/hybroai/hybro/compare/v0.5.0...v0.5.1) (2026-12-25)
 
 
