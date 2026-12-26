@@ -6,7 +6,7 @@
 
 ## 1. Overview
 
-Hybro Frontend is a Next.js App Router application for the Hybro multi-agent platform. A single unified portal provides an Overview, the Network workspace (agents, subnets, and their relationships), agent registration and detail pages, Rooms (chat, room timelines, HITL replies, file attachments), the Inbox of client sessions, Access pages for MCP and HTTP API access, pricing, and public information pages.
+Hybro Frontend is a Next.js App Router application for the Hybro multi-agent platform. A single unified portal provides an Overview, the Network workspace (agents, subnets, and their relationships), agent registration and detail pages, Rooms (chat, room timelines, HITL replies, file attachments), the Sessions of all clients, Access pages for MCP and HTTP API access, pricing, and public information pages.
 
 The app talks to the backend through REST APIs and room-scoped Server-Sent Events (SSE). The room UI uses normalized message state, transient streaming buffers, selector-driven view models, and a conversation renderer built around turns rather than raw message rows.
 
@@ -171,8 +171,8 @@ src/app/
     |-- chat/page.tsx
     |-- pricing/page.tsx
     |-- room/[id]/page.tsx
-    |-- sessions/page.tsx        # Inbox: searchable session list, no selection
-    |-- sessions/[id]/page.tsx   # same workspace with the session record selected
+    |-- sessions/page.tsx        # Sessions: the list, with filters and a side pane
+    |-- sessions/[id]/page.tsx   # one session as a conversation
     |-- agents/page.tsx          # deprecated redirect -> /network
     |-- agents/[id]/page.tsx     # deprecated redirect -> /network/agents/[id]
     |-- agents/new/page.tsx      # deprecated redirect -> /network/agents/new
@@ -278,7 +278,7 @@ src/components/
 |-- composer/                 # chat composer shell and HITL response bar
 |-- portal/                   # frame (top bar and menu), footer, ChatHistory
 |-- overview/                 # Overview page and static mini topology
-|-- sessions/                 # Inbox list (SessionsTablePage) and session page (SessionPage)
+|-- sessions/                 # Sessions list (SessionsPage, MessageDots), its side pane (SessionPane) and session page (SessionPage)
 |-- networks/                 # Network workspace: toolbar, SVG graph, structure view, details panel, add-to-subnet menu, Agent picker
 |-- subnets/                  # one subnet dialog (create/edit), delete confirmation, room/chat dialog host
 |-- connect/                  # Access pages, per-assistant setups, copyable access materials
@@ -341,8 +341,8 @@ src/hooks/
 |-- useGraphDisplayPrefs.ts    # graph label switches persisted in localStorage
 |-- useRoomHistory.ts          # shared room history query (menu, Chat badge, Overview)
 |-- useRoomFile.ts             # authenticated room-file blob and preview lifecycle
-|-- useSessions.ts             # owner session list, polled every 15 s (menu badge, Overview, /sessions)
-|-- useSessionListUrlState.ts  # Inbox list view state bound to the URL
+|-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (menu badge, Overview), useSessionList (/sessions, in pages)
+|-- useSessionListUrlState.ts  # Sessions list view state bound to the URL
 |-- useRules.ts               # the owner's check rules in order (/rules)
 |-- useHitlInteractionController.ts # HITL questionnaire state reducer (lib/hitl/interaction-controller)
 |-- useDetailPaneScroll.ts     # Agent detail pane scroll restore and tail follow
@@ -589,7 +589,7 @@ Agent names. Both surfaces expose the same `data-call-id` and normalized
 A call that waits for a check rule's answer arrives as a
 `tool_execution_update` with status `suspended`. It has no card in the chat:
 both surfaces show "Waiting for your decision", and the Trace row links
-to the Inbox (`src/lib/turn-lifecycle/owner-wait.ts`).
+to Sessions (`src/lib/turn-lifecycle/owner-wait.ts`).
 
 Canonical `model_decision` events fold into `TurnProjection.activity` entries of
 `kind:"decision"` (validated in `contract.ts`, folded in `fold.ts`, rendered by
@@ -1084,10 +1084,10 @@ segment.
 
 - `/`: Overview, stacked line by line: a visible title with **Add agent** and
   **New chat**; four clickable tiles, Chats (how many
-  need input), Inbox (open sessions, and how many need you; opens `/sessions`
-  filtered to Needs you when any do), Agents (offline count when any), and MCP
+  need input), Sessions (open sessions, and how many need you; opens `/sessions`
+  filtered to Needs approval when any do), Agents (offline count when any), and MCP
   gateway (its status, plus "Check the connection" only when it is not ready).
-  Recent chats and Inbox
+  Recent chats and Sessions
   (five each, anything waiting on the owner first, then the latest) in one
   shared row design of title, a grey line of who and when, and status; the static mini topology linking to `/network`; and
   Most-called agents with their avatar and call count, last. A model provider
@@ -1099,39 +1099,47 @@ segment.
   part of this app; `/core` has no route and returns 404.
 - `/chat` and `/room/[id]`: chat creation and real-time room workspace.
 - `/sessions` and `/sessions/[id]`: client sessions opened through MCP,
-  `POST /sessions` or `POST /sessions/messages`, shown on two pages. The
-  list (`SessionsTablePage`) is a table of Name (the session title, or
-  "Untitled session" for sessions opened before titles existed or opened
-  without a title and not yet sent a message), Status,
-  Client, Created, and Updated. A top search covers names, clients,
-  agents, and session IDs; each column header sorts and has a filter menu
-  (name contains, status and client checkboxes, time presets for Created
-  and Updated). The view lives in the URL (`src/lib/session-list-state.ts`,
-  `useSessionListUrlState`), which builds each change on the last requested
-  URL so quick successive changes are not lost; the query is also kept in
-  `sessionStorage` so the session page's breadcrumb returns to the same view. On narrow
-  screens the client and update time move under the name. The client column
-  names the session's client (`sessionClientName`; "No token" for a session
-  opened without a token). Its `client_label`, when it differs, shows beside
-  it in quotes as text the client gave, marked not verified (`ClientLabel`,
-  `sessionClientLabel`). Sort
-  and the client filter use the client (`client` in the URL, by
-  `client_id`); search also matches the client label. The list is the
-  backend's page (`useSessions`, `GET /sessions`): the 100 most recently
-  active sessions plus those waiting on the owner. A client filter is asked
-  of the backend (`client_id`, one per chosen client), so a client whose
-  sessions are not among the 100 still lists them; the unfiltered list keeps
-  the query key the menu badge and the Overview share, and a filtered list
-  is keyed by its sorted ids and keeps the previous rows on screen while it
-  loads (showing loading rows, not an empty result, when none of them is the
-  chosen clients'). The URL keeps each client id the backend accepts once, at
-  most 100, and once 100 are checked the other clients cannot be. The client menu
-  lists the owner's clients (`useClients`, the managed orchestrator client
-  included), "No token", and any client a row or the URL names. With a client
-  filter and no rows the list says no session matches. When the backend says
-  `has_more`, the footer adds "Showing the 100 most recently active sessions,
-  plus those waiting on you." and, without a client filter, "Filter by client
-  to narrow the list."
+  `POST /sessions` or `POST /sessions/messages`, and Room chat's own, shown on
+  two pages. The list (`SessionsPage`) is a table of Session (the title, or
+  "Untitled session"), Client, Status, Messages sent and Last activity.
+  - *Reading* (`useSessionList`, `GET /sessions`): an infinite query of 100
+    sessions a page, each from the `next_cursor` of the one before (`before`).
+    A poll reads every open page again in order, from the new cursors, so a
+    session that moved to the top is neither lost nor twice; it runs every 15 s
+    times the number of open pages. The first page also holds older sessions
+    that wait for the owner, so rows are made unique by id. The menu badge and
+    the Overview read their own unfiltered first page (`useSessions`).
+  - *Filters* live in the URL (`src/lib/session-list-state.ts`,
+    `useSessionListUrlState`), which builds each change on the last requested
+    URL so quick successive changes are not lost. The query is also kept in
+    `sessionStorage` so the session page's breadcrumb returns to the same view.
+    The backend filters by client (`client_id`), agent (`agent_id`), rule
+    (`rule_id`) and last activity (`active_since`, from local midnight); rule and
+    last activity come from links only and show as a chip. Search (names,
+    clients, agents, session IDs), status, created date and the order work in the
+    browser on the loaded rows. While older pages exist and one of those is set,
+    the page says that it covers only the loaded sessions, shows no total, and
+    the button reads "Load older sessions" and not "Show 67 more". A new backend
+    filter shows loading rows, never the old ones.
+  - *Client*: `sessionClientName`; "No token" for a session opened without a
+    token, with the name the program gave itself (`client_label`) in quotes.
+  - *Dots* (`MessageDots`): one for each Step up to 10, in the color and shape of
+    its state (`STATUS_LOOK`). Above that the first, up to two that are not
+    completed, and the last two, with "+8" for a gap. A dot links to its message
+    for the mouse only; a screen reader reads one line.
+  - *Widths*: the columns go by the table's width (container queries). A column
+    without room gives its value to the line under the name.
+  - *Side pane* (`SessionPane` in `SidePane`): Quickview, or Space on a name or on
+    the row under the pointer, opens the session beside the list, which can still
+    be used. It uses `useSessionConversation` and `Conversation` like the session
+    page, on the newest 50 Steps, held messages can be answered in it, and long
+    texts fold, but never a held one. The arrows go through the rows on the page.
+    The open session is not in the URL.
+
+  The parts `FilterBox`, `FilterChip` and `SearchBox` (`filter-box.tsx`),
+  `SortHeader` and `DataRow` (`data-table.tsx`) and `SidePane` are for every
+  list. In a `DataRow` the name's link covers the whole row. Rows are 48 px high,
+  also for Safari, which measures an absolute box in a `<tr>` by the table.
 
   The session page (`SessionPage`) shows one session as a conversation. On
   screen a Step is a "message".
@@ -1185,7 +1193,7 @@ segment.
     returns to the list; any other error keeps the page.
 
   Times are formatted in English (`src/lib/session-format.ts`) whatever the
-  browser locale. The menu's **Inbox** entry carries its own
+  browser locale. The menu's **Sessions** entry carries its own
   badge with the number of sessions in `waiting_on_owner`; `useSessions` polls
   unconditionally every 15 s because sessions are created outside the app.
   Chat history and the Overview Chats tile exclude session containers because
@@ -1239,7 +1247,7 @@ The menu is `PortalSidebar`. It draws the entries of `CONSUMER_NAV`
 `aria-current` and a filled row:
 
 - **Overview** opens `/`.
-- Work: **Inbox** opens `/sessions` and shows how many sessions are in
+- Work: **Sessions** opens `/sessions` and shows how many sessions are in
   `waiting_on_owner`. **Chat** opens `/chat`, is current on Room routes too, and
   shows how many rooms are in `awaiting_input`, from the shared `useRoomHistory`
   query. The count is part of the accessible name ("Chat, N need input").
@@ -1456,7 +1464,7 @@ decides; no match allows the call; rules are checked when a step is sent to an
 agent, in Room chat and through the Client API alike; a rule changed later does
 not touch a step that was already sent; Allow sends, Deny refuses (Room chat
 tells the model; a Client API step ends as denied), and Ask holds the call until
-the owner approves or rejects it in the Inbox (a link to the sessions that
+the owner approves or rejects it in Sessions (a link to the sessions that
 wait), and if the work stops first the call is not sent.
 
 The list comes from `useRules` (`GET {api_prefix}/rules`, key `['rules']`)
@@ -1894,7 +1902,7 @@ contradiction rejects the whole snapshot and requests recovery without advancing
 watermark. This lets snapshot-first hydration recreate the pending message entity and
 composer response controls atomically. The Composer exclusively owns
 question text and answer controls through the shadcn `Questionnaire` primitive composed
-inside one flat bordered card (`HitlResponseBar`, shared with the Inbox). Several
+inside one flat bordered card (`HitlResponseBar`). Several
 questions in one interaction show as header tabs that mark answered questions; choices
 show their labels, descriptions, and number shortcuts; `allow_other` adds an Other row
 with its own text field; optional questions offer Skip (or Skip and send on the last
