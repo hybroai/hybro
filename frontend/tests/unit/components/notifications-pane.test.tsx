@@ -222,6 +222,19 @@ describe('the bell and the pane', () => {
     expect(pane()).toBeInTheDocument()
   })
 
+  it('stays open over Escape in the message box of a chat', async () => {
+    await open(<div contentEditable suppressContentEditableWarning data-testid="chat-input" />)
+    fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Escape' })
+    expect(pane()).toBeInTheDocument()
+  })
+
+  it('closes with an Escape that no element has', async () => {
+    await open()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await pass(0)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('closes on a new page', async () => {
     const view = await open()
     nav.pathname = '/rules'
