@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { routes } from '@/lib/routes'
+import { parseSessionListState } from '@/lib/session-list-state'
 
 describe('canonical portal routes', () => {
   it('encodes room and agent identifiers as single path segments', () => {
@@ -12,6 +13,14 @@ describe('canonical portal routes', () => {
     expect(link.pathname).toBe('/sessions/a%2Fb')
     expect([...link.searchParams]).toEqual([['message', 'x/y&z=1#2']])
     expect(link.hash).toBe('')
+  })
+
+  it('links to the sessions that fit', () => {
+    expect(routes.sessionsWith({})).toBe('/sessions')
+    expect(routes.sessionsWith({ updated: '30d', failed: true })).toBe('/sessions?updated=30d&failed=1')
+    const link = new URL(routes.sessionsWith({ agent: 'a&b', client: 'c', updated: '30d', failed: false }), 'http://localhost')
+    expect([...link.searchParams]).toEqual([['agent', 'a&b'], ['client', 'c'], ['updated', '30d']])
+    expect(parseSessionListState(link.searchParams)).toMatchObject({ agent: 'a&b', client: ['c'], updated: '30d' })
   })
 
   it('exposes the new information architecture', () => {
