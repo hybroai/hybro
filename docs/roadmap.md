@@ -180,7 +180,7 @@ Nothing depends on an authentication mode or on how the instance was started.
      requests that carry a token.
    - Sessions from before this phase keep their stored label, shown as not
      verified. No stored data is rewritten.
-2. **The Clients tab.** The Connect page (named Access in today's UI) gains a
+2. **The Clients tab.** The Connect page (then named Access) gains a
    Clients tab before MCP and API.
    - It lists each client: name, how it connects, last use, creation date and
      the last four characters of its token. Hybro stores those four
