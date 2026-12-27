@@ -213,6 +213,25 @@ for (const width of [1440, 900, 390]) for (const colorScheme of ['dark', 'light'
   })
 }
 
+test('a side pane has a line around it in dark only', async ({ page }) => {
+  await open(page, '/groups')
+  await row(page, 'Engineering').getByRole('link').focus()
+  await page.keyboard.press('Space')
+  const pane = page.getByRole('dialog', { name: 'Group Engineering' })
+  const look = (theme: string) => pane.evaluate((element, value) => {
+    document.documentElement.classList.remove('light', 'dark')
+    document.documentElement.classList.add(value)
+    const probe = document.body.appendChild(document.createElement('i'))
+    probe.style.color = 'hsl(var(--color-input))'
+    const line = getComputedStyle(probe).color
+    probe.remove()
+    return { line: getComputedStyle(element).boxShadow.includes(`${line} 0px 0px 0px 1px`), width: element.clientWidth }
+  }, theme)
+  const [light, dark] = [await look('light'), await look('dark')]
+  expect([light.line, dark.line]).toEqual([false, true])
+  expect(dark.width).toBe(light.width)
+})
+
 test('a ball dragged pulls its neighbors and is let go', async ({ page }) => {
   await open(page, '/groups?view=map')
   await settled(page)
