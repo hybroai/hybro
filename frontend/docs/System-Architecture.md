@@ -169,7 +169,7 @@ src/app/
     |-- rules/page.tsx           # deprecated redirect -> /permissions, with its query
     |-- clients/page.tsx         # Clients: the list, with a side pane
     |-- clients/[id]/page.tsx    # one client
-    |-- connect/page.tsx         # how a program connects
+    |-- connect/page.tsx         # how a client connects
     |-- connect/clients/page.tsx # deprecated redirect -> /clients
     |-- connect/mcp/page.tsx     # deprecated redirect -> /connect
     |-- connect/api/page.tsx     # deprecated redirect -> /connect?with=http
@@ -206,7 +206,7 @@ The application exposes one unprefixed route tree with these destinations:
   "Create client".
 - `/permissions`: what Hybro does with a message to each agent. `?add=` opens the
   window "Add permission".
-- `/connect`: how a program connects; `?with=` names the program (`cursor`,
+- `/connect`: how a client connects; `?with=` names the client (`cursor`,
   `codex`, `vscode`, `other`, `http`), Claude Code without it.
 - `/settings/model-provider`, `/settings/configuration`, and
   `/settings/system`: instance Settings; `/settings` redirects to Model
@@ -221,7 +221,7 @@ step. They are
 deprecated and will be removed in a later release. `src/lib/routes.ts` is the canonical route vocabulary
 (`overview`, `agents`, `agent(id)`, `addAgent`, `groups`, `groupsMap`,
 `group(id)`, `sessionsWith(filters)`, `clients`, `addClient`, `client(id)`, `connect`,
-`connectWith(program)`, `account`, `settings`,
+`connectWith(client)`, `account`, `settings`,
 `settingsModelProvider`, `settingsConfiguration`, `settingsSystem`, `logs`, `chat`,
 `room(id)`).
 
@@ -301,7 +301,7 @@ src/components/
 |-- notifications/            # NotificationsBell in the top bar, and its pane
 |-- groups/                   # groups list, map (`groups-map.tsx`, `map-controller.ts`), side pane, page of one group, windows
 |-- clients/                  # Clients list, its side pane, the page of a client, and their windows
-|-- connect/                  # Connect page, the setup of each program, token requirement switch and notice
+|-- connect/                  # Connect page, the setup of each client, token requirement switch and notice
 |-- rules/                    # Permissions page: one line for each agent, the window "Add permission"
 |-- providers/                # React Query provider
 |-- settings/                 # Settings page sections and form rows, restart banner
@@ -1199,7 +1199,7 @@ segment.
     the button reads "Load older sessions" and not "Show 67 more". A new backend
     filter shows loading rows, never the old ones.
   - *Client*: `sessionClientName`; "No token" for a session opened without a
-    token, with the name the program gave itself (`client_label`) in quotes.
+    token, with the name the caller gave itself (`client_label`) in quotes.
   - *Dots* (`MessageDots`): one for each Step up to 10, in the color and shape of
     its state (`STATUS_LOOK`). Above that the first, up to two that are not
     completed, and the last two, with "+8" for a gap. A dot links to its message
@@ -1520,15 +1520,15 @@ an install whose requirement started off (`started_off`), until dismissed
 (`hybro.token-requirement.notice-dismissed`, `createDismissalStore`).
 
 `/connect` renders `ConnectPage` (`src/components/connect/connect-page.tsx`)
-with a tab for each program: Claude Code, Cursor, Codex, VS Code, Other, and
-HTTP API. An MCP program shows the address `{origin}/mcp` (`mcpUrl`), one
+with a tab for each client: Claude Code, Cursor, Codex, VS Code, Other, and
+HTTP API. An MCP client shows the address `{origin}/mcp` (`mcpUrl`), one
 setup text from `client-setups.ts` and four of the MCP tools. HTTP API shows the
 API base with its prefix and the requests of `http-examples.ts`: find an agent
 (`GET /agents/search`), send a message (`POST /sessions/messages`), check a
 session (`GET /sessions/{session_id}`) and follow it
 (`GET /sessions/{session_id}/events`). Each carries
 `Authorization: Bearer <client token>`, a placeholder the reader replaces. The
-page sends no request of its own. `program-setup.tsx` holds the program tabs and
+page sends no request of its own. `client-setup.tsx` holds the client tabs and
 the text box that Connect, the client page and the token step share. `useCopy`
 says beside the text what happened; when the browser has no clipboard, as over
 plain HTTP, it shows the real text and selects it. Opened over plain HTTP from
@@ -1557,7 +1557,7 @@ one into the other:
   rules.
 - `changeRules` makes every change: a fresh read, the requests, and a fresh
   read. If the first read differs from the list the owner decided on (another
-  tab or a program), nothing is sent. Whether it worked comes from the last read
+  tab or another client), nothing is sent. Whether it worked comes from the last read
   only, so a lost answer is no failure and a refused step no success. The
   page shows no change before it is stored.
 - A new rule is stored off, the rule for any agent is put last

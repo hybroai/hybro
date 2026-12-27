@@ -208,11 +208,11 @@ token:
 
 The client can then find agents, send a message, and read the session. If a
 message needs your approval, approve it in **Notifications**. Setup snippets for common
-programs are on the **Connect** page, under **Clients**. Tool list:
+clients are on the **Connect** page, under **Clients**. Tool list:
 [MCP details](backend/README.md#local-mcp-access).
 
 <p align="center">
-  <img src="assets/screenshots/connect.png" alt="The Connect page with the MCP address and the setup of a program" width="800">
+  <img src="assets/screenshots/connect.png" alt="The Connect page with the MCP address and the setup of a client" width="800">
 </p>
 
 ### Over the API

@@ -6,7 +6,7 @@ import { Eye, EyeOff, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { ActionWindow, Buttons, Problem, Question, type Opened } from '@/components/action-window'
 import { PlainHttpWarning } from '@/components/auth/plain-http-warning'
-import { FIRST_PROGRAM, programOf, ProgramSetup } from '@/components/connect/program-setup'
+import { ClientSetup, FIRST_SETUP, setupOf } from '@/components/connect/client-setup'
 import { useCopy } from '@/components/connect/use-copy'
 import { Button } from '@/components/ui/button'
 import { DialogDescription } from '@/components/ui/dialog'
@@ -48,10 +48,10 @@ function NameField({ value, busy, onChange, note }: { value: string; busy: boole
  * The new token, this once. It is in the answer of the request and nowhere
  * else, and not in the page until it is shown; Copy copies the real one.
  */
-function TokenStep({ client, program: first, children, onDone }: { client: ClientWithToken; program: string; children: ReactNode; onDone: () => void }) {
+function TokenStep({ client, setup: first, children, onDone }: { client: ClientWithToken; setup: string; children: ReactNode; onDone: () => void }) {
   const about = useId()
   const [visible, setVisible] = useState(false)
-  const [program, setProgram] = useState(first)
+  const [setup, setSetup] = useState(first)
   const copy = useCopy(() => setVisible(true))
   const end = client.token.slice(-4)
   const toggle = () => {
@@ -76,8 +76,8 @@ function TokenStep({ client, program: first, children, onDone }: { client: Clien
         {copy.problem('token')}
       </div>
       <section aria-labelledby={`${about}-setup`}>
-        <h3 id={`${about}-setup`} className="mb-1 text-[13px] text-foreground/90">Then set up your program</h3>
-        <ProgramSetup copy={copy} program={program} onProgram={setProgram} token={client.token} shown={shown} />
+        <h3 id={`${about}-setup`} className="mb-1 text-[13px] text-foreground/90">Then set up your client</h3>
+        <ClientSetup copy={copy} setup={setup} onSetup={setSetup} token={client.token} shown={shown} />
       </section>
       <div className="flex justify-end"><Button variant="secondary" size="console" onClick={onDone}>Done</Button></div>
     </>
@@ -94,11 +94,11 @@ function CreateWindow({ onClose, returnFocus }: Opened) {
   }
   return (
     <ActionWindow title={created ? `Connect ${created.name}` : 'Create client'} held={Boolean(created)} busy={busy} onClose={onClose} returnFocus={returnFocus}>
-      {created ? <TokenStep client={created} program={FIRST_PROGRAM} onDone={onClose}>Step 2 of 2. This is the only time you see the token of</TokenStep> : (
+      {created ? <TokenStep client={created} setup={FIRST_SETUP} onDone={onClose}>Step 2 of 2. This is the only time you see the token of</TokenStep> : (
         <form onSubmit={submit} className="flex flex-col gap-[18px]">
           <TokenHttpWarning />
           <NameField value={name} busy={busy} onChange={setName} note="You will see this name on its sessions." />
-          <DialogDescription className="text-[13px]">Step 1 of 2. Next, you get its token and the setup for your program.</DialogDescription>
+          <DialogDescription className="text-[13px]">Step 1 of 2. Next, you get its token and the setup for your client.</DialogDescription>
           {error ? <Problem>{clientErrorMessage(error, 'create')}</Problem> : null}
           <Buttons action="Create client" busy={busy} off={off} onCancel={onClose} />
         </form>
@@ -155,7 +155,7 @@ function RotateWindow({ client, ...opened }: Opened & { client: ClientView }) {
   return (
     <ActionWindow title={rotated ? 'Copy the new token' : `Rotate the token of ${client.name}?`} question={!rotated} held busy={busy} {...opened}>
       {rotated ? (
-        <TokenStep client={rotated} program={programOf(client)} onDone={opened.onClose}>The old token stopped working. This is the only time you see the new token of</TokenStep>
+        <TokenStep client={rotated} setup={setupOf(client)} onDone={opened.onClose}>The old token stopped working. This is the only time you see the new token of</TokenStep>
       ) : (
         <Question
           text="The current token stops working at once, and you see a new one once. The client keeps its sessions."
@@ -212,8 +212,8 @@ export function RequirementWindow({ required, ...opened }: Opened & { required: 
     <ActionWindow title={required ? 'Require a client token?' : 'Stop requiring a client token?'} question busy={busy} {...opened}>
       <Question
         text={required
-          ? 'Programs without a token are rejected from their next request on. Their sessions stay under "No token".'
-          : 'Any program that can reach this Hybro could then send work to your agents without a token. You could not tell these programs apart.'}
+          ? 'Clients without a token are rejected from their next request on. Their sessions stay under "No token".'
+          : 'Any client that can reach this Hybro could then send work to your agents without a token. You could not tell these clients apart.'}
         action={required ? 'Require tokens' : 'Stop requiring tokens'}
         destructive={!required}
         busy={busy}

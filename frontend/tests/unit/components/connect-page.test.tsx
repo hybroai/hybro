@@ -33,7 +33,7 @@ describe('Connect', () => {
   it('starts with Claude Code: the address, the setup and what the assistant can do', () => {
     render(<ConnectPage />)
     expect(screen.getByRole('heading', { level: 1, name: 'Connect' })).toBeInTheDocument()
-    expect(screen.getByText('Connect a program to Hybro, so it can use your agents.')).toBeInTheDocument()
+    expect(screen.getByText('Connect a client to Hybro, so it can use your agents.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Create client' })).toBeInTheDocument()
     expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Claude Code', 'Cursor', 'Codex', 'VS Code', 'Other', 'HTTP API'])
     expect(selected()).toBe('Claude Code')
@@ -56,13 +56,13 @@ describe('Connect', () => {
     ['with=cursor', 'Cursor', 'Add Hybro to Cursor'],
     ['with=codex', 'Codex', 'Add Hybro to Codex'],
     ['with=vscode', 'VS Code', 'Add Hybro to VS Code'],
-    ['with=other', 'Other', 'Add Hybro to another program'],
+    ['with=other', 'Other', 'Add Hybro to another client'],
     ['with=claude-code', 'Claude Code', 'Add Hybro to Claude Code'],
-    ['with=no-such-program', 'Claude Code', 'Add Hybro to Claude Code'],
-  ])('at ?%s shows %s', (query, program, title) => {
+    ['with=no-such-client', 'Claude Code', 'Add Hybro to Claude Code'],
+  ])('at ?%s shows %s', (query, client, title) => {
     nav.query = query
     render(<ConnectPage />)
-    expect(selected()).toBe(program)
+    expect(selected()).toBe(client)
     expect(headings()[1]).toBe(title)
   })
 

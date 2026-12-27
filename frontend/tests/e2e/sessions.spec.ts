@@ -80,7 +80,7 @@ async function approveOnTheSessionPage(page: Page, request: APIRequestContext, s
   await page.getByRole('searchbox', { name: 'Search sessions' }).fill(label)
   const table = page.getByRole('table', { name: 'Sessions' })
   await expect(table.getByRole('row')).toHaveCount(2)
-  // The client CI created. The name the program gave itself shows only without a token.
+  // The client CI created. The name the caller gave itself shows only without a token.
   await expect(table.getByRole('cell', { name: 'CI', exact: true })).toBeVisible()
   await table.getByRole('link', { name: 'Generate a travel plan' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Generate a travel plan' })).toBeVisible()

@@ -159,7 +159,7 @@ def main() -> None:
     owner = httpx.Client(
         base_url=base, timeout=10, trust_env=False, headers={"Origin": base}
     )
-    # The Client API as connected programs call it: without a token first,
+    # The Client API as connected clients call it: without a token first,
     # then with the client token once it exists.
     with (
         owner as http,

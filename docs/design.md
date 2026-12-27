@@ -153,7 +153,7 @@ module.
 | Group | A named set of agents. | `agent` | agent group (`agent_groups`) |
 | Standard | A requirement a step's result must meet, such as a time limit or a required field. It attaches to a label the client sends, or to an agent. | `evaluation` | new |
 | Rule | One line set by the instance owner. There are three kinds: route, access and check. | `policy` | check rule (`rules`); route and access rules are new |
-| Client | One program that asks for work. The owner creates it and gives it a token, and Hybro records on every Step which client sent it. Today a client names itself, and the name is not verified. | `client` | client (`clients`); the name it gives itself is `client_label` |
+| Client | An app, agent, or script that asks for work. The owner creates it and gives it a token, and Hybro records on every Step which client sent it. Today a client names itself, and the name is not verified. | `client` | client (`clients`); the name it gives itself is `client_label` |
 
 How the records of one piece of work hang together:
 
@@ -271,7 +271,7 @@ container.
   Hybro creates one client of its own, "Hybro Orchestrator Agent", for the
   bundled orchestrator; the owner sees it and cannot rename, rotate or revoke
   it.
-- **A token is required by default,** on every install, for a program on the
+- **A token is required by default,** on every install, for a client on the
   same machine as well as one on another machine. The rule does not depend on
   how the instance was started or where a request comes from.
 - **The owner can turn the requirement off.** Then a request without a token is
@@ -286,8 +286,8 @@ container.
   revoked token is refused, also while the requirement is off. It is never
   recorded under "No token", so revoking a token always takes effect.
 - **Every Step names its client.** A CI system or a chat app is a client with
-  its own token. Work that no program sends, such as a timer inside Hybro,
-  arrives as a built-in client, like "No token".
+  its own token. Work that no external client sends, such as a timer inside
+  Hybro, arrives as a built-in client, like "No token".
 - **Trust needs a token.** A feature that limits or trusts a client by
   which client it is, such as an access rule that matches on a client,
   applies to clients with a token. It can never be given to "No token" or
@@ -295,12 +295,12 @@ container.
 - **A session belongs to the client that opened it.** Whoever holds that
   client's current token can send to the session, read it and close it;
   another client gets "not found". Rotating the token keeps the sessions,
-  because they belong to the client and not to the token value. Programs that
+  because they belong to the client and not to the token value. Callers that
   share one token share its sessions. The owner sees every session in the
   Panel.
 - **`client_label` is a claimed name, not an identity.** It is optional when a
   token is sent and required when a session is opened without one. The label
-  is the name a program gives itself; the client is the record its token
+  is the name a caller gives itself; the client is the record its token
   proves. The Panel shows the label as text, apart from the client, and no
   decision uses it.
 - **MCP uses the same token.** The MCP adapter is served on every install. It
@@ -341,7 +341,8 @@ also checks where a request came from:
   the page's address in the `Origin` header; a request whose `Origin` is
   missing or names another address is refused.
 - A Client API request without a token is refused when its `Origin` names
-  another address. A program sends no `Origin`, so programs are not affected.
+  another address. Non-browser clients send no `Origin`, so they are not
+  affected.
 - Hybro's own address is the host and port the browser used. Behind a reverse
   proxy the proxy keeps the browser's host, or passes it on in
   `X-Forwarded-Host` with `backend.proxy_hops` set (see

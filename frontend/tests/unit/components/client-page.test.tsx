@@ -167,13 +167,13 @@ describe('Connect this client', () => {
     [{ ...CI, name: 'Cursor' }, 'Cursor'],
     [CI, 'HTTP API'],
     [FRESH, 'Claude Code'],
-  ])('starts on the program of %o', async (client, program) => {
+  ])('starts on the setup of %o', async (client, setup) => {
     await open(client)
-    expect(within(section()).getByRole('tab', { selected: true })).toHaveTextContent(program)
+    expect(within(section()).getByRole('tab', { selected: true })).toHaveTextContent(setup)
     expect(within(section()).getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Claude Code', 'Cursor', 'Codex', 'VS Code', 'Other', 'HTTP API'])
   })
 
-  it('shows one text for each program and links to the same tab of Connect', async () => {
+  it('shows one text for each setup and links to the same tab of Connect', async () => {
     const user = userEvent.setup()
     await open(CI)
     const text = () => section().querySelectorAll('pre')

@@ -109,7 +109,7 @@ function ClientRow({ client, now, selected, onQuickview }: { client: Row; now: n
 const parseAddress = (params: URLSearchParams) => ({ add: params.get('add') === '1' })
 const writeAddress = ({ add }: { add: boolean }) => (add ? 'add=1' : '')
 
-/** The programs that send work, and whether they need a token. */
+/** The clients that send work, and whether they need a token. */
 export function ClientsPage() {
   // Read often, so that "Not connected yet" changes while the owner looks.
   const { data, dataUpdatedAt: now, isError, isPending, refetch } = useClients(true, 15_000)
@@ -154,11 +154,11 @@ export function ClientsPage() {
 
   return (
     <div className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-3.5 max-md:pt-5">
-      <PageHeader title="Clients" description="The programs that send work to your agents. Each has its own token." action={<CreateClient asked={add} />} />
+      <PageHeader title="Clients" description="Each client has its own token to send work to your agents." action={<CreateClient asked={add} />} />
       {requirement && !requirement.required ? (
         <div className="flex max-w-[880px] items-center gap-3 rounded-[10px] bg-status-warning-soft py-2.5 pr-2.5 pl-4 text-[13.5px] text-status-warning max-md:flex-wrap">
           <ShieldAlert aria-hidden="true" className="size-[17px] shrink-0" />
-          <p className="min-w-0 flex-1">Any program that can reach this Hybro can use your agents without a token.</p>
+          <p className="min-w-0 flex-1">Any client that can reach this Hybro can use your agents without a token.</p>
           <Button variant="secondary" size="console" onClick={event => setAsking({ required: true, from: event.currentTarget })}>Require tokens</Button>
         </div>
       ) : null}
@@ -209,7 +209,7 @@ export function ClientsPage() {
           </div>
         ) : null}
         {all?.every(client => client.managed) ? (
-          <p className="pt-3 text-[13.5px] text-muted-foreground">Create a client for each program that sends work to your agents.</p>
+          <p className="pt-3 text-[13.5px] text-muted-foreground">Create a client for each app, assistant, or script that sends work to your agents.</p>
         ) : null}
       </div>
       <RequirementSwitch onChange={required => setAsking({ required })} />

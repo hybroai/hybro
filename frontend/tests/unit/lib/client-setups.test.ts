@@ -18,7 +18,7 @@ describe('clientSetups', () => {
   it('says where each text goes', () => {
     expect(clientSetups(url).map(setup => setup.hint)).toEqual([
       'Run this in a terminal', 'Add this to .cursor/mcp.json', 'Add this to ~/.codex/config.toml', 'Add this to .vscode/mcp.json',
-      'The usual mcpServers entry. Where it goes depends on your program.',
+      'The usual mcpServers entry. Where it goes depends on your client.',
     ])
   })
 

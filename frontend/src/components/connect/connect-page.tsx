@@ -5,7 +5,7 @@ import { CreateClient, TokenHttpWarning } from '@/components/clients/client-wind
 import { DetailList } from '@/components/detail-list'
 import { PageHeader } from '@/components/page-header'
 import { useUrlState } from '@/hooks/useUrlState'
-import { FIRST_PROGRAM, PROGRAMS, ProgramTabs, Snippet, useProgram } from './program-setup'
+import { CLIENT_SETUPS, ClientSetupTabs, FIRST_SETUP, Snippet, useClientSetup } from './client-setup'
 import { useCopy } from './use-copy'
 
 const TITLE = 'text-[15px] font-medium'
@@ -16,24 +16,24 @@ const TOOLS: [string, string][] = [
   ['check_session', 'See whether the agent is done, or the message waits for your approval'],
 ]
 
-const parse = (params: URLSearchParams) => ({ program: PROGRAMS.find(({ id }) => id === params.get('with'))?.id ?? FIRST_PROGRAM })
-const serialize = ({ program }: { program: string }) => (program === FIRST_PROGRAM ? '' : `with=${program}`)
+const parse = (params: URLSearchParams) => ({ setup: CLIENT_SETUPS.find(({ id }) => id === params.get('with'))?.id ?? FIRST_SETUP })
+const serialize = ({ setup }: { setup: string }) => (setup === FIRST_SETUP ? '' : `with=${setup}`)
 
-/** How a program connects to Hybro. */
+/** How a client connects to Hybro. */
 export function ConnectPage() {
-  const [{ program }, update] = useUrlState(parse, serialize)
-  const { isHttp, address, texts } = useProgram(program)
+  const [{ setup }, update] = useUrlState(parse, serialize)
+  const { isHttp, address, texts } = useClientSetup(setup)
   const copy = useCopy()
   const change = (next: string) => {
     copy.clear()
-    update({ program: next })
+    update({ setup: next })
   }
   return (
     <div className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-3.5 max-md:pt-5">
-      <PageHeader title="Connect" description="Connect a program to Hybro, so it can use your agents." action={<CreateClient />} />
+      <PageHeader title="Connect" description="Connect a client to Hybro, so it can use your agents." action={<CreateClient />} />
       <TokenHttpWarning />
       <div className="max-w-[820px]">
-        <ProgramTabs program={program} onProgram={change} className="flex flex-col gap-8 pt-8">
+        <ClientSetupTabs setup={setup} onSetup={change} className="flex flex-col gap-8 pt-8">
           <section aria-labelledby="address">
             <h2 id="address" className={`mb-3 ${TITLE}`}>Address</h2>
             <div className="flex items-center gap-3 rounded-[9px] bg-card py-2 pr-2 pl-[15px]">
@@ -55,7 +55,7 @@ export function ConnectPage() {
               <DetailList rows={TOOLS} className={`${WIDE_DETAILS} [&>dt]:font-mono [&>dt]:text-[12.5px]`} />
             </section>
           )}
-        </ProgramTabs>
+        </ClientSetupTabs>
       </div>
     </div>
   )

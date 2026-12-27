@@ -40,7 +40,7 @@ const COLUMNS: { label: string; field: SessionSortField; className?: string }[] 
   { label: 'Last activity', field: 'updated', className: TIME.cell },
 ]
 
-/** The client, and without a token the name the program gave itself. */
+/** The client, and without a token the name the caller gave itself. */
 function clientText(session: SessionSummary): string {
   const label = session.client.client_id === NO_TOKEN_CLIENT_ID ? sessionClientLabel(session) : null
   return label ? `${sessionClientName(session)} “${label}”` : sessionClientName(session)
