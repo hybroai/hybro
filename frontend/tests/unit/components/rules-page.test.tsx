@@ -209,6 +209,16 @@ describe('a change', () => {
     expect(requests()).toEqual(['PUT echo e:ask:on', 'PUT echo e:ask:off', 'PUT rest *:deny:on'])
   })
 
+  it('says that nothing changes when the rule is off and stays off', async () => {
+    open([ECHO, BILLING, rule('rest', null, 'deny')])
+    await loaded()
+    await userEvent.selectOptions(answerOf('Billing Agent'), 'Allow')
+    await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Rule saved. It is off, so nothing changes.'))
+    expect(requests()).toEqual(['PUT billing b:allow:off'])
+    await userEvent.click(switchOf('Billing Agent'))
+    await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Messages to Billing Agent now go through without asking you.'))
+  })
+
   it('shows nothing before it is stored, takes one at a time, and keeps the focus', async () => {
     open()
     await loaded()

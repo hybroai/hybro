@@ -275,6 +275,10 @@ export function RulesPage() {
     if (document.activeElement !== element) title.current?.focus()
   }
   const answerNow = (agentId: string | null) => (after: RuleView[]) => nowText(appliedAnswer(after, agentId), who(agentId))
+  const save = (shown: RuleView[], wanted: RuleChange, agentId: string | null) => {
+    const staysOff = wanted.kind === 'set' && !wanted.rule.enabled && !wanted.enabled
+    run(shown, wanted, staysOff ? () => 'Rule saved. It is off, so nothing changes.' : answerNow(agentId))
+  }
   const confirm = () => {
     if (!asking) return
     const { shown, rule } = asking
@@ -348,7 +352,7 @@ export function RulesPage() {
                     applies={appliedAnswer(list, line.agentId)}
                     figures={figures}
                     lock={lock}
-                    onChange={wanted => run(list, wanted, answerNow(line.agentId))}
+                    onChange={wanted => save(list, wanted, line.agentId)}
                     onDelete={(target, from) => { reset(); setAsking({ shown: list, rule: target, from }) }}
                   />
                 ))}
