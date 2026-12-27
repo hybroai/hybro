@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { iconBeside } from '../../utils/own-icon'
 import userEvent from '@testing-library/user-event'
 import { ApiError } from '@/lib/api-client'
 import { rangeStart } from '@/lib/session-list-state'
@@ -33,7 +34,7 @@ import { useRoomUiStore } from '@/stores/room-ui-store'
 
 const NOW = Date.parse('2026-10-15T10:00:00Z')
 const AGENT = createAgent({
-  agent_id: 't', name: 'Test Agent', description: 'Runs tests.', provider_id: 'owner', source: 'cloud', documentation_url: 'https://docs.example.com',
+  agent_id: 't', name: 'Test Agent', description: 'Runs tests.', icon_url: 'https://icons.example/own.png', provider_id: 'owner', source: 'cloud', documentation_url: 'https://docs.example.com',
   skills: [
     { id: '1', name: 'Run browser tests', description: 'Clicks through the app.', tags: ['x'], examples: ['Test the login page.', 'Second example'] },
     { id: '2', name: 'Run unit tests', description: '', tags: [], examples: [] },
@@ -72,6 +73,12 @@ afterEach(() => {
 })
 
 describe('AgentPage', () => {
+  it('shows the icon of the agent', async () => {
+    render(page())
+    await screen.findByRole('heading', { level: 1, name: 'Test Agent' })
+    expect(iconBeside('Test Agent')).toBe('https://icons.example/own.png')
+  })
+
   it('shows the agent, its figures, what it can do and its details', async () => {
     render(page())
     expect(await screen.findByRole('heading', { level: 1, name: 'Test Agent' })).toBeInTheDocument()

@@ -12,7 +12,7 @@ export function GroupMembers({ members }: { members: GroupRow['members'] }) {
     <ul className="divide-y">
       {members.map(member => (
         <li key={member.id} className="group relative flex min-h-[46px] items-center gap-[11px] py-2 text-[13.5px]">
-          <AgentAvatar agentId={member.id} />
+          <AgentAvatar agentId={member.id} icon={member.row?.agent.icon_url} />
           <div className="min-w-0 flex-1">
             {member.row
               // The link covers the whole row.

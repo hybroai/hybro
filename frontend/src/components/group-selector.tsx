@@ -1,7 +1,7 @@
 'use client'
 import { useState, useRef, type MouseEvent } from 'react'
 import { ChevronDown, Globe, Users, Loader2, Pencil, Trash2, Plus, Waypoints } from 'lucide-react'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
+import { AgentAvatar } from '@/components/agents/agent-avatar'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -26,6 +26,7 @@ import {
 interface MentionedAgent {
   id: string
   name: string
+  iconUrl: string | null | undefined
 }
 
 interface GroupSelectorProps {
@@ -179,15 +180,12 @@ export function GroupSelector({
     return (
       <div className={cn("flex min-w-0 items-center", className)}>
         <div className="flex h-8 min-w-0 items-center gap-2 whitespace-nowrap px-3">
-          <div className="flex items-center -space-x-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {visibleAvatars.map((agent) => (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                key={agent.id}
-                src={getAgentAvatarUri(agent.id)}
-                alt={agent.name}
-                className="h-4 w-4 rounded-full border-[1.5px] border-background object-cover"
-              />
+              <span key={agent.id} className="inline-flex">
+                <AgentAvatar agentId={agent.id} icon={agent.iconUrl} size="small" />
+                <span className="sr-only">{agent.name}</span>
+              </span>
             ))}
           </div>
           <span className="text-sm text-muted-foreground font-medium">

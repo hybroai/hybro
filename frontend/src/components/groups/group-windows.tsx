@@ -40,7 +40,7 @@ function AgentBoxes({ agents, removed, chosen, onToggle }: { agents: Agent[]; re
         return (
           <label key={agent.agent_id} className={row}>
             {box(agent.agent_id)}
-            <AgentAvatar agentId={agent.agent_id} />
+            <AgentAvatar agentId={agent.agent_id} icon={agent.icon_url} />
             <span className="min-w-0 flex-1">
               <span className="block truncate">{agentName(agent)}</span>
               {status === 'online' ? null : <>{' '}<StatusIndicator view={AGENT_STATUS[status]} className="gap-1.5 text-xs" /></>}
@@ -51,7 +51,7 @@ function AgentBoxes({ agents, removed, chosen, onToggle }: { agents: Agent[]; re
       {removed.map(id => (
         <label key={id} className={row}>
           {box(id)}
-          <AgentAvatar agentId={id} />
+          <AgentAvatar agentId={id} icon={undefined} />
           <span className="min-w-0 flex-1 text-muted-foreground"><span className="block truncate">Removed agent</span>{' '}<span className="block truncate font-mono text-[11px]">{id}</span></span>
         </label>
       ))}

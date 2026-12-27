@@ -15,7 +15,7 @@ const group = (id: string, name: string, agents: string[]): AgentGroup => ({ gro
 
 const AGENTS = [
   ...Array.from({ length: 29 }, (_, index) => createAgent({ agent_id: `n${index}`, name: `The Deploy helper ${index}`, description: 'It ships.' })),
-  createAgent({ agent_id: 'deploy', name: 'Deploy Agent', source: 'local' }),
+  createAgent({ agent_id: 'deploy', name: 'Deploy Agent', icon_url: 'https://icons.example/own.png', source: 'local' }),
   createAgent({ agent_id: 'docs', name: 'Docs Agent', description: 'Writes what deploy did.', source: 'bundled' }),
 ]
 const ALL: SearchSources = {
@@ -78,7 +78,7 @@ describe('searchConsole', () => {
 
   it('puts the name that starts with the text first, before it cuts the group', () => {
     expect(names('deploy', 'Agents')).toEqual(['Deploy Agent', 'The Deploy helper 0', 'The Deploy helper 1', 'The Deploy helper 2'])
-    expect(find('deploy agent').find(({ label }) => label === 'Agents')!.items[0]).toMatchObject({ href: '/agents/deploy', hint: 'Local', agentId: 'deploy' })
+    expect(find('deploy agent').find(({ label }) => label === 'Agents')!.items[0]).toMatchObject({ href: '/agents/deploy', hint: 'Local', agent: { id: 'deploy', icon: 'https://icons.example/own.png' } })
   })
 
   it('finds an agent by its group, a group by its agent, and a client by its way', () => {

@@ -22,7 +22,7 @@ export interface SearchItem {
   hint?: string
   icon?: LucideIcon
   /** The agent whose picture stands in place of an icon. */
-  agentId?: string
+  agent?: { id: string; icon: string | null | undefined }
   href?: string
 }
 
@@ -96,7 +96,7 @@ export function searchConsole(query: string, { agents, groups, clients, sessions
   const names = new Map(agents?.map(agent => [agent.agent_id, agentName(agent)]))
   add('Agents', 4, agents
     ?.filter(agent => agentMatches(projectAgent(agent), text, (groups ?? []).filter(group => group.agents.includes(agent.agent_id)).map(({ name }) => name)))
-    .map(agent => ({ id: `agent:${agent.agent_id}`, label: agentName(agent), hint: AGENT_ORIGIN[agent.source], agentId: agent.agent_id, href: routes.agent(agent.agent_id) })))
+    .map(agent => ({ id: `agent:${agent.agent_id}`, label: agentName(agent), hint: AGENT_ORIGIN[agent.source], agent: { id: agent.agent_id, icon: agent.icon_url }, href: routes.agent(agent.agent_id) })))
   add('Groups', 3, agents && groups && searchGroups(groupRows(groups, agents.map(agent => ({ agent }))), text)
     .map(row => ({ id: `group:${row.group.group_id}`, label: row.group.name, hint: groupSize(row), icon: Component, href: routes.group(row.group.group_id) })))
   add('Clients', 4, clients

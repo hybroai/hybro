@@ -3,7 +3,7 @@
 import { useMemo } from "react"
 import type { UseCaseTemplate } from "@/lib/use-case-templates"
 import type { Agent } from "@/lib/types/agent"
-import { AgentIcon } from "@/components/agent-icon"
+import { AgentAvatar } from "@/components/agents/agent-avatar"
 import { cn } from "@/lib/utils"
 
 interface UseCaseCardProps {
@@ -70,26 +70,12 @@ export function UseCaseCard({ template, catalog, onClick, disabled: busy, unavai
 
       {/* Bottom: Agent avatars */}
       <div className="flex items-center gap-2.5">
-        <div className="flex">
-          {resolvedAvatars.map((agent, i) => (
-            <div
-              key={agent.agentId}
-              className={cn(
-                "flex h-8 w-8 items-center justify-center rounded-full border-[2.5px] border-card",
-                i > 0 && "-ml-2",
-              )}
-            >
-              <AgentIcon
-                agentId={agent.avatarId}
-                icon={agent.iconUrl}
-                alt={agent.agentName}
-                className="rounded-full object-cover"
-              />
-            </div>
-          ))}
+        <div className="flex gap-1.5">
+          {resolvedAvatars.map((agent) => <AgentAvatar key={agent.agentId} agentId={agent.avatarId} icon={agent.iconUrl} />)}
         </div>
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-[13px] text-muted-foreground">
           {agents.length} {agents.length === 1 ? "agent" : "agents"}
+          <span className="sr-only">: {agents.map(({ agentName }) => agentName).join(", ")}</span>
         </span>
       </div>
     </button>

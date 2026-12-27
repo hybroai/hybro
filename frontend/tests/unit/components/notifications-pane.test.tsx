@@ -18,6 +18,7 @@ vi.mock('next/link', () => ({
 }))
 vi.mock('sonner', () => ({ toast }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'u' } }), useAuth: () => ({ getToken: async () => null }) }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => ({ directory: [{ id: 'deploy', name: 'Deploy Agent', icon: 'https://icons.example/own.png' }] }) }))
 vi.mock('@/lib/api/session', () => ({
   listSessions: api.listSessions, getSessionRecord: api.getSessionRecord, getSessionSteps: api.getSessionSteps, answerSessionQuestion: api.answerSessionQuestion,
 }))
@@ -178,6 +179,7 @@ describe('the bell and the pane', () => {
     expect(cards()).toEqual(['Release checkout', 'Restart staging', 'Draft release notes'])
     expect(within(pane()).getAllByRole('heading', { level: 3 }).map(item => item.textContent)).toEqual(['Approvals', 'Questions from your chats'])
     expect(card('Release checkout')).toHaveTextContent('GitHub Actions, 1 min ago')
+    expect(card('Release checkout').querySelector('img[crossorigin]')).toHaveAttribute('src', 'https://icons.example/own.png')
     expect(card('Release checkout')).toHaveTextContent('Allow s2-0?')
     expect(card('Release checkout')).toHaveTextContent('Prompt of s2')
     expect(within(card('Release checkout')).getByRole('link', { name: 'View session' })).toHaveAttribute('href', '/sessions/s2?message=s2-0')

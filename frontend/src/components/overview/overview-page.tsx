@@ -164,7 +164,7 @@ function Agents({ rows, now, showFigures, failed, onRetry }: { rows?: AgentRow[]
                   id={agentRowId(agent.agent_id)}
                   href={routes.agent(agent.agent_id)}
                   name={agentName(agent)}
-                  icon={<AgentAvatar agentId={agent.agent_id} />}
+                  icon={<AgentAvatar agentId={agent.agent_id} icon={agent.icon_url} />}
                   note={newest ? <span className={cn('block truncate text-xs', NEWEST.note)}>{newest}</span> : null}
                   selected={agent.agent_id === open}
                   onQuickview={() => {

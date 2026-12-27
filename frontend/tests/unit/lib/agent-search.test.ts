@@ -5,11 +5,11 @@ import { createAgent } from '../../fixtures'
 describe('projectAgent', () => {
   it('keeps what the lists search and show', () => {
     const agent = createAgent({
-      agent_id: 'a', status: 'active', name: 'Planner', description: 'Plans', provider_organization: 'Acme',
+      agent_id: 'a', status: 'active', name: 'Planner', description: 'Plans', provider_organization: 'Acme', icon_url: 'https://icons.example/own.png',
       skills: [{ id: 's', name: 'Plan', description: '', tags: ['trip', 'travel'], examples: [] }],
     })
     expect(projectAgent(agent)).toEqual({
-      id: 'a', name: 'Planner', description: 'Plans', skills: ['Plan'], tags: ['trip', 'travel'], status: 'active', provider: 'Acme',
+      id: 'a', name: 'Planner', description: 'Plans', skills: ['Plan'], tags: ['trip', 'travel'], status: 'active', provider: 'Acme', icon: 'https://icons.example/own.png',
     })
   })
 

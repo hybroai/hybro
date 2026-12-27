@@ -45,7 +45,7 @@ beforeEach(() => {
   mocks.reads = []
   mocks.theme = 'light'
   mocks.answers = {
-    directory: { records: [createAgent({ agent_id: 'deploy', name: 'Deploy Agent' })], groups: [], groupsLoaded: true, groupsFailed: false, agentsError: null, refresh: vi.fn() },
+    directory: { records: [createAgent({ agent_id: 'deploy', name: 'Deploy Agent', icon_url: 'https://icons.example/own.png' })], groups: [], groupsLoaded: true, groupsFailed: false, agentsError: null, refresh: vi.fn() },
     clients: { data: { clients: [CI] }, isError: false, refetch: vi.fn() },
     sessions: { data: { sessions: [] }, isError: false, refetch: vi.fn() },
     rules: { data: { rules: [rule('r1', 'deploy', 'ask')] }, isError: false, retry: vi.fn() },
@@ -146,6 +146,11 @@ describe('the window', () => {
     expect(chosen()).toBe(options[0])
     expect(screen.getByRole('status')).toHaveTextContent(`${options.length} results`)
     for (const option of options) expect(option).toHaveAttribute('tabindex', '-1')
+  })
+
+  it('shows the icon of an agent', async () => {
+    await search('deploy')
+    expect(chosen().querySelector('img[crossorigin]')).toHaveAttribute('src', 'https://icons.example/own.png')
   })
 
   it('chooses what the mouse moves over, not what comes under a still mouse', async () => {

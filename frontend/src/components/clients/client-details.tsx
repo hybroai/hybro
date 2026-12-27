@@ -41,12 +41,18 @@ export function aboutClient(client: ClientView, now: number): string {
   return `Created ${clientCreated(client, now).replace('Today', 'today')}`
 }
 
-/** The names of agents, which the figures do not have; null while they load. */
-export function useAgentNames(): (agentId: string) => { name: string; gone: boolean } | null {
+export interface NamedAgent {
+  name: string
+  gone: boolean
+  icon?: string | null
+}
+
+/** The names and icons of agents, which the figures do not have; null while they load. */
+export function useAgentNames(): (agentId: string) => NamedAgent | null {
   const { directory, agentsLoading, agentsError } = useDirectory()
   return id => {
-    const name = directory.find(agent => agent.id === id)?.name
-    if (name) return { name, gone: false }
+    const agent = directory.find(other => other.id === id)
+    if (agent) return { name: agent.name, gone: false, icon: agent.icon }
     if (agentsLoading) return null
     return agentsError ? { name: id, gone: false } : { name: 'Removed agent', gone: true }
   }

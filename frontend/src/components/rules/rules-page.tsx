@@ -6,7 +6,7 @@ import { Bot, ChevronDown, Plus, ShieldAlert, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ActionWindow, Question } from '@/components/action-window'
 import { AgentAvatar } from '@/components/agents/agent-avatar'
-import { useAgentNames } from '@/components/clients/client-details'
+import { useAgentNames, type NamedAgent } from '@/components/clients/client-details'
 import { ColumnHeader } from '@/components/data-table'
 import { LoadError } from '@/components/load-error'
 import { PageHeader } from '@/components/page-header'
@@ -126,7 +126,7 @@ function AnswerSelect({ label, answer, off = false, lock: { busy, ...rest }, onC
 interface RowProps {
   line: RuleLine
   /** null while it is not known. */
-  agent: { name: string; gone: boolean } | null
+  agent: NamedAgent | null
   /** The agent in a sentence. */
   who: string
   applies: RuleAnswer
@@ -156,7 +156,7 @@ function RuleRow({ line: { kind, agentId, rule }, agent, who, applies, figures, 
         <div className="flex min-w-0 flex-1 items-center gap-[11px] py-1.5">
           {agentId === null
             ? <span className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-secondary/70"><Bot aria-hidden="true" className="size-[15px]" /></span>
-            : <AgentAvatar agentId={agentId} />}
+            : <AgentAvatar agentId={agentId} icon={agent?.icon} />}
           <div className="min-w-0 flex-1">
             {agent ? <span title={agent.name} className="block truncate text-foreground">{agent.name}</span> : <Skeleton role="status" aria-label="Loading the name" className="h-4 w-28" />}
             {agent?.gone ? <span className="block truncate font-mono text-xs">{agentId}</span> : null}

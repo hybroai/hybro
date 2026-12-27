@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, screen, within } from '@testing-library/react'
+import { iconBeside } from '../../utils/own-icon'
 import userEvent from '@testing-library/user-event'
 import { arrive, navigate } from '../../utils/navigation'
 import { render } from '../../utils/test-utils'
@@ -31,7 +32,7 @@ import { useRoomUiStore } from '@/stores/room-ui-store'
 
 const AGENTS: Agent[] = [
   createAgent({ agent_id: 'w', name: 'Weather Agent', description: 'Says the weather.', source: 'bundled', status: 'inactive', inactive_reason: 'provider_not_configured' }),
-  createAgent({ agent_id: 'b', name: 'Billing Agent', description: 'Compares invoices.', source: 'cloud', skills: [{ id: 's', name: 'Compare', tags: [], examples: [] }] }),
+  createAgent({ agent_id: 'b', name: 'Billing Agent', description: 'Compares invoices.', icon_url: 'https://icons.example/own.png', source: 'cloud', skills: [{ id: 's', name: 'Compare', tags: [], examples: [] }] }),
   createAgent({ agent_id: 'd', name: 'Diagnostics Agent', description: 'Checks services.', source: 'local', status: 'inactive' }),
 ]
 const GROUPS = [{ group_id: 'g1', name: 'Finance', type: 'user', owner_id: 'u', agents: ['b', 'w'] }, { group_id: 'g2', name: 'Travel', type: 'user', owner_id: 'u', agents: ['w'] }]
@@ -73,6 +74,8 @@ describe('AgentsPage', () => {
     expect(cells('Weather Agent')).toEqual(['Says the weather.', 'Finance, Travel', 'Needs model provider', 'Comes with Hybro', 'Not in the last 30 days'])
     expect(screen.getByRole('link', { name: 'Billing Agent' })).toHaveAttribute('href', '/agents/b')
     expect(screen.getByRole('status')).toHaveTextContent('3 agents')
+    expect(iconBeside('Billing Agent')).toBe('https://icons.example/own.png')
+    expect(iconBeside('Weather Agent')).toBeUndefined()
   })
 
   it('writes filters and order to the address', async () => {

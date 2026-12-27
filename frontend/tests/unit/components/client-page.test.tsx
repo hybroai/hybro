@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render as renderPlain } from '@testing-library/react'
+import { iconBeside } from '../../utils/own-icon'
 import userEvent from '@testing-library/user-event'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '../../utils/test-utils'
 import { server } from '../../setup/msw-server'
@@ -59,7 +60,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW })
   nav.query = ''
   data.filters = []
-  data.directory = { directory: [{ id: 'test/1', name: 'Test Agent' }], agentsLoading: false, agentsError: null }
+  data.directory = { directory: [{ id: 'test/1', name: 'Test Agent', icon: 'https://icons.example/own.png' }], agentsLoading: false, agentsError: null }
   setUsage({})
   setList()
   stubFetchWithoutSignal()
@@ -79,6 +80,12 @@ async function open(client: ClientView, more: ClientView[] = []) {
 const card = (name: string) => screen.getByRole('region', { name })
 
 describe('the page of a client', () => {
+  it('shows the icons of its agents', async () => {
+    await open(CI)
+    expect(iconBeside('Test Agent')).toBe('https://icons.example/own.png')
+    expect(iconBeside('Removed agent')).toBeUndefined()
+  })
+
   it('shows the client, its figures, its agents and its details', async () => {
     expect(await open(CI)).toHaveTextContent('CI bot')
     expect(within(screen.getByRole('navigation', { name: 'breadcrumb' })).getByRole('link', { name: 'Clients' })).toHaveAttribute('href', '/clients')

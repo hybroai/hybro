@@ -1,3 +1,5 @@
+import { createServer, type RequestListener } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { expect, test, type Page, type Request } from '@playwright/test'
 import { mockApi, stopAnimations } from './fixtures/mock-api'
 
@@ -279,3 +281,61 @@ for (const width of [1440, 900, 640, 390]) {
     await expect(page.getByRole('tooltip')).toContainText('Today50 sessions, 3 failed')
   })
 }
+
+// A 48 x 24 picture, so that a wide icon is there too.
+const PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><rect width="48" height="24" fill="teal"/></svg>'
+
+/** A server of an agent on this computer: another port of the host that the console's cookie belongs to. */
+async function agentServer(answer: RequestListener) {
+  const cookies: (string | undefined)[] = []
+  const server = createServer((request, response) => {
+    cookies.push(request.headers.cookie)
+    answer(request, response)
+  })
+  await new Promise<void>(resolve => { server.listen(0, resolve) })
+  return { cookies, port: (server.address() as AddressInfo).port, close: () => server.close() }
+}
+
+test('an agent shows its own icon, and its server never gets the sign-in cookie', async ({ page, context, baseURL }) => {
+  const host = new URL(baseURL!).hostname
+  const icons = await agentServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }).end(PICTURE)
+  })
+  const closed = await agentServer((_request, response) => { response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(PICTURE) })
+  // Sends the browser on to the first one.
+  const other = await agentServer((_request, response) => {
+    response.writeHead(302, { Location: `http://${host}:${icons.port}/by-way-of`, 'Access-Control-Allow-Origin': '*' }).end()
+  })
+  try {
+    // Obviously made up; like the real one it belongs to the host, whatever the port.
+    await context.addCookies([{ name: 'hybro_made_up', value: 'not-a-secret', domain: host, path: '/', httpOnly: true, sameSite: 'Lax' }])
+    const seen = page.waitForResponse(`http://${host}:${icons.port}/by-way-of`)
+    await open(page, '/agents', { 'agent/getAllAgents': { success: true, agents: [
+      agent('own', 'Own icon', { icon_url: `http://${host}:${icons.port}/own` }),
+      agent('sent-on', 'Sent on', { icon_url: `http://127.0.0.1:${other.port}/icon` }),
+      agent('closed', 'Not allowed', { icon_url: `http://${host}:${closed.port}/closed` }),
+      agent('broken', 'Broken icon', { icon_url: 'data:image/png;base64,AAAA' }),
+      agent('robot', 'No icon'),
+    ] } })
+    await seen
+    /** The picture that is seen, in short. */
+    const shown = (name: string) => row(page, name).evaluate(element => {
+      const seen = [...element.querySelectorAll('img')].filter(img => img.getClientRects().length)
+      return seen.length === 1 ? seen[0].crossOrigin ? 'icon' : 'robot' : `${seen.length} pictures`
+    })
+    for (const name of ['Own icon', 'Sent on']) await expect.poll(() => shown(name)).toBe('icon')
+    await expect.poll(() => closed.cookies.length).toBeGreaterThan(0)
+    for (const name of ['Not allowed', 'Broken icon', 'No icon']) await expect.poll(() => shown(name)).toBe('robot')
+    const sizes = await page.getByRole('table', { name: 'Agents' }).locator('tbody tr').evaluateAll(rows => rows.map(element => {
+      const tile = [...element.querySelectorAll('img')].find(img => img.getClientRects().length)!.parentElement!.getBoundingClientRect()
+      return [element.getBoundingClientRect().height, tile.width, tile.height].map(Math.round).join()
+    }))
+    expect(sizes).toHaveLength(5)
+    expect(new Set(sizes).size).toBe(1)
+    const cookies = [icons, closed, other].flatMap(server => server.cookies)
+    expect(cookies.length).toBeGreaterThanOrEqual(4)
+    expect(cookies.filter(Boolean)).toEqual([])
+  } finally {
+    for (const server of [icons, closed, other]) server.close()
+  }
+})

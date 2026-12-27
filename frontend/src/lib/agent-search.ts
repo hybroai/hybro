@@ -9,6 +9,8 @@ export interface SearchedAgent {
   tags: string[]
   status: Agent['status']
   provider?: string
+  /** The address of its own icon, as its card says it. */
+  icon?: string | null
 }
 
 export function projectAgent(agent: Agent): SearchedAgent {
@@ -20,6 +22,7 @@ export function projectAgent(agent: Agent): SearchedAgent {
     tags: [...new Set(agent.skills.flatMap((skill) => skill.tags))],
     status: agent.status,
     provider: agent.provider_organization || agent.provider_name || undefined,
+    icon: agent.icon_url,
   }
 }
 

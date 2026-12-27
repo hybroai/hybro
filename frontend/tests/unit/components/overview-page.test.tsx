@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, screen, within } from '@testing-library/react'
+import { iconBeside } from '../../utils/own-icon'
 import userEvent from '@testing-library/user-event'
 import { render } from '../../utils/test-utils'
 import { createAgent } from '../../fixtures'
@@ -33,7 +34,7 @@ const USAGE = {
 }
 const AGENTS = [
   createAgent({ agent_id: 'z', name: 'Unused Agent' }), createAgent({ agent_id: 'b', name: 'Build Agent' }),
-  createAgent({ agent_id: 'a', name: 'Accounts Agent' }), createAgent({ agent_id: 'c', name: 'Coding Agent' }),
+  createAgent({ agent_id: 'a', name: 'Accounts Agent' }), createAgent({ agent_id: 'c', name: 'Coding Agent', icon_url: 'https://icons.example/own.png' }),
 ]
 const none = { ...USAGE, sessions: 0, finished: 0, failed: 0, sessions_by_day: lastDay(0), failed_by_day: lastDay(0), agents: [] }
 
@@ -76,6 +77,8 @@ describe('OverviewPage', () => {
       ['Unused Agent', '0', '—', '—'],
     ])
     expect(screen.getByRole('link', { name: 'Coding Agent' })).toHaveAttribute('href', '/agents/c')
+    expect(iconBeside('Coding Agent')).toBe('https://icons.example/own.png')
+    expect(iconBeside('Build Agent')).toBeUndefined()
     expect(screen.getByRole('link', { name: 'All agents' })).toHaveAttribute('href', '/agents')
   })
 

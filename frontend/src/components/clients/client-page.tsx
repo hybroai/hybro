@@ -55,7 +55,7 @@ function AgentRow({ usage: { agent_id: id, sessions, last_session_at: last }, ag
   const name = 'min-w-0 flex-1 truncate text-[13px] text-muted-foreground'
   return (
     <li className="group relative flex min-h-[47px] items-center gap-[11px] py-2 text-[13.5px]">
-      <AgentAvatar agentId={id} />
+      <AgentAvatar agentId={id} icon={agent?.icon} />
       {!agent ? <span className="flex-1"><Skeleton className="h-5 w-32" /></span>
         : agent.gone ? <span className={name}>{agent.name}</span>
           // The link covers the whole row.

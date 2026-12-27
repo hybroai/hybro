@@ -14,12 +14,12 @@ describe('GroupSelector', () => {
         selectedGroup="all_agents"
         onGroupChange={vi.fn()}
         groups={[]}
-        mentionedAgents={[{ id: 'a-1', name: 'Hello World Agent With A Long Name' }]}
+        mentionedAgents={[{ id: 'a-1', name: 'Hello World Agent With A Long Name', iconUrl: null }]}
         className="min-w-0 max-w-[11rem]"
       />,
     )
 
-    expect(screen.getByAltText('Hello World Agent With A Long Name')).toBeInTheDocument()
+    expect(screen.getByText('Hello World Agent With A Long Name')).toBeInTheDocument()
     const label = screen.getByText('1 agent')
     const pill = label.closest('div')
 
@@ -36,15 +36,15 @@ describe('GroupSelector', () => {
         onGroupChange={vi.fn()}
         groups={[]}
         mentionedAgents={[
-          { id: 'a-1', name: 'Agent One' },
-          { id: 'a-2', name: 'Agent Two' },
+          { id: 'a-1', name: 'Agent One', iconUrl: null },
+          { id: 'a-2', name: 'Agent Two', iconUrl: null },
         ]}
       />,
     )
 
     expect(screen.getByText('2 agents')).toBeInTheDocument()
-    expect(screen.getByAltText('Agent One')).toBeInTheDocument()
-    expect(screen.getByAltText('Agent Two')).toBeInTheDocument()
+    expect(screen.getByText('Agent One')).toBeInTheDocument()
+    expect(screen.getByText('Agent Two')).toBeInTheDocument()
   })
 
   it('does not render a separate clear control for an override', () => {

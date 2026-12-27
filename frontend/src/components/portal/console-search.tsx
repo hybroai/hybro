@@ -158,7 +158,7 @@ function SearchWindow({ onClose }: { onClose: (reason: Reason) => void }) {
 
   const option = (item: SearchItem) => {
     const index = items.indexOf(item)
-    const { icon: Icon, label, hint, agentId, href } = item
+    const { icon: Icon, label, hint, agent, href } = item
     const props = {
       id: optionId(index),
       role: 'option',
@@ -172,7 +172,7 @@ function SearchWindow({ onClose }: { onClose: (reason: Reason) => void }) {
       ),
       children: (
         <>
-          {agentId === undefined ? Icon && <Icon strokeWidth={1.6} aria-hidden="true" /> : <AgentAvatar agentId={agentId} size="small" />}
+          {agent ? <AgentAvatar agentId={agent.id} icon={agent.icon} size="small" /> : Icon && <Icon strokeWidth={1.6} aria-hidden="true" />}
           <span className="min-w-0 flex-1 truncate">{label}</span>{' '}
           {hint ? <span className="text-[12.5px] whitespace-nowrap text-muted-foreground">{hint}</span> : null}
         </>

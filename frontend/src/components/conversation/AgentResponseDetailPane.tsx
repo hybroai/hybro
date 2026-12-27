@@ -9,7 +9,7 @@ import { ArtifactList } from '@/components/artifact-list'
 import { PartRenderer } from '@/components/part-renderer'
 import { filterDuplicateTextArtifacts } from '@/lib/artifacts/filter-display-artifacts'
 import { AgentSourceBadge } from '@/components/agent-source-badge'
-import { AgentIcon } from '@/components/agent-icon'
+import { AgentAvatar } from '@/components/agents/agent-avatar'
 import { StatusIndicator } from '@/components/status-indicator'
 import { cn } from '@/lib/utils'
 import { routes } from '@/lib/routes'
@@ -83,29 +83,6 @@ function EmptyResponse({ detail }: { detail: AgentResponseDetail }) {
   )
 }
 
-function AgentDetailAvatar({
-  detail,
-  iconUrl,
-  avatarId,
-}: {
-  detail: AgentResponseDetail
-  iconUrl?: string
-  avatarId: string
-}) {
-  return (
-    <div
-      className={cn(
-        'conversation-detail-agent-avatar',
-        detail.isStreaming && 'conversation-avatar-working',
-      )}
-    >
-      <div className="conversation-detail-agent-avatar-inner bg-secondary">
-        <AgentIcon agentId={avatarId} icon={iconUrl} className="object-cover" />
-      </div>
-    </div>
-  )
-}
-
 function AgentResponseDetailHeader({
   detail,
   onClose,
@@ -114,8 +91,12 @@ function AgentResponseDetailHeader({
   const avatarId = detail.agentId ?? catalogAgent?.agent_id ?? detail.agentName
   // Hybro's own parts are no agents with a page.
   const profileAgentId = isSystemAgent(avatarId) ? undefined : detail.agentId ?? catalogAgent?.agent_id
-  const iconUrl = catalogAgent?.icon_url || undefined
   const [taskExpanded, setTaskExpanded] = useState(false)
+  const avatar = (
+    <span className={cn('relative flex shrink-0', detail.isStreaming && 'conversation-avatar-working')}>
+      <AgentAvatar agentId={avatarId} icon={catalogAgent?.icon_url} />
+    </span>
+  )
 
   return (
     <div
@@ -128,11 +109,9 @@ function AgentResponseDetailHeader({
           aria-label={`View ${detail.agentName} profile`}
           className="block shrink-0 rounded-[var(--chat-input-radius)]"
         >
-          <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={avatarId} />
+          {avatar}
         </Link>
-      ) : (
-        <AgentDetailAvatar detail={detail} iconUrl={iconUrl} avatarId={avatarId} />
-      )}
+      ) : avatar}
 
       <div className="conversation-detail-agent-main">
         <div className="conversation-detail-agent-name">

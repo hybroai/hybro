@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { delay, HttpResponse } from 'msw'
 import { focusManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { iconBeside } from '../../utils/own-icon'
 import userEvent from '@testing-library/user-event'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { stubFetchWithoutSignal } from '../../utils/fetch-without-signal'
@@ -40,7 +41,7 @@ const UNFINISHED = 'Hybro could not finish this. The list shows what is stored n
 const ECHO = rule('echo', 'e', 'deny')
 const BILLING = rule('billing', 'b', 'ask', false)
 const REST = rule('rest', null, 'allow')
-const AGENTS = [{ id: 'e', name: 'Echo Agent' }, { id: 'd', name: 'Deploy Agent' }, { id: 'b', name: 'Billing Agent' }]
+const AGENTS = [{ id: 'e', name: 'Echo Agent' }, { id: 'd', name: 'Deploy Agent' }, { id: 'b', name: 'Billing Agent', icon: 'https://icons.example/own.png' }]
 const used = (rule_id: string, asked = 0, waiting = 0, refused = 0, denied = 0) => ({ rule_id, asked, waiting, refused, denied })
 
 const refreshAgents = vi.fn(async () => {})
@@ -98,6 +99,13 @@ function hold(which: (request: string) => boolean) {
 const fail = (which: (request: string) => boolean, status = 500) => { state.before = request => which(request) ? HttpResponse.json({}, { status }) : undefined }
 
 describe('the list', () => {
+  it('shows the icon of an agent', async () => {
+    open()
+    await screen.findByText('Billing Agent')
+    expect(iconBeside('Billing Agent')).toBe('https://icons.example/own.png')
+    expect(iconBeside('Echo Agent')).toBeUndefined()
+  })
+
   it('has one line for each agent, by name, and every other agent last', async () => {
     open([REST, ECHO, BILLING].reverse())
     await loaded()
