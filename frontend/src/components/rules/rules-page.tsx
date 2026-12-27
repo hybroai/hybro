@@ -149,7 +149,7 @@ function RuleRow({ line: { kind, agentId, rule }, agent, who, applies, figures, 
   // What an "Allow" let through is not counted.
   const figure = text && rule
     ? <Link href={routes.sessionsWith({ rule: rule.rule_id, updated: '30d' })} aria-label={`${who}, ${text}. Open the sessions`} className={LINK}>{text}</Link>
-    : figures && agentId !== null && answer !== 'allow' ? 'None' : null
+    : figures && answer !== 'allow' ? 'None' : null
   return (
     <tr className={ROW}>
       <td className={cn('max-w-0', CELL.name)}>

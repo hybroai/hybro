@@ -152,6 +152,15 @@ describe('the list', () => {
     expect(figure(3)).toHaveTextContent('4 asked')
     unmount()
 
+    data.usage = { data: { rules: [] }, isError: false, refetch: refetchUsage }
+    for (const [answer, text] of [['ask', 'None'], ['deny', 'None'], ['allow', '']] as const) {
+      const every = open([rule('rest', null, answer)])
+      await loaded()
+      expect(figure(0).textContent).toBe(text)
+      every.unmount()
+      client.clear()
+    }
+
     data.usage = { data: undefined, isError: false, refetch: refetchUsage }
     const loading = open()
     await loaded()
