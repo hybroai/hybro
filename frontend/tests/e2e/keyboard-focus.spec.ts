@@ -196,6 +196,23 @@ async function openFrame(page: Page, path: string, size: 'phone' | 'wide') {
   return { menu, button }
 }
 
+test('closing the window "Add rule" returns the focus to its button', async ({ page }) => {
+  await mockApi(page, {
+    rules: { rules: [] },
+    'agent/getAllAgents': { success: true, agents: [{ agent_id: 'a', name: 'Test Agent', description: '', version: '1', provider_id: 'owner', status: 'active', source: 'cloud', capabilities: {}, skills: [], default_input_modes: [], default_output_modes: [] }] },
+    'agent/getAgent/me': { success: true, agents: [] },
+    agentGroups: { success: true, groups: [] },
+  })
+  await page.goto('/rules')
+  const add = page.getByRole('button', { name: 'Add rule' })
+  await add.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByLabel('When a message goes to')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(add).toBeFocused()
+})
+
 test('the phone menu starts at its first entry and gives the focus back', async ({ page }) => {
   const { menu, button } = await openFrame(page, '/rules', 'phone')
   await expect(page.getByRole('dialog', { name: 'Menu' })).toBeFocused()

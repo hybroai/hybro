@@ -11,11 +11,13 @@ export const routes = {
   /** The session page at one message; its id is the client's own text. */
   sessionMessage: (id: string, stepId: string) => `${withId('/sessions', id)}?${new URLSearchParams({ message: stepId })}`,
   /** The sessions list with these filters; `failed` counts only with `updated` 30d. */
-  sessionsWith: ({ agent, client, updated, failed }: { agent?: string; client?: string; updated?: 'today' | '7d' | '30d'; failed?: boolean }) => {
-    const query = new URLSearchParams(Object.entries({ agent, client, updated, failed: failed && '1' }).filter((entry): entry is [string, string] => Boolean(entry[1])))
+  sessionsWith: ({ agent, client, rule, updated, failed }: { agent?: string; client?: string; rule?: string; updated?: 'today' | '7d' | '30d'; failed?: boolean }) => {
+    const query = new URLSearchParams(Object.entries({ agent, client, rule, updated, failed: failed && '1' }).filter((entry): entry is [string, string] => Boolean(entry[1])))
     return query.size ? `/sessions?${query}` : '/sessions'
   },
   rules: '/rules',
+  /** The rules with the window "Add rule", for this agent. */
+  addRule: (agentId: string) => `/rules?${new URLSearchParams({ add: agentId })}`,
   agents: '/agents',
   agent: (id: string) => withId('/agents', id),
   /** The agents list with the window "Add agent". */

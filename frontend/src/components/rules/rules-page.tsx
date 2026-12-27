@@ -1,654 +1,401 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState, type FocusEvent, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FocusEvent, type ReactNode, type RefObject } from 'react'
 import Link from 'next/link'
-import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowDown, ArrowUp, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Bot, ChevronDown, Plus, ShieldAlert, Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
+import { ActionWindow, Question } from '@/components/action-window'
+import { AgentAvatar } from '@/components/agents/agent-avatar'
+import { useAgentNames } from '@/components/clients/client-details'
+import { ColumnHeader } from '@/components/data-table'
+import { LoadError } from '@/components/load-error'
 import { PageHeader } from '@/components/page-header'
-import { SELECT_CLASS } from '@/components/ui/native-select'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Label } from '@/components/ui/label'
+import { lockKeys, openWithKeys } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { useNetworks } from '@/hooks/useNetworks'
-import { rulesQueryKey, useRules } from '@/hooks/useRules'
-import {
-  createRule,
-  deleteRule,
-  reorderRules,
-  ruleErrorMessage,
-  updateRule,
-  type RuleAnswer,
-  type RuleFields,
-  type RuleList,
-  type RuleView,
-} from '@/lib/api/rules'
-import { ApiError } from '@/lib/api-client'
+import { useRuleChange, useRules } from '@/hooks/useRules'
+import { useSessionUsage } from '@/hooks/useSessionUsage'
+import { useUrlState } from '@/hooks/useUrlState'
+import type { RuleAnswer, RuleView } from '@/lib/api/rules'
+import type { UsageRule } from '@/lib/api/session'
 import { routes } from '@/lib/routes'
+import { afterDeleteText, appliedAnswer, neverApplied, nowText, ruleLines, type RuleChange, type RuleLine } from '@/lib/rules'
+import { RULE_ANSWER } from '@/lib/status'
 import { cn } from '@/lib/utils'
+import { AddRuleDialog, AnswerOptions } from './add-rule-dialog'
 
-const ANSWERS: { value: RuleAnswer; label: string }[] = [
-  { value: 'allow', label: 'Allow' },
-  { value: 'deny', label: 'Deny' },
-  { value: 'ask', label: 'Ask' },
-]
-const ANSWER_LABEL: Record<RuleAnswer, string> = { allow: 'Allow', deny: 'Deny', ask: 'Ask' }
-// The select's value for "any agent"; the API takes null.
-const ANY = ''
-// Every rule write runs one at a time, in the order sent, and is counted by
-// `useIsMutating` so a move never starts from a list a write is changing.
-const RULE_WRITE = { mutationKey: rulesQueryKey, scope: { id: 'rules' } } as const
+/** `add`: the window "Add rule" is open, for this agent or none yet. */
+interface PageState { add: string | null }
+const parse = (params: URLSearchParams): PageState => ({ add: params.get('add') })
+const serialize = ({ add }: PageState) => (add === null ? '' : new URLSearchParams({ add }).toString())
 
-/**
- * Reload the list once the last queued rule write settles. A reload between
- * two queued writes would show the list without the later, unsaved change.
- * The settling write still counts as pending here.
- */
-async function reloadAfterLastWrite(queryClient: QueryClient): Promise<boolean> {
-  if (queryClient.isMutating({ mutationKey: rulesQueryKey }) > 1) return false
-  await queryClient.invalidateQueries({ queryKey: rulesQueryKey })
-  return true
+const LINK = 'text-link underline-offset-[3px] hover:underline'
+const WAIT = 'aria-disabled:cursor-not-allowed'
+
+// Columns go by the table's width; one without room is below the name. On a
+// phone a rule has two lines: name and delete, then answer and switch.
+const FIGURES = { cell: 'hidden w-[20%] @min-[832px]:table-cell', note: '@min-[832px]:hidden' }
+const STATE = { text: 'hidden @min-[704px]:inline', note: '@min-[704px]:hidden' }
+const ANSWER_COLUMN = 'w-[152px] @min-[832px]:w-[20%]'
+const ON_COLUMN = 'w-[92px] @min-[704px]:w-[236px] @min-[832px]:w-[22%]'
+const DELETE_COLUMN = 'w-14 @min-[832px]:w-[6%]'
+const ROW = cn(
+  'group text-muted-foreground transition-colors hover:bg-accent [&>td]:h-12 [&>td]:px-3 max-md:[&>td]:px-2 [&:not(:last-child)>td]:border-b',
+  '@max-[479px]:flex @max-[479px]:flex-wrap @max-[479px]:items-center @max-[479px]:py-1 @max-[479px]:[&:not(:last-child)]:border-b @max-[479px]:[&:not(:last-child)>td]:border-b-0 @max-[479px]:[&>td]:h-auto @max-[479px]:[&>td]:min-h-12',
+)
+const PHONE_CELL = '@max-[479px]:flex @max-[479px]:items-center'
+const CELL = {
+  name: cn(PHONE_CELL, '@max-[479px]:order-1 @max-[479px]:min-w-0 @max-[479px]:max-w-none @max-[479px]:flex-[1_1_calc(100%-60px)]'),
+  answer: cn(PHONE_CELL, '@max-[479px]:order-3 @max-[479px]:flex-1'),
+  on: cn(PHONE_CELL, '@max-[479px]:order-4 @max-[479px]:justify-end'),
+  delete: cn(PHONE_CELL, 'text-right @max-[479px]:order-2 @max-[479px]:w-[60px] @max-[479px]:justify-end'),
 }
 
-interface AgentChoice {
-  id: string
-  name: string
-  inactive: boolean
+/** The names of the agents in the rules. The rules are read again and again, the agents are not: so before one reads as removed, the agents are read once more. */
+function useRuleAgents(rules: RuleView[] | undefined) {
+  const { directory, agentsLoading, agentsError, refreshAgents } = useNetworks()
+  const nameOf = useAgentNames()
+  const [asked, setAsked] = useState<string[]>([])
+  const missing = (rules ?? []).flatMap(({ agent_id: id }) => (id !== null && nameOf(id)?.gone && !asked.includes(id) ? id : [])).join('\n')
+  useEffect(() => {
+    if (missing) void refreshAgents().then(() => setAsked(ids => [...ids, ...missing.split('\n')]))
+  }, [missing, refreshAgents])
+  return {
+    /** null while it is not known. */
+    named: (id: string) => (missing.split('\n').includes(id) ? null : nameOf(id)),
+    /** Those without a rule; null while they load. */
+    free: agentsLoading ? null : directory
+      .filter(({ id }) => !rules?.some(rule => rule.agent_id === id))
+      .sort((a, b) => a.name.localeCompare(b.name, 'en')),
+    none: !agentsLoading && !directory.length,
+    failed: Boolean(agentsError),
+    retry: () => { void refreshAgents() },
+  }
 }
 
-/** The owner's agents to choose from, and whether that list can be trusted. */
-function useAgentChoices() {
-  const { directory, agentsLoading, agentsError } = useNetworks()
-  const choices = useMemo<AgentChoice[]>(
-    () => directory
-      .map(agent => ({ id: agent.id, name: agent.name, inactive: agent.status === 'inactive' }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
-    [directory],
-  )
-  return { choices, known: !agentsLoading && !agentsError, failed: Boolean(agentsError) }
-}
-
-type Agents = ReturnType<typeof useAgentChoices>
-
-/** True only when the agents loaded and this rule's agent is not among them. */
-function isMissing(agentId: string | null, agents: Agents): boolean {
-  return agentId !== null && agents.known && !agents.choices.some(choice => choice.id === agentId)
-}
-
-function AgentOptions({ current, agents }: { current: string | null; agents: Agents }) {
-  const listed = current === null || agents.choices.some(choice => choice.id === current)
-  return (
-    <>
-      <option value={ANY}>Any agent</option>
-      {listed ? null : <option value={current}>{agents.known ? `Missing agent (${current})` : current}</option>}
-      {agents.choices.map(choice => (
-        <option key={choice.id} value={choice.id}>{choice.inactive ? `${choice.name} (inactive)` : choice.name}</option>
-      ))}
-    </>
-  )
-}
-
-function AnswerOptions() {
-  return <>{ANSWERS.map(answer => <option key={answer.value} value={answer.value}>{answer.label}</option>)}</>
-}
-
-const fieldsOf = (rule: RuleView): RuleFields => ({ agent_id: rule.agent_id, answer: rule.answer, enabled: rule.enabled })
-
-function RulesHelp() {
-  return (
-    <section aria-labelledby="rules-help-heading" className="flex flex-col gap-2 rounded-xl border bg-card p-5">
-      <h2 id="rules-help-heading" className="text-[15px] font-semibold">How rules work</h2>
-      <ul className="flex list-disc flex-col gap-1.5 pl-5 text-sm text-muted-foreground">
-        <li>Rules are read from the top. The first rule that is on and matches the agent decides; a rule that is off is skipped.</li>
-        <li>If no rule matches, the call is allowed.</li>
-        <li>Rules are checked when a step is sent to an agent, in Room chat and through the Client API alike.</li>
-        <li>A rule you change later does not touch a step that was already sent.</li>
-        <li>Allow sends the call. Deny refuses it: in Room chat the model is told, and through the Client API the step ends as denied.</li>
-        <li>
-          Ask holds the call until you approve or reject it in{' '}
-          <Link href={`${routes.sessions}?status=waiting_on_owner`} className="underline underline-offset-4 hover:text-foreground">Sessions</Link>.
-          {' '}If the work stops first, the call is not sent.
-        </li>
-      </ul>
-    </section>
-  )
-}
-
-interface AddProps {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  agents: Agents
-  /** The dialog has no Radix trigger, so it says where the focus goes back to. */
-  returnFocus: () => void
-  /** A refused create: the list is reloading and may be stale until then. */
-  onRefused: () => void
-  /** Says the result aloud; the focus alone would not. */
-  announce: (text: string) => void
-  /** Run when a rule write settles; reloads the list after the last one. */
-  settle: () => Promise<void>
-}
-
-function AddRuleDialog({ open, onOpenChange, agents, returnFocus, onRefused, announce, settle }: AddProps) {
-  const [agentId, setAgentId] = useState(ANY)
-  const [answer, setAnswer] = useState<RuleAnswer>('deny')
-  const create = useMutation({
-    ...RULE_WRITE,
-    mutationFn: (fields: RuleFields) => createRule(fields),
-    // Close here, not through `close`: this render still sees the request pending.
-    onSuccess: saved => {
-      announce(`Rule added at the bottom: ${ANSWER_LABEL[saved.answer]} for ${agentName(saved.agent_id, agents)}.`)
-      finish()
-    },
-    onError: onRefused,
-    onSettled: settle,
+/** When the control with the focus goes away or is switched off, the focus goes to the title, not to nowhere. */
+function useKeptFocus(title: RefObject<HTMLElement | null>) {
+  const last = useRef<Element | null>(null)
+  const lost = (element: Element) => !element.isConnected || element.matches(':disabled')
+  useEffect(() => {
+    if (!last.current || !lost(last.current)) return
+    last.current = null
+    if (!document.activeElement || document.activeElement === document.body || lost(document.activeElement)) title.current?.focus()
   })
-  function finish() {
-    onOpenChange(false)
-    create.reset()
-    setAgentId(ANY)
-    setAnswer('deny')
+  return {
+    // A window is no part of the page, though its events come here.
+    onFocus: ({ currentTarget, target }: FocusEvent) => { if (currentTarget.contains(target)) last.current = target },
+    // An element that goes away can lose the focus first.
+    onBlur: ({ target }: FocusEvent) => queueMicrotask(() => { if (last.current === target && !lost(target)) last.current = null }),
   }
-  function close(next: boolean) {
-    if (next) onOpenChange(true)
-    // Closing mid-request would hide whether the rule was added.
-    else if (!create.isPending) finish()
-  }
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    if (!create.isPending) create.mutate({ agent_id: agentId === ANY ? null : agentId, answer, enabled: true })
-  }
+}
+
+function figuresText({ asked, waiting, refused, denied }: UsageRule): string {
+  return Object.entries({ asked, waiting, refused, denied }).filter(([, count]) => count).map(([what, count]) => `${count} ${what}`).join(', ')
+}
+
+/** Locked while a change runs, with the focus kept, or switched off (`disabled`) by the note above the table. */
+interface Lock { busy: boolean; disabled: boolean; 'aria-describedby'?: string }
+
+function AnswerSelect({ label, answer, off = false, lock: { busy, ...rest }, onChange }: { label: string; answer: RuleAnswer; off?: boolean; lock: Lock; onChange: (answer: RuleAnswer) => void }) {
   return (
-    <Dialog open={open} onOpenChange={close}>
-      <DialogContent onCloseAutoFocus={event => { event.preventDefault(); returnFocus() }}>
-        <DialogHeader>
-          <DialogTitle>Add a rule</DialogTitle>
-          <DialogDescription>The rule goes to the bottom of the list and is on. Move it up to check it earlier.</DialogDescription>
-        </DialogHeader>
-        <form onSubmit={submit} className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="new-rule-agent">Agent</Label>
-            <select id="new-rule-agent" className={SELECT_CLASS} value={agentId} onChange={event => setAgentId(event.target.value)}>
-              <AgentOptions current={null} agents={agents} />
-            </select>
-            {agents.failed ? <p className="text-xs text-muted-foreground">Agents couldn&apos;t load, so the list of agents may be incomplete.</p> : null}
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="new-rule-answer">Answer</Label>
-            <select id="new-rule-answer" className={SELECT_CLASS} value={answer} onChange={event => setAnswer(event.target.value as RuleAnswer)}>
-              <AnswerOptions />
-            </select>
-          </div>
-          {create.isError ? <Alert variant="destructive"><AlertDescription>{ruleErrorMessage(create.error)}</AlertDescription></Alert> : null}
-          <DialogFooter>
-            <Button type="button" variant="secondary" disabled={create.isPending} onClick={() => close(false)}>Cancel</Button>
-            {/* aria-disabled keeps the focus here while the request runs. */}
-            <Button type="submit" aria-disabled={create.isPending}>
-              {create.isPending ? <Loader2 className="animate-spin" data-icon="inline-start" aria-hidden="true" /> : null}
-              Add
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function agentName(agentId: string | null, agents: Agents): string {
-  if (agentId === null) return 'any agent'
-  return agents.choices.find(choice => choice.id === agentId)?.name ?? agentId
-}
-
-interface DeleteProps {
-  rule: RuleView
-  position: number
-  agents: Agents
-  onClose: () => void
-  /** Where the keyboard focus goes when the dialog closes; it has no Radix trigger. */
-  returnFocus: (deleted: boolean) => void
-  /** A refused delete, a 404 included: the list is reloading and may be stale until then. */
-  onRefused: () => void
-  /** Says the result aloud; the focus alone would not. */
-  announce: (text: string) => void
-  /** Run when a rule write settles; reloads the list after the last one. */
-  settle: () => Promise<void>
-}
-
-function DeleteRuleDialog({ rule, position, agents, onClose, returnFocus, onRefused, announce, settle }: DeleteProps) {
-  const queryClient = useQueryClient()
-  const removed = useRef(false)
-  const done = () => {
-    removed.current = true
-    announce(`Rule ${position} deleted: ${ANSWER_LABEL[rule.answer]} for ${agentName(rule.agent_id, agents)}.`)
-    // Drop the row at once, so it cannot be edited before the reload lands.
-    queryClient.setQueryData<RuleList>(rulesQueryKey, current => current && {
-      rules: current.rules.filter(item => item.rule_id !== rule.rule_id),
-    })
-    onClose()
-  }
-  const remove = useMutation({
-    ...RULE_WRITE,
-    mutationFn: () => deleteRule(rule.rule_id),
-    onSuccess: done,
-    // Already gone, as asked: the reload shows the list without it.
-    onError: error => {
-      onRefused()
-      if (error instanceof ApiError && error.status === 404) done()
-    },
-    onSettled: settle,
-  })
-  return (
-    <AlertDialog open onOpenChange={open => { if (!open && !remove.isPending) onClose() }}>
-      <AlertDialogContent
-        onCloseAutoFocus={event => {
-          event.preventDefault()
-          returnFocus(removed.current)
-        }}
+    <span className={cn('relative inline-flex h-8 items-center gap-1.5 rounded-[7px] align-middle outline-offset-2 outline-ring has-[:focus-visible]:outline-2 max-md:h-11', rest.disabled && 'opacity-50')}>
+      <span aria-hidden="true" className="contents">
+        <StatusIndicator view={RULE_ANSWER[answer]} className={cn('gap-[7px] text-[13px]', off && 'text-muted-foreground')} />
+        <ChevronDown className="size-[13px] text-muted-foreground" />
+      </span>
+      <select
+        {...rest}
+        aria-label={label}
+        value={answer}
+        aria-disabled={busy || undefined}
+        onKeyDown={busy ? lockKeys : openWithKeys}
+        onMouseDown={event => { if (busy) event.preventDefault() }}
+        onChange={event => { if (!busy) onChange(event.target.value as RuleAnswer) }}
+        className={cn('absolute inset-0 size-full cursor-pointer bg-popover opacity-0 disabled:cursor-not-allowed max-md:text-base', WAIT)}
       >
-        <AlertDialogHeader>
-          <AlertDialogTitle>{`Delete rule ${position}?`}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {rule.enabled
-              ? `${ANSWER_LABEL[rule.answer]} for ${agentName(rule.agent_id, agents)}. Calls it matched are then decided by the rules below it, or allowed if none matches.`
-              : `${ANSWER_LABEL[rule.answer]} for ${agentName(rule.agent_id, agents)}. The rule is off, so deleting it changes no answer.`}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {remove.isError ? <Alert variant="destructive"><AlertDescription>{ruleErrorMessage(remove.error)}</AlertDescription></Alert> : null}
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={remove.isPending}>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            aria-disabled={remove.isPending}
-            variant="destructive"
-            // Keep the dialog open until the backend answers; aria-disabled keeps the focus.
-            onClick={event => { event.preventDefault(); if (!remove.isPending) remove.mutate() }}
-          >
-            {remove.isPending ? <Loader2 className="animate-spin" data-icon="inline-start" aria-hidden="true" /> : null}
-            Delete
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+        <AnswerOptions />
+      </select>
+    </span>
   )
 }
-
-type Direction = 'up' | 'down'
 
 interface RowProps {
-  rule: RuleView
-  position: number
-  count: number
-  agents: Agents
-  editBlocked: boolean
-  moveBlocked: boolean
-  onChange: (rule: RuleView, fields: RuleFields) => void
-  onMove: (rule: RuleView, direction: Direction) => void
-  onDelete: (rule: RuleView, position: number) => void
-  buttonRef: (key: string, element: HTMLButtonElement | null) => void
+  line: RuleLine
+  /** null while it is not known. */
+  agent: { name: string; gone: boolean } | null
+  /** The agent in a sentence. */
+  who: string
+  applies: RuleAnswer
+  /** What the rules did; nothing yet, or null, which leaves the column out. */
+  figures: UsageRule[] | undefined | null
+  lock: Lock
+  onChange: (change: RuleChange) => void
+  onDelete: (rule: RuleView, button: HTMLElement) => void
 }
 
-// How a locked control looks; it stays focusable, so `disabled:` never applies.
-const LOCKED = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
-
-// Keys that open a select or change its value: arrows, paging, Space, Enter, typeahead.
-const SELECT_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', ' ', 'Enter'])
-
-/** Keeps a locked select from opening or changing by mouse or key; other keys pass. */
-function lockSelect(locked: boolean) {
-  if (!locked) return {}
-  return {
-    onMouseDown: (event: MouseEvent<HTMLSelectElement>) => event.preventDefault(),
-    onKeyDown: (event: KeyboardEvent<HTMLSelectElement>) => {
-      if (event.metaKey || event.ctrlKey) return
-      if (event.altKey ? event.key === 'ArrowUp' || event.key === 'ArrowDown' : SELECT_KEYS.has(event.key) || event.key.length === 1) event.preventDefault()
-    },
-  }
-}
-
-function RuleRow({ rule, position, count, agents, editBlocked, moveBlocked, onChange, onMove, onDelete, buttonRef }: RowProps) {
-  const fields = fieldsOf(rule)
-  const missing = isMissing(rule.agent_id, agents)
-  const id = `rule-${rule.rule_id}`
-  // Controls stay focusable while a request runs; a disabled button would drop
-  // the keyboard focus. Input made while blocked is ignored.
-  const change = (next: Partial<RuleFields>) => { if (!editBlocked) onChange(rule, { ...fields, ...next }) }
-  const moveButton = (direction: Direction) => {
-    const blocked = direction === 'up' ? position === 1 : position === count
-    const Icon = direction === 'up' ? ArrowUp : ArrowDown
-    return (
-      <Button
-        ref={element => buttonRef(`${rule.rule_id}:${direction}`, element)}
-        variant="ghost"
-        size="iconSm"
-        className={cn('size-8', LOCKED)}
-        aria-label={`Move rule ${position} ${direction}`}
-        aria-disabled={blocked || moveBlocked}
-        onClick={() => { if (!blocked && !moveBlocked) onMove(rule, direction) }}
-      >
-        <Icon aria-hidden="true" />
-      </Button>
-    )
-  }
+function RuleRow({ line: { kind, agentId, rule }, agent, who, applies, figures, lock, onChange, onDelete }: RowProps) {
+  const answer = rule?.answer ?? 'allow'
+  const editable = kind === 'agent' || kind === 'rest'
+  const on = rule?.enabled ?? true
+  const { busy, ...locked } = lock
+  const state = kind === 'never' ? 'Never applies' : !on ? 'Off' : null
+  const stateText = state && `${state}, so ${RULE_ANSWER[applies].label} applies`
+  const did = figures?.find(({ rule_id: id }) => id === rule?.rule_id)
+  const text = did ? figuresText(did) : ''
+  // What an "Allow" let through is not counted.
+  const figure = text && rule
+    ? <Link href={routes.sessionsWith({ rule: rule.rule_id, updated: '30d' })} aria-label={`${who}, ${text}. Open the sessions`} className={LINK}>{text}</Link>
+    : figures && agentId !== null && answer !== 'allow' ? 'None' : null
   return (
-    <li className={cn('flex flex-col gap-3 border-t px-4 py-3 first:border-t-0', !rule.enabled && 'bg-muted/30')}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className="w-6 shrink-0 text-sm font-medium tabular-nums text-muted-foreground" aria-hidden="true">{position}</span>
-        <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
-          <Label htmlFor={`${id}-agent`} className="sr-only">{`Agent for rule ${position}`}</Label>
-          <select
-            id={`${id}-agent`}
-            className={cn(SELECT_CLASS, LOCKED, missing && 'border-status-error')}
-            value={rule.agent_id ?? ANY}
-            aria-describedby={missing ? `${id}-missing` : undefined}
-            aria-invalid={missing || undefined}
-            aria-disabled={editBlocked || undefined}
-            {...lockSelect(editBlocked)}
-            onChange={event => change({ agent_id: event.target.value === ANY ? null : event.target.value })}
-          >
-            <AgentOptions current={rule.agent_id} agents={agents} />
-          </select>
+    <tr className={ROW}>
+      <td className={cn('max-w-0', CELL.name)}>
+        <div className="flex min-w-0 flex-1 items-center gap-[11px] py-1.5">
+          {agentId === null
+            ? <span className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-secondary/70"><Bot aria-hidden="true" className="size-[15px]" /></span>
+            : <AgentAvatar agentId={agentId} />}
+          <div className="min-w-0 flex-1">
+            {agent ? <span title={agent.name} className="block truncate text-foreground">{agent.name}</span> : <Skeleton role="status" aria-label="Loading the name" className="h-4 w-28" />}
+            {agent?.gone ? <span className="block truncate font-mono text-xs">{agentId}</span> : null}
+            {stateText ? <span className={cn('block text-xs', STATE.note)}>{stateText}</span> : null}
+            {figure ? <span className={cn('block text-xs', FIGURES.note)}>{figure === 'None' ? 'None in the last 30 days' : <>{figure} in the last 30 days</>}</span> : null}
+          </div>
         </div>
-        <div className="flex w-24 shrink-0 flex-col gap-1 sm:w-28">
-          <Label htmlFor={`${id}-answer`} className="sr-only">{`Answer for rule ${position}`}</Label>
-          <select
-            id={`${id}-answer`}
-            className={cn(SELECT_CLASS, LOCKED)}
-            value={rule.answer}
-            aria-disabled={editBlocked || undefined}
-            {...lockSelect(editBlocked)}
-            onChange={event => change({ answer: event.target.value as RuleAnswer })}
-          >
-            <AnswerOptions />
-          </select>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Switch
-            id={`${id}-on`}
-            checked={rule.enabled}
-            className={LOCKED}
-            aria-label={`Rule ${position} on`}
-            aria-disabled={editBlocked || undefined}
-            onCheckedChange={enabled => change({ enabled })}
+      </td>
+      <td className={CELL.answer}>
+        {editable ? (
+          <AnswerSelect
+            label={`Answer for ${who}`}
+            answer={answer}
+            off={!on}
+            lock={lock}
+            onChange={next => onChange(kind === 'agent' && rule ? { kind: 'set', rule, answer: next, enabled: rule.enabled } : { kind: 'rest', answer: next })}
           />
-          <span className="hidden w-7 text-sm text-muted-foreground sm:inline" aria-hidden="true">{rule.enabled ? 'On' : 'Off'}</span>
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          {moveButton('up')}
-          {moveButton('down')}
+        ) : <StatusIndicator view={RULE_ANSWER[answer]} className="gap-[7px] align-middle text-[13px] text-muted-foreground" />}
+      </td>
+      {figures !== null ? <td className={cn('truncate text-[13px]', FIGURES.cell)}>{figure}</td> : null}
+      <td className={CELL.on}>
+        {kind === 'rest' ? 'Always on' : (
+          <span className="inline-flex items-center gap-[9px] align-middle max-md:min-h-11">
+            {kind === 'agent' && rule ? (
+              <Switch
+                {...locked}
+                checked={on}
+                aria-label={`Rule for ${who}`}
+                aria-disabled={busy || undefined}
+                onCheckedChange={enabled => { if (!busy) onChange({ kind: 'set', rule, answer, enabled }) }}
+                className={cn('max-md:after:-inset-x-1.5 max-md:after:-inset-y-[13px]', WAIT)}
+              />
+            ) : null}
+            {stateText ? <span className={cn('text-[13px]', STATE.text)}>{stateText}</span> : null}
+          </span>
+        )}
+      </td>
+      <td className={CELL.delete}>
+        {rule && (kind === 'agent' || kind === 'spare') ? (
           <Button
+            {...locked}
             variant="ghost"
             size="iconSm"
-            className={cn('size-8 text-status-error hover:text-status-error', LOCKED)}
-            ref={element => buttonRef(`${rule.rule_id}:delete`, element)}
-            aria-label={`Delete rule ${position}`}
-            aria-disabled={editBlocked}
-            onClick={() => { if (!editBlocked) onDelete(rule, position) }}
+            title="Delete"
+            aria-label={`Delete the rule for ${who}`}
+            aria-disabled={busy || undefined}
+            onClick={event => { if (!busy) onDelete(rule, event.currentTarget) }}
+            className={cn('opacity-0 transition-opacity group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 disabled:opacity-0 max-md:size-11 max-md:opacity-100 [@media(hover:none)]:opacity-100 [&_svg]:size-4', WAIT)}
           >
             <Trash2 aria-hidden="true" />
           </Button>
-        </div>
-      </div>
-      {missing ? (
-        <p id={`${id}-missing`} className="flex items-start gap-1.5 pl-9 text-xs text-status-error">
-          <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 wrap-anywhere">{`This agent is no longer in your agents (id ${rule.agent_id}). The rule matches only calls to that id; choose another agent or delete the rule.`}</span>
-        </p>
-      ) : null}
-    </li>
+        ) : null}
+      </td>
+    </tr>
   )
 }
 
-function moved(ids: string[], ruleId: string, direction: Direction): string[] {
-  const from = ids.indexOf(ruleId)
-  const to = direction === 'up' ? from - 1 : from + 1
-  const next = [...ids]
-  ;[next[from], next[to]] = [next[to], next[from]]
-  return next
+/** A line about a list or a part of it that is not there. */
+function Trouble({ children, onRetry }: { children: ReactNode; onRetry: () => void }) {
+  return <div className="[&>p]:py-0"><LoadError onRetry={onRetry}>{children}</LoadError></div>
 }
 
+const OUT_OF_DATE = 'These rules may be out of date.'
+const rulesText = (count: number) => `${count} ${count === 1 ? 'rule' : 'rules'}`
+
+/** What Hybro does with a message to each agent. */
 export function RulesPage() {
-  const queryClient = useQueryClient()
-  const writing = useIsMutating({ mutationKey: rulesQueryKey }) > 0
-  const rules = useRules({ paused: writing })
-  const agents = useAgentChoices()
-  const list = rules.data?.rules
-  const [adding, setAdding] = useState(false)
-  // The position is kept from when the dialog opened, so a reload cannot change its title.
-  const [deleting, setDeleting] = useState<{ rule: RuleView; position: number } | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
-  // Set by any refused write; cleared once the reload after the last write lands.
-  const [refused, setRefused] = useState(false)
-  // The rule whose edit the error text is about.
-  const failedRule = useRef<string | null>(null)
-  const [announcement, setAnnouncement] = useState('')
-  // A live region speaks only when its text changes: a repeat of the same text
-  // gets a trailing space, so it is read again.
-  const announce = (text: string) => setAnnouncement(current => (current === text ? `${text}\u00a0` : text))
-  // The move button to focus once the moved list renders.
-  const focusAfterMove = useRef<string | null>(null)
-  const listRef = useRef<HTMLOListElement>(null)
-  const buttons = useRef(new Map<string, HTMLButtonElement>())
+  const noteId = useId()
+  const title = useRef<HTMLHeadingElement>(null)
   const addButton = useRef<HTMLButtonElement>(null)
-  const heading = useRef<HTMLHeadingElement>(null)
+  const { change, busy, problem: failed, reset } = useRuleChange()
+  const { data, isError, retry } = useRules({ pollMs: 15_000, paused: busy })
+  const list = data?.rules
+  const agents = useRuleAgents(list)
+  const usage = useSessionUsage()
+  const [{ add }, setAddress] = useUrlState(parse, serialize)
+  // The question keeps the rules it was asked about; the page reads on behind it.
+  const [asking, setAsking] = useState<{ shown: RuleView[]; rule: RuleView | null; from: HTMLElement } | null>(null)
+  const keptFocus = useKeptFocus(title)
 
-  const settle = async () => {
-    if (await reloadAfterLastWrite(queryClient)) setRefused(false)
+  const agentOf = (id: string | null) => (id === null ? { name: 'Every other agent', gone: false } : agents.named(id))
+  const who = (id: string | null) => {
+    if (id === null) return 'every other agent'
+    const agent = agents.named(id)
+    return agent?.gone ? 'a removed agent' : agent?.name ?? id
   }
 
-  const failed = (error: unknown) => {
-    failedRule.current = null
-    setRefused(true)
-    setActionError(ruleErrorMessage(error))
-  }
+  const never = list ? neverApplied(list) : []
+  const lock: Lock = { busy, disabled: never.length > 0, 'aria-describedby': never.length ? noteId : undefined }
+  const stale = Boolean(list) && isError
+  // What came of a change is known, or said, only when the list was read again.
+  const problem = stale ? null : failed
 
-  // Each edit is shown at once, from the newest list, so edits queued behind
-  // one another each send the whole rule as it now stands.
-  const edit = (rule: RuleView, fields: RuleFields) => {
-    setActionError(null)
-    failedRule.current = null
-    void queryClient.cancelQueries({ queryKey: rulesQueryKey })
-    queryClient.setQueryData<RuleList>(rulesQueryKey, current => current && {
-      rules: current.rules.map(item => item.rule_id === rule.rule_id ? { ...item, ...fields } : item),
-    })
-    update.mutate({ ruleId: rule.rule_id, fields })
-  }
-
-  const update = useMutation({
-    ...RULE_WRITE,
-    mutationFn: ({ ruleId, fields }: { ruleId: string; fields: RuleFields }) => updateRule(ruleId, fields),
-    // A refusal shows its text; the reload on settle puts the stored rule back.
-    onError: (error, { ruleId }) => {
-      failed(error)
-      failedRule.current = ruleId
-    },
-    // A later edit of the same rule carries the refused change too, so once it
-    // is saved the refusal no longer applies.
-    onSuccess: saved => {
-      if (failedRule.current !== saved.rule_id) return
-      failedRule.current = null
-      setActionError(null)
-    },
-    onSettled: settle,
-  })
-
-  const reorder = useMutation({
-    ...RULE_WRITE,
-    mutationFn: ({ ids }: { ids: string[]; ruleId: string; direction: Direction }) => reorderRules(ids),
-    onMutate: async () => {
-      setActionError(null)
-      // An older read landing after this write would bring back the old order.
-      await queryClient.cancelQueries({ queryKey: rulesQueryKey })
-    },
-    onSuccess: async (saved, { ruleId, direction }) => {
-      await queryClient.cancelQueries({ queryKey: rulesQueryKey })
-      // The moved rule keeps the focus; at an end, the other arrow takes it.
-      const index = saved.rules.findIndex(item => item.rule_id === ruleId)
-      if (index >= 0) {
-        const atEnd = direction === 'up' ? index === 0 : index === saved.rules.length - 1
-        focusAfterMove.current = `${ruleId}:${atEnd ? (direction === 'up' ? 'down' : 'up') : direction}`
-        const movedRule = saved.rules[index]
-        // Naming the rule makes two moves to the same position both heard.
-        announce(`Rule moved to position ${index + 1} of ${saved.rules.length}: ${ANSWER_LABEL[movedRule.answer]} for ${agentName(movedRule.agent_id, agents)}.`)
-      }
-      queryClient.setQueryData(rulesQueryKey, saved)
-    },
-    onError: failed,
-    onSettled: settle,
-  })
-
-  // A move is computed from the list on screen, so it waits until every
-  // write has settled; edits wait only for a move.
-  // A list that failed to reload, or is reloading after a refused write, may be
-  // stale: nothing in it can be edited or moved until it is read again.
-  const stale = rules.isError || (refused && writing)
-  const editBlocked = reorder.isPending || stale
-
-  const move = (rule: RuleView, direction: Direction) => {
-    if (!list || writing) return
-    const ids = moved(list.map(item => item.rule_id), rule.rule_id, direction)
-    reorder.mutate({ ids, ruleId: rule.rule_id, direction })
-  }
-
-  // The control focused in the list right now. A reload that removes its row
-  // would leave the focus nowhere; it then goes to the list heading. Focus that
-  // leaves the list (the row is still there) forgets it.
-  const lastFocused = useRef<HTMLElement | null>(null)
+  const taken = add !== null && list?.some(rule => rule.agent_id === add)
+  const noneFree = !agents.failed && !agents.none && agents.free?.length === 0
+  const noWindow = add !== null && Boolean(list) && (taken || never.length > 0 || noneFree)
+  const sayNoneFree = noWindow && !taken && !never.length
   useEffect(() => {
-    if (focusAfterMove.current) {
-      // Only while the focus is still in the list, or was dropped by the reorder.
-      const active = document.activeElement
-      if (!active || active === document.body || listRef.current?.contains(active)) buttons.current.get(focusAfterMove.current)?.focus()
-      focusAfterMove.current = null
-      return
-    }
-    const last = lastFocused.current
-    if (last && !last.isConnected && (!document.activeElement || document.activeElement === document.body)) {
-      lastFocused.current = null
-      heading.current?.focus()
-    }
-  }, [list])
-
-  const forgetFocus = (event: FocusEvent<HTMLOListElement>) => {
-    const left = event.target
-    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
-    // A blur caused by removing the row must keep it, so check after React's commit.
-    queueMicrotask(() => { if (left.isConnected && lastFocused.current === left) lastFocused.current = null })
+    if (!noWindow) return
+    if (sayNoneFree) toast('Every agent has its own rule already.', { id: 'no-agent-left' })
+    setAddress({ add: null })
+  }, [noWindow, sayNoneFree, setAddress])
+  const openAdd = () => {
+    if (busy) return
+    reset()
+    setAddress({ add: '' })
   }
 
-  const buttonRef = (key: string, element: HTMLButtonElement | null) => {
-    if (element) buttons.current.set(key, element)
-    else buttons.current.delete(key)
+  const run = (shown: RuleView[], wanted: RuleChange, done: (rules: RuleView[]) => string) => change({ shown, change: wanted, done }, () => setAsking(null))
+  /** To the title when this element is gone or locked. */
+  const focusOn = (element: HTMLElement | null) => {
+    element?.focus()
+    if (document.activeElement !== element) title.current?.focus()
+  }
+  const answerNow = (agentId: string | null) => (after: RuleView[]) => nowText(appliedAnswer(after, agentId), who(agentId))
+  const confirm = () => {
+    if (!asking) return
+    const { shown, rule } = asking
+    if (rule) run(shown, { kind: 'delete', rule }, () => 'Rule deleted.')
+    else run(shown, { kind: 'remove' }, () => `${rulesText(neverApplied(shown).length)} removed.`)
   }
 
+  // By name; the lines of one agent stay together, and every other agent is last.
+  const lines = list && ruleLines(list)
+    .map(line => ({ line, name: line.agentId === null ? null : agents.named(line.agentId)?.name ?? line.agentId }))
+    .sort((a, b) => {
+      if (a.name === null || b.name === null) return Number(a.name === null) - Number(b.name === null)
+      return a.name.localeCompare(b.name, 'en') || (a.line.agentId ?? '').localeCompare(b.line.agentId ?? '')
+    })
+    .map(({ line }) => line)
+  const noFigures = usage.isError && !usage.data
+  const figures = noFigures ? null : usage.data?.rules
+  const rule = asking?.rule
+  const removed = asking && !rule ? neverApplied(asking.shown) : []
 
   return (
-    <div className="page-container">
-      <div className="page-content flex min-w-0 flex-col gap-6">
-        <PageHeader title="Rules" description="Check rules decide whether Hybro sends a new agent call." />
-        <RulesHelp />
-        <section aria-labelledby="rules-heading" className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-col gap-1">
-              <h2 id="rules-heading" ref={heading} tabIndex={-1} className="text-[15px] font-semibold outline-none">Check rules</h2>
-              <p className="text-sm text-muted-foreground">Each rule matches one agent or any agent, and answers Allow, Deny or Ask.</p>
-            </div>
-            <Button ref={addButton} onClick={() => { setActionError(null); setAdding(true) }} disabled={!list}>
-              <Plus data-icon="inline-start" aria-hidden="true" />Add rule
-            </Button>
+    <div {...keptFocus} className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-3.5 max-md:pt-5">
+      <PageHeader
+        title="Rules"
+        titleRef={title}
+        description="What Hybro does when a client sends a message to an agent."
+        action={list ? (
+          <Button ref={addButton} size="console" disabled={lock.disabled} aria-describedby={lock['aria-describedby']} aria-disabled={busy || undefined} className={WAIT} onClick={openAdd}>
+            <Plus aria-hidden="true" />Add rule
+          </Button>
+        ) : null}
+      />
+      {never.length && list ? (
+        <div className="flex max-w-[880px] items-center gap-3 rounded-[10px] bg-status-warning-soft py-2.5 pr-2.5 pl-4 text-[13.5px] text-status-warning max-md:flex-wrap">
+          <ShieldAlert aria-hidden="true" className="size-[17px] shrink-0" />
+          <p id={noteId} className="min-w-0 flex-1 max-md:basis-3/4">
+            {never.length === 1 ? '1 rule never applies. Remove it' : `${never.length} rules never apply. Remove them`} to change your rules. What Hybro answers stays the same.
+          </p>
+          <Button variant="secondary" size="console" aria-disabled={busy || undefined} className={WAIT} onClick={event => {
+            if (busy) return
+            reset()
+            setAsking({ shown: list, rule: null, from: event.currentTarget })
+          }}>{`Remove ${rulesText(never.length)}`}</Button>
+        </div>
+      ) : null}
+      {problem && add === null ? <p role="alert" className="text-[13.5px] text-status-error">{problem}</p> : null}
+      {stale ? <Trouble onRetry={retry}>{OUT_OF_DATE}</Trouble> : null}
+      {isError && !list ? <LoadError onRetry={retry}>Rules couldn&apos;t load.</LoadError> : (
+        <div className="flex flex-col gap-3">
+          <div className="@container -mx-3 max-md:-mx-2">
+            <table aria-label="Rules" className="w-full table-fixed border-separate border-spacing-0 text-[13.5px] @max-[479px]:block">
+              <thead className="@max-[479px]:sr-only">
+                <tr>
+                  <ColumnHeader>When a message goes to</ColumnHeader>
+                  <ColumnHeader className={ANSWER_COLUMN}>Hybro should</ColumnHeader>
+                  {figures !== null ? <ColumnHeader className={FIGURES.cell}>Last 30 days</ColumnHeader> : null}
+                  <ColumnHeader className={ON_COLUMN}>On</ColumnHeader>
+                  <ColumnHeader className={DELETE_COLUMN}><span className="sr-only">Delete</span></ColumnHeader>
+                </tr>
+              </thead>
+              <tbody className="@max-[479px]:block">
+                {!lines ? Array.from({ length: 3 }, (_, index) => (
+                  <tr key={index}><td colSpan={5} className="h-12 px-3 max-md:px-2"><Skeleton className="h-5" /></td></tr>
+                )) : lines.map(line => (
+                  <RuleRow
+                    // Every other agent keeps its line when its first rule is stored.
+                    key={line.kind === 'rest' ? 'rest' : line.rule?.rule_id}
+                    line={line}
+                    agent={agentOf(line.agentId)}
+                    who={who(line.agentId)}
+                    applies={appliedAnswer(list, line.agentId)}
+                    figures={figures}
+                    lock={lock}
+                    onChange={wanted => run(list, wanted, answerNow(line.agentId))}
+                    onDelete={(target, from) => { reset(); setAsking({ shown: list, rule: target, from }) }}
+                  />
+                ))}
+              </tbody>
+            </table>
           </div>
-          {actionError ? <Alert variant="destructive"><AlertDescription>{actionError}</AlertDescription></Alert> : null}
-          {agents.failed && list?.length ? (
-            <p className="text-xs text-muted-foreground">Agents couldn&apos;t load, so a rule may show an agent id instead of a name.</p>
-          ) : null}
-          {rules.isError && list ? (
-            <Alert variant="destructive">
-              <AlertDescription className="flex flex-wrap items-center gap-3">
-                <span>Rules couldn&apos;t reload, so the list may be out of date. Reload it before changing a rule.</span>
-                <Button variant="secondary" size="sm" onClick={() => { void rules.refetch() }}>
-                  <RefreshCw data-icon="inline-start" aria-hidden="true" />Reload
-                </Button>
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          {rules.isError && !list ? (
-            <div className="flex flex-wrap items-center gap-3 rounded-lg border p-4 text-sm">
-              <span>Rules couldn&apos;t load.</span>
-              <Button variant="secondary" size="sm" onClick={() => { void rules.refetch() }}>
-                <RefreshCw data-icon="inline-start" aria-hidden="true" />Retry
-              </Button>
-            </div>
-          ) : rules.isLoading ? (
-            <div className="flex flex-col gap-2 rounded-lg border p-4" aria-busy="true" aria-label="Loading rules">
-              {Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-9" />)}
-            </div>
-          ) : !list?.length ? (
-            <div className="flex flex-col gap-1 rounded-lg border border-dashed px-4 py-8 text-sm">
-              <p className="font-medium">No rules yet, so every agent call is allowed.</p>
-              <p className="text-muted-foreground">Add a rule to deny calls to an agent, or to have Hybro ask you first.</p>
-            </div>
-          ) : (
-            <ol
-              ref={listRef}
-              aria-label="Check rules"
-              className="overflow-hidden rounded-lg border"
-              onFocus={event => { if (event.target instanceof HTMLElement) lastFocused.current = event.target }}
-              onBlur={forgetFocus}
-            >
-              {list.map((rule, index) => (
-                <RuleRow
-                  key={rule.rule_id}
-                  rule={rule}
-                  position={index + 1}
-                  count={list.length}
-                  agents={agents}
-                  editBlocked={editBlocked}
-                  moveBlocked={writing || rules.isError}
-                  onChange={edit}
-                  onMove={move}
-                  onDelete={(target, position) => { setActionError(null); setDeleting({ rule: target, position }) }}
-                  buttonRef={buttonRef}
-                />
-              ))}
-            </ol>
-          )}
-          <p role="status" className="sr-only">{announcement}</p>
-        </section>
-      </div>
-      <AddRuleDialog open={adding} onOpenChange={setAdding} agents={agents} returnFocus={() => addButton.current?.focus()} onRefused={() => setRefused(true)} announce={announce} settle={settle} />
-      {deleting ? (
-        <DeleteRuleDialog
-          key={deleting.rule.rule_id}
-          rule={deleting.rule}
-          position={deleting.position}
-          agents={agents}
-          onClose={() => setDeleting(null)}
-          onRefused={() => setRefused(true)}
-          announce={announce}
-          settle={settle}
-          // Back to the row's Delete button, or to the list heading once the row is gone.
-          returnFocus={deleted => {
-            const button = deleted ? undefined : buttons.current.get(`${deleting.rule.rule_id}:delete`)
-            if (button) button.focus()
-            else heading.current?.focus()
-          }}
+          {agents.failed && list?.some(({ agent_id: id }) => id !== null) ? <Trouble onRetry={agents.retry}>Agents couldn&apos;t load.</Trouble> : null}
+          {noFigures ? <Trouble onRetry={() => { void usage.refetch() }}>The figures couldn&apos;t load.</Trouble> : null}
+          <p className="mt-3 text-[13px] text-muted-foreground">A change applies to new messages only. Messages that already wait for you stay as they are.</p>
+        </div>
+      )}
+
+      {add !== null && list && !noWindow ? (
+        <AddRuleDialog
+          agents={agents.free}
+          failed={agents.failed}
+          onRetry={agents.retry}
+          agentId={add}
+          onAgent={agentId => setAddress({ add: agentId })}
+          busy={busy}
+          problem={problem ?? (stale ? OUT_OF_DATE : null)}
+          onAdd={(agentId, answer) => run(list, { kind: 'add', agentId, answer }, answerNow(agentId))}
+          onClose={() => { reset(); setAddress({ add: null }) }}
+          returnFocus={() => focusOn(addButton.current)}
         />
+      ) : null}
+      {asking ? (
+        <ActionWindow
+          question
+          title={rule ? `Delete the rule for ${who(rule.agent_id)}?` : `Remove ${rulesText(removed.length)}?`}
+          busy={busy}
+          onClose={() => setAsking(null)}
+          returnFocus={() => focusOn(asking.from)}
+        >
+          <Question
+            text={rule ? afterDeleteText(asking.shown, rule, who(rule.agent_id)) : 'What Hybro answers stays the same.'}
+            action={rule ? 'Delete' : 'Remove'}
+            destructive
+            busy={busy}
+            problem={null}
+            onConfirm={confirm}
+            onCancel={() => setAsking(null)}
+          >
+            {rule ? null : (
+              <ul className="flex flex-col gap-1 text-foreground/90 wrap-anywhere">
+                {removed.map(item => <li key={item.rule_id}>{`${agentOf(item.agent_id)?.name ?? item.agent_id}: ${RULE_ANSWER[item.answer].label}`}</li>)}
+              </ul>
+            )}
+          </Question>
+        </ActionWindow>
       ) : null}
     </div>
   )

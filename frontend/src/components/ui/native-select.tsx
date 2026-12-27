@@ -8,7 +8,7 @@ export const SELECT_CLASS = cn(
 )
 
 /** Tab and the browser's own shortcuts still work in a locked select. */
-const lockKeys = (event: KeyboardEvent) => {
+export const lockKeys = (event: KeyboardEvent) => {
   if (event.key !== 'Tab' && !event.metaKey && !event.ctrlKey) event.preventDefault()
 }
 
@@ -22,7 +22,7 @@ const isClosed = (select: HTMLSelectElement) => {
 }
 
 /** On Windows and Linux these keys change a closed select at each press, which a select that saves at once must not do. They open the list, as on a Mac. */
-const openWithKeys = (event: KeyboardEvent<HTMLSelectElement>) => {
+export const openWithKeys = (event: KeyboardEvent<HTMLSelectElement>) => {
   const changes = /^(Arrow.*|Page.*|Home|End|[^ ])$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey
   if (!changes || !isClosed(event.currentTarget)) return
   event.currentTarget.showPicker()

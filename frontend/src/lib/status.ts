@@ -2,6 +2,7 @@ import {
   Circle, CircleCheck, CircleMinus, CircleSlash, CircleX, Clock, LoaderCircle, MessageCircleQuestionMark, type LucideIcon,
 } from 'lucide-react'
 import type { RoomHistoryStatus } from '@/lib/api/room'
+import type { RuleAnswer } from '@/lib/api/rules'
 import type { ClientView } from '@/lib/api/clients'
 import type { SessionState } from '@/lib/api/session'
 import type { NetworkAgent } from '@/components/networks/types'
@@ -19,6 +20,7 @@ export const STATUS_LOOK = {
   question: { icon: MessageCircleQuestionMark, text: 'text-status-warning', shape: 'ring' },
   client: { icon: MessageCircleQuestionMark, text: 'text-status-client', shape: 'ring' },
   failed: { icon: CircleX, text: 'text-status-error', shape: 'cross' },
+  denied: { icon: CircleSlash, text: 'text-status-error', shape: 'dot' },
   stopped: { icon: CircleSlash, text: 'text-status-offline', shape: 'dot' },
   offline: { icon: CircleMinus, text: 'text-status-offline', shape: 'dot' },
   idle: { icon: Circle, text: 'text-status-offline', shape: 'dot' },
@@ -84,6 +86,13 @@ export type ClientStatus = keyof typeof CLIENT_STATUS
 export function clientStatus(client: ClientView): ClientStatus {
   if (!client.has_token) return 'revoked'
   return client.last_used_at || client.managed ? 'active' : 'unused'
+}
+
+/** What a rule makes Hybro do, in the order of the choices. */
+export const RULE_ANSWER: Record<RuleAnswer, StatusView> = {
+  ask: view('Ask me first', 'waiting'),
+  deny: view('Deny', 'denied'),
+  allow: view('Allow', 'done'),
 }
 
 /** What a session or a message shows, in the order of who has to act. */

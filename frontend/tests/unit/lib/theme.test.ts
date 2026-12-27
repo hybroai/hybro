@@ -120,7 +120,7 @@ const FIXED: [what: string, pattern: RegExp, allowed: string[]][] = [
   ['red text in the color of a red fill', /\btext-destructive(?!-foreground)/, []],
   ['a hidden focus outline', /\boutline-(?:none|hidden)\b|\boutline:\s*none/, [
     // Code moves the focus here, or a parent shows it.
-    'components/composer/HitlResponseBar.tsx', 'components/rules/rules-page.tsx', 'components/sessions/conversation.tsx',
+    'components/composer/HitlResponseBar.tsx', 'components/sessions/conversation.tsx',
     'components/ui/questionnaire.tsx', 'components/ui/dropdown-menu.tsx', 'components/room-chat-input.tsx', 'components/networks/networks.css',
     'components/portal/portal-frame.tsx', 'components/data-table.tsx', 'components/side-pane.tsx', 'components/settings/provider-dialog.tsx', 'components/settings/form-rows.tsx',
     'components/page-header.tsx', 'components/settings/logs-tab.tsx',
