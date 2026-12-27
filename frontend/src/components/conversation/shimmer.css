@@ -41,7 +41,8 @@
   content: '';
   position: absolute;
   inset: -3px;
-  border-radius: calc(var(--chat-input-radius) + 3px);
+  /* The 7px of the picture, and the distance to it. */
+  border-radius: 10px;
   border: 2px solid transparent;
   border-top-color: var(--conversation-agent-blue);
   animation: conversation-avatar-spin 1.2s linear infinite;

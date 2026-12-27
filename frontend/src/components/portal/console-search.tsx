@@ -41,7 +41,7 @@ export function ConsoleSearch() {
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     // Ctrl K on a Mac is a key of its text fields.
     const wanted = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-    if (event.key.toLowerCase() !== 'k' || !wanted || event.shiftKey || event.altKey || isComposing(event)) return
+    if (!wanted || event.key.toLowerCase() !== 'k' || event.shiftKey || event.altKey || isComposing(event)) return
     event.preventDefault()
     if (event.repeat) return
     // Not over another window, which would lose what is in it. Radix hides the page behind its own; the picture viewer only says that it is modal.
@@ -108,6 +108,7 @@ function SearchWindow({ onClose }: { onClose: (reason: Reason) => void }) {
   const id = useId()
   const [text, setText] = useState('')
   const [chosen, setChosen] = useState<string | null>(null)
+  const results = useRef<HTMLDivElement>(null)
   const { user } = useUser()
   const directory = useDirectory()
   const clients = useClients()
@@ -122,7 +123,7 @@ function SearchWindow({ onClose }: { onClose: (reason: Reason) => void }) {
     agents, groups: allGroups, clients: clients.data?.clients, sessions: sessions.data?.sessions, rules: rules.data?.rules, dark,
   }), [text, agents, allGroups, clients.data, sessions.data, rules.data, dark])
   const items = groups.flatMap(group => group.items)
-  // By its id, so that a list which arrives does not put another one under the key.
+  // The first one, until the keys or the mouse choose another; that one stays when a list arrives.
   const active = Math.max(0, items.findIndex(item => item.id === chosen))
   const optionId = (index: number) => `${id}-${index}`
 
@@ -223,13 +224,14 @@ function SearchWindow({ onClose }: { onClose: (reason: Reason) => void }) {
           onChange={event => {
             setText(event.target.value)
             setChosen(null)
+            if (results.current) results.current.scrollTop = 0
           }}
           onKeyDown={onKeyDown}
           className="h-full min-w-0 flex-1 bg-transparent text-[15px] text-foreground outline-none placeholder:text-muted-foreground max-md:text-base"
         />
         <DialogClose aria-label="Close search" className="flex h-8 shrink-0 cursor-pointer items-center rounded-[7px] px-2 hover:text-foreground max-md:h-11"><kbd className={KEY}>Esc</kbd></DialogClose>
       </div>
-      <div className="min-h-0 overflow-y-auto overscroll-contain px-2 pt-1 pb-2.5">
+      <div ref={results} className="min-h-0 overflow-y-auto overscroll-contain px-2 pt-1 pb-2.5">
         <div role="listbox" id={`${id}-results`} aria-label="Results">
           {groups.map(({ label, items: found }) => (
             <div key={label} role="group" aria-label={label}>

@@ -102,6 +102,15 @@ describe('the shortcut', () => {
     expect(panel()).toBeInTheDocument()
   })
 
+  it('takes a key event without a key, as the browser sends when it fills in a password', () => {
+    render(<ConsoleSearch />)
+    const errors = vi.fn()
+    window.addEventListener('error', errors)
+    document.body.dispatchEvent(new Event('keydown', { bubbles: true }))
+    window.removeEventListener('error', errors)
+    expect(errors).not.toHaveBeenCalled()
+  })
+
   it('does nothing over another window or the picture viewer', () => {
     const { rerender } = render(<div aria-hidden="true"><ConsoleSearch /></div>)
     expect(shortcut()).toBe(false)
@@ -121,6 +130,14 @@ describe('the window', () => {
     expect(mocks.reads).toEqual([])
     shortcut()
     expect(new Set(mocks.reads)).toEqual(new Set(['directory', 'clients', 'sessions', 'rules']))
+  })
+
+  it('goes back to the first result when the text changes', async () => {
+    const user = await search('e')
+    const box = screen.getByRole('listbox', { name: 'Results' }).parentElement!
+    box.scrollTop = 200
+    await user.type(input(), 'c')
+    expect(box.scrollTop).toBe(0)
   })
 
   it('is a list that the input points into', async () => {
