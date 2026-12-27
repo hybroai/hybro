@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
 import type { AgentDisplayProps } from '@/lib/selectors/conversation-types'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
+import { AgentIcon } from '@/components/agent-icon'
 import { AgentSourceBadge } from '@/components/agent-source-badge'
 import { StatusIndicator } from '@/components/status-indicator'
 import { cn } from '@/lib/utils'
@@ -56,24 +56,7 @@ function AgentAvatar({
       <div
         className="w-full h-full overflow-hidden rounded-[var(--chat-input-radius)] bg-secondary"
       >
-        {iconUrl ? (
-          <img
-            src={iconUrl}
-            alt=""
-            className="w-full h-full object-cover"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = 'none'
-              const fallback = (e.currentTarget as HTMLImageElement).nextElementSibling as HTMLImageElement | null
-              if (fallback) fallback.style.display = 'block'
-            }}
-          />
-        ) : null}
-        <img
-          src={getAgentAvatarUri(avatarId)}
-          alt=""
-          className="w-full h-full"
-          style={{ display: iconUrl ? 'none' : 'block' }}
-        />
+        <AgentIcon agentId={avatarId} icon={iconUrl} className="object-cover" />
       </div>
     </div>
   )

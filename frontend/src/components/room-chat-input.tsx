@@ -1,7 +1,6 @@
 'use client'
 
 import { useState, useRef, useEffect, useMemo } from 'react'
-import Image from 'next/image'
 import { ArrowUp, Square, AtSign, Maximize2, Minimize2, X, Quote, ChevronsUpDown } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -23,7 +22,8 @@ import { ModeSelector } from './mode-selector'
 import type { ChatMode } from '@/lib/types/chat-mode'
 import { DEFAULT_CHAT_MODE } from '@/lib/types/chat-mode'
 import { AttachmentPreview } from './attachment-preview'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
+import { AgentIcon } from './agent-icon'
+import { AGENT_ICON_ATTRIBUTES, agentIconAddress, getAgentAvatarUri } from '@/lib/agent-avatar'
 import { resolveTypedMentions } from '@/lib/typed-mentions'
 import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
 import { log } from '@/lib/log'
@@ -35,6 +35,36 @@ const MENTION_CLIPBOARD_MIME = 'application/x-hybro-mentions'
 
 function mentionsIn(message: string): { id: string; name: string }[] {
   return Array.from(message.matchAll(/<@([^|]+)\|([^>]+)>/g), match => ({ id: match[1], name: match[2] }))
+}
+
+function createMentionImage(): HTMLImageElement {
+  const image = document.createElement('img')
+  image.className = 'room-mention-avatar'
+  image.alt = ''
+  return image
+}
+
+/** A mention as shown in the editor, with the agent's robot until its own icon has loaded. */
+function createMentionNode(id: string, name: string, iconUrl: string | null | undefined): HTMLElement {
+  const mention = document.createElement('span')
+  mention.className = 'room-mention'
+  mention.dataset.id = id
+  mention.dataset.name = name
+  mention.setAttribute('contenteditable', 'false')
+  mention.style.cssText = 'user-select:text;-webkit-user-select:text;'
+  const robot = createMentionImage()
+  robot.src = getAgentAvatarUri(id)
+  mention.append(robot, name)
+
+  const address = agentIconAddress(iconUrl)
+  if (address) {
+    const icon = createMentionImage()
+    icon.crossOrigin = AGENT_ICON_ATTRIBUTES.crossOrigin
+    icon.setAttribute('referrerpolicy', AGENT_ICON_ATTRIBUTES.referrerPolicy)
+    icon.onload = () => robot.replaceWith(icon)
+    icon.src = address
+  }
+  return mention
 }
 
 export interface RoomChatInputAgent {
@@ -325,45 +355,19 @@ export function RoomChatInput({
     return () => document.removeEventListener('mousedown', handleMouseDown)
   }, [showAgentSuggestions])
 
-  // Convert storage format to display HTML
-  const convertToDisplayHTML = (content: string) => {
-    // Escape HTML to prevent XSS
-    const escapeHtml = (text: string) => {
-      const div = document.createElement('div')
-      div.textContent = text
-      return div.innerHTML
-    }
-
-    // Split by mentions and rebuild with HTML
-    const parts: string[] = []
+  // Convert storage format to the nodes shown in the editor. Ids, names and
+  // icons come from other people, so they are set as data, never parsed as HTML.
+  const convertToDisplayNodes = (content: string): DocumentFragment => {
+    const fragment = document.createDocumentFragment()
     let lastIndex = 0
-    const mentionRegex = /<@([^|]+)\|([^>]+)>/g
-    let match
-
-    while ((match = mentionRegex.exec(content)) !== null) {
-      // Add text before mention
-      if (match.index > lastIndex) {
-        parts.push(escapeHtml(content.slice(lastIndex, match.index)))
-      }
-
-      // Add mention span with avatar
-      const id = match[1]
-      const name = match[2]
-      const agent = agents.find(a => a.id === id)
-      const avatarSrc = agent?.iconUrl || getAgentAvatarUri(id)
-      parts.push(
-        `<span class="room-mention" data-id="${escapeHtml(id)}" data-name="${escapeHtml(name)}" contenteditable="false" style="user-select:text;-webkit-user-select:text;"><img src="${escapeHtml(avatarSrc)}" alt="" class="room-mention-avatar" />${escapeHtml(name)}</span>`
-      )
-
-      lastIndex = match.index + match[0].length
+    for (const match of content.matchAll(/<@([^|]+)\|([^>]+)>/g)) {
+      if (match.index > lastIndex) fragment.append(content.slice(lastIndex, match.index))
+      const [mention, id, name] = match
+      fragment.append(createMentionNode(id, name, agents.find(a => a.id === id)?.iconUrl))
+      lastIndex = match.index + mention.length
     }
-
-    // Add remaining text
-    if (lastIndex < content.length) {
-      parts.push(escapeHtml(content.slice(lastIndex)))
-    }
-
-    return parts.join('')
+    if (lastIndex < content.length) fragment.append(content.slice(lastIndex))
+    return fragment
   }
 
   // Handle external value changes (e.g., quick start templates or demo typewriter)
@@ -375,7 +379,7 @@ export function RoomChatInput({
       const displayLength = externalValue.replace(/<@[^|]+\|([^>]+)>/g, '@$1').length
       setPlainTextLength(displayLength)
       if (editorRef.current) {
-        editorRef.current.innerHTML = convertToDisplayHTML(externalValue)
+        editorRef.current.replaceChildren(convertToDisplayNodes(externalValue))
         if (stealFocus) {
           const range = document.createRange()
           const selection = window.getSelection()
@@ -636,9 +640,7 @@ export function RoomChatInput({
 
     let lastNode: Node | null = null
     if (mentionStorageText) {
-      const template = document.createElement('template')
-      template.innerHTML = convertToDisplayHTML(textToInsert)
-      const fragment = template.content
+      const fragment = convertToDisplayNodes(textToInsert)
       const insertedNodes = Array.from(fragment.childNodes)
       range.insertNode(fragment)
       if (insertedNodes.length > 0) {
@@ -812,7 +814,7 @@ export function RoomChatInput({
     setPlainTextLength(displayLength)
 
     // Update editor HTML
-    editorRef.current.innerHTML = convertToDisplayHTML(newStorage)
+    editorRef.current.replaceChildren(convertToDisplayNodes(newStorage))
 
     // Set cursor after the mention
     const newCursorPos = beforeMention.length + `@${agent.name} `.length
@@ -904,7 +906,7 @@ export function RoomChatInput({
       draftAttachments.forEach(a => { if (a.previewUrl) URL.revokeObjectURL(a.previewUrl) })
       return
     }
-    editor.innerHTML = convertToDisplayHTML(draftMessage)
+    editor.replaceChildren(convertToDisplayNodes(draftMessage))
     setMessage(draftMessage)
     setPlainTextLength(getEditorText().length)
     attachmentsRef.current = draftAttachments
@@ -1010,21 +1012,7 @@ export function RoomChatInput({
                 >
                   {/* Agent avatar */}
                   <div className="w-8 h-8 rounded-full shrink-0 overflow-hidden bg-muted flex items-center justify-center">
-                    {agent.iconUrl ? (
-                      <Image
-                        src={agent.iconUrl}
-                        alt={agent.name}
-                        width={32}
-                        height={32}
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none'
-                          e.currentTarget.nextElementSibling?.classList.remove('hidden')
-                        }}
-                      />
-                    ) : null}
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={getAgentAvatarUri(agent.id)} alt="" className={cn("w-full h-full", agent.iconUrl && "hidden")} />
+                    <AgentIcon agentId={agent.id} icon={agent.iconUrl} className="object-cover" />
                   </div>
 
                   <span className="font-medium truncate text-sm flex-1">

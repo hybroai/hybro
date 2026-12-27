@@ -9,7 +9,7 @@ import { ArtifactList } from '@/components/artifact-list'
 import { PartRenderer } from '@/components/part-renderer'
 import { filterDuplicateTextArtifacts } from '@/lib/artifacts/filter-display-artifacts'
 import { AgentSourceBadge } from '@/components/agent-source-badge'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
+import { AgentIcon } from '@/components/agent-icon'
 import { StatusIndicator } from '@/components/status-indicator'
 import { cn } from '@/lib/utils'
 import { routes } from '@/lib/routes'
@@ -99,23 +99,8 @@ function AgentDetailAvatar({
         detail.isStreaming && 'conversation-avatar-working',
       )}
     >
-      <div className="conversation-detail-agent-avatar-inner relative bg-secondary">
-        {iconUrl ? (
-          <img
-            src={iconUrl}
-            alt=""
-            className="absolute inset-0 w-full h-full object-cover"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = 'none'
-            }}
-          />
-        ) : null}
-        <img
-          src={getAgentAvatarUri(avatarId)}
-          alt=""
-          className="w-full h-full"
-          style={{ display: iconUrl ? 'none' : 'block' }}
-        />
+      <div className="conversation-detail-agent-avatar-inner bg-secondary">
+        <AgentIcon agentId={avatarId} icon={iconUrl} className="object-cover" />
       </div>
     </div>
   )

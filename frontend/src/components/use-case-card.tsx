@@ -3,7 +3,7 @@
 import { useMemo } from "react"
 import type { UseCaseTemplate } from "@/lib/use-case-templates"
 import type { Agent } from "@/lib/types/agent"
-import { getAgentAvatarUri } from "@/lib/agent-avatar"
+import { AgentIcon } from "@/components/agent-icon"
 import { cn } from "@/lib/utils"
 
 interface UseCaseCardProps {
@@ -24,8 +24,7 @@ export function UseCaseCard({ template, catalog, onClick, disabled: busy, unavai
     const nameMap = new Map(catalog.map((a) => [a.name.toLowerCase(), a]))
     return agents.map((ta) => {
       const found = idMap.get(ta.agentId) ?? nameMap.get(ta.agentName.toLowerCase())
-      const iconUrl = found?.icon_url || getAgentAvatarUri(found?.agent_id ?? ta.agentId)
-      return { ...ta, iconUrl }
+      return { ...ta, avatarId: found?.agent_id ?? ta.agentId, iconUrl: found?.icon_url }
     })
   }, [agents, catalog])
 
@@ -80,11 +79,11 @@ export function UseCaseCard({ template, catalog, onClick, disabled: busy, unavai
                 i > 0 && "-ml-2",
               )}
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={agent.iconUrl}
+              <AgentIcon
+                agentId={agent.avatarId}
+                icon={agent.iconUrl}
                 alt={agent.agentName}
-                className="h-full w-full rounded-full object-cover"
+                className="rounded-full object-cover"
               />
             </div>
           ))}
