@@ -159,9 +159,13 @@ A new install requires the token.
 ### In the app
 
 Open **Agents** and select **Add agent** to add an A2A agent you already run.
+Hybro shows the icon of the agent's card (`iconUrl`); without one it draws a
+robot. The icon's server must send `Access-Control-Allow-Origin: *`.
+
+Press Command K, or Ctrl K, to find a page, an agent or a session.
 
 <p align="center">
-  <img src="assets/screenshots/network.png" alt="The map of two groups of agents" width="800">
+  <img src="assets/screenshots/network.png" alt="The map of three groups of agents" width="800">
 </p>
 
 Then open **Chat**, select **New chat**, and ask once. Type `@` to mention an

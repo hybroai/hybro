@@ -201,7 +201,8 @@ The application exposes one unprefixed route tree with these destinations:
   sessions of a group.
 - `/chat` and `/room/[id]`: Chat (chat home and room workspace).
 - `/clients` and `/clients/[id]`: the owner's clients, and one of them
-  (`?tab=sessions` opens its sessions).
+  (`?tab=sessions` opens its sessions). `/clients?add=1` opens the window
+  "Create client".
 - `/connect`: how a program connects; `?with=` names the program (`cursor`,
   `codex`, `vscode`, `other`, `http`), Claude Code without it.
 - `/settings/model-provider`, `/settings/configuration`, and
@@ -216,9 +217,9 @@ page-level `redirect()` routes that go to their canonical equivalents in one
 step. They are
 deprecated and will be removed in a later release. `src/lib/routes.ts` is the canonical route vocabulary
 (`overview`, `agents`, `agent(id)`, `addAgent`, `groups`, `groupsMap`,
-`group(id)`, `sessionsWith(filters)`, `clients`, `client(id)`, `connect`,
+`group(id)`, `sessionsWith(filters)`, `clients`, `addClient`, `client(id)`, `connect`,
 `connectWith(program)`, `account`, `settings`,
-`settingsModelProvider`, `settingsConfiguration`, `settingsSystem`, `chat`,
+`settingsModelProvider`, `settingsConfiguration`, `settingsSystem`, `logs`, `chat`,
 `room(id)`).
 
 ### Provider hierarchy
@@ -246,7 +247,7 @@ Every portal route, `/about` and `/pricing` included, is drawn inside
 `PortalFrame` (`src/components/portal/portal-frame.tsx`):
 
 - A fixed top bar, `--topbar-height` (54px) high, with the logo, which opens the
-  Overview, and the Notifications bell. It is fixed and not sticky because `html` has a `scroll-padding-top`
+  Overview, the search, and the Notifications bell. It is fixed and not sticky because `html` has a `scroll-padding-top`
   of the same height: the browser would scroll the page to reach a focused
   element of a sticky bar.
 - The menu, `PortalSidebar`, below the bar at the left: 248px wide from 1024px,
@@ -255,6 +256,17 @@ Every portal route, `/about` and `/pricing` included, is drawn inside
 - Below 768px the menu is a Radix `Sheet` under the bar, opened by the **Menu**
   button, its trigger, which gets the focus back. It closes when a link opens a
   page, and stays open for Settings and Chat, which open more of the menu.
+
+`ConsoleSearch` (`src/components/portal/console-search.tsx`) is the search in the
+top bar. The field, Command K on a Mac and Ctrl K elsewhere open its window;
+the key does nothing while another window or the picture viewer is open. It
+finds pages, actions, agents, groups, clients, the recent sessions and rules.
+The match is made in the browser (`searchConsole` in `src/lib/console-search.ts`)
+over the lists that the pages use too; they are read only while the window is
+open. A list that fails is named with Retry, and the other lists still give
+results. The keyboard focus stays in the field, and
+`aria-activedescendant` names the chosen result. Results are links, and Enter
+clicks the chosen one, so an unsaved change on General asks first.
 
 `(portal)/layout.tsx` wraps every portal route in `AuthProvider` and one
 `AuthGate`. The gate reads `GET /auth/status`: signed out, it replaces the
@@ -279,7 +291,7 @@ src/components/
 |-- ui/                       # shadcn/ui primitives
 |-- conversation/             # turn/timeline rendering system
 |-- composer/                 # chat composer shell and HITL response bar
-|-- portal/                   # frame (top bar and menu), footer, ChatHistory
+|-- portal/                   # frame (top bar and menu), ConsoleSearch, footer, ChatHistory
 |-- agents/                   # agents list, page of one agent, their side pane, the window "Add agent"
 |-- overview/                 # Overview page and its chart
 |-- sessions/                 # Sessions list (SessionsPage, MessageDots), its side pane (SessionPane) and session page (SessionPage)
@@ -343,7 +355,7 @@ src/hooks/
 |-- useRoomSSE.ts              # low-level SSE connection hook
 |-- useChatRoomCreation.ts     # room creation and navigation
 |-- useGroupManagement.ts      # saved groups and room scope selection
-|-- useNetworks.ts             # the owner's groups and every agent, and confirmed writes of groups
+|-- useDirectory.ts            # the owner's groups and every agent, and confirmed writes of groups
 |-- useRoomHistory.ts          # shared room history query (chat history, Notifications)
 |-- useRoomFile.ts             # authenticated room-file blob and preview lifecycle
 |-- useAgentRows.ts            # every agent with its groups and its figures of the last 30 days
@@ -359,7 +371,6 @@ src/hooks/
 |-- useRules.ts               # the owner's check rules, and one change to them at a time (/rules)
 |-- useHitlInteractionController.ts # HITL questionnaire state reducer (lib/hitl/interaction-controller)
 |-- useDetailPaneScroll.ts     # Agent detail pane scroll restore and tail follow
-|-- useMcpStatus.ts            # /hybro-mcp gateway status query (System page)
 |-- useServiceChecks.ts        # whether the backend, MCP and the database answer (System page)
 |-- useLeaveGuard.ts           # asks before unsaved changes are lost
 |-- useScrollUserMessageOnSend.ts # one-time scroll into sticky zone on send
@@ -1026,14 +1037,16 @@ Other library modules:
 - `routes.ts`: canonical public and management route vocabulary.
 - `utils.ts`: `cn`, `getApiUrl`, and formatting helpers.
 - `consumer-nav.ts`: the entries of the main menu.
-- `agent-inventory.ts`: joins the registered and the discovered agents for `useNetworks`.
+- `agent-inventory.ts`: joins the registered and the discovered agents for `useDirectory`.
 - `group-rows.ts`: joins the groups with the agents, and searches them.
 - `system-agents.ts`: system/supervisor agent classification.
 - `agent-avatar.ts`: an agent's robot picture, and which `icon_url` values count
   as its own icon (whole `http:`, `https:`, and `data:image/` addresses).
-  `components/agent-icon.tsx` shows the icon, and the robot until it has loaded
-  or when it fails; the composer builds its mentions the same way. Icons
-  load without a referrer, and from another origin without credentials
+  `AgentAvatar` (`components/agents/agent-avatar.tsx`) is the picture of an agent
+  in every place: its icon, and the robot until that has loaded or when it
+  fails. An icon that has loaded once shows at once the next time. The text box
+  of the composer builds its mentions the same way. Icons load without a
+  referrer, and from another origin without credentials
   (`crossorigin="anonymous"`), so such an icon shows only when its server sends
   `Access-Control-Allow-Origin`.
 - `file-icon-utils.ts`: display helpers.
@@ -1417,7 +1430,7 @@ Delete.
 
 The windows (`group-windows.tsx`) create, edit and delete a group, on these
 pages and from the group picker of Chat and Room. They write through
-`useNetworks`. An edit sends only what changed, so a change of the name keeps a
+`useDirectory`. An edit sends only what changed, so a change of the name keeps a
 member that was added elsewhere meanwhile. After a failed write the groups are
 read again: an edit counts as saved when the group then is as asked, and a
 delete when it is gone. A failed create shows its error. Removed members stay in the window until the owner takes them out.
@@ -1437,8 +1450,8 @@ than 240px, as on a phone, it stays. Keyboard: Tab through the balls, Enter or S
 arrows pan, plus and minus zoom, zero shows all. Buttons: zoom out, zoom in,
 **Show all**, **Reset layout**.
 
-`NetworkAgent` (`src/lib/network-agent.ts`) is what the lists search and show of
-an agent. `agentMatches` (`src/lib/network-search.ts`) is a trimmed,
+`SearchedAgent` (`src/lib/agent-search.ts`) is what the lists search and show of
+an agent. `agentMatches` in the same file is a trimmed,
 case-insensitive substring match over name, description, provider, skills, tags
 and group names.
 
@@ -1462,7 +1475,7 @@ count is never shown as 0.
 
 `/clients/[id]` renders `ClientPage`. There is no read for one client: it is
 found in the list. The Overview tab shows the figures, the agents it uses
-(names from `useNetworks`, because the usage holds ids only), "Connect this
+(names and icons from `useDirectory`, because the usage holds ids only), "Connect this
 client" and the technical details; the Sessions tab (`?tab=sessions`) shows the
 shared `SessionsTable` with `useRecentSessions`, which asks from the same
 moment as the usage read, so the figure and the list agree. The menu renames
@@ -1708,7 +1721,7 @@ when a restart ends, each with a limit of 6 s. Closing the page stops them:
   answers for a backend that is gone, but not with JSON.
 - Database: `GET {api_prefix}/auth/status` works. It reads the owner from the
   database and needs no sign-in, which would read the database first.
-- MCP server: `useMcpStatus` says `ready`. In a checkout it is started apart, so
+- MCP server: `GET /hybro-mcp` says `ready`. In a checkout it is started apart, so
   the line "Everything is working" does not count it.
 
 During a restart the backend and MCP show "Restarting", and the restart note says
@@ -1795,11 +1808,14 @@ this machine. There is no sign-up page.
 Colors are HSL triplets in `src/app/globals.css`, registered through
 `@theme inline`, each with a light and a dark value. Surfaces are a warm
 charcoal gray (light: warm paper), text is `foreground` or `muted-foreground`,
-and the primary button is the text color itself. Color is only for state
+and the blue of "HY" in the logo (`--color-brand`) is the color of what can be
+used: links, the chosen menu entry, tab or option, and the text of every button
+but `ghost` and `destructive`. The primary button also has its soft fill
+(`--color-brand-soft`). Other color is only for state
 (`--color-status-online`, `-running`, `-warning`, `-client`, `-error`,
-`-offline`), links (`--color-link`), the focus outline (`--color-ring`), the
+`-offline`), the focus outline (`--color-ring`), the
 fill of a button that removes or refuses (`--color-destructive`), and the
-map of the groups (`--graph-subnet`, `-agent`, `-edge`, `-label`). Red text uses
+map of the groups (`--graph-group`, `-agent`, `-edge`, `-label`). Red text uses
 `status-error`, not `destructive`. A component holds no color of its own;
 `tests/unit/lib/theme.test.ts` checks this and the text contrast in both themes.
 
@@ -1847,6 +1863,7 @@ tests/
 |   |-- room.spec.ts
 |   |-- room-internal-dispatch-privacy.spec.ts
 |   |-- room-timeline.spec.ts
+|   |-- search.spec.ts
 |   |-- owner-sign-in.ts
 |   `-- fixtures/
 |-- fixtures/index.ts
@@ -1866,7 +1883,7 @@ component test that lets MSW answer real API-client requests calls
 `stubFetchWithoutSignal()` in `beforeEach` and `vi.unstubAllGlobals()` in
 `afterEach`.
 
-Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), the Rules page (`rules.spec.ts`), and the Clients and Connect pages.
+Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), the Rules page (`rules.spec.ts`), the Clients and Connect pages, and the search (`search.spec.ts`).
 
 ## 15. Current Directory Inventory
 

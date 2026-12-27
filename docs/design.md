@@ -687,7 +687,8 @@ conditional write.
 The Panel has one page for each concept. A page's layout is decided when the
 work on it starts. This list fixes which pages exist and what belongs on each.
 Notifications is not a page: it opens over every page, and there the owner
-answers a check rule's asks and the questions from Room chat.
+answers a check rule's asks and the questions from Room chat. The search in the
+top bar finds pages, agents, groups, clients, recent sessions and rules.
 
 | Page | What it shows | Today |
 |---|---|---|

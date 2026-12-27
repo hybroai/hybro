@@ -22,7 +22,7 @@ flowchart LR
 | 4 | Move out | The model loop leaves the core and becomes the bundled orchestrator, a client. | Done |
 | 5 | Replace the step path | The code that runs a step is replaced by a small one on the design's records, and stored Sessions move to them with a data migration. | Done |
 | 5-6 | Room chat gets its agents through the Client API | Room chat no longer reads agents and groups inside the process. A step of its own, not a phase. | Done |
-| 5-6 | The Hybro Console | The Panel gets a new look and new pages: a console for agents, sessions, clients and rules. A step of its own, not a phase. | In progress |
+| 5-6 | The Hybro Console | The Panel gets a new look and new pages: a console for agents, sessions, clients and rules. A step of its own, not a phase. | Done |
 | 6 | Build what does not exist yet | Routing without a named agent, and evaluation by hand. | Later |
 | 7 | The enterprise edition | The `enterprise/` folders, the license key, and the features a team or a company adds. | Later |
 
