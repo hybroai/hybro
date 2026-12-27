@@ -516,6 +516,8 @@ function makeComponents(
       {...props}
     />
   ),
+  // The sources of a <picture> would load without the click that `img` waits for.
+  source: () => null,
   }
 }
 
