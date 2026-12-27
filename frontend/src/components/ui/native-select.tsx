@@ -11,8 +11,9 @@ const isClosed = (select: HTMLSelectElement) => {
   try {
     return !select.matches(':open')
   } catch {
-    // A browser that does not know the state keeps its own keys.
-    return false
+    // A browser that does not know the state keeps its own keys. But Safari, the one without
+    // showPicker, would change a closed list at a letter. An open one there takes the keys itself.
+    return !select.showPicker
   }
 }
 
