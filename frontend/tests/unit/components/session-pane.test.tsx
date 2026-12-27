@@ -62,7 +62,7 @@ const held = (id: string, prompt: string) => step(id, {
 const SESSIONS = [summary('s/1', 'First'), summary('s 2', 'Second'), summary('s3', 'Third')]
 const setList = (sessions: unknown[]) => {
   api.list = {
-    sessions, total: sessions.length, hasNextPage: false, isPending: false, isError: false, isFetchingNextPage: false, isFetchNextPageError: false,
+    sessions, total: sessions.length, hasNextPage: false, isPending: false, isError: false, isShowingMore: false, isFetchNextPageError: false,
     dataUpdatedAt: Date.parse('2026-10-14T10:00:00Z'), data: {}, refetch: vi.fn(), fetchNextPage: vi.fn(),
   }
 }

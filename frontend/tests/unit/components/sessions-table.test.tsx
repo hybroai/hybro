@@ -20,7 +20,7 @@ const session = (id: string, day: number, state: SessionSummary['state'] = 'comp
 // As the backend sends them: one that waits for the owner first, however old it is.
 const SESSIONS = [session('waiting', 10, 'waiting_on_owner'), session('new', 15), session('old', 12, 'failed')]
 const list = (more: Partial<Record<keyof SessionList, unknown>> = {}) => ({
-  sessions: SESSIONS, total: 3, hasNextPage: false, isPending: false, isError: false, isFetchingNextPage: false, isFetchNextPageError: false,
+  sessions: SESSIONS, total: 3, hasNextPage: false, isPending: false, isError: false, isShowingMore: false, isFetchNextPageError: false,
   dataUpdatedAt: Date.parse('2026-10-15T12:00:00Z'), data: {}, refetch: vi.fn(), showMore: vi.fn(), ...more,
 }) as unknown as SessionList
 const names = () => screen.getAllByRole('link', { name: /^Session/ }).map(link => link.textContent)

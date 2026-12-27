@@ -1158,8 +1158,10 @@ segment.
     sessions a page, each from the `next_cursor` of the one before (`before`).
     A poll reads every open page again in order, from the new cursors, so a
     session that moved to the top shows once; it runs every 15 s times the number
-    of open pages, and after "Show more" (`showMore`), whose cursor can be old. The first page also holds older sessions
-    that wait for the owner, so rows are made unique by id. Notifications,
+    of open pages, and after "Show more" (`showMore`), whose cursor can be old. The
+    button is busy until that read has ended too (`isShowingMore`), and not during
+    a poll. The first page also holds older sessions that wait for the owner, so
+    rows are made unique by id. Notifications,
     the empty Overview and the Logs tab read their own unfiltered first page (`useSessions`).
   - *Filters* live in the URL (`src/lib/session-list-state.ts`,
     `useSessionListUrlState`), which builds each change on the last requested
