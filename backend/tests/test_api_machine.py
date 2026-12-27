@@ -72,9 +72,9 @@ def test_no_token_is_accepted_when_the_backend_has_none(path, body):
         assert client.post(path, json=body, headers=headers).status_code == 401
 
 
-def test_the_owner_cookie_does_not_open_the_machine_routes():
+def test_the_owner_sign_in_does_not_open_the_machine_routes():
     from account.protocols import OwnerCreate, SignInRequest
-    from api_gateway.owner_session import SESSION_COOKIE
+    from api_gateway.owner_session import BROWSER_TOKEN_HEADER, SESSION_COOKIE
 
     service = build_service()
     asyncio.run(service.create_owner(OwnerCreate(**OWNER)))
@@ -86,12 +86,13 @@ def test_the_owner_cookie_does_not_open_the_machine_routes():
         )
     )
     client = _client(service)
-    client.cookies.set(SESSION_COOKIE, new.token)
+    cookie, browser_token = new.token.split(".")
+    client.cookies.set(SESSION_COOKIE, cookie)
 
     response = client.post(
         "/api/v1/machine/owner/password",
         json={"password": "reset to this one"},
-        headers={"Origin": "http://testserver"},
+        headers={"Origin": "http://testserver", BROWSER_TOKEN_HEADER: browser_token},
     )
 
     assert response.status_code == 401

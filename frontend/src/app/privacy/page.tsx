@@ -44,8 +44,9 @@ export default function PrivacyPage() {
         <p>We use the following types of cookies:</p>
         <ul className="mt-3 list-disc pl-5 space-y-2">
           <li>
-            <strong>Essential local storage</strong> — used for interface preferences and cookie-consent state. This
-            data remains in your browser.
+            <strong>Essential local storage</strong> — used for interface preferences, cookie-consent state and part
+            of your sign-in. Preferences and consent remain in your browser; the sign-in part is sent only to this
+            Hybro installation.
           </li>
           <li>
             <strong>Analytics cookies</strong> — set by Google Analytics to help us understand how visitors use the

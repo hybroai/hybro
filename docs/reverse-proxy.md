@@ -28,8 +28,8 @@ proxy on the machine that runs Hybro at `https://hybro.example.com`.
    with `--listen` any IP address, and the browser's host in
    `X-Forwarded-Host`, which Hybro reads only with `backend.proxy_hops` set. A `Host` replaced with another name, such as a
    container name, is refused with 421 whatever the proxy forwards.
-4. **The listener**: keep the default, `127.0.0.1`, with the proxy on the
-   same machine. That is the recommended arrangement: only local processes on
+4. **The listener**: keep the default, `127.0.0.1` and `::1`, with the proxy on
+   the same machine. That is the recommended arrangement: only local processes on
    this machine reach Hybro's port. With `backend.proxy_hops` above 0 and
    `frontend.server_url` set, the loopback listener also answers to that one
    name. A proxy on another machine needs `--listen` (below).
@@ -68,8 +68,8 @@ directly, without going through the proxy, can then:
 So Hybro must be reachable only through the proxy:
 
 - **Recommended: the proxy on the same machine, Hybro on the default
-  binding.** `hybro -d` publishes the port on `127.0.0.1` only, so other
-  machines cannot reach it. Local processes on this machine still can; on a
+  binding.** `hybro -d` publishes the port on `127.0.0.1` and `::1` only, so
+  other machines cannot reach it. Local processes on this machine still can; on a
   machine you share, use the next option or keep the count at 0.
 
   ```bash

@@ -84,7 +84,7 @@ class UserRecord(_Stored):
 class UserSessionRecord(_Stored):
     """One signed-in browser (collection ``user_sessions``).
 
-    ``token_hash`` is the SHA-256 of the cookie value, which is never stored.
+    ``token_hash`` is the SHA-256 of the whole token, which is never stored.
     """
 
     session_id: str
@@ -167,7 +167,7 @@ class SetupCode(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class SignedIn:
-    """The owner behind a request's cookie, and that browser's session."""
+    """The owner behind a request's sign-in, and that browser's session."""
 
     owner: OwnerProfile
     session_id: str
@@ -175,7 +175,8 @@ class SignedIn:
 
 @dataclass(frozen=True, slots=True)
 class NewSession:
-    """A new browser session; ``token`` is the cookie value, shown this once."""
+    """A new browser session. ``token`` is shown this once: the cookie's half,
+    a dot, and the half that Hybro's page keeps and sends itself."""
 
     owner: OwnerProfile
     token: str

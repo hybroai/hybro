@@ -1,6 +1,5 @@
-import { createServer, type RequestListener } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { expect, test, type Page, type Request } from '@playwright/test'
+import { agentServer } from './fixtures/agent-server'
 import { mockApi, stopAnimations } from './fixtures/mock-api'
 
 // Mocked API answers: it needs no backend, no account and no agent.
@@ -289,17 +288,6 @@ for (const width of [1440, 900, 640, 390]) {
 // A 48 x 24 picture, so that a wide icon is there too.
 const PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><rect width="48" height="24" fill="teal"/></svg>'
 
-/** A server of an agent on this computer: another port of the host that the console's cookie belongs to. */
-async function agentServer(answer: RequestListener) {
-  const cookies: (string | undefined)[] = []
-  const server = createServer((request, response) => {
-    cookies.push(request.headers.cookie)
-    answer(request, response)
-  })
-  await new Promise<void>(resolve => { server.listen(0, resolve) })
-  return { cookies, port: (server.address() as AddressInfo).port, close: () => server.close() }
-}
-
 test('an agent shows its own icon, and its server never gets the sign-in cookie', async ({ page, context, baseURL }) => {
   const host = new URL(baseURL!).hostname
   const icons = await agentServer((_request, response) => {
@@ -328,7 +316,7 @@ test('an agent shows its own icon, and its server never gets the sign-in cookie'
       return seen.length === 1 ? seen[0].crossOrigin ? 'icon' : 'robot' : `${seen.length} pictures`
     })
     for (const name of ['Own icon', 'Sent on']) await expect.poll(() => shown(name)).toBe('icon')
-    await expect.poll(() => closed.cookies.length).toBeGreaterThan(0)
+    await expect.poll(() => closed.requests.length).toBeGreaterThan(0)
     for (const name of ['Not allowed', 'Broken icon', 'No icon']) await expect.poll(() => shown(name)).toBe('robot')
     const sizes = await page.getByRole('table', { name: 'Agents' }).locator('tbody tr').evaluateAll(rows => rows.map(element => {
       const tile = [...element.querySelectorAll('img')].find(img => img.getClientRects().length)!.parentElement!.getBoundingClientRect()
@@ -336,7 +324,7 @@ test('an agent shows its own icon, and its server never gets the sign-in cookie'
     }))
     expect(sizes).toHaveLength(5)
     expect(new Set(sizes).size).toBe(1)
-    const cookies = [icons, closed, other].flatMap(server => server.cookies)
+    const cookies = [icons, closed, other].flatMap(server => server.requests.map(request => request.headers.cookie))
     expect(cookies.length).toBeGreaterThanOrEqual(4)
     expect(cookies.filter(Boolean)).toEqual([])
   } finally {

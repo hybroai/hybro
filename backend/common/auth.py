@@ -1,6 +1,6 @@
 """The user a route acts for.
 
-The owner's sign-in cookie is resolved in ``api_gateway.owner_session``; this
+The owner's sign-in is resolved in ``api_gateway.owner_session``; this
 module keeps only the type every route receives. ``ClerkUser`` keeps its name
 until Clerk mode is removed.
 """

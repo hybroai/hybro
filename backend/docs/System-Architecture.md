@@ -398,9 +398,11 @@ Four more files hold request checks. `client_token.py` defines
 `get_request_client`, the dependency of the sixteen Client API routes,
 `require_client_token`, which `GET /sessions/mine` adds, and
 `client_token_refusal`, the token check the send, answer and add-file pools
-run before admission (see [`client`](#client)). `owner_session.py` names the owner's
-sign-in cookie (`hybro_session`) and defines `get_owner_session`, the
-dependency that resolves it (401 `not_signed_in` without a valid cookie), and
+run before admission (see [`client`](#client)). `owner_session.py` holds the owner's
+sign-in, the `hybro_session` cookie together with the `X-Hybro-Browser-Token`
+header (see [Owner account API](#owner-account-api)), and defines
+`get_owner_session`, the dependency that resolves both (401 `not_signed_in`
+when one is missing or they do not match), and
 `get_current_user` and `get_optional_user`, which every owner route takes: the
 signed-in owner as a `ClerkUser` (the name stays until Clerk mode is removed),
 with the owner record's id, email and name.
@@ -412,7 +414,7 @@ the outermost middleware after the request log and the path check (see
 422 body is a fixed message, because FastAPI's default repeats the rejected
 input and these bodies carry passwords and setup codes.
 
-Every frontend-facing route needs the owner's sign-in cookie, in every
+Every frontend-facing route needs the owner's sign-in, in every
 `backend.auth_mode`; a bearer token, a Clerk token and the `?token=` query
 parameter open nothing. The Client API uses client tokens instead. Before the
 owner account exists the owner routes answer 401 and the Client API 401
@@ -1350,14 +1352,15 @@ Behaviour:
   refused, and an upgrade is never mistaken for a change. If a
   request fails or is cancelled after its session was stored, that session
   is deleted on the way out; where that delete cannot run or the insert lands
-  after it, a row whose cookie value nobody received can remain in the
+  after it, a row whose token nobody received can remain in the
   browser list until its 30-day expiry. Hashing runs in a worker
   thread: sign-in's checks at most two at a time, and the hashes of setup, a
   password change and the machine actions one at a time beside them, so
   queued sign-ins do not hold those up. A password is 8 to 1024
   characters.
-- **Browser sessions.** Sign-in and setup create a random value
-  (`secrets.token_urlsafe(32)`) and store only its SHA-256. A session that has
+- **Browser sessions.** Sign-in and setup create a token of two random halves
+  (`secrets.token_urlsafe(32)` each, joined by a dot) and store only the
+  SHA-256 of the whole, so a half alone resolves nothing. A session that has
   not been used for 30 days ends: `resolve` refuses it, and a TTL index on
   `last_used_at` removes the document. `last_used_at` is written at most
   every five minutes. A password change deletes the owner's other sessions,
@@ -1705,7 +1708,7 @@ is required, a tokenless request passes the check and holds a slot as before.
 Owner routes under `{api_prefix}/clients` (`client_routes.py`), signed in as
 the owner. They and the owner's session routes take `get_signed_in_owner`
 (`client_token.py`): the signed-in owner from `get_current_user`, with the
-owner record's id and name. The cookie is the owner's, so no other user can
+owner record's id and name. The sign-in is the owner's, so no other user can
 reach them.
 
 | Route | Does |
@@ -2256,7 +2259,12 @@ only private ranges was not chosen: a proxy on a public address would be
 ignored, and where Docker shows every client under its gateway address it
 would protect nothing. The count is part of the Caddyfile, so changing it
 needs a full restart. These were run against Caddy 2.11 and uvicorn 0.35.
-No proxy block sets any other `header_up`. On a loopback listener it
+No proxy block sets any other `header_up`. Every answer carries
+`Content-Security-Policy: frame-ancestors 'self'`, Caddy's own refusals
+included, so a page of another origin, another port of the same host as well,
+cannot show Hybro in a frame. Caddy adds the header line and keeps a policy
+that a service behind it sets; the browser applies both. The Next dev server
+of a checkout does not send it. On a loopback listener Caddy
 answers any `Host` other than `localhost`, `127.0.0.1`, or `::1` (any port),
 and with `backend.proxy_hops` above 0 the host of `frontend.server_url`
 (written in its punycode form; a name that is not a plain host name or IP
@@ -2375,7 +2383,7 @@ updates and the release workflow compares with the tag.
   the npm channel for `upgrade`.
 - **Start.** Docker check, 0.3 layout check, flag validation, image, then
   `docker run -d` with the volume at `/data`, `HYBRO_HOME` (created 0700 first)
-  at `/var/lib/hybro/runtime`, `-p <bind>:<port>:8080`, `HYBRO_LISTEN`,
+  at `/var/lib/hybro/runtime`, the published port (below), `HYBRO_LISTEN`,
   `HYBRO_PUBLIC_PORT`, optional `HYBRO_INSECURE_NO_AUTH=1` (the deprecated
   `--insecure-no-auth`, which prints one notice and changes nothing),
   `--add-host host.docker.internal:host-gateway`, `--stop-timeout 60`, and
@@ -2391,6 +2399,15 @@ updates and the release workflow compares with the tag.
   within 180 seconds, prints the last 30 log lines and exits 1. Ctrl-C stops
   the container. `--listen` takes an IP address: `127.0.0.1`, `localhost`, and `::1`
   are loopback, anything else is public; a public address needs no other flag.
+- **Published port.** A loopback listener gets `-p 127.0.0.1:<port>:8080` and
+  `-p [::1]:<port>:8080`, whichever loopback address was given: `localhost`
+  names both, so Hybro holds the port on both, and the printed address stays
+  `http://localhost:<port>`. When Docker says that the host has no `::1`, the
+  script starts again with `127.0.0.1` alone; this and a taken port 1455 can
+  come together. Any other error stops the start and prints Docker's message,
+  which names a taken address, and the command to run again. A Linux Docker
+  with `userland-proxy` off leaves `::1` unpublished without an error. A public
+  listener gets `-p <address>:<port>:8080`.
 Start options are flags only.
 - **Update notice.** Release mode reads the latest release tag at most once a
   day (three-second timeout, cached in `$HYBRO_HOME/update-check`) and prints
@@ -2400,8 +2417,9 @@ Start options are flags only.
   installed file, or installed with `npm install -g @hybroai/cli@<version>`;
   the new script then continues with `upgrade --continue`. It pulls its image,
   migrates 0.3 data when found, and re-runs a running container on the new
-  image with the port, `HYBRO_LISTEN`, and `HYBRO_INSECURE_NO_AUTH` read from
-  `docker inspect`. In a checkout, `upgrade` only migrates.
+  image with the port from `docker port` and `HYBRO_LISTEN` and
+  `HYBRO_INSECURE_NO_AUTH` from `docker inspect`; a loopback container that was
+  published on one address comes back on both. In a checkout, `upgrade` only migrates.
 - **Doctor.** `hybro doctor` runs `/app/backend/diagnostics_cli.py` with the
   image's Python inside the running container (`docker exec`), after checking
   that the file exists (an older image: see Bundle). The
@@ -2701,23 +2719,37 @@ Routes under `{api_prefix}/auth`:
 
 | Route | Credential | Does |
 |---|---|---|
-| `GET /status` | none | `{account_exists, owner}`; `owner` is set only for a request that carries a valid cookie. |
-| `POST /setup` | the setup code in the body | Creates the owner (`code`, `name`, `email`, `password`, optional `owner_id`) and signs in. 409 `account_exists`, 403 `invalid_setup_code`, 409 `owner_id_required` with `choices`. |
-| `POST /sign-in` | email and password | Sets the cookie and returns the owner. 401 `invalid_credentials`; 429 `too_many_attempts` when 256 password checks are already waiting, as for setup and a password change. |
-| `POST /sign-out` | the cookie, if any | Ends that browser's session and clears the cookie. Always 204. |
-| `PATCH /profile` | the cookie | Changes the name and the email. |
-| `POST /password` | the cookie | Needs the current password; signs out the other browsers. 401 `invalid_credentials`. |
-| `GET /browsers` | the cookie | The signed-in browsers: `id`, `created_at`, `last_used_at`, `user_agent`, `current`. |
-| `DELETE /browsers/{browser_id}` | the cookie | Signs that browser out. 404 `browser_not_found`. |
+| `GET /status` | none | `{account_exists, owner}`; `owner` is set only for a request that carries a valid sign-in. |
+| `POST /setup` | the setup code in the body | Creates the owner (`code`, `name`, `email`, `password`, optional `owner_id`) and signs in; answers as `POST /sign-in` does. 409 `account_exists`, 403 `invalid_setup_code`, 409 `owner_id_required` with `choices`. |
+| `POST /sign-in` | email and password | Sets the cookie and returns the owner with `browser_token`, under `Cache-Control: no-store`. 401 `invalid_credentials`; 429 `too_many_attempts` when 256 password checks are already waiting, as for setup and a password change. |
+| `POST /sign-out` | the sign-in, if any | Ends that browser's session and clears the cookie. Always 204. |
+| `PATCH /profile` | the sign-in | Changes the name and the email. |
+| `POST /password` | the sign-in | Needs the current password; signs out the other browsers. 401 `invalid_credentials`. |
+| `GET /browsers` | the sign-in | The signed-in browsers: `id`, `created_at`, `last_used_at`, `user_agent`, `current`. |
+| `DELETE /browsers/{browser_id}` | the sign-in | Signs that browser out. 404 `browser_not_found`. |
 
-A route that takes the cookie answers 401 `not_signed_in` without a valid one;
-an `Authorization` header counts for nothing there.
+A sign-in has two halves, and a request needs both:
 
-The cookie is `hybro_session`: an opaque random value, `HttpOnly`,
+- the `hybro_session` cookie, which the browser adds by itself to every request
+  to this host, on every port of it;
+- the browser token, which Hybro's page sends as `X-Hybro-Browser-Token`. The
+  page keeps it in the browser's storage for Hybro's own address, host and
+  port, so only that address has it.
+
+Only the answers of `POST /sign-in` and `POST /setup` hold the browser token;
+no other route returns it. The header is read from the request and not
+declared in the schema. It is not among the CORS middleware's allowed
+headers, so a page on another origin cannot send it: its preflight is refused.
+A route that takes the sign-in answers 401 `not_signed_in` without both
+halves; an `Authorization` header counts for nothing there. A script that signs
+in keeps the cookie, sends the token as that header and, on a request that
+changes something, Hybro's own address as `Origin`.
+
+The cookie is an opaque random value, `HttpOnly`,
 `SameSite=Lax`, `Path=/`, `Max-Age` 30 days, and `Secure` when the request
 arrived over HTTPS (the request's scheme, which uvicorn takes from
 `X-Forwarded-Proto` when the peer is `127.0.0.1`). It has no `Domain`, so the
-browser sends it to this host only, on every port of it.
+browser sends it to this host only.
 
 Routes under `{api_prefix}/machine`, for the `hybro` command:
 
@@ -2732,7 +2764,7 @@ Routes under `{api_prefix}/machine`, for the `hybro` command:
 They take the per-start token of `/tmp/hybro/machine.json` in the
 `X-Hybro-Machine-Token` header, which is read from the request and not
 declared in the schema; anything else is a 401 `machine_token_required`. The
-owner's cookie and a bearer token open nothing here.
+owner's sign-in and a bearer token open nothing here.
 `Settings.machine_handoff_file` names the file: `/tmp/hybro/machine.json` in
 the image, which the entrypoint writes, and `<HYBRO_HOME>/run/machine.json`
 in a checkout, which the backend writes itself at startup

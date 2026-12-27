@@ -33,8 +33,9 @@ uv sync --extra dev
 uv run uvicorn main:app --reload --timeout-graceful-shutdown 5
 ```
 
-Every owner route needs the owner's sign-in cookie (`hybro_session`), on every
-install; Clerk sign-in and the `?token=` query parameter are gone, and
+Every owner route needs the owner's sign-in, on every install: the
+`hybro_session` cookie and the `X-Hybro-Browser-Token` header, whose value the
+sign-in answers with. Clerk sign-in and the `?token=` query parameter are gone, and
 `backend.auth_mode` is deprecated (see
 [configuration](../docs/configuration.md#deprecated-settings)). The owner
 account is created through the setup link or `hybro owner create`, which use

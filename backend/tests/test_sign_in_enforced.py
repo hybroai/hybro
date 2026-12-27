@@ -1,4 +1,4 @@
-"""Sign-in is enforced: the owner's cookie is the only user credential.
+"""Sign-in is enforced: the owner's sign-in is the only user credential.
 
 The app is the real one with its middleware and routes. Only the services the
 checks read are bound, so each test shows what a route refuses before any
@@ -15,7 +15,8 @@ import pytest
 
 import main
 from account.protocols import OwnerCreate
-from api_gateway.owner_session import SESSION_COOKIE
+from api_gateway.owner_session import BROWSER_TOKEN_HEADER, SESSION_COOKIE
+from common.observability.logging import StructuredFormatter
 from tests.fakes.account import MemoryAccountStore, build_service
 from tests.fakes.client import store_with_requirement
 
@@ -75,6 +76,7 @@ async def sign_in(client: httpx.AsyncClient) -> None:
     )
     assert response.status_code == 200, response.text
     assert SESSION_COOKIE in client.cookies
+    client.headers[BROWSER_TOKEN_HEADER] = response.json()["browser_token"]
 
 
 # -- No production path skips authentication ----------------------------------
@@ -105,20 +107,20 @@ def test_the_clerk_sign_in_and_query_token_are_gone():
 # -- Owner routes ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/agent/getAllAgents",
-        "/agent/getAgent/agent-1",
-        "/agent/agent-1/address",
-        "/rooms",
-        "/sessions",
-        "/sessions/usage?time_zone=UTC",
-        "/clients",
-        "/setup/status",
-        "/settings",
-    ],
-)
+OWNER_PATHS = [
+    "/agent/getAllAgents",
+    "/agent/getAgent/agent-1",
+    "/agent/agent-1/address",
+    "/rooms",
+    "/sessions",
+    "/sessions/usage?time_zone=UTC",
+    "/clients",
+    "/setup/status",
+    "/settings",
+]
+
+
+@pytest.mark.parametrize("path", OWNER_PATHS)
 async def test_owner_routes_refuse_a_request_without_the_cookie(path):
     app, _, catalog = await make_app()
     async with client_for(app) as client:
@@ -127,6 +129,63 @@ async def test_owner_routes_refuse_a_request_without_the_cookie(path):
     assert response.status_code == 401, response.text
     assert response.json()["detail"]["code"] == "not_signed_in"
     assert catalog.calls == []
+
+
+@pytest.mark.parametrize("path", [*OWNER_PATHS, "/sse/room/room-1/stream"])
+@pytest.mark.parametrize("half", ["cookie", "token"])
+async def test_owner_routes_refuse_half_a_sign_in(path, half):
+    app, _, catalog = await make_app()
+    async with client_for(app) as client:
+        await sign_in(client)
+        if half == "cookie":
+            del client.headers[BROWSER_TOKEN_HEADER]
+        else:
+            client.cookies.clear()
+        response = await client.get(f"{API}{path}")
+
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "not_signed_in"
+    assert catalog.calls == []
+
+
+async def test_the_browser_token_reaches_no_log_line(caplog):
+    app, _, _ = await make_app()
+    with caplog.at_level("DEBUG"):
+        async with client_for(app) as client:
+            await sign_in(client)
+            token = client.headers[BROWSER_TOKEN_HEADER]
+            served = await client.get(f"{API}/agent/getAllAgents")
+            client.cookies.clear()
+            refused = await client.get(f"{API}/agent/getAllAgents")
+
+    assert (served.status_code, refused.status_code) == (200, 401)
+    logged = [
+        StructuredFormatter(output_format=output_format, environment="test").format(
+            record
+        )
+        for record in caplog.records
+        for output_format in ("json", "logfmt")
+    ]
+    assert any("http_request_completed" in line for line in logged)
+    assert not any(token in line for line in logged)
+
+
+async def test_a_page_on_another_origin_may_not_send_the_browser_token():
+    """Hybro's page calls its own origin, so the preflight never allows it."""
+    app, _, _ = await make_app()
+    async with client_for(app) as client:
+        response = await client.options(
+            f"{API}/auth/browsers",
+            headers={
+                "Origin": main.settings.frontend_origins[0],
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": BROWSER_TOKEN_HEADER,
+            },
+        )
+
+    assert response.status_code == 400
+    allowed = response.headers.get("access-control-allow-headers", "").lower()
+    assert BROWSER_TOKEN_HEADER.lower() not in allowed
 
 
 @pytest.mark.parametrize("path", ["close", "questions/question-1/answer"])

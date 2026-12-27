@@ -168,12 +168,21 @@ if command == "run":
         "status": "running",
         "image": args[-1],
         "env": [args[i + 1] for i, a in enumerate(args) if a == "-e"],
-        "port": ports[0].rsplit(":", 1)[0],
+        # `docker port` prints one line for each published address.
+        "port": "\\n".join(p[: -len(":8080")] for p in ports if p.endswith(":8080")),
     }
+    refused = None
     if state.get("busy_1455") and any("1455" in p for p in ports):
+        refused = "Error: Bind for 127.0.0.1:1455 failed: port is already allocated"
+    elif state.get("no_ipv6") and any(p.startswith("[::1]") for p in ports):
+        address = next(p for p in ports if p.startswith("[::1]")).rsplit(":", 1)[0]
+        refused = f"Error: failed to bind host port {address}/tcp: {state['no_ipv6']}"
+    elif state.get("taken") in [p.rsplit(":", 1)[0] for p in ports]:
+        refused = f"Error: failed to bind host port {state['taken']}/tcp: address already in use"
+    if refused:
         containers[name] = {**container, "status": "created"}
         save()
-        fail("Error: Bind for 127.0.0.1:1455 failed: port is already allocated", 125)
+        fail(refused, 125)
     containers[name] = container
     save()
     print("0123456789ab")
@@ -327,6 +336,10 @@ def options(run: list[str], flag: str) -> list[str]:
     return [run[i + 1] for i, arg in enumerate(run) if arg == flag]
 
 
+def both_loopbacks(port: int) -> list[str]:
+    return [f"127.0.0.1:{port}:8080", f"[::1]:{port}:8080"]
+
+
 def old_release_data(cli: Cli, *, containers=("hybro-backend-1", "hybro-mongo-1")):
     cli.state["volumes"] = ["hybro_mongo_data", "hybro_room_files", "hybro_redis_data"]
     cli.state["projects"] = {"hybro": list(containers)}
@@ -370,7 +383,7 @@ def test_bare_hybro_pulls_runs_and_follows_logs(cli):
     assert ["pull", IMAGE] in cli.calls()
     run = cli.started()
     assert run[:4] == ["run", "-d", "--name", "hybro"]
-    assert options(run, "-p") == ["127.0.0.1:3000:8080", "127.0.0.1:1455:1455"]
+    assert options(run, "-p") == [*both_loopbacks(3000), "127.0.0.1:1455:1455"]
     assert options(run, "-e") == ["HYBRO_LISTEN=loopback", "HYBRO_PUBLIC_PORT=3000"]
     assert options(run, "-v") == [
         "hybro-data:/data",
@@ -503,19 +516,23 @@ def test_the_help_says_a_public_address_needs_no_flag(cli):
 
 
 @pytest.mark.parametrize(
-    ("address", "bind", "mode"),
+    ("address", "ports", "mode"),
     [
-        ("localhost", "127.0.0.1", "loopback"),
-        ("::1", "[::1]", "loopback"),
-        ("192.168.1.5", "192.168.1.5", "public"),
-        ("fd00::5", "[fd00::5]", "public"),
+        ("127.0.0.1", both_loopbacks(3000), "loopback"),
+        ("localhost", both_loopbacks(3000), "loopback"),
+        ("::1", both_loopbacks(3000), "loopback"),
+        ("0.0.0.0", ["0.0.0.0:3000:8080"], "public"),
+        ("192.168.1.5", ["192.168.1.5:3000:8080"], "public"),
+        ("fd00::5", ["[fd00::5]:3000:8080"], "public"),
     ],
 )
-def test_listen_addresses(cli, address, bind, mode):
+def test_listen_addresses(cli, address, ports, mode):
     assert cli.run("-d", "--listen", address).returncode == 0, cli.output
     run = cli.started()
-    assert options(run, "-p")[0] == f"{bind}:3000:8080"
+    assert options(run, "-p") == [*ports, "127.0.0.1:1455:1455"]
     assert f"HYBRO_LISTEN={mode}" in options(run, "-e")
+    if mode == "loopback":
+        assert "Hybro is starting at http://localhost:3000" in cli.output
 
 
 @pytest.mark.parametrize(
@@ -546,6 +563,58 @@ def test_busy_oauth_port_falls_back_to_the_paste_flow(cli):
     assert ["rm", "-f", "hybro"] in cli.calls()
     assert "ChatGPT login will use the paste flow" in cli.output
     assert cli.state["containers"]["hybro"]["status"] == "running"
+
+
+NO_IPV6 = [
+    "cannot assign requested address",
+    "can't assign requested address",
+    "address family not supported by protocol",
+]
+
+
+@pytest.mark.parametrize("reason", NO_IPV6)
+def test_a_host_without_ipv6_publishes_on_ipv4_alone(cli, reason):
+    cli.state["no_ipv6"] = reason
+    assert cli.run("-d").returncode == 0, cli.output
+    first, second = [options(call, "-p") for call in cli.runs() if "-d" in call]
+    assert first == [*both_loopbacks(3000), "127.0.0.1:1455:1455"]
+    assert second == ["127.0.0.1:3000:8080", "127.0.0.1:1455:1455"]
+    assert "paste flow" not in cli.output
+    assert "Hybro is starting at http://localhost:3000" in cli.output
+
+
+def test_no_ipv6_and_a_busy_oauth_port_together(cli):
+    cli.state |= {"no_ipv6": NO_IPV6[0], "busy_1455": True}
+    assert cli.run("-d").returncode == 0, cli.output
+    last = [options(call, "-p") for call in cli.runs() if "-d" in call][-1]
+    assert last == ["127.0.0.1:3000:8080"]
+    assert cli.output.count("paste flow") == 1
+    assert cli.state["containers"]["hybro"]["status"] == "running"
+
+
+@pytest.mark.parametrize("address", ["[::1]", "127.0.0.1"])
+def test_a_taken_port_stops_the_start_and_names_the_address(cli, address):
+    cli.state["taken"] = f"{address}:3055"
+    assert cli.run("-d", "--port", "3055").returncode == 1
+    assert len([call for call in cli.runs() if "-d" in call]) == 1
+    assert f"{address}:3055/tcp: address already in use" in cli.output
+    assert "then run: hybro start --port 3055\n" in cli.output
+    assert cli.state["containers"] == {}
+
+
+@pytest.mark.parametrize(
+    ("address", "bind"), [("0.0.0.0", "0.0.0.0"), ("fd00::5", "[fd00::5]")]
+)
+def test_a_taken_public_port_names_the_flags_to_run_again(cli, address, bind):
+    cli.state["taken"] = f"{bind}:3000"
+    assert cli.run("-d", "--listen", address).returncode == 1
+    assert f"then run: hybro start --port 3000 --listen {address}\n" in cli.output
+
+
+def test_port_1455_in_the_number_of_another_port_is_not_the_oauth_port(cli):
+    cli.state["taken"] = "[::1]:14550"
+    assert cli.run("-d", "--port", "14550").returncode == 1
+    assert "paste flow" not in cli.output
 
 
 def test_running_container_prints_its_address(cli):
@@ -922,6 +991,50 @@ def test_upgrade_recreates_a_running_container_with_its_address(cli):
     assert run[-1] == IMAGE
     calls = cli.calls()
     assert calls.index(["stop", "hybro"]) < calls.index(run)
+
+
+@pytest.mark.parametrize(
+    "port",
+    [
+        "127.0.0.1:8443",
+        "[::1]:8443",
+        "127.0.0.1:8443\n[::1]:8443",
+        "[::1]:8443\n127.0.0.1:8443",
+    ],
+)
+def test_upgrade_publishes_a_loopback_container_on_both_addresses(cli, port):
+    cli.state["volumes"] = ["hybro-data"]
+    cli.state["containers"] = {
+        "hybro": {
+            "status": "running",
+            "image": "ghcr.io/hybroai/hybro:0.2.9",
+            "port": port,
+            "env": ["HYBRO_LISTEN=loopback"],
+        }
+    }
+    assert cli.run("upgrade", "--continue").returncode == 0, cli.output
+    run = cli.started()
+    assert options(run, "-p") == [*both_loopbacks(8443), "127.0.0.1:1455:1455"]
+    assert options(run, "-e") == ["HYBRO_LISTEN=loopback", "HYBRO_PUBLIC_PORT=8443"]
+    assert "running at http://localhost:8443" in cli.output
+    assert cli.state["containers"]["hybro"]["port"] == "127.0.0.1:8443\n[::1]:8443"
+
+
+def test_upgrade_with_a_taken_loopback_port_says_how_to_start_again(cli):
+    cli.state |= {
+        "volumes": ["hybro-data"],
+        "taken": "[::1]:8443",
+        "containers": {
+            "hybro": {
+                "status": "running",
+                "image": "ghcr.io/hybroai/hybro:0.2.9",
+                "port": "127.0.0.1:8443",
+                "env": ["HYBRO_LISTEN=loopback"],
+            }
+        },
+    }
+    assert cli.run("upgrade", "--continue").returncode == 1
+    assert "hybro start --port 8443" in cli.output
 
 
 def test_upgrade_leaves_a_current_container_alone(cli):

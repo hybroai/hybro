@@ -207,6 +207,25 @@ function MarkdownOrderedList({
   )
 }
 
+/** Stands in for the page origin during server rendering, where there is no window. */
+const SERVER_RENDER_BASE = 'https://server-render.invalid/'
+
+/**
+ * The file id of an address of this Hybro's own file content, else undefined.
+ * Any other origin is not ours, also when its host or path looks like it.
+ */
+function hybroFileId(address: unknown): string | undefined {
+  if (typeof address !== 'string') return undefined
+  const base = typeof window === 'undefined' ? SERVER_RENDER_BASE : window.location.href
+  try {
+    const url = new URL(address, base)
+    if (url.origin !== new URL(base).origin) return undefined
+    return url.pathname.match(/^\/api\/v1\/files\/([a-zA-Z0-9_-]+)\/content$/)?.[1]
+  } catch {
+    return undefined
+  }
+}
+
 function MarkdownImage({
   src,
   alt,
@@ -216,32 +235,7 @@ function MarkdownImage({
 }: React.ImgHTMLAttributes<HTMLImageElement> & {
   conversationTypography: boolean
 }) {
-  let fileId: string | undefined
-  if (typeof src === 'string') {
-    const roomFilePath = /^\/api\/v1\/files\/([a-zA-Z0-9_-]+)\/content$/
-    // Path-relative only (not protocol-relative //host/...). Absolute URLs must
-    // be same-origin — never treat bare localhost-shaped hosts as room files.
-    if (src.startsWith('/') && !src.startsWith('//')) {
-      const match = src.match(roomFilePath)
-      if (match) {
-        fileId = match[1]
-      }
-    } else {
-      try {
-        const url = new URL(src)
-        const isSameOrigin =
-          typeof window !== 'undefined' && url.origin === window.location.origin
-        if (isSameOrigin) {
-          const match = url.pathname.match(roomFilePath)
-          if (match) {
-            fileId = match[1]
-          }
-        }
-      } catch {
-        // Ignore invalid URLs
-      }
-    }
-  }
+  const fileId = hybroFileId(src)
   const { objectUrl, error } = useRoomFile(fileId, Boolean(fileId))
 
   if (fileId) {
@@ -293,9 +287,6 @@ function MarkdownImage({
     />
   )
 }
-
-/** Stands in for the page origin during server rendering, where there is no window. */
-const SERVER_RENDER_BASE = 'https://server-render.invalid/'
 
 /**
  * Host of an image URL on another origin, or null for same-origin paths and
@@ -389,6 +380,9 @@ function makeComponents(
         </a>
       )
     }
+    // A browser opens a link without the page's half of the sign-in, so a link
+    // to a Hybro file would be refused. The file is listed under the answer.
+    if (hybroFileId(href)) return <>{children}</>
     return (
       <a
         href={href}

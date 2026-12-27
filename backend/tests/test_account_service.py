@@ -271,12 +271,16 @@ async def test_sign_in_returns_a_session_whose_value_is_stored_only_as_a_hash():
     (record,) = store.sessions.values()
     assert record.token_hash == hashlib.sha256(new.token.encode()).hexdigest()
     assert new.token not in record.model_dump_json()
+    # Two random halves: the cookie's, and the one Hybro's page sends itself.
+    halves = new.token.split(".")
+    assert [len(half) for half in halves] == [43, 43]
+    assert halves[0] != halves[1]
+    assert not any(half in record.model_dump_json() for half in halves)
     assert (record.user_agent, record.created_at, record.last_used_at) == (
         "Firefox",
         T0,
         T0,
     )
-    assert len(new.token) >= 43
 
 
 @pytest.mark.asyncio

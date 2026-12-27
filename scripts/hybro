@@ -93,8 +93,9 @@ Commands:
 Start options:
   -d, --detach          Run in the background
   --port <port>         Host port (default $DEFAULT_PORT)
-  --listen <address>    Address to listen on (default 127.0.0.1); another
-                        address lets other machines connect, and needs no flag
+  --listen <address>    Address to listen on (default this machine only, on
+                        127.0.0.1 and ::1); another address lets other
+                        machines connect, and needs no flag
   --insecure-no-auth    Deprecated; does nothing
   --fresh               Start with an empty volume even when 0.3 data exists
   --build               Rebuild the image (checkout only)
@@ -302,16 +303,13 @@ FRESH=0
 RECREATE=0
 BUILD_FLAG=0
 
-# Sets LISTEN_MODE and BIND (the docker -p host address) from LISTEN.
+# Sets LISTEN_MODE and BIND (the docker -p host address of a public listener)
+# from LISTEN.
 apply_listen() {
     case $LISTEN in
-    127.0.0.1 | localhost)
+    127.0.0.1 | localhost | ::1)
         LISTEN_MODE=loopback
         BIND=127.0.0.1
-        ;;
-    ::1)
-        LISTEN_MODE=loopback
-        BIND='[::1]'
         ;;
     '' | *[!0-9A-Fa-f.:]*) die "--listen needs an IP address, for example 0.0.0.0: $LISTEN" ;;
     *:*)
@@ -334,11 +332,18 @@ check_port() {
     fi
 }
 
-# run_container <publish the OAuth port: 1 or 0>
+# run_container: publishes the OAuth port when oauth=1, and a loopback listener
+# on ::1 too when ipv6=1. "localhost" names both loopback addresses, and a
+# browser may open either, so Hybro holds the port on both.
 run_container() {
-    oauth=$1
-    set -- run -d --name "$CONTAINER" -p "$BIND:$PORT:8080" \
-        -e "HYBRO_LISTEN=$LISTEN_MODE" -e "HYBRO_PUBLIC_PORT=$PORT"
+    set -- run -d --name "$CONTAINER"
+    if [ "$LISTEN_MODE" = loopback ]; then
+        set -- "$@" -p "127.0.0.1:$PORT:8080"
+        [ "$ipv6" = 1 ] && set -- "$@" -p "[::1]:$PORT:8080"
+    else
+        set -- "$@" -p "$BIND:$PORT:8080"
+    fi
+    set -- "$@" -e "HYBRO_LISTEN=$LISTEN_MODE" -e "HYBRO_PUBLIC_PORT=$PORT"
     [ "$INSECURE" = 1 ] && set -- "$@" -e HYBRO_INSECURE_NO_AUTH=1
     [ "$oauth" = 1 ] && set -- "$@" -p 127.0.0.1:1455:1455
     set -- "$@" -v "$VOLUME:/data" -v "$HYBRO_HOME:/var/lib/hybro/runtime" \
@@ -352,21 +357,34 @@ start_container() {
     if [ -n "$(container_state)" ]; then
         docker rm -f "$CONTAINER" >/dev/null || die "cannot remove the old $CONTAINER container"
     fi
-    if output=$(run_container 1 2>&1 >/dev/null); then
-        return 0
-    fi
-    case $output in
-    *1455*)
+    oauth=1
+    ipv6=1
+    while ! output=$(run_container 2>&1 >/dev/null); do
         docker rm -f "$CONTAINER" >/dev/null 2>&1
-        say "Port 1455 is in use, so ChatGPT login will use the paste flow."
-        if output=$(run_container 0 2>&1 >/dev/null); then
-            return 0
+        case $ipv6$output in
+        # This host has no ::1.
+        1*'[::1]'*'assign requested address'* | 1*'[::1]'*'address family not supported'*)
+            ipv6=0
+            continue
+            ;;
+        esac
+        case $oauth$output in
+        1*:1455[!0-9]*)
+            say "Port 1455 is in use, so ChatGPT login will use the paste flow."
+            oauth=0
+            continue
+            ;;
+        esac
+        printf '%s\n' "$output" >&2
+        err "cannot start the $CONTAINER container"
+        again="$CLI start --port $PORT"
+        if [ "$LISTEN_MODE" = public ]; then
+            address=${BIND#'['}
+            address=${address%']'}
+            again="$again --listen $address"
         fi
-        ;;
-    esac
-    docker rm -f "$CONTAINER" >/dev/null 2>&1
-    printf '%s\n' "$output" >&2
-    die "cannot start the $CONTAINER container"
+        die "Fix the problem above, then run: $again"
+    done
 }
 
 READY_TIMEOUT=180

@@ -35,7 +35,7 @@ The app talks to the backend through REST APIs and room-scoped Server-Sent Event
 | Component system | shadcn/ui with Radix primitives, `components.json`, New York style |
 | Icons | Lucide React |
 | Forms | React Hook Form + Zod |
-| Auth | The owner account: sign-in cookie, `AuthProvider` and `AuthGate` (`src/lib/auth.tsx`) |
+| Auth | The owner account: sign-in cookie and browser token (`src/lib/browser-token.ts`), `AuthProvider` and `AuthGate` (`src/lib/auth.tsx`) |
 | Server state | TanStack React Query |
 | Client state | Zustand |
 | Real-time transport | SSE over `fetch()` streaming |
@@ -734,6 +734,7 @@ Live buffer text is derived via `extractStreamTextFromArtifacts`, which concaten
 - **Render-time remark plugins** (`conversation-remark-plugins.ts`, passed to Streamdown `remarkPlugins`) operate on the mdast tree Streamdown actually renders — no remark-stringify/reparse gap. The bundle includes `remark-gfm` because Streamdown replaces (not merges) default plugins when `remarkPlugins` is set. For conversation markdown, `parseMarkdownIntoBlocksFn={(md) => [md]}` parses the full message in one pass (including during streaming) so section/list surgery is not split across Streamdown blocks. Plugin order: `remark-gfm` → `remarkSplitSectionLists` → `remarkNestAdjacentBulletLists` → `remarkCoalesceOrderedLists` → `remarkAssignOrderedListStarts`.
 - **Rehype pipeline** (`markdown-content.tsx`): custom `rehypePlugins` must include Streamdown's `defaultRehypePlugins` (`rehype-raw`, `rehype-sanitize`, `rehype-harden`) before `rehype-highlight`, because passing `rehypePlugins` replaces rather than merges defaults.
 - **Images** (`MarkdownImage` in `markdown-content.tsx`): room-file URLs load through `useRoomFile` and open in the lightbox; same-origin paths and `data:`/`blob:` URLs render directly. An image on another origin renders as a "Load image from <host>" button and is fetched only after a click (during server rendering, with no page origin to compare, every absolute URL counts as another origin), with `referrerPolicy="no-referrer"`, so an agent reply cannot reveal the viewer's IP address or reading time to a third-party server. A `<picture>` element draws only its `<img>`.
+- **Links to Hybro files**: a link in an answer to `/api/v1/files/{id}/content` on Hybro's own origin shows its label only, because a browser opens a link without the browser token. The file is listed under the answer.
 - Agent `message_text` is stored and returned by the backend as produced; markdown repair is client-side only. The frontend AST pipeline normalizes third-party agent markdown.
 - Completed agent tasks treat backend-projected `message_text` as the human-readable response and render non-text Task artifacts alongside it. Raw `TaskStatus.message` and Task history are never promoted by the client; when public `message_text` is absent, a completed text-only artifact is the fallback.
 - Agent entities keep `extend_info.public_dispatch_text`, when a stored message carries it, separately from the short `public_task_label`. The main Agent Card keeps the compact label; the expanded response detail prefers the full dispatch text in its existing collapsible task region, followed by the agent `message_text` and artifacts.
@@ -927,11 +928,15 @@ Selectors under `src/lib/selectors/` adapt store state into UI-specific slices:
 
 `src/lib/api-client.ts` is the shared fetch wrapper. It:
 
-- Sends only `Content-Type` from `getClientAuthHeaders`; the browser sends
-  the owner's `hybro_session` cookie on the same-origin request, and no
-  `Authorization` header is set. The `getToken` options that callers still
-  pass are ignored. SSE (`sse.ts`) and file downloads (`files.ts`) work the
-  same way, with no bearer header and no `?token=`.
+- Sends `Content-Type` and the page's half of the sign-in,
+  `X-Hybro-Browser-Token`, from `getClientAuthHeaders`; the browser adds the
+  other half, the owner's `hybro_session` cookie, to the same-origin request.
+  No `Authorization` header is set. The `getToken` options that callers still
+  pass are ignored. SSE (`sse.ts`) and file downloads (`files.ts`) send the
+  same two halves, with no bearer header and no `?token=`. The token is read
+  from storage for each request, so a new sign-in in another tab counts at
+  once. `tests/unit/lib/owner-request-guard.test.ts` fails when a `fetch` in
+  `src/` does not send it.
 - Supports abort signals and a default timeout.
 - Wraps HTTP failures in `ApiError`, with the parsed JSON error body in
   `details`.
@@ -1036,6 +1041,8 @@ Other library modules:
 - `plain-http.ts`: whether the page is on plain HTTP from another machine. It
   reads the browser's own location, so behind an HTTPS reverse proxy it never
   warns, whatever `backend.proxy_hops` says.
+- `browser-token.ts`: saves, forgets and sends the page's half of the sign-in
+  (see [Sign-in and setup](#sign-in-and-setup)).
 - `session-events.ts`: reports a session that ended to `AuthProvider`.
 - `log.ts`: browser logger, ring buffer, and `X-Request-ID` helpers.
 - `routes.ts`: canonical public and management route vocabulary.
@@ -1781,6 +1788,14 @@ browser; a 404 counts as done, and another error stops it.
 
 ### Sign-in and setup
 
+`POST /auth/sign-in` and `POST /auth/setup` answer with `browser_token`, which
+`src/lib/api/account.ts` saves with `src/lib/browser-token.ts` in
+`localStorage` under `hybro-browser-token`. The browser keeps that storage for
+Hybro's own address, host and port. When the browser refuses to store it, the
+form shows an error and stays, because sign-in ends in a full page load. Sign-out
+forgets it after the request, also when the request fails. A browser with the
+cookie but without the token is signed out and gets the sign-in page.
+
 `/sign-in` is the owner's email and password form. A wrong password clears the
 password field and shows the backend's message; the page points to
 `hybro owner reset-password` for a forgotten password. After sign-in it goes to
@@ -1883,8 +1898,9 @@ tests/
 
 The e2e run signs in as the owner once in `owner-sign-in.ts` (the
 `globalSetup`) with `HYBRO_TEST_OWNER_EMAIL` and `HYBRO_TEST_OWNER_PASSWORD`,
-and every page starts from that saved cookie. The `request` fixture in
-`fixtures/auth.ts` carries the cookie and the `Origin` the cross-site check
+and every page starts from that saved state: the cookie, and the browser token
+in the storage of the page's address. The `request` fixture in
+`fixtures/auth.ts` carries both and the `Origin` the cross-site check
 expects. Without the two variables the run starts signed out.
 
 Component tests run in jsdom, whose `AbortSignal` Node's `fetch` rejects. A
@@ -1892,7 +1908,7 @@ component test that lets MSW answer real API-client requests calls
 `stubFetchWithoutSignal()` in `beforeEach` and `vi.unstubAllGlobals()` in
 `afterEach`.
 
-Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), the Permissions page (`rules.spec.ts`), the Clients and Connect pages, and the search (`search.spec.ts`).
+Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), the Permissions page (`rules.spec.ts`), the Clients and Connect pages, and the search (`search.spec.ts`), and the owner's sign-in next to a server on another port (`owner-session.spec.ts`).
 
 ## 15. Current Directory Inventory
 

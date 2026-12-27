@@ -374,6 +374,9 @@ jobs:
           ./scripts/hybro start -d --build
           echo "Waiting for backend health check..."
           timeout 180s bash -c 'until curl -sf http://localhost:3100/health; do sleep 2; done'
+          # The default listener answers on both loopback addresses.
+          curl -sf --max-time 10 http://127.0.0.1:3100/health
+          curl -sf --max-time 10 -g 'http://[::1]:3100/health'
 
       # The owner's routes need sign-in, and the Client API refuses until the
       # account exists. The password is generated here, masked, and reaches
@@ -404,15 +407,20 @@ jobs:
 
       - name: Wait for the agents to register
         run: |
-          export JAR="$RUNNER_TEMP/owner-cookies"
+          export JAR="$RUNNER_TEMP/owner-cookies" HEADERS="$RUNNER_TEMP/owner-headers"
           # The body is built from the environment and sent on stdin, so the
-          # password is in no argument.
-          python3 -c 'import json, os; print(json.dumps({"email": os.environ["HYBRO_TEST_OWNER_EMAIL"], "password": os.environ["HYBRO_TEST_OWNER_PASSWORD"]}))' \
-            | curl -sf -o /dev/null -c "$JAR" -H "Origin: http://localhost:3100" -H "Content-Type: application/json" --data-binary @- http://localhost:3100/api/v1/auth/sign-in
+          # password is in no argument. The answer holds the browser token, which
+          # goes with the cookie; it is masked before it can reach the log.
+          token=$(python3 -c 'import json, os; print(json.dumps({"email": os.environ["HYBRO_TEST_OWNER_EMAIL"], "password": os.environ["HYBRO_TEST_OWNER_PASSWORD"]}))' \
+            | curl -sf -c "$JAR" -H "Origin: http://localhost:3100" -H "Content-Type: application/json" --data-binary @- http://localhost:3100/api/v1/auth/sign-in \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["browser_token"])')
+          echo "::add-mask::$token"
+          test -n "$token"
+          printf 'X-Hybro-Browser-Token: %s\n' "$token" > "$HEADERS"
           echo "Waiting for agents registration..."
-          timeout 90s bash -c 'until curl -sf -b "$JAR" "http://localhost:3100/api/v1/agent/getAllAgents?active_only=true" | grep -qi "Travel Planner"; do sleep 2; done'
-          timeout 90s bash -c 'until curl -sf -b "$JAR" "http://localhost:3100/api/v1/agent/getAllAgents?active_only=true" | grep -qi "Image Generator"; do sleep 2; done'
-          rm -f "$JAR"
+          timeout 90s bash -c 'until curl -sf -b "$JAR" -H @"$HEADERS" "http://localhost:3100/api/v1/agent/getAllAgents?active_only=true" | grep -qi "Travel Planner"; do sleep 2; done'
+          timeout 90s bash -c 'until curl -sf -b "$JAR" -H @"$HEADERS" "http://localhost:3100/api/v1/agent/getAllAgents?active_only=true" | grep -qi "Image Generator"; do sleep 2; done'
+          rm -f "$JAR" "$HEADERS"
           echo "Agents successfully registered!"
 
       # MCP passes the caller's client token on to the Client API.
@@ -491,7 +499,7 @@ jobs:
         env:
           NEXT_PUBLIC_API_BASE_URL: http://localhost:3100/api/v1
           PLAYWRIGHT_BASE_URL: http://localhost:3100
-        run: npx playwright test tests/e2e/functional-hitl-workflow.spec.ts tests/e2e/sessions.spec.ts tests/e2e/clients-table.spec.ts tests/e2e/sessions-table.spec.ts tests/e2e/agents.spec.ts tests/e2e/groups.spec.ts tests/e2e/session-page.spec.ts tests/e2e/notifications.spec.ts tests/e2e/use-case-cards.spec.ts tests/e2e/keyboard-focus.spec.ts tests/e2e/portal-routing.spec.ts tests/e2e/chat-composer.spec.ts tests/e2e/hidden-chat-tabs.spec.ts tests/e2e/model-provider-settings.spec.ts tests/e2e/account.spec.ts tests/e2e/instance-settings.spec.ts tests/e2e/mcp-connection.spec.ts tests/e2e/rules.spec.ts tests/e2e/search.spec.ts
+        run: npx playwright test tests/e2e/functional-hitl-workflow.spec.ts tests/e2e/sessions.spec.ts tests/e2e/clients-table.spec.ts tests/e2e/sessions-table.spec.ts tests/e2e/agents.spec.ts tests/e2e/groups.spec.ts tests/e2e/session-page.spec.ts tests/e2e/notifications.spec.ts tests/e2e/use-case-cards.spec.ts tests/e2e/keyboard-focus.spec.ts tests/e2e/portal-routing.spec.ts tests/e2e/chat-composer.spec.ts tests/e2e/hidden-chat-tabs.spec.ts tests/e2e/model-provider-settings.spec.ts tests/e2e/account.spec.ts tests/e2e/instance-settings.spec.ts tests/e2e/mcp-connection.spec.ts tests/e2e/rules.spec.ts tests/e2e/search.spec.ts tests/e2e/owner-session.spec.ts
 
       - name: Dump Container and Mock LLM Logs on Failure
         if: failure()

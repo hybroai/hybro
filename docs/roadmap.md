@@ -264,7 +264,7 @@ Nothing depends on an authentication mode or on how the instance was started.
      routes. The Panel's cookie replaces it.
    - the rule that a listener on another address needs Clerk, and the rule that
      leaves `/mcp` out on such a listener. `--listen` stays as a networking
-     option with its default, `127.0.0.1`.
+     option with its default, this machine only.
 
    The Clerk sign-in itself, and `?token=` with it, stop working in one step,
    in the release that enforces the owner's sign-in, with no deprecation
@@ -1138,6 +1138,23 @@ In this order, one pull request each unless noted:
 Public API routes and MCP tools keep their names. An old page address redirects for at
 least one release. The route rules of phase 6 need an order, which the new Permissions
 page does not show; phase 6 adds it back for them.
+
+## Between phases 5 and 6: The sign-in belongs to Hybro's own address
+
+**Goal.** The owner's sign-in works from the address Hybro is opened at, host and port,
+and from no other. A cookie covers every port of a host, so the sign-in gets a second
+half that the browser keeps for one address.
+
+- `POST /auth/sign-in` and `POST /auth/setup` answer with `browser_token`. Every route
+  that needs the owner's sign-in needs the cookie and this token, in the header
+  `X-Hybro-Browser-Token`.
+- The cookie alone stops working with no deprecated release. This is an exception to the
+  deprecation rule in "How we move", decided by the owner on 2026-12-26: accepting the
+  old form as well would leave the sign-in as it was.
+
+**What a client or the owner can notice.** Every browser signs in once more after the
+upgrade. A script that signs in as the owner must send the header. Client tokens and the
+routes that take them stay as they are.
 
 ## Phase 6: Build what does not exist yet
 

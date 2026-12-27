@@ -500,6 +500,9 @@ def caddyfile(
         "\tlog_append path {http.request.uri.path}",
         "\t@static path /_next/static/*",
         "\tlog_skip @static",
+        # Only Hybro's own pages may show Hybro in a frame. "+" adds a line and
+        # keeps a policy that a service behind Caddy sets.
+        "\theader +Content-Security-Policy \"frame-ancestors 'self'\"",
     ]
     if listener.mode == "loopback":
         # A DNS-rebound request carries the attacker's host name. Any port is
