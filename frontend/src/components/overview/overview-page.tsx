@@ -4,14 +4,14 @@ import Link from 'next/link'
 import type { ReactNode } from 'react'
 import { ChevronRight, Plus, RefreshCw } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { AgentIcon } from '@/components/agent-icon'
+import { Avatar } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { StatusIndicator } from '@/components/status-indicator'
 import { MiniTopology } from './mini-topology'
 import { OverviewSetupBanner } from '@/components/setup/setup-banner'
 import { TokenRequirementNotice } from '@/components/connect/token-requirement'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { cn } from '@/lib/utils'
 import { useNetworks } from '@/hooks/useNetworks'
 import { useRoomHistory } from '@/hooks/useRoomHistory'
@@ -224,8 +224,7 @@ export function OverviewPage() {
                 <Link href={routes.networkAgent(agent.id)} className={ROW}>
                   <span className="flex min-w-0 items-center gap-3">
                     <Avatar className="size-8 rounded-lg">
-                      <AvatarImage src={agent.iconUrl || getAgentAvatarUri(agent.id)} alt="" />
-                      <AvatarFallback className="rounded-lg bg-muted text-[11px]">{agent.name.slice(0, 2).toUpperCase()}</AvatarFallback>
+                      <AgentIcon agentId={agent.id} icon={agent.iconUrl} />
                     </Avatar>
                     <span className="truncate text-sm font-medium">{agent.name}</span>
                   </span>

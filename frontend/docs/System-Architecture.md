@@ -1008,7 +1008,14 @@ Other library modules:
 - `agent-inventory.ts`: shared registered/discovered inventory merge and visibility
   policy for the Agents page and Network graph.
 - `system-agents.ts`: system/supervisor agent classification.
-- `agent-avatar.ts`, `agent-icon-utils.ts`, `file-icon-utils.ts`: display helpers.
+- `agent-avatar.ts`: an agent's robot picture, and which `icon_url` values count
+  as its own icon (whole `http:`, `https:`, and `data:image/` addresses).
+  `components/agent-icon.tsx` shows the icon, and the robot until it has loaded
+  or when it fails; the composer builds its mentions the same way. Icons
+  load without a referrer, and from another origin without credentials
+  (`crossorigin="anonymous"`), so such an icon shows only when its server sends
+  `Access-Control-Allow-Origin`.
+- `agent-icon-utils.ts`, `file-icon-utils.ts`: display helpers.
 - `api/files.ts` and `hooks/useRoomFile.ts`: authenticated room-file upload,
   download, and preview blob lifecycle. The authenticated same-origin download
   path uses the validated JSON `api_prefix` shared with the Next rewrite.

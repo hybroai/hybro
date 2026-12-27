@@ -26,6 +26,7 @@ import { useAuth } from "@/lib/auth"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardFooter, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
+import { AgentIcon } from "@/components/agent-icon"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Separator } from "@/components/ui/separator"
 import { Badge } from "@/components/ui/badge"
@@ -375,12 +376,8 @@ export default function ConsumerAgentProfilePage() {
         {/* ── Hero ── */}
         <div className="space-y-5">
           <div className="flex items-start gap-5">
-            <Avatar className={cn("h-24 w-24 shrink-0 rounded-xl", !isActive && "grayscale opacity-60")}>
-              <AvatarImage src={card.icon_url || undefined} alt={card.name} />
-              <AvatarFallback className="rounded-none p-0 overflow-hidden">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={getAgentAvatarUri(agentId)} alt={card.name} className="h-full w-full" />
-              </AvatarFallback>
+            <Avatar className={cn("h-24 w-24 shrink-0 rounded-xl bg-muted", !isActive && "grayscale opacity-60")}>
+              <AgentIcon agentId={agentId} icon={card.icon_url} alt={card.name} />
             </Avatar>
 
             <div className="space-y-2 min-w-0">

@@ -2,14 +2,14 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Info } from 'lucide-react'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { AgentIcon } from '@/components/agent-icon'
+import { Avatar } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { StatusIndicator } from '@/components/status-indicator'
 import { agentStatusView } from '@/lib/status'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { scopeKey, type NetworkScope, type NetworkUrlState, type StructureLayout } from '@/lib/network-url-state'
 import { buildStructureGroups, DEFAULT_STRUCTURE_SORT, scopeCounts, type StructureSort } from '@/lib/structure-groups'
 import { cn } from '@/lib/utils'
@@ -141,8 +141,7 @@ export function StructureView({ agents, networks, state, onChange, details }: {
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     <Avatar className="size-7 rounded-md">
-                      <AvatarImage src={row.agent.iconUrl || getAgentAvatarUri(row.agent.id)} alt="" />
-                      <AvatarFallback className="rounded-md bg-muted text-[11px]">{row.agent.name.slice(0, 2).toUpperCase()}</AvatarFallback>
+                      <AgentIcon agentId={row.agent.id} icon={row.agent.iconUrl} />
                     </Avatar>
                     <span className="min-w-0">
                       <span className="block truncate text-sm font-medium">{row.agent.name}</span>

@@ -3,7 +3,8 @@
 import { useId, useMemo, useState } from 'react'
 import { RotateCw, Search, X } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { AgentIcon } from '@/components/agent-icon'
+import { Avatar } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -11,7 +12,6 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { StatusIndicator } from '@/components/status-indicator'
 import { agentStatusView } from '@/lib/status'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { placeholderAgent } from '@/lib/network-agent'
 import { cn } from '@/lib/utils'
 import type { AgentPickerProps, NetworkAgent } from './types'
@@ -128,8 +128,7 @@ export function AgentPicker({
               )}
             >
               <Avatar className={cn('size-8 rounded-md', unavailable && 'grayscale')}>
-                <AvatarImage src={agent.iconUrl || getAgentAvatarUri(agent.id)} alt="" />
-                <AvatarFallback className="rounded-md bg-muted text-[11px]">{agent.name.slice(0, 2).toUpperCase()}</AvatarFallback>
+                <AgentIcon agentId={agent.id} icon={agent.iconUrl} />
               </Avatar>
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-center gap-2">

@@ -67,6 +67,7 @@ describe("UseCaseCard", () => {
 
   it("resolves avatar from catalog iconUrl", () => {
     const { container } = render(<UseCaseCard template={template} catalog={catalog} onClick={vi.fn()} />)
+    fireEvent.load(container.querySelector('img[src="https://example.com/a1.png"]')!)
     const imgs = container.querySelectorAll("img")
     // Agent One has iconUrl from catalog, Agent Two uses dicebear fallback
     expect(imgs.length).toBe(2)

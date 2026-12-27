@@ -4,13 +4,13 @@ import { useMemo, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Check, Copy, ExternalLink, Pencil, Plug, Trash2, X } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { AgentIcon } from '@/components/agent-icon'
+import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { StatusIndicator } from '@/components/status-indicator'
 import { agentStatusView, inactiveReasonText } from '@/lib/status'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { routes } from '@/lib/routes'
 import { cn } from '@/lib/utils'
 import { AddToSubnetMenu } from './add-to-subnet-menu'
@@ -69,8 +69,9 @@ export function NetworkDetailsPanel({
     >
       <div className="flex items-start gap-3 border-b px-4 py-4">
         <Avatar className="size-10 rounded-md">
-          {isAgent ? <AvatarImage src={selection.agent.iconUrl || getAgentAvatarUri(selection.agent.id)} alt="" /> : null}
-          <AvatarFallback className={cn('rounded-md text-xs font-medium', isAgent ? 'bg-muted' : 'bg-primary/10 text-primary')}>{initials(title)}</AvatarFallback>
+          {isAgent
+            ? <AgentIcon agentId={selection.agent.id} icon={selection.agent.iconUrl} />
+            : <AvatarFallback className="rounded-md bg-primary/10 text-xs font-medium text-primary">{initials(title)}</AvatarFallback>}
         </Avatar>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold" title={title}>{title}</h2>
@@ -134,8 +135,7 @@ export function NetworkDetailsPanel({
                     return (
                       <li key={id} className="network-member-row">
                         <Avatar className="size-7 rounded-md">
-                          <AvatarImage src={agent?.iconUrl || getAgentAvatarUri(id)} alt="" />
-                          <AvatarFallback className="rounded-md bg-muted text-[11px]">{initials(agent?.name ?? id)}</AvatarFallback>
+                          <AgentIcon agentId={id} icon={agent?.iconUrl} />
                         </Avatar>
                         <span className="min-w-0 flex-1 truncate text-sm font-medium" title={agent?.name ?? id}>{agent?.name ?? id}</span>
                         <StatusIndicator view={agentStatusView(agent?.status ?? 'unknown', agent?.inactiveReason)} />
