@@ -172,7 +172,7 @@ export function SetupForm() {
       ) : accountExists ? (
         <>
           <CardHeader>
-            <CardTitle>Hybro is already set up</CardTitle>
+            <CardTitle className="font-title text-[23px] leading-[1.3] font-normal">Hybro is already set up</CardTitle>
             <CardDescription>This link can no longer be used. Sign in with the owner account.</CardDescription>
           </CardHeader>
           <CardContent>
@@ -184,12 +184,12 @@ export function SetupForm() {
       ) : code === '' ? (
         <>
           <CardHeader>
-            <CardTitle>Open your setup link</CardTitle>
+            <CardTitle className="font-title text-[23px] leading-[1.3] font-normal">Open your setup link</CardTitle>
             <CardDescription>Paste the setup link to continue.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <PlainHttpWarning />
-            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            {error && <p role="alert" className="text-sm text-status-error">{error}</p>}
             <p className="text-sm text-muted-foreground">
               Copy the setup link from the terminal where Hybro is running and paste it here. It ends
               with <code>/setup#…</code>.
@@ -213,7 +213,7 @@ export function SetupForm() {
                   autoComplete="off"
                   spellCheck={false}
                   required
-                  className="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 flex min-h-20 w-full rounded-md border bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:ring-[3px]"
+                  className="border-input placeholder:text-muted-foreground flex min-h-20 w-full rounded-md border bg-muted px-3 py-2 text-sm"
                 />
               </FormGroup>
               <Button type="submit" className="w-full" disabled={paste.trim() === ''}>
@@ -236,7 +236,7 @@ export function SetupForm() {
       ) : (
         <>
           <CardHeader>
-            <CardTitle>Create your owner account</CardTitle>
+            <CardTitle className="font-title text-[23px] leading-[1.3] font-normal">Create your owner account</CardTitle>
             <CardDescription>You will use this account to sign in to Hybro.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -262,7 +262,7 @@ export function SetupForm() {
               >
                 <PasswordInput id="confirm" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" required />
               </FormGroup>
-              {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+              {error && <p role="alert" className="text-sm text-status-error">{error}</p>}
               <LoadingButton type="submit" className="w-full" disabled={!canSubmit} loading={busy}>
                 Create account
               </LoadingButton>

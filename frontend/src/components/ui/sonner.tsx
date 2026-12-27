@@ -4,17 +4,20 @@ import { useTheme } from "next-themes"
 import { Toaster as Sonner, ToasterProps } from "sonner"
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  const { theme = "system" } = useTheme()
+  const { resolvedTheme } = useTheme()
 
   return (
     <Sonner
-      theme={theme as ToasterProps["theme"]}
+      // A toast is dark on a light page and light on a dark one, so its own
+      // text and close button take the colors of the other theme.
+      theme={resolvedTheme === "dark" ? "light" : "dark"}
       className="toaster group"
       style={
         {
-          "--normal-bg": "var(--popover)",
-          "--normal-text": "var(--popover-foreground)",
-          "--normal-border": "var(--border)",
+          "--normal-bg": "hsl(var(--color-primary))",
+          "--normal-text": "hsl(var(--color-primary-foreground))",
+          "--normal-border": "hsl(var(--color-primary))",
+          fontFamily: "inherit",
         } as React.CSSProperties
       }
       {...props}

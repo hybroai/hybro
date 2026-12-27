@@ -23,8 +23,7 @@ describe('mapAgentDisplayProps', () => {
     const entity = asEntity(createTaskMessage(TASK_STATE.SUBMITTED, { senderName: 'Analyst' }))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Working')
-    expect(result.tone).toBe('accent')
-    expect(result.isAnimated).toBe(true)
+    expect(result.tone).toBe('running')
     expect(result.ariaLabel).toBe('Analyst — Working')
   })
 
@@ -32,15 +31,13 @@ describe('mapAgentDisplayProps', () => {
     const entity = asEntity(createTaskMessage(TASK_STATE.WORKING, { content: '' }))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Working')
-    expect(result.isAnimated).toBe(true)
   })
 
   it('returns Streaming for working status with content', () => {
     const entity = asEntity(createTaskMessage(TASK_STATE.WORKING, { content: 'partial response...' }))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Streaming')
-    expect(result.tone).toBe('accent')
-    expect(result.isAnimated).toBe(true)
+    expect(result.tone).toBe('running')
   })
 
   it('returns Completed with relative time for completed status', () => {
@@ -49,29 +46,28 @@ describe('mapAgentDisplayProps', () => {
     }))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toMatch(/^Completed/)
-    expect(result.tone).toBe('muted')
-    expect(result.isAnimated).toBe(false)
+    expect(result.tone).toBe('done')
   })
 
   it('returns Failed for failed status', () => {
     const entity = asEntity(createTaskMessage(TASK_STATE.FAILED))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Failed')
-    expect(result.tone).toBe('danger')
+    expect(result.tone).toBe('failed')
   })
 
   it('returns Rejected for rejected status', () => {
     const entity = asEntity(createTaskMessage(TASK_STATE.REJECTED))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Rejected')
-    expect(result.tone).toBe('danger')
+    expect(result.tone).toBe('failed')
   })
 
-  it('returns Canceled with neutral tone for canceled status', () => {
+  it('returns Canceled as stopped, not failed, for canceled status', () => {
     const entity = asEntity(createTaskMessage(TASK_STATE.CANCELED))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Canceled')
-    expect(result.tone).toBe('neutral')
+    expect(result.tone).toBe('stopped')
   })
 
   it('returns Needs Input for input-required status', () => {
@@ -80,16 +76,14 @@ describe('mapAgentDisplayProps', () => {
     }))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Needs Input')
-    expect(result.tone).toBe('warning')
-    expect(result.isAnimated).toBe(true)
+    expect(result.tone).toBe('question')
   })
 
   it('keeps input-required as Working until a HITL request exists', () => {
     const entity = asEntity(createTaskMessage(TASK_STATE.INPUT_REQUIRED))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Working')
-    expect(result.tone).toBe('accent')
-    expect(result.isAnimated).toBe(true)
+    expect(result.tone).toBe('running')
   })
 
   it('returns Auth Required for auth-required status', () => {
@@ -98,8 +92,7 @@ describe('mapAgentDisplayProps', () => {
     }))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Auth Required')
-    expect(result.tone).toBe('warning')
-    expect(result.isAnimated).toBe(false)
+    expect(result.tone).toBe('question')
   })
 
   it('returns Policy Required for policy-required status', () => {
@@ -108,17 +101,15 @@ describe('mapAgentDisplayProps', () => {
     }))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Policy Required')
-    expect(result.tone).toBe('warning')
-    expect(result.isAnimated).toBe(false)
+    expect(result.tone).toBe('waiting')
     expect(result.ariaLabel).toBe('Test Agent — Policy Required')
   })
 
-  it('returns Expired for expired status', () => {
+  it('returns Expired as stopped, not in the green of a completed call', () => {
     const entity = asEntity(createTaskMessage(TASK_STATE.EXPIRED))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Expired')
-    expect(result.tone).toBe('muted')
-    expect(result.isAnimated).toBe(false)
+    expect(result.tone).toBe('stopped')
     expect(result.ariaLabel).toBe('Test Agent — Expired')
   })
 
@@ -126,6 +117,6 @@ describe('mapAgentDisplayProps', () => {
     const entity = asEntity(createTaskMessage(TASK_STATE.UNKNOWN))
     const result = mapAgentDisplayProps(entity)
     expect(result.label).toBe('Working')
-    expect(result.tone).toBe('accent')
+    expect(result.tone).toBe('running')
   })
 })

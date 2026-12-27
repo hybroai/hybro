@@ -26,10 +26,6 @@ export interface AuthUser {
   firstName: string
   username: null
   primaryEmailAddress: { emailAddress: string }
-  imageUrl: string
-  /** The owner account cannot delete itself; the danger zone stays hidden. */
-  deleteSelfEnabled: false
-  delete: () => Promise<void>
 }
 
 function toUser(owner: OwnerProfile): AuthUser {
@@ -39,11 +35,6 @@ function toUser(owner: OwnerProfile): AuthUser {
     firstName: owner.name.split(/\s+/)[0] ?? owner.name,
     username: null,
     primaryEmailAddress: { emailAddress: owner.email },
-    imageUrl: '',
-    deleteSelfEnabled: false,
-    delete: async () => {
-      throw new Error('The owner account cannot be deleted.')
-    },
   }
 }
 

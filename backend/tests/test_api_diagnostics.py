@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, cast
 
 import pytest
 from fastapi import FastAPI
@@ -12,6 +13,8 @@ from fastapi.testclient import TestClient
 from api_gateway.owner_session import get_optional_user
 from api_gateway.routes.diagnostics_routes import router
 from common.auth import ClerkUser
+from common.observability.logging import StructuredFormatter
+from common.observability.sinks import RingBufferSink, SinkHandler
 from diagnostics.models import (
     DiagnosticPage,
     DiagnosticRecord,
@@ -20,6 +23,8 @@ from diagnostics.models import (
     ServiceSection,
 )
 from diagnostics.protocols import InvalidCursor, StoreUnavailable
+from diagnostics.repository.mongo import DiagnosticsMongoRepository
+from diagnostics.service import DiagnosticsService, SnapshotSources
 
 TOKEN = "a" * 64
 HEADER = "X-Hybro-Diagnostics-Token"
@@ -256,6 +261,53 @@ def test_post_is_405(path):
     client, _ = _client(_Access(), user="admin")
 
     assert client.post(path, headers={HEADER: TOKEN}).status_code == 405
+
+
+def test_a_written_entry_reads_without_secrets_or_addresses():
+    ring = RingBufferSink()
+    handler = SinkHandler(
+        StructuredFormatter(output_format="json", environment="test"), ring
+    )
+    handler.add_sink(ring.accept)
+    sentinel = "PRIVATE_SENTINEL"
+    address = f"https://agent.example/k/{sentinel}?key={sentinel}"
+    record = logging.LogRecord("httpx", logging.WARNING, __file__, 1, "x", (), None)
+    record.__dict__.update(
+        client_token=sentinel,
+        headers={"Authorization": sentinel},
+        agent_url=address,
+        details=f"Bearer {sentinel}; Cookie: a={sentinel}",
+        reason=f"No answer from {address}",
+        agent_id="a1",
+    )
+    handler.emit(record)
+
+    async def unused():
+        raise AssertionError
+
+    access = DiagnosticsService(
+        SnapshotSources(unused, unused, unused, unused, unused),
+        repository=cast(DiagnosticsMongoRepository, None),
+        ring=ring,
+        token=TOKEN,
+        auth_mode="account",
+        version="0.5.1",
+        instance_id="ab12cd34",
+        environment="test",
+        log_level=lambda: "INFO",
+        log_format="json",
+        started_at=T0,
+    )
+    client, _ = _client(cast(_Access, access), user="owner")
+
+    response = client.get(LOGS, params={"source": "memory"})
+
+    [item] = response.json()["items"]
+    assert item["fields"]["agent_id"] == "a1"
+    assert item["fields"]["agent_url"] == "[REDACTED]"
+    assert item["fields"]["reason"] == "No answer from [REDACTED]"
+    assert sentinel not in response.text
+    assert "agent.example" not in response.text
 
 
 def test_openapi_does_not_advertise_the_token_header():

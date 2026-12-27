@@ -20,11 +20,11 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
-## Subnet canvas
+## Groups map
 
-The `/network` canvas opens at 141% zoom. Use the zoom controls to change the scale,
-or **Fit all** (keyboard `0`) to fit every node and label in the available space.
-**New subnet** uses the shared shadcn Button and opens the subnet management dialog.
+`/groups?view=map` shows the groups and their agents. It opens with every ball and
+name in view, at most at 141%. Use the buttons to zoom, or **Show all** (keyboard `0`)
+to see everything again. **Reset layout** places the balls anew.
 
 ## Learn More
 

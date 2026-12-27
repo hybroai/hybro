@@ -1198,7 +1198,7 @@ const TODAYS_ANSWERED_CARD = {
   hitlPrompt: 'Which island?',
   hitlPromptType: 'text',
   hitlChoices: null,
-  hitlPresentation: { required: true, allowOther: false },
+  hitlPresentation: { allowOther: false },
   hitlResolved: true,
   hitlInteractionId: 'interaction-1',
   hitlInteractionStatus: 'open',

@@ -1,8 +1,13 @@
+import { Suspense } from 'react'
 import type { Metadata } from 'next'
+import { SystemPage } from '@/components/settings/system-page'
 
 export const metadata: Metadata = { title: 'System · Settings – Hybro' }
 
-// The section renders in the Settings layout (SettingsPanes), so it stays mounted across tabs.
 export default function SystemSettingsPage() {
-  return null
+  return (
+    <Suspense fallback={null}>
+      <SystemPage />
+    </Suspense>
+  )
 }

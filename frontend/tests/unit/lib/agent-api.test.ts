@@ -7,7 +7,7 @@ import {
   registerAgent,
   getAgentsByProviderId,
   deleteAgent,
-  getAgentCardFromUrl,
+  getAgentAddress,
   getAgent,
   getAllAgents,
 } from '@/lib/api/agent'
@@ -131,37 +131,16 @@ describe('Agent API', () => {
     })
   })
 
-  // ─── getAgentCardFromUrl ─────────────────────────────────────
+  // ─── getAgentAddress ─────────────────────────────────────────
 
-  describe('getAgentCardFromUrl', () => {
-    it('should POST to /getAgentCardFromUrl with the request body', async () => {
-      let capturedBody: Record<string, unknown> | null = null
-      server.use(
-        http.post(`${BASE}/getAgentCardFromUrl`, async ({ request }) => {
-          capturedBody = (await request.json()) as Record<string, unknown>
-          return HttpResponse.json({
-            success: true,
-            agents: [{ agent_id: 'found-1' }],
-          })
-        }),
-      )
+  it('should GET the address of one agent, whatever its id', async () => {
+    server.use(
+      http.get(`${BASE}/:agentId/address`, ({ params }) =>
+        HttpResponse.json({ address: `for ${params.agentId}` }),
+      ),
+    )
 
-      const req = { url: 'http://agent.example.com' }
-      const result = await getAgentCardFromUrl(req as never)
-
-      expect(result.success).toBe(true)
-      expect(capturedBody).toMatchObject(req)
-    })
-
-    it('should handle server errors', async () => {
-      server.use(
-        http.post(`${BASE}/getAgentCardFromUrl`, () =>
-          HttpResponse.json({ error: 'fail' }, { status: 500 }),
-        ),
-      )
-
-      await expect(getAgentCardFromUrl({} as never)).rejects.toThrow()
-    })
+    expect(await getAgentAddress('a/b?c')).toEqual({ address: 'for a/b?c' })
   })
 
   // ─── getAgent ────────────────────────────────────────────────

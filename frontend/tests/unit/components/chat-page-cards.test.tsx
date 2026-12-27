@@ -18,7 +18,6 @@ const presetTeam = {
 }
 const mockEnsureUseCaseTeam = vi.fn().mockResolvedValue(presetTeam)
 const mockCreateAndNavigate = vi.fn().mockResolvedValue(true)
-const mockLoadAvailableAgents = vi.fn()
 
 function makeAgent(id: string, name: string): Agent {
   return createAgent({ agent_id: id, name })
@@ -77,9 +76,9 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }))
 
-// Mock the subnet dialog host to avoid rendering complexity
-vi.mock("@/components/subnets/subnet-dialog-host", () => ({
-  SubnetDialogHost: () => null,
+// Its own tests cover the window of the group picker.
+vi.mock("@/components/groups/group-windows", () => ({
+  PickedGroupWindow: () => null,
 }))
 
 // Dynamic import of the page component (after mocks are set up)
@@ -100,7 +99,6 @@ beforeEach(async () => {
     selectedGroup: "all_agents",
     isOverride: false,
     resolvedTargetMode: { message_target_mode: "all_agents" },
-    groupManagementOpen: false,
     groupAction: null,
     handleGroupsChange: vi.fn(),
     handleCreateGroup: vi.fn(),
@@ -109,10 +107,7 @@ beforeEach(async () => {
     handleGroupCreated: vi.fn(),
     handleGroupChange: vi.fn(),
     handleClearOverride: vi.fn(),
-    setGroupManagementOpen: vi.fn(),
     setGroupAction: vi.fn(),
-    loadAvailableAgents: mockLoadAvailableAgents,
-    setAvailableAgents: vi.fn(),
   }
   const mod = await import("@/app/(portal)/chat/page")
   ChatPage = mod.default
@@ -167,7 +162,7 @@ describe("Chat page — model provider gating", () => {
     const { container } = render(<ChatPage />)
     const banner = await screen.findByTestId("setup-banner")
     expect(banner).toHaveTextContent("Connect a model provider")
-    expect(banner).toHaveTextContent("Room Chat needs a model to plan and answer. This stays until a provider works.")
+    expect(banner).toHaveTextContent("Chat needs a model to plan and answer. This stays until a provider works.")
     expect(banner).toHaveAttribute("data-tone", "warning")
     expect(screen.getByRole("link", { name: "Set up provider" })).toHaveAttribute("href", "/settings/model-provider")
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull()
@@ -181,7 +176,7 @@ describe("Chat page — model provider gating", () => {
     const { container } = render(<ChatPage />)
     const banner = await screen.findByTestId("setup-banner")
     expect(banner).toHaveTextContent("ChatGPT sign-in expired")
-    expect(banner).toHaveTextContent("Room Chat is paused. Existing chats are kept; sign in again to continue.")
+    expect(banner).toHaveTextContent("Chat is paused. Your chats are kept; sign in again to go on.")
     expect(banner).toHaveAttribute("data-tone", "error")
     expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/settings/model-provider")
     expect(container.querySelector('[contenteditable="false"]')).not.toBeNull()
@@ -351,6 +346,5 @@ describe("Chat page — Use Case Cards integration", () => {
     })
     expect(screen.queryByText("Failed to load agents")).toBeNull()
     expect(screen.queryByText("Retry")).toBeNull()
-    expect(mockLoadAvailableAgents).not.toHaveBeenCalled()
   })
 })

@@ -12,9 +12,10 @@ from common.observability.logging import StructuredFormatter
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
-# The events retained by the diagnostics store. Per-call transport events
-# (http_request_completed, llm_call_completed, a2a_call_completed) are not
-# system events: they would evict the lifecycle history.
+# The events retained by the diagnostics store. The end of each step's work is
+# one of them, so the log page says what the agents did. Per-call transport events
+# (http_request_completed, llm_call_completed, a2a_call_completed) are not: they
+# would evict the lifecycle history.
 SYSTEM_EVENTS = frozenset(
     {
         "startup_completed",
@@ -32,6 +33,7 @@ SYSTEM_EVENTS = frozenset(
         "client_token_not_required_on_public_listener",
         "released_sessions_copied",
         "released_sessions_deleted",
+        "step_call_ended",
     }
 )
 

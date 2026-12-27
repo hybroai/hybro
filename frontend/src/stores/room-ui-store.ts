@@ -1,15 +1,18 @@
 import { create } from 'zustand'
 import type { Agent } from '@/lib/types/agent'
+import type { AgentGroup } from '@/lib/types/agent-group'
 import type { PendingAttachment } from '@/lib/types/attachments'
 import type { AgentScopeInput, ExecutionMode } from '@/lib/types/request'
 import type { ConversationScrollSnapshot } from '@/lib/conversation/conversation-scroll'
 
-/** One-shot handoff from an Agent detail page to the new-chat composer. */
+/** One-shot handoff from the page of an agent or a group to the new-chat composer. */
 export interface PendingChatHandoff {
   /** Prefill text only — not an @mention. */
   draft: string
   /** Seed room membership with these agents (single-agent chat ≠ mention). */
   seedAgents?: Agent[]
+  /** The group the chat starts with. */
+  seedGroup?: AgentGroup
 }
 
 type ConversationId = string
@@ -75,7 +78,7 @@ interface RoomUiState {
   rooms: Record<ConversationId, RoomFlags>
   /** Pending initial messages for rooms (replaces sessionStorage) */
   pendingRoomData: Record<ConversationId, PendingRoomData>
-  /** One-shot handoff from an Agent detail page to the new-chat composer. */
+  /** One-shot handoff from the page of an agent or a group to the new-chat composer. */
   pendingChatHandoff: PendingChatHandoff | null
   localSendSeqByRoom: Record<ConversationId, number>
   initialHydrationSeqByRoom: Record<ConversationId, number>

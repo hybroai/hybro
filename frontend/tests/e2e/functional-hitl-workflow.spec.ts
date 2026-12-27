@@ -144,6 +144,23 @@ async function autoRespondHitlViaUiIfPresent(
   }
 }
 
+/** Answers the first question of a chat from the Overview, in Notifications. */
+async function answerInNotifications(page: Page, conversationId: string, questions: number, answerText: string) {
+  await page.goto('/')
+  await page.getByRole('button', { name: /^Notifications, \d+ waiting/ }).click({ timeout: 45_000 })
+  const card = page.getByRole('dialog', { name: 'Notifications' }).getByRole('listitem')
+    .filter({ has: page.locator(`a[href="/room/${conversationId}"]`) }).first()
+  for (let question = 1; question <= questions; question += 1) {
+    const text = card.getByPlaceholder('Type your answer…')
+    const choice = card.getByRole('radio').or(card.getByRole('checkbox')).first()
+    await expect(text.or(choice).first()).toBeVisible({ timeout: 30_000 })
+    if (await text.isVisible()) await text.fill(answerText)
+    else await choice.check()
+    await card.getByRole('button', { name: question < questions ? 'Next' : 'Send', exact: true }).click()
+  }
+  await expect(card.getByRole('status')).toHaveText('Answer sent.', { timeout: 180_000 })
+}
+
 function conversationTimeline(page: Page) {
   return page.locator('.conversation-turn-content')
 }
@@ -172,6 +189,11 @@ test.describe('Functional HITL & Timeline Hydration Flow', () => {
   }) => {
     test.setTimeout(480_000)
     const travelAgentId = await getTravelPlannerAgentId(request)
+    const bell = page.getByRole('button', { name: /^Notifications/ })
+    const lists = ['sessions', 'rooms'].map(name => page.waitForResponse(response => response.url().includes(`/api/v1/${name}`)))
+    await page.goto('/')
+    await Promise.all(lists)
+    const bellBefore = await bell.getAttribute('aria-label')
 
     const createResp = await request.post(`${BACKEND_URL}/rooms`, {
       data: {
@@ -218,7 +240,7 @@ test.describe('Functional HITL & Timeline Hydration Flow', () => {
     // so a user-facing question is not guaranteed; answer it when one appears.
     const pendingRequests = await pollPendingHitl(request, conversationId)
     // An interaction may ask several questions; answer each one as a single
-    // batch, as the room UI does.
+    // batch, as the room UI does: the first one in Notifications, the others over the API.
     if (pendingRequests.length === 0) {
       test.info().annotations.push({
         type: 'hitl',
@@ -231,7 +253,12 @@ test.describe('Functional HITL & Timeline Hydration Flow', () => {
       const key = `${String(req.interaction_id)}@${String(req.interaction_version)}`
       byInteraction.set(key, [...(byInteraction.get(key) ?? []), req])
     }
-    for (const reqs of byInteraction.values()) {
+    const [first, ...others] = byInteraction.values()
+    if (first) {
+      await answerInNotifications(page, conversationId, first.length, answerText)
+      await page.goto(`/room/${conversationId}`)
+    }
+    for (const reqs of others) {
       const interactionId = String(reqs[0].interaction_id)
       const submitResp = await request.post(`${BACKEND_URL}/rooms/${conversationId}/hitl/respond-batch`, {
         data: {
@@ -259,5 +286,6 @@ test.describe('Functional HITL & Timeline Hydration Flow', () => {
       return findTerminalSynthesis(messages, clientRequestId)
     }, { timeout: 30_000 }).toBeTruthy()
     await expect(synthesisInTimeline(page, synthesisText)).toBeVisible({ timeout: 30_000 })
+    await expect(bell).toHaveAccessibleName(bellBefore!, { timeout: 30_000 })
   })
 })

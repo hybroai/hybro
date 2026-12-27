@@ -26,6 +26,8 @@ export interface SettingsField {
   source: 'config' | 'default'
   /** Saved, but the running services still use the old value. */
   restart_pending: boolean
+  /** Key of the switch that must be on for this setting to matter. */
+  depends_on: string | null
 }
 
 export interface RestartStatus {

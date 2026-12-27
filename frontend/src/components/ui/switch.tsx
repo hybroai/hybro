@@ -12,19 +12,19 @@ function Switch({
   return (
     <SwitchPrimitive.Root
       className={cn(
-        "peer inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 transition-colors",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        "peer relative inline-flex h-[18px] w-8 shrink-0 cursor-pointer items-center rounded-full px-[3px] transition-colors",
+        // The click area is larger than the drawn switch.
+        "after:absolute after:-inset-1.5",
         "disabled:cursor-not-allowed disabled:opacity-50",
-        "data-[state=checked]:bg-primary data-[state=checked]:border-primary",
-        "data-[state=unchecked]:bg-muted data-[state=unchecked]:border-input",
+        "data-[state=checked]:bg-primary data-[state=unchecked]:bg-secondary",
         className
       )}
       {...props}
     >
       <SwitchPrimitive.Thumb
         className={cn(
-          "pointer-events-none block h-6 w-6 rounded-full bg-white shadow-lg ring-0 transition-transform",
-          "data-[state=checked]:translate-x-5 data-[state=unchecked]:translate-x-0"
+          "pointer-events-none block size-3 rounded-full transition-transform",
+          "data-[state=checked]:translate-x-3.5 data-[state=checked]:bg-primary-foreground data-[state=unchecked]:bg-muted-foreground"
         )}
       />
     </SwitchPrimitive.Root>

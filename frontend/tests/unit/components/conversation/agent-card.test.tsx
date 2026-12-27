@@ -5,7 +5,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render as renderWithoutProviders, waitFor } from '@testing-library/react'
 import { render, screen } from '../../../utils/test-utils'
 import { AgentCard } from '@/components/conversation/AgentCard'
-import { AGENT_THEMES } from '@/lib/selectors/conversation-types'
 import type { Agent } from '@/lib/types/agent'
 import { createAgent } from '../../../fixtures'
 
@@ -22,11 +21,9 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         display={{
           label: 'Completed',
-          tone: 'muted',
-          isAnimated: false,
+          tone: 'done',
           ariaLabel: 'Completed',
         }}
       />
@@ -44,11 +41,9 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         display={{
           label: 'Completed',
-          tone: 'muted',
-          isAnimated: false,
+          tone: 'done',
           ariaLabel: 'Completed',
         }}
         onOpen={onOpen}
@@ -71,20 +66,32 @@ describe('AgentCard', () => {
         agentId="agent-abc"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
-        display={{ label: 'Completed', tone: 'muted', isAnimated: false, ariaLabel: 'Completed' }}
+        display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
         onOpen={onOpen}
       />
     )
 
     const avatarLink = container.querySelector('a[aria-label="View Planner profile"]')
     expect(avatarLink).not.toBeNull()
-    expect(avatarLink).toHaveAttribute('href', '/network/agents/agent-abc')
+    expect(avatarLink).toHaveAttribute('href', '/agents/agent-abc')
     avatarLink!.addEventListener('click', event => event.preventDefault())
 
     await userEvent.click(avatarLink!)
 
     expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it("shows Hybro's own parts without a link", () => {
+    const { container } = render(
+      <AgentCard
+        agentId="system:clarifier"
+        agentName="HYBRO AI"
+        taskDescription="Ask"
+        display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
+      />
+    )
+    expect(container).toHaveTextContent('HYBRO AI')
+    expect(container.querySelector('a')).toBeNull()
   })
 
   it('adds profile links when the agent catalog arrives after render', async () => {
@@ -94,8 +101,7 @@ describe('AgentCard', () => {
         <AgentCard
           agentName="Planner"
           taskDescription="Plan the trip"
-          theme={AGENT_THEMES[0]}
-          display={{ label: 'Completed', tone: 'muted', isAnimated: false, ariaLabel: 'Completed' }}
+          display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
         />
       </QueryClientProvider>
     )
@@ -108,7 +114,7 @@ describe('AgentCard', () => {
 
     await waitFor(() => {
       expect(container.querySelector('a[aria-label="View Planner profile"]'))
-        .toHaveAttribute('href', '/network/agents/agent-late')
+        .toHaveAttribute('href', '/agents/agent-late')
     })
   })
 
@@ -119,18 +125,17 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         selected
         display={{
           label: 'Completed',
-          tone: 'muted',
-          isAnimated: false,
+          tone: 'done',
           ariaLabel: 'Completed',
         }}
       />
     )
 
     expect(container.querySelector('.conversation-agent-card')?.getAttribute('data-selected')).toBe('true')
+    expect(container.querySelector('.conversation-agent-card')).toHaveClass('bg-secondary')
   })
 
   it('does not render helper copy for input-required cards', () => {
@@ -139,11 +144,9 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         display={{
           label: 'Needs Input',
-          tone: 'warning',
-          isAnimated: true,
+          tone: 'question',
           ariaLabel: 'Planner needs input',
         }}
       />
@@ -159,12 +162,11 @@ describe('AgentCard', () => {
         agentId="agent-abc"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
-        display={{ label: 'Completed', tone: 'muted', isAnimated: false, ariaLabel: 'Completed' }}
+        display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
       />
     )
 
-    const links = Array.from(container.querySelectorAll('a[href="/network/agents/agent-abc"]'))
+    const links = Array.from(container.querySelectorAll('a[href="/agents/agent-abc"]'))
     expect(links).toHaveLength(2)
     expect(links.some(link => link.textContent === 'Planner')).toBe(true)
   })
@@ -175,14 +177,12 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
         agentSource="cloud"
-        display={{ label: 'Completed', tone: 'muted', isAnimated: false, ariaLabel: 'Completed' }}
+        display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
       />
     )
 
-    // AgentSourceBadge renders a Cloud SVG icon for 'cloud' source
-    expect(container.querySelector('svg')).not.toBeNull()
+    expect(container.querySelector('svg.lucide-cloud')).not.toBeNull()
   })
 
   it('does not render AgentSourceBadge when agentSource is absent', () => {
@@ -191,12 +191,10 @@ describe('AgentCard', () => {
         agentId="agent-1"
         agentName="Planner"
         taskDescription="Plan the trip"
-        theme={AGENT_THEMES[0]}
-        display={{ label: 'Completed', tone: 'muted', isAnimated: false, ariaLabel: 'Completed' }}
+        display={{ label: 'Completed', tone: 'done', ariaLabel: 'Completed' }}
       />
     )
 
-    // Without agentSource, no source badge icon SVG should appear
-    expect(container.querySelector('svg')).toBeNull()
+    expect(container.querySelector('svg.lucide-cloud')).toBeNull()
   })
 })

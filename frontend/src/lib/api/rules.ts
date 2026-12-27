@@ -48,33 +48,19 @@ export function reorderRules(ruleIds: string[]): Promise<RuleList> {
   return apiClient<RuleList>(getApiUrl('rules/order'), { method: 'PUT', body: { rule_ids: ruleIds } })
 }
 
-// The names a 422 may carry (backend `_invalid_fields`); anything else is dropped.
-const FIELD_NAMES = new Set(['agent_id', 'answer', 'enabled', 'rule_ids', 'unknown field', 'body'])
+export const RULES_CHANGED = 'Your rules were changed somewhere else. Look at them again before you change one.'
+export const UNFINISHED = 'Hybro could not finish this. The list shows what is stored now.'
 
-function refusal(error: unknown): { status: number; code?: string; fields: string[] } | null {
-  if (!(error instanceof ApiError)) return null
-  const details = error.details
-  const detail = typeof details === 'object' && details !== null ? (details as { detail?: unknown }).detail : undefined
-  if (typeof detail !== 'object' || detail === null) return { status: error.status, fields: [] }
-  const { code, fields } = detail as { code?: unknown; fields?: unknown }
-  return {
-    status: error.status,
-    code: typeof code === 'string' ? code : undefined,
-    fields: Array.isArray(fields) ? fields.filter((name): name is string => typeof name === 'string' && FIELD_NAMES.has(name)) : [],
-  }
+function refusalCode({ details }: ApiError): unknown {
+  const detail = typeof details === 'object' && details !== null && 'detail' in details ? details.detail : null
+  return typeof detail === 'object' && detail !== null && 'code' in detail ? detail.code : undefined
 }
 
-/** Fixed text for a refused rule request; the backend's text is not shown. */
+/** Fixed text for a rule request that failed; the backend's text is not shown. The page reads the rules again after each one. */
 export function ruleErrorMessage(error: unknown): string {
-  const refused = refusal(error)
-  if (refused?.status === 404) return 'This rule no longer exists.'
-  if (refused?.status === 409 && refused.code === 'rule_limit_reached') return 'The list holds the most rules it can. Delete a rule to add another.'
-  if (refused?.status === 409) return 'The rules changed since this page loaded. Try again.'
-  if (refused?.status === 422) {
-    return refused.fields.length
-      ? `The rule was not saved. Check: ${refused.fields.join(', ')}.`
-      : 'The rule was not saved. Check the rule and try again.'
-  }
-  if (refused?.status === 503) return 'Rules are unavailable right now. Try again.'
-  return 'Something went wrong. Try again.'
+  const status = error instanceof ApiError ? error.status : undefined
+  if (error instanceof ApiError && status === 409 && refusalCode(error) === 'rule_limit_reached') return 'Hybro holds 100 rules at most. Delete one to add another.'
+  if (status === 404 || status === 409) return RULES_CHANGED
+  if (status === 503) return 'Rules are unavailable right now. Try again.'
+  return UNFINISHED
 }

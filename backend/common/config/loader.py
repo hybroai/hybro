@@ -360,9 +360,7 @@ class Settings(BaseModel):
     ) -> int:
         start = info.data.get("local_agent_discovery_port_start")
         if start is not None and value < start:
-            raise ValueError(
-                "Discovery port end must not be below local_agent_discovery_port_start"
-            )
+            raise ValueError("The last port cannot be below the first port.")
         return value
 
     @property

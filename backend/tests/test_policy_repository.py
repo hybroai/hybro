@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from itertools import combinations_with_replacement, permutations, product
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from pymongo import ReturnDocument, UpdateOne
 
-from policy.models import CheckRule
+from policy.evaluate import evaluate
+from policy.models import MAX_ORDER, CheckRule
 from policy.repository import RULE_INDEXES, MongoRuleRepository
 
 NOW = datetime(2026, 11, 20, tzinfo=UTC)
@@ -130,14 +134,15 @@ async def test_set_positions_claims_a_revision_then_writes_each_position():
     assert claim.kwargs["return_document"] is ReturnDocument.AFTER
     (operations,), kwargs = collection.bulk_write.await_args
     older = {"$not": {"$gte": 7}}
+    low = -7 * MAX_ORDER
     assert operations == [
         UpdateOne(
             {"rule_id": "rule_b", "kind": "check", "order_revision": older},
-            {"$set": {"position": 0, "order_revision": 7, "updated_at": NOW}},
+            {"$set": {"position": low, "order_revision": 7, "updated_at": NOW}},
         ),
         UpdateOne(
             {"rule_id": "rule_a", "kind": "check", "order_revision": older},
-            {"$set": {"position": 1, "order_revision": 7, "updated_at": NOW}},
+            {"$set": {"position": low + 1, "order_revision": 7, "updated_at": NOW}},
         ),
     ]
     assert kwargs == {"ordered": True}
@@ -153,14 +158,16 @@ class _OrderCollection:
     """Enough of a collection to run two reorders at once.
 
     Each write yields, so the two batches interleave rule by rule, as two
-    requests can on a real server.
+    requests can on a real server. ``after_write`` runs after every one.
     """
 
-    def __init__(self, rule_ids: list[str]) -> None:
-        self.docs = {
-            rule_id: {**_record(rule_id=rule_id, position=p).model_dump()}
-            for p, rule_id in enumerate(rule_ids)
-        }
+    def __init__(
+        self,
+        records: list[CheckRule],
+        after_write: Callable[[], None] = lambda: None,
+    ) -> None:
+        self.docs = {record.rule_id: record.model_dump() for record in records}
+        self.after_write = after_write
 
     async def find_one_and_update(self, query, update, **kwargs):
         await asyncio.sleep(0)
@@ -181,10 +188,25 @@ class _OrderCollection:
             if doc is None or not _matches(doc, operation._filter):
                 continue
             doc.update(operation._doc["$set"])
+            self.after_write()
 
     async def find(self, query, **kwargs):
+        return self.in_order()
+
+    def in_order(self) -> list[dict]:
         rules = [d for d in self.docs.values() if d.get("kind") == "check"]
-        return sorted(rules, key=lambda d: (d["position"], d["created_at"]))
+        return sorted(
+            rules, key=lambda d: (d["position"], d["created_at"], d["rule_id"])
+        )
+
+    def deciding(self) -> dict[str, str | None]:
+        """The rule that decides for each agent now."""
+        rules = [CheckRule.model_validate(doc) for doc in self.in_order()]
+        return {agent: evaluate(rules, agent).rule_id for agent in [*"abcdez", "coder"]}
+
+
+def _on(collection: _OrderCollection) -> MongoRuleRepository:
+    return MongoRuleRepository(SimpleNamespace(collection=lambda _: collection))
 
 
 def _matches(doc, query) -> bool:
@@ -202,10 +224,14 @@ def _matches(doc, query) -> bool:
 
 async def test_two_reorders_at_once_store_one_callers_order():
     ids = [f"rule_{n}" for n in range(6)]
-    collection = _OrderCollection(ids)
-    repository = MongoRuleRepository(SimpleNamespace(collection=lambda _: collection))
+    collection = _OrderCollection(
+        [_record(rule_id=rule_id, position=n) for n, rule_id in enumerate(ids)]
+    )
+    repository = _on(collection)
     first = list(reversed(ids))
     second = ids[3:] + ids[:3]
+    deciding: list[str | None] = []
+    collection.after_write = lambda: deciding.append(collection.deciding()["coder"])
 
     await asyncio.gather(
         repository.set_positions(first, NOW),
@@ -215,11 +241,15 @@ async def test_two_reorders_at_once_store_one_callers_order():
     stored = [rule.rule_id for rule in await repository.list_all()]
     # The later claim wins whole; the order is never a mix of the two.
     assert stored == second
+    # Meanwhile the first rule of the old, the first or the second order decides.
+    assert set(deciding) <= {ids[0], first[0], second[0]}
 
 
 async def test_the_order_revision_is_not_a_rule():
-    collection = _OrderCollection(["rule_a", "rule_b"])
-    repository = MongoRuleRepository(SimpleNamespace(collection=lambda _: collection))
+    collection = _OrderCollection(
+        [_record(rule_id="rule_a", position=0), _record(rule_id="rule_b", position=1)]
+    )
+    repository = _on(collection)
 
     await repository.set_positions(["rule_b", "rule_a"], NOW)
 
@@ -227,3 +257,88 @@ async def test_the_order_revision_is_not_a_rule():
         "rule_b",
         "rule_a",
     ]
+
+
+def _stored(places: list[tuple[str | None, int]]) -> list[CheckRule]:
+    """One rule for each (agent, place), created one after the other."""
+    return [
+        _record(
+            rule_id=f"rule_{n}",
+            agent_id=agent,
+            position=place,
+            created_at=NOW + timedelta(seconds=n),
+        )
+        for n, (agent, place) in enumerate(places)
+    ]
+
+
+def _lists() -> Iterator[list[CheckRule]]:
+    """Every list of up to three rules, sharing their places in every way."""
+    for size in range(1, 4):
+        for agents in product(("a", "b", None), repeat=size):
+            for places in combinations_with_replacement(range(size), size):
+                yield _stored(list(zip(agents, places, strict=True)))
+
+
+async def _each_write_decides_old_or_new(
+    records: list[CheckRule], order: list[str]
+) -> None:
+    states: list[dict[str, str | None]] = []
+    collection = _OrderCollection(records)
+    collection.after_write = lambda: states.append(collection.deciding())
+    before = collection.deciding()
+
+    await _on(collection).set_positions(order, NOW)
+
+    assert len(states) == len(records)
+    for state in states:
+        for agent, rule_id in state.items():
+            assert rule_id in (before[agent], states[-1][agent]), (records, order)
+
+
+async def test_every_write_of_an_order_leaves_the_old_or_the_new_rule_deciding():
+    for records in _lists():
+        for order in permutations(record.rule_id for record in records):
+            await _each_write_decides_old_or_new(records, list(order))
+
+
+async def test_an_order_is_safe_after_one_that_stopped_halfway():
+    # Two windows that add at the same moment, twice, while no rule for any
+    # agent exists. d's deny stood below "any agent: allow" for a moment.
+    pairs = [("a", 0), ("b", 0), ("c", 1), ("d", 1), (None, 2), ("e", 3)]
+    order = ["rule_0", "rule_1", "rule_2", "rule_3", "rule_5", "rule_4"]
+    for written in range(1, len(order)):
+        collection = _OrderCollection(_stored(pairs))
+        before = collection.deciding()
+        writes: list[None] = []
+
+        def stop(writes: list[None] = writes, last: int = written) -> None:
+            writes.append(None)
+            if len(writes) == last:
+                raise ConnectionError
+
+        collection.after_write = stop
+        with pytest.raises(ConnectionError):
+            await _on(collection).set_positions(order, NOW)
+        halfway = collection.deciding()
+
+        states: list[dict[str, str | None]] = []
+        collection.after_write = lambda c=collection, s=states: s.append(c.deciding())
+        await _on(collection).set_positions(order, NOW)
+
+        assert len(states) == len(order)
+        for state in (halfway, *states):
+            for agent, rule_id in state.items():
+                assert rule_id in (before[agent], states[-1][agent])
+
+
+async def test_a_full_order_lies_below_every_place_stored_before():
+    records = _stored([("a", n) for n in range(MAX_ORDER)])
+    collection = _OrderCollection(records)
+    ids = [record.rule_id for record in records]
+    for order in (ids, list(reversed(ids))):
+        before = min(doc["position"] for doc in collection.in_order())
+        await _on(collection).set_positions(order, NOW)
+        stored = collection.in_order()
+        assert [doc["rule_id"] for doc in stored] == order
+        assert stored[-1]["position"] < before

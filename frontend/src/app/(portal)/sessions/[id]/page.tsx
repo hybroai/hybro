@@ -1,11 +1,11 @@
 'use client'
 
-import { useParams } from 'next/navigation'
-import { SessionRecordView } from '@/components/sessions/session-record-view'
+import { useParams, useSearchParams } from 'next/navigation'
+import { SessionPage } from '@/components/sessions/session-page'
 
 export default function SessionRoute() {
   const params = useParams<{ id: string }>()
-  return (
-    <SessionRecordView key={params.id} sessionId={params.id} />
-  )
+  const message = useSearchParams().get('message')
+  // A link to another message opens the page anew.
+  return <SessionPage key={`${params.id}?${message}`} sessionId={params.id} message={message} />
 }

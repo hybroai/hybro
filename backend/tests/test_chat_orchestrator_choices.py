@@ -11,7 +11,12 @@ import pytest
 
 from chat.orchestrator import choices
 from chat.orchestrator.client import ClientApiRefused, ClientApiUnavailable
-from chat.orchestrator.contracts.models import ModelStreamEvent, ToolInteractionMessage
+from chat.orchestrator.contracts.models import (
+    ModelStreamEvent,
+    ToolBatchEntry,
+    ToolCallBatch,
+    ToolInteractionMessage,
+)
 from chat.orchestrator.contracts.run_state import (
     REQUEST_USER_INPUT_TOOL_NAME,
     SURFACE_AGENT_QUESTIONS_TOOL_NAME,
@@ -923,6 +928,50 @@ async def test_a_shown_permission_with_its_step_waiting_reads_awaiting_input():
 
     runner.cancel()
     await asyncio.gather(runner, return_exceptions=True)
+
+
+async def test_two_agents_that_both_wait_read_awaiting_input():
+    from tests.test_chat_orchestrator_cards import _asks, _shown, _two_started, card
+
+    wired, core, runner, first, second = await _two_started()
+    await _shown(core, wired, first, "ask-a")
+    # The second agent still works.
+    assert await _active_state(wired) == RunState.PROCESSING
+
+    await _asks(core, wired, second, "ask-b")
+
+    # Its card is only queued, but nothing works any more.
+    assert card(wired, "ask-b").status == "queued"
+    assert await _active_state(wired) == RunState.AWAITING_INPUT
+
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+
+def test_a_call_with_no_step_yet_is_no_waiting_agent():
+    # A question Hybro asks itself has no Step, and nor has a call whose send
+    # is not stored yet: the two must not be taken for one another.
+    from chat.orchestrator import questions
+    from tests.test_chat_orchestrator_frames import chat_turn, run_state
+    from tests.test_chat_orchestrator_stores import card
+
+    waiting = ToolBatchEntry(
+        call_id="u1",
+        assistant_message_id="m-1",
+        source_index=0,
+        tool_name=REQUEST_USER_INPUT_TOOL_NAME,
+        state="input_required",
+    )
+    unsent = waiting.model_copy(
+        update={"call_id": "c1", "tool_name": "call_agent", "state": "executing"}
+    )
+    batch = ToolCallBatch(assistant_message_id="m-1", entries=[waiting, unsent])
+    turn = chat_turn(
+        questions=[card(source="user_input", step_id=None, status="shown")],
+        loop_state=run_state("running").model_copy(update={"tool_batches": [batch]}),
+    )
+
+    assert questions.awaiting_input(turn) is False
 
 
 async def test_a_shown_card_while_another_step_works_reads_processing():

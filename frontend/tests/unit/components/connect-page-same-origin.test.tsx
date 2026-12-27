@@ -6,25 +6,26 @@ import { ConnectPage } from '@/components/connect/connect-page'
 
 // Behind one port the projection has an empty API base URL.
 vi.mock('@/lib/config', () => ({ publicConfig: () => ({ api_base_url: '', api_prefix: '/api/v1' }) }))
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams('with=http'),
+  usePathname: () => '/connect',
+  useRouter: () => ({ replace: vi.fn() }),
+}))
 
 afterEach(cleanup)
 
-describe('Access page with a same-origin API', () => {
-  it('server-renders the API tab before the page origin is known', () => {
+describe('Connect with a same-origin API', () => {
+  it('server-renders the requests before the page origin is known', () => {
     const html = renderToString(
       <QueryClientProvider client={new QueryClient()}>
-        <ConnectPage kind="api" />
+        <ConnectPage />
       </QueryClientProvider>,
     )
-    expect(html).toContain('/api/v1/agents/discovery')
+    expect(html).toContain('/api/v1/agents/search')
   })
 
-  it('shows the page origin as the API base URL and the MCP address', () => {
-    render(<ConnectPage kind="api" />)
-    expect(screen.getByLabelText('API base URL')).toHaveTextContent(window.location.origin)
-    cleanup()
-    render(<ConnectPage kind="mcp" />)
-    expect(screen.getByText(`${window.location.origin}/mcp`)).toBeInTheDocument()
+  it('shows the page origin with the API prefix as the address', () => {
+    render(<ConnectPage />)
+    expect(screen.getByText(`${window.location.origin}/api/v1`)).toBeInTheDocument()
   })
 })

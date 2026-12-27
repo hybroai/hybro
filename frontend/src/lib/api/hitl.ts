@@ -84,6 +84,7 @@ export async function cancelHitl(
 export async function fetchPendingHitlRequests(
   conversationId: string,
   getToken?: () => Promise<string | null>,
+  signal?: AbortSignal,
 ): Promise<HitlPendingResponse> {
-  return apiGet<HitlPendingResponse>(`${hitlUrl(conversationId)}/pending`, getToken)
+  return apiGet<HitlPendingResponse>(`${hitlUrl(conversationId)}/pending`, getToken, signal)
 }

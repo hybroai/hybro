@@ -1,6 +1,6 @@
-import type { Page } from '@playwright/test'
+import type { Page, Request } from '@playwright/test'
 
-/** A JSON answer, or a function that gives it at the time of the request. */
+/** A JSON answer, or a function of the request that gives it. */
 export type Answers = Record<string, unknown>
 
 /** Answers the API in the browser by path and signs the owner in, so a spec needs no backend and no account. */
@@ -10,8 +10,9 @@ export async function mockApi(page: Page, answers: Answers) {
     ...answers,
   }
   await page.route('**/api/v1/**', route => {
-    const answer = all[new URL(route.request().url()).pathname.split('/api/v1/')[1]]
-    const json = typeof answer === 'function' ? answer() : answer
+    const request: Request = route.request()
+    const answer = all[new URL(request.url()).pathname.split('/api/v1/')[1]]
+    const json = typeof answer === 'function' ? answer(request) : answer
     return json ? route.fulfill({ json }) : route.fulfill({ status: 404, json: { detail: 'Not mocked' } })
   })
 }

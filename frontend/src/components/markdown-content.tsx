@@ -62,7 +62,7 @@ function CodeBlockWithCopy({
 
   return (
     <div className="relative group">
-      <pre className="max-w-full bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 p-3 pr-10 rounded-md overflow-x-auto border border-slate-200 dark:border-slate-700">
+      <pre className="max-w-full bg-muted text-foreground p-3 pr-10 rounded-md overflow-x-auto border border-border">
         <code className={className} {...props}>
           {children}
         </code>
@@ -71,10 +71,10 @@ function CodeBlockWithCopy({
         type="button"
         onClick={handleCopy}
         aria-label={copied ? 'Copied' : 'Copy'}
-        className="absolute top-2 right-2 p-1 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors duration-150"
+        className="absolute top-2 right-2 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors duration-150"
       >
         {copied ? (
-          <Check className="h-4 w-4 text-green-500" />
+          <Check className="h-4 w-4 text-status-online" />
         ) : (
           <Copy className="h-4 w-4" />
         )}
@@ -103,7 +103,7 @@ function CollapsibleCodeBlock({
         />
         <Code2 className="h-3.5 w-3.5" />
         <span>JSON</span>
-        <span className="text-muted-foreground/60">
+        <span className="text-muted-foreground">
           · {lineCount} {lineCount === 1 ? 'line' : 'lines'}
         </span>
       </CollapsibleTrigger>
@@ -120,7 +120,7 @@ function CollapsibleCodeBlock({
 function processMentions(content: string): string {
   return content.replace(
     /<@([^|]+)\|([^>]+)>/g,
-    '[@$2](/network/agents/$1)'
+    '[@$2](/agents/$1)'
   )
 }
 
@@ -131,7 +131,7 @@ function stripLiteralFourSpacesPrefix(content: string): string {
 
 /** Check if a link href points to an agent profile (i.e. was an @mention). */
 function isAgentMentionHref(href: string | undefined): boolean {
-  return !!href && href.startsWith('/network/agents/')
+  return !!href && href.startsWith('/agents/')
 }
 
 export function copySelectionWithMentions(
@@ -353,7 +353,7 @@ function ExternalImage({
         setLoaded(true)
       }}
       title={src}
-      className="my-1 inline-flex max-w-full items-center gap-2 rounded-md border border-dashed border-border bg-muted/50 px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+      className="my-1 inline-flex max-w-full items-center gap-2 rounded-md border border-dashed border-border bg-muted/50 px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
     >
       <ImageIcon className="h-3.5 w-3.5 shrink-0" />
       <span className="min-w-0 break-all">
@@ -394,7 +394,7 @@ function makeComponents(
         href={href}
         target="_blank"
         rel="noopener noreferrer"
-        className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 hover:underline underline-offset-2 transition-colors duration-150 break-all"
+        className="text-link hover:underline underline-offset-2 transition-colors duration-150 break-all"
         {...props}
       >
         {children}
@@ -411,7 +411,7 @@ function makeComponents(
       return (
         <code
           className={cn(
-            'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 px-1.5 py-0.5 rounded font-mono',
+            'bg-muted text-foreground px-1.5 py-0.5 rounded font-mono',
             !conversationTypography && 'text-sm',
           )}
           {...props}
@@ -485,12 +485,12 @@ function makeComponents(
     </div>
   ),
   thead: ({ children }: { children?: React.ReactNode }) => (
-    <thead className="bg-slate-100 dark:bg-slate-800">{children}</thead>
+    <thead className="bg-muted">{children}</thead>
   ),
   th: ({ children }: { children?: React.ReactNode }) => (
     <th
       className={cn(
-        'border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-left font-semibold',
+        'border border-border px-3 py-1.5 text-left font-semibold',
         !conversationTypography && 'text-xs',
       )}
     >
@@ -500,7 +500,7 @@ function makeComponents(
   td: ({ children }: { children?: React.ReactNode }) => (
     <td
       className={cn(
-        'border border-slate-200 dark:border-slate-700 px-3 py-1.5',
+        'border border-border px-3 py-1.5',
         !conversationTypography && 'text-xs',
       )}
     >

@@ -3,7 +3,6 @@ import type {
   AgentRegisterRequest,
   AgentDeleteRequest,
   AgentRouteResponse,
-  InspectionCenterRequest,
 } from '@/lib/types'
 
 import { getApiUrl } from '../utils'
@@ -83,16 +82,9 @@ export async function deleteAgent(
   )
 }
 
-// Get agent card from URL - PROTECTED (the backend fetches the URL)
-export async function getAgentCardFromUrl(
-  request: InspectionCenterRequest,
-  getToken?: () => Promise<string | null>
-): Promise<AgentRouteResponse> {
-  return apiPost<AgentRouteResponse>(
-    `${API_BASE_URL}/getAgentCardFromUrl`,
-    request,
-    getToken
-  )
+// Get the address an agent is registered under. It can hold a secret: do not cache it.
+export async function getAgentAddress(agentId: string, signal?: AbortSignal): Promise<{ address: string }> {
+  return apiGet<{ address: string }>(`${API_BASE_URL}/${encodeURIComponent(agentId)}/address`, undefined, signal)
 }
 
 // ============= PUBLIC ENDPOINTS (No Auth Required) =============
@@ -104,7 +96,7 @@ export async function getAgent(
   getToken?: () => Promise<string | null>
 ): Promise<AgentRouteResponse> {
   return apiGet<AgentRouteResponse>(
-    `${API_BASE_URL}/getAgent/${agentId}`,
+    `${API_BASE_URL}/getAgent/${encodeURIComponent(agentId)}`,
     getToken,
     signal
   )

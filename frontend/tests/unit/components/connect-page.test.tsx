@@ -1,100 +1,130 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '../../utils/test-utils'
 import userEvent from '@testing-library/user-event'
+import { cleanup, render, screen, within } from '../../utils/test-utils'
 import { ConnectPage } from '@/components/connect/connect-page'
-import { buildMcpConfig } from '@/lib/mcp'
+import { clientSetups } from '@/components/connect/client-setups'
 
-// A dev instance publishes MCP on its own port; the page must show that one.
 const MCP_URL = `${window.location.origin}/mcp`
-const MCP_CONFIG = buildMcpConfig(MCP_URL, '<client token>')
+const nav = vi.hoisted(() => ({ query: '', replace: vi.fn() }))
+const plainHttp = vi.hoisted(() => ({ on: false }))
+vi.mock('@/lib/plain-http', () => ({ isPlainHttpFromAnotherMachine: () => plainHttp.on }))
 vi.mock('@/lib/config', () => ({ publicConfig: () => ({ api_base_url: 'https://hybro.example', api_prefix: '/api/v1' }) }))
-const push = vi.fn()
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(nav.query),
+  usePathname: () => '/connect',
+  useRouter: () => nav,
+}))
 
 beforeEach(() => {
-  push.mockClear()
+  nav.query = ''
+  plainHttp.on = false
   vi.stubGlobal('fetch', vi.fn())
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } })
 })
-
 afterEach(() => {
   cleanup()
+  vi.clearAllMocks()
   vi.unstubAllGlobals()
 })
 
-// The page reads only the token requirement, for its banner.
-const fetchedUrls = () => vi.mocked(fetch).mock.calls.map(([url]) => String(url))
-const onlyReadsTheRequirement = () => {
-  for (const url of fetchedUrls()) expect(url).toMatch(/\/api\/v1\/clients\/token-requirement$/)
-}
+const headings = () => screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)
+const selected = () => screen.getByRole('tab', { selected: true }).textContent
 
-const lastCopied = () => String(vi.mocked(navigator.clipboard.writeText).mock.lastCall?.[0] ?? '')
-
-describe('Access page', () => {
-  it('shows the MCP address, assistant snippets, and features without steps or scope', () => {
-    render(<ConnectPage kind="mcp" />)
-    expect(screen.getByRole('heading', { level: 1, name: 'Access' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'MCP' })).toHaveAttribute('aria-selected', 'true')
+describe('Connect', () => {
+  it('starts with Claude Code: the address, the setup and what the assistant can do', () => {
+    render(<ConnectPage />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Connect' })).toBeInTheDocument()
+    expect(screen.getByText('Connect a program to Hybro, so it can use your agents.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create client' })).toBeInTheDocument()
+    expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Claude Code', 'Cursor', 'Codex', 'VS Code', 'Other', 'HTTP API'])
+    expect(selected()).toBe('Claude Code')
+    expect(headings()).toEqual(['Address', 'Add Hybro to Claude Code', 'What the assistant can do'])
     expect(screen.getByText(MCP_URL)).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Claude Code' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByLabelText('Claude Code command')).toHaveTextContent(`claude mcp add --transport http hybro ${MCP_URL} --header 'Authorization: Bearer <client token>'`)
-    expect(screen.getByRole('heading', { name: 'Features' })).toBeInTheDocument()
-    for (const tool of ['find_agents', 'list_subnets', 'get_agent', 'send_message', 'check_session']) {
-      expect(screen.getByText(tool)).toBeInTheDocument()
-    }
-    expect(screen.queryByText(/send_agent_message/)).toBeNull()
-    expect(screen.queryByText(/Open a terminal|Try asking|group_id|scope/i)).toBeNull()
-    onlyReadsTheRequirement()
+    expect(screen.getByText('Run this in a terminal')).toBeInTheDocument()
+    expect(screen.getByLabelText('Claude Code setup').textContent).toBe(clientSetups(MCP_URL)[0].snippet)
+    expect(screen.getByText('Replace <client token> with the token you got when you created the client.')).toBeInTheDocument()
+    expect([...document.querySelectorAll('dt')].map(term => [term.textContent, term.nextElementSibling!.textContent])).toEqual([
+      ['find_agents', 'Find the agents that fit a task'],
+      ['get_agent', 'Read what an agent can do before choosing it'],
+      ['send_message', 'Give a task to an agent, or continue one'],
+      ['check_session', 'See whether the agent is done, or the message waits for your approval'],
+    ])
+    // It needs no answer of Hybro.
+    expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('switches to the API route from the top tab', async () => {
-    render(<ConnectPage kind="mcp" />)
-    await userEvent.click(screen.getByRole('tab', { name: 'API' }))
-    expect(push).toHaveBeenCalledWith('/connect/api', { scroll: false })
+  it.each([
+    ['with=cursor', 'Cursor', 'Add Hybro to Cursor'],
+    ['with=codex', 'Codex', 'Add Hybro to Codex'],
+    ['with=vscode', 'VS Code', 'Add Hybro to VS Code'],
+    ['with=other', 'Other', 'Add Hybro to another program'],
+    ['with=claude-code', 'Claude Code', 'Add Hybro to Claude Code'],
+    ['with=no-such-program', 'Claude Code', 'Add Hybro to Claude Code'],
+  ])('at ?%s shows %s', (query, program, title) => {
+    nav.query = query
+    render(<ConnectPage />)
+    expect(selected()).toBe(program)
+    expect(headings()[1]).toBe(title)
   })
 
-  it('copies the address and an assistant configuration', async () => {
-    render(<ConnectPage kind="mcp" />)
-    fireEvent.click(screen.getByRole('button', { name: 'Copy address' }))
-    await screen.findByText('Address copied')
-    expect(lastCopied()).toBe(MCP_URL)
-    await userEvent.click(screen.getByRole('tab', { name: 'Other' }))
-    expect(screen.getByLabelText('Other configuration').textContent).toBe(MCP_CONFIG)
-    fireEvent.click(screen.getByRole('button', { name: 'Copy configuration' }))
-    await screen.findByText('Configuration copied')
-    expect(lastCopied()).toBe(MCP_CONFIG)
+  it('at ?with=http shows the API address and four requests, and no tools', () => {
+    nav.query = 'with=http'
+    render(<ConnectPage />)
+    expect(selected()).toBe('HTTP API')
+    expect(headings()).toEqual(['Address', 'Find an agent', 'Send a message', 'Check a session', 'Follow a session'])
+    expect(screen.getByText('https://hybro.example/api/v1')).toBeInTheDocument()
+    expect(screen.getByText(/sessions\/messages/)).toHaveTextContent("--header 'Authorization: Bearer <client token>'")
+    expect(screen.getByText(/^Replace <client token>/)).toBeInTheDocument()
   })
 
-  it('offers manual selection without claiming clipboard success', async () => {
-    vi.mocked(navigator.clipboard.writeText).mockRejectedValue(new Error('Denied'))
-    render(<ConnectPage kind="mcp" />)
-    fireEvent.click(screen.getByRole('button', { name: 'Copy command' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Select and copy the text manually')
-    expect(screen.getByLabelText('Claude Code command')).toHaveFocus()
-    expect(screen.queryByText('Command copied')).not.toBeInTheDocument()
+  it('keeps the tab in the address', async () => {
+    const user = userEvent.setup()
+    render(<ConnectPage />)
+    await user.click(screen.getByRole('tab', { name: 'Codex' }))
+    expect(nav.replace).toHaveBeenLastCalledWith('/connect?with=codex', { scroll: false })
   })
 
-  it('shows the API tab with a token placeholder and no scope', async () => {
-    render(<ConnectPage kind="api" />)
-    expect(screen.getByRole('tab', { name: 'API' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByText('https://hybro.example')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Copy discovery request' }))
-    await screen.findByText('Discovery request copied')
-    expect(lastCopied()).toContain('https://hybro.example/api/v1/agents/discovery')
-    expect(lastCopied()).toContain("--header 'Authorization: Bearer <client token>'")
-    expect(lastCopied()).not.toMatch(/hybro_client_|access_token|group_id/i)
-    fireEvent.click(screen.getByRole('button', { name: 'Copy search request' }))
-    await screen.findByText('Search request copied')
-    expect(lastCopied()).toContain('https://hybro.example/api/v1/agents/search')
-    expect(lastCopied()).toContain("--header 'Authorization: Bearer <client token>'")
-    expect(lastCopied()).not.toMatch(/hybro_client_|access_token|group_id/i)
-    expect(screen.getByText('GET /api/v1/agents/groups')).toBeInTheDocument()
-    expect(screen.getByLabelText('Message request')).toHaveTextContent('/api/v1/sessions/messages')
-    expect(screen.getByLabelText('Message request')).not.toHaveTextContent('/api/v1/agents/messages')
-    expect(screen.getByText('POST /api/v1/sessions/messages')).toBeInTheDocument()
-    expect(screen.getByText('GET /api/v1/sessions/{session_id}')).toBeInTheDocument()
-    expect(screen.queryByText('POST /api/v1/agents/messages')).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Features' })).toBeInTheDocument()
-    onlyReadsTheRequirement()
+  it('goes back to the plain address for the first tab', async () => {
+    nav.query = 'with=http'
+    const user = userEvent.setup()
+    render(<ConnectPage />)
+    await user.click(screen.getByRole('tab', { name: 'Claude Code' }))
+    expect(nav.replace).toHaveBeenLastCalledWith('/connect', { scroll: false })
+  })
+
+  it('copies the address and a setup, and says so', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText')
+    render(<ConnectPage />)
+    await user.click(screen.getByRole('button', { name: 'Copy address' }))
+    expect(writeText).toHaveBeenLastCalledWith(MCP_URL)
+    expect(await screen.findByText('Address copied')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Copy Claude Code setup' }))
+    expect(writeText).toHaveBeenLastCalledWith(clientSetups(MCP_URL)[0].snippet)
+    expect(await screen.findByText('Claude Code setup copied')).toBeInTheDocument()
+    expect(screen.queryByText('Address copied')).toBeNull()
+    // The address of another tab can be another text.
+    await user.click(screen.getByRole('button', { name: 'Copy address' }))
+    expect(await screen.findByText('Address copied')).toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'HTTP API' }))
+    expect(screen.queryByText('Address copied')).toBeNull()
+  })
+
+  it('selects the text when it cannot copy', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Denied'))
+    render(<ConnectPage />)
+    await user.click(screen.getByRole('button', { name: 'Copy Claude Code setup' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't copy. The text is selected, so you can copy it yourself.")
+    expect(window.getSelection()!.toString()).toBe(clientSetups(MCP_URL)[0].snippet)
+    expect(screen.queryByText(/copied$/)).toBeNull()
+  })
+
+  it('warns on a page that came over plain HTTP from another machine', () => {
+    render(<ConnectPage />)
+    expect(screen.queryByText('This page is not encrypted')).toBeNull()
+    cleanup()
+    plainHttp.on = true
+    render(<ConnectPage />)
+    expect(within(screen.getByRole('alert')).getByText('This page is not encrypted')).toBeInTheDocument()
   })
 })

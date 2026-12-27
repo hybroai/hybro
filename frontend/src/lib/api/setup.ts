@@ -55,6 +55,10 @@ export interface SetupErrorBody {
   login_id?: string | null
 }
 
+// A save asks the provider first, which the backend allows 60 seconds. The
+// browser waits longer, so that the backend's sentence arrives.
+const SAVE_TIMEOUT_MS = 90_000
+
 const url = (path: string) => getApiUrl(`setup/${path}`)
 
 export function getSetupStatus(signal?: AbortSignal): Promise<SetupStatus> {
@@ -68,7 +72,7 @@ export function getSetupModels(provider: ProviderId, auth: AuthMethod, signal?: 
 
 /** `api_key: null` reuses the saved key for this Provider to change models only. */
 export function saveApiKey(body: { provider: ProviderId; api_key: string | null; text_model: string; image_model: string | null }): Promise<SetupSaved> {
-  return apiPost<SetupSaved>(url('api-key'), body)
+  return apiPost<SetupSaved>(url('api-key'), body, undefined, undefined, SAVE_TIMEOUT_MS)
 }
 
 export function startOAuth(): Promise<OAuthLogin> {
@@ -89,7 +93,7 @@ export function cancelOAuth(loginId: string): Promise<void> {
 
 /** `login_id: null` reuses the saved sign-in to change models only. */
 export function saveOAuthModels(body: { login_id: string | null; text_model: string; image_model: string | null }): Promise<SetupSaved> {
-  return apiPost<SetupSaved>(url('oauth/models'), body)
+  return apiPost<SetupSaved>(url('oauth/models'), body, undefined, undefined, SAVE_TIMEOUT_MS)
 }
 
 export function saveImageSize(imageSize: ImageSize): Promise<ImageSizeSaved> {
@@ -111,4 +115,18 @@ export function setupErrorMessage(error: unknown): string {
   const body = setupError(error)
   if (body) return body.detail
   return 'The request failed. Check that Hybro is running, then try again.'
+}
+
+/**
+ * Runs a save and returns the new status. When the answer got lost, the save
+ * may have worked: then the status decides, with `worked`.
+ */
+export async function confirmSave(save: () => Promise<SetupStatus>, worked: (status: SetupStatus) => boolean): Promise<SetupStatus> {
+  try {
+    return await save()
+  } catch (failure) {
+    const status = setupError(failure) ? null : await getSetupStatus().catch(() => null)
+    if (status && worked(status)) return status
+    throw failure
+  }
 }

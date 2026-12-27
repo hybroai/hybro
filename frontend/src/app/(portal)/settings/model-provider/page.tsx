@@ -1,8 +1,13 @@
 import type { Metadata } from 'next'
+import { ProviderPage } from '@/components/settings/provider-page'
+import { SettingsPage } from '@/components/settings/settings-page'
 
 export const metadata: Metadata = { title: 'Model provider · Settings – Hybro' }
 
-// The section renders in the Settings layout (SettingsPanes), so it stays mounted across tabs.
 export default function ModelProviderSettingsPage() {
-  return null
+  return (
+    <SettingsPage title="Model provider" description="The service behind Chat and the agents that come with Hybro.">
+      <ProviderPage />
+    </SettingsPage>
+  )
 }

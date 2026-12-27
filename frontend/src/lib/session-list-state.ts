@@ -1,88 +1,93 @@
-// The Inbox ticket list's search, column filters, and sort, kept in the URL
-// so Back, refresh, and shared links return to the same view.
-import type { SessionState, SessionSummary } from '@/lib/api/session'
+// The search, filters and order of the sessions list, kept in the URL so Back,
+// refresh, and shared links return to the same view.
+import type { SessionSummary } from '@/lib/api/session'
 import { sessionClientLabel, sessionClientName } from '@/lib/session-format'
+import { SESSION_STATUS, sessionStatus, type SessionStatus } from '@/lib/status'
 
-export type SessionSortField = 'name' | 'status' | 'client' | 'created' | 'updated'
+export type SessionSortField = 'updated' | 'created' | 'name' | 'client' | 'status' | 'messages'
 export type SessionSortDir = 'asc' | 'desc'
 export type SessionTimeRange = 'any' | 'today' | '7d' | '30d'
 
 export interface SessionListState {
   q: string
-  name: string
-  status: SessionState[]
+  status: SessionStatus[]
   /** Client ids. */
   client: string[]
+  /** An agent id, or ''. */
+  agent: string
+  /** A rule id, or ''. */
+  rule: string
   created: SessionTimeRange
   updated: SessionTimeRange
+  /** Only those that failed; never without `updated` 30d, as the figures count them. */
+  failed: boolean
   sort: SessionSortField
   dir: SessionSortDir
 }
 
 export const DEFAULT_SESSION_LIST_STATE: SessionListState = {
   q: '',
-  name: '',
   status: [],
   client: [],
+  agent: '',
+  rule: '',
   created: 'any',
   updated: 'any',
+  failed: false,
   sort: 'updated',
   dir: 'desc',
 }
 
-// Status order for sorting and the filter menu: what needs the owner first.
-export const SESSION_STATES: SessionState[] = [
-  'waiting_on_owner',
-  'waiting_on_client',
-  'working',
-  'open',
-  'completed',
-  'rejected',
-  'denied',
-  'failed',
-  'closed',
-]
-
-export const TIME_RANGES: { value: SessionTimeRange; label: string }[] = [
-  { value: 'any', label: 'Any time' },
-  { value: 'today', label: 'Today' },
-  { value: '7d', label: 'Last 7 days' },
-  { value: '30d', label: 'Last 30 days' },
-]
-
-// The list's query string, kept per tab so a ticket's back link returns to it.
+// The list's query string, kept per tab so a session's back link returns to it.
 export const SESSION_LIST_QUERY_STORAGE_KEY = 'hybro:sessions-list-query'
 
-const SORT_FIELDS: SessionSortField[] = ['name', 'status', 'client', 'created', 'updated']
-// The client ids the list route accepts, and how many at once.
+const TIME_RANGES: SessionTimeRange[] = ['any', 'today', '7d', '30d']
+const SORT_FIELDS: SessionSortField[] = ['updated', 'created', 'name', 'client', 'status', 'messages']
+// The ids the list route accepts, and how many clients at once.
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
-export const MAX_CLIENT_FILTER = 100
+const MAX_CLIENT_FILTER = 100
+const MAX_ID_LENGTH = 256
 const UNTITLED = 'Untitled session'
 
 export function sessionName(session: Pick<SessionSummary, 'title'>): string {
   return session.title?.trim() || UNTITLED
 }
 
+export function sessionStatusOf(session: SessionSummary): SessionStatus {
+  return sessionStatus({ state: session.state, reason: session.reason, clientId: session.client.client_id })
+}
+
+/** The order a field starts with: A to Z, who has to act first, else the newest or the most first. */
+export function naturalDir(field: SessionSortField): SessionSortDir {
+  return field === 'name' || field === 'client' || field === 'status' ? 'asc' : 'desc'
+}
+
 function timeRange(value: string | null): SessionTimeRange {
-  return TIME_RANGES.some(range => range.value === value) ? value as SessionTimeRange : 'any'
+  return TIME_RANGES.find(range => range === value) ?? 'any'
+}
+
+function identifier(value: string | null): string {
+  const id = value?.trim() ?? ''
+  return id.length <= MAX_ID_LENGTH ? id : ''
 }
 
 export function parseSessionListState(params: URLSearchParams): SessionListState {
+  // A value the server would refuse is left out, so a hand-edited URL never
+  // makes a list request that cannot succeed.
   const status = (params.get('status') ?? '')
     .split(',')
-    .filter((value): value is SessionState => SESSION_STATES.includes(value as SessionState))
-  const sort = params.get('sort')
+    .filter((value): value is SessionStatus => Object.hasOwn(SESSION_STATUS, value))
   return {
-    q: params.get('q') ?? '',
-    name: params.get('name') ?? '',
-    status,
-    // One client id per parameter, each once; a value the server would refuse
-    // is left out, so a hand-edited URL never makes a list request that cannot
-    // succeed.
+    // `name` was a filter of its own.
+    q: params.get('q') ?? params.get('name') ?? '',
+    status: [...new Set(status)],
     client: [...new Set(params.getAll('client').filter(value => CLIENT_ID_PATTERN.test(value)))].slice(0, MAX_CLIENT_FILTER),
+    agent: identifier(params.get('agent')),
+    rule: identifier(params.get('rule')),
     created: timeRange(params.get('created')),
     updated: timeRange(params.get('updated')),
-    sort: SORT_FIELDS.includes(sort as SessionSortField) ? sort as SessionSortField : 'updated',
+    failed: params.get('failed') === '1' && params.get('updated') === '30d',
+    sort: SORT_FIELDS.find(field => field === params.get('sort')) ?? 'updated',
     dir: params.get('dir') === 'asc' ? 'asc' : 'desc',
   }
 }
@@ -90,36 +95,39 @@ export function parseSessionListState(params: URLSearchParams): SessionListState
 export function serializeSessionListState(state: SessionListState): string {
   const params = new URLSearchParams()
   if (state.q) params.set('q', state.q)
-  if (state.name) params.set('name', state.name)
   if (state.status.length) params.set('status', state.status.join(','))
   for (const client of state.client) params.append('client', client)
+  if (state.agent) params.set('agent', state.agent)
+  if (state.rule) params.set('rule', state.rule)
   if (state.created !== 'any') params.set('created', state.created)
   if (state.updated !== 'any') params.set('updated', state.updated)
+  if (state.failed) params.set('failed', '1')
   if (state.sort !== 'updated') params.set('sort', state.sort)
   if (state.dir !== 'desc') params.set('dir', state.dir)
   return params.toString()
 }
 
+/** The filters the browser applies, to the loaded sessions only. */
+export function hasLocalFilters(state: SessionListState): boolean {
+  return Boolean(state.q.trim() || state.status.length || state.created !== 'any')
+}
+
+/** The filters the backend applies, to every session. */
+export function hasBackendFilters(state: SessionListState): boolean {
+  return Boolean(state.client.length || state.agent || state.rule || state.updated !== 'any')
+}
+
 export function hasActiveFilters(state: SessionListState): boolean {
-  return Boolean(
-    state.q || state.name || state.status.length || state.client.length
-    || state.created !== 'any' || state.updated !== 'any',
-  )
+  return hasLocalFilters(state) || hasBackendFilters(state)
 }
 
-function rangeStart(range: SessionTimeRange, now: number): number | null {
+/** Midnight of the range's first day, with today as its last, in the browser's zone. */
+export function rangeStart(range: SessionTimeRange, now: number = Date.now()): number | null {
   if (range === 'any') return null
-  if (range === 'today') {
-    const start = new Date(now)
-    start.setHours(0, 0, 0, 0)
-    return start.getTime()
-  }
-  return now - (range === '7d' ? 7 : 30) * 24 * 60 * 60 * 1000
-}
-
-function within(value: string, range: SessionTimeRange, now: number): boolean {
-  const start = rangeStart(range, now)
-  return start === null || Date.parse(value) >= start
+  const start = new Date(now)
+  start.setHours(0, 0, 0, 0)
+  start.setDate(start.getDate() - { today: 0, '7d': 6, '30d': 29 }[range])
+  return start.getTime()
 }
 
 function matchesSearch(session: SessionSummary, needle: string): boolean {
@@ -133,6 +141,8 @@ function matchesSearch(session: SessionSummary, needle: string): boolean {
   ].join('\n').toLowerCase().includes(needle)
 }
 
+const STATUS_ORDER = Object.keys(SESSION_STATUS)
+
 function compare(a: SessionSummary, b: SessionSummary, field: SessionSortField): number {
   switch (field) {
     case 'name':
@@ -140,7 +150,9 @@ function compare(a: SessionSummary, b: SessionSummary, field: SessionSortField):
     case 'client':
       return sessionClientName(a).localeCompare(sessionClientName(b), 'en')
     case 'status':
-      return SESSION_STATES.indexOf(a.state) - SESSION_STATES.indexOf(b.state)
+      return STATUS_ORDER.indexOf(sessionStatusOf(a)) - STATUS_ORDER.indexOf(sessionStatusOf(b))
+    case 'messages':
+      return a.total_steps - b.total_steps
     case 'created':
       return Date.parse(a.opened_at) - Date.parse(b.opened_at)
     case 'updated':
@@ -148,23 +160,21 @@ function compare(a: SessionSummary, b: SessionSummary, field: SessionSortField):
   }
 }
 
+/** The loaded sessions that fit the browser's filters, in order. */
 export function applySessionListState(
   sessions: readonly SessionSummary[],
   state: SessionListState,
   now: number = Date.now(),
 ): SessionSummary[] {
   const needle = state.q.trim().toLowerCase()
-  const name = state.name.trim().toLowerCase()
+  const created = rangeStart(state.created, now)
   const sign = state.dir === 'asc' ? 1 : -1
   return sessions
     .filter(session => (
       matchesSearch(session, needle)
-      && (!name || sessionName(session).toLowerCase().includes(name))
-      && (!state.status.length || state.status.includes(session.state))
-      && (!state.client.length || state.client.includes(session.client.client_id))
-      && within(session.opened_at, state.created, now)
-      && within(session.last_activity_at, state.updated, now)
+      && (!state.status.length || state.status.includes(sessionStatusOf(session)))
+      && (created === null || Date.parse(session.opened_at) >= created)
     ))
-    // Ties fall back to the most recently updated first.
+    // Ties fall back to the most recently active first.
     .sort((a, b) => sign * compare(a, b, state.sort) || compare(b, a, 'updated'))
 }

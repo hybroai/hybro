@@ -7,11 +7,15 @@ export type McpCheck = McpStatus | 'checking' | 'error'
 
 const STATUS_TIMEOUT_MS = 6000
 
-export function useMcpStatus(): { status: McpCheck; refresh: () => void } {
+export function useMcpStatus(enabled: boolean): McpCheck {
   const query = useQuery({
-    queryKey: ['hybro-mcp', 'status'],
+    // With `enabled`, so the answer from before a restart is forgotten.
+    queryKey: ['hybro-mcp', 'status', enabled],
     retry: false,
-    staleTime: 15_000,
+    enabled,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: true,
     queryFn: async ({ signal }) => {
       // Abort on unmount (query signal) or after the timeout, whichever comes first.
       const controller = new AbortController()
@@ -28,6 +32,5 @@ export function useMcpStatus(): { status: McpCheck; refresh: () => void } {
       }
     },
   })
-  const status: McpCheck = query.isFetching && !query.data ? 'checking' : query.isError ? 'error' : query.data ?? 'checking'
-  return { status, refresh: () => { void query.refetch() } }
+  return query.isFetching && !query.data ? 'checking' : query.isError ? 'error' : query.data ?? 'checking'
 }

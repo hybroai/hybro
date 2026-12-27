@@ -413,7 +413,7 @@ describe('ComposerShell', () => {
     setupNotice = realSetupNotice({ state: 'unconfigured', image_size: 'auto' })
     try {
       render(<ComposerShell adapter={mockAdapter} />)
-      expect(screen.getByTestId('setup-banner')).toHaveTextContent('Room Chat needs a model to plan and answer.')
+      expect(screen.getByTestId('setup-banner')).toHaveTextContent('Chat needs a model to plan and answer.')
       expect(screen.getByRole('link', { name: 'Set up provider' })).toHaveAttribute('href', '/settings/model-provider')
       expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
       expect(screen.getByTestId('room-chat-input').getAttribute('data-editor-disabled')).toBe('true')
