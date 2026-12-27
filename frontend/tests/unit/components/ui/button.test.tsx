@@ -22,3 +22,17 @@ describe('Button variants', () => {
     expect(screen.getByRole('button', { name: 'Close' }).className).toContain('size-8')
   })
 })
+
+describe('A busy Button', () => {
+  // It keeps the focus, so it is `aria-disabled` and not `disabled`, and must look the same.
+  it('looks disabled', () => {
+    render(<Button aria-disabled>Save</Button>)
+    expect(screen.getByRole('button')).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50')
+  })
+
+  it('can take another opacity', () => {
+    render(<Button aria-disabled className="aria-disabled:opacity-40">Next</Button>)
+    expect(screen.getByRole('button')).toHaveClass('aria-disabled:opacity-40')
+    expect(screen.getByRole('button')).not.toHaveClass('aria-disabled:opacity-50')
+  })
+})

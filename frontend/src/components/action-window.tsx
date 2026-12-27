@@ -5,8 +5,6 @@ import { Loader2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 
-const WAIT = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
-
 /** What each window takes. It gives the focus back when it closes; while `busy` nothing closes it. */
 export interface Opened {
   onClose: () => void
@@ -41,7 +39,7 @@ export function ActionWindow({ title, question = false, held = question, busy, o
           size="iconSm"
           aria-label="Close"
           aria-disabled={busy}
-          className={`absolute top-[18px] right-5 max-md:top-3 max-md:right-3.5 max-md:size-11 [&_svg]:size-[17px] ${WAIT}`}
+          className="absolute top-[18px] right-5 max-md:top-3 max-md:right-3.5 max-md:size-11 [&_svg]:size-[17px]"
           onClick={() => { if (!busy) onClose() }}
         >
           <X aria-hidden="true" />
@@ -67,12 +65,11 @@ export function Buttons({ action, busy, off = busy, destructive, onCancel, onAct
 }) {
   return (
     <div className="flex justify-end gap-2">
-      <Button type="button" variant="secondary" size="console" className={WAIT} aria-disabled={busy} onClick={() => { if (!busy) onCancel() }}>Cancel</Button>
+      <Button type="button" variant="secondary" size="console" aria-disabled={busy} onClick={() => { if (!busy) onCancel() }}>Cancel</Button>
       <Button
         type={onAction ? 'button' : 'submit'}
         variant={destructive ? 'destructive' : 'default'}
         size="console"
-        className={WAIT}
         aria-disabled={off}
         onClick={() => { if (!off) onAction?.() }}
       >

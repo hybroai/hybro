@@ -64,7 +64,7 @@ function ProfileForm({ user }: { user: AuthUser }) {
         />
       </Field>
       {errors.form ? <p role="alert" className="text-[13px] text-status-error">{errors.form}</p> : null}
-      <Button type="submit" size="console" aria-disabled={!changed || saving} className="w-fit aria-disabled:cursor-not-allowed aria-disabled:opacity-50">
+      <Button type="submit" size="console" aria-disabled={!changed || saving} className="w-fit">
         {saving ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
         Save
       </Button>
