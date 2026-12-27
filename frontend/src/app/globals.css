@@ -377,8 +377,7 @@ pre code.hljs { display: block; overflow-x: auto; padding: 1em; }
   transition: opacity 120ms ease;
 }
 
-.room-mention > .room-mention-avatar,
-.room-mention > img {
+.room-mention > .room-mention-avatar {
   width: 1.25em;
   height: 1.25em;
   min-width: 1.25em;
@@ -386,7 +385,7 @@ pre code.hljs { display: block; overflow-x: auto; padding: 1em; }
   max-width: 1.25em;
   max-height: 1.25em;
   border-radius: 4px;
-  object-fit: cover;
+  object-fit: contain;
   flex-shrink: 0;
   pointer-events: none;
   display: inline;

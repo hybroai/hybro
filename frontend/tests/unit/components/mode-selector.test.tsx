@@ -120,6 +120,7 @@ describe('ModeSelector', () => {
     await userEvent.click(screen.getByText('Fast'))
     const items = await screen.findAllByRole('menuitem')
     expect(items.map(item => item.getAttribute('aria-current'))).toEqual([null, 'true', null])
+    expect(items[1]).toHaveClass('aria-[current=true]:bg-accent', 'aria-[current=true]:text-brand')
   })
 
   it('opens the menu in readOnly mode without changing the mode', async () => {
