@@ -619,7 +619,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
       tabIndex={-1}
       className="flex items-center gap-2 text-sm text-muted-foreground outline-none"
     >
-      <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-warning" />
+      <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-warning-fill" />
       {text}
     </h2>
   )

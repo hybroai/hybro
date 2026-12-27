@@ -10,7 +10,7 @@ type PartKind = 'owner' | 'client' | 'working' | 'failed' | 'stopped'
 interface Part { kind: PartKind; from: number; to: number }
 
 const PART_COLOR: Record<PartKind, string> = {
-  owner: 'bg-status-warning',
+  owner: 'bg-status-warning-fill',
   client: 'bg-status-client',
   working: 'bg-status-running',
   failed: 'bg-status-error',

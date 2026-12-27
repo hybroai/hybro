@@ -1822,7 +1822,8 @@ but `ghost` and `destructive`. The primary button also has its soft fill
 `-offline`), the focus outline (`--color-ring`), the
 soft fill of a button that deletes or rejects (`--color-destructive-soft`), and the
 map of the groups (`--graph-group`, `-agent`, `-edge`, `-label`). Red text uses
-`status-error`. A component holds no color of its own;
+`status-error`. A solid amber bar or dot is `status-warning-fill`, brighter in light
+than the amber of text. A component holds no color of its own;
 `tests/unit/lib/theme.test.ts` checks this and the text contrast in both themes.
 
 Text is Geist and code is Geist Mono (`next/font`, set in `src/app/layout.tsx`).

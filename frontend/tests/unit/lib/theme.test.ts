@@ -102,6 +102,19 @@ describe.each(Object.entries(themes))('%s theme contrast', (_name, theme) => {
   })
 })
 
+describe.each(Object.entries(themes))('%s theme shapes', (name, theme) => {
+  const least = (color: string, surfaces: string[], alpha = 1) => Math.min(...surfaces.map(surface => {
+    const under = rgb(theme, surface)
+    return contrast(over(rgb(theme, color), under, alpha), under)
+  }))
+
+  it('shows an amber bar on a lane, also a chosen one, and an amber dot on every page', () => {
+    expect(least('status-warning-fill', ['card', 'accent', 'background', 'popover'])).toBeGreaterThanOrEqual(3)
+    // Bright, so that it stands out; the text needs a darker one in light.
+    expect(luminance(rgb(theme, 'status-warning-fill'))).toBeGreaterThan(name === 'light' ? 0.2 : 0.4)
+  })
+})
+
 describe('color tokens', () => {
   it('gives every color of one theme a value in the other', () => {
     // An alias (`var(--color-x)`) follows the theme by itself, so it is set once.
@@ -141,6 +154,7 @@ const FIXED: [what: string, pattern: RegExp, allowed: string[]][] = [
   ['its own focus ring', /\bfocus(?:-visible)?:(?:ring|border)\b/, []],
   ['a hover that a card hides', /\bhover:bg-muted(?!-)/, []],
   ['a color token without its prefix, which draws nothing', /\bhsla?\(var\(--(?!color-|graph-)/, ['app/globals.css']],
+  ['a fill in the amber of text: a fill is status-warning-fill', /\bbg-status-warning(?![\w/-])/, []],
   ['a removed token', new RegExp(String.raw`\b(?:color-)?(?:${REMOVED.join('|')})|\b(?:color|text|bg|border)-(?:chart-\d|icon-\w+)`), []],
   ['the old brand', /\bhybro-(?:hy|bro)\b/, ['app/globals.css', 'components/logo.tsx']],
 ]
