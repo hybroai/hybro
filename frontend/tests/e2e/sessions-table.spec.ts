@@ -48,9 +48,10 @@ function measure(page: Page) {
       columns: [...table.querySelectorAll('thead th')].filter(shown).map(cell => cell.textContent),
       overflow: panel.scrollWidth - panel.clientWidth,
       pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      // Two lines at most: the link and Quickview cover 48px.
       statusFits: rows.every(row => {
         const cell = row.querySelector('td:nth-child(3)')!
-        return cell.firstElementChild!.getBoundingClientRect().right <= cell.getBoundingClientRect().right - parseFloat(getComputedStyle(cell).paddingRight) + 1
+        return cell.clientHeight <= 48 && cell.firstElementChild!.getBoundingClientRect().right <= cell.getBoundingClientRect().right - parseFloat(getComputedStyle(cell).paddingRight) + 1
       }),
       // A column that is not shown gives its value to the line below the name.
       clientShown: rows.every(row => [row.querySelector('td:nth-child(2)')!, row.querySelector('a + span')!].filter(shown).length === 1),

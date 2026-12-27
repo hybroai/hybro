@@ -35,7 +35,7 @@ const COLUMNS: { label: string; field: SessionSortField; className?: string }[] 
   { label: 'Session', field: 'name' },
   { label: 'Client', field: 'client', className: CLIENT.cell },
   // The longest status takes two lines where the name needs the room.
-  { label: 'Status', field: 'status', className: 'w-[146px] @min-[632px]:w-[196px] @min-[900px]:w-[216px]' },
+  { label: 'Status', field: 'status', className: 'w-[146px] @min-[400px]:w-[216px] @min-[632px]:w-[196px] @min-[900px]:w-[216px]' },
   { label: 'Messages sent', field: 'messages', className: DOTS.cell },
   { label: 'Last activity', field: 'updated', className: TIME.cell },
 ]
