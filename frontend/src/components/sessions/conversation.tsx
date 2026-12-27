@@ -202,7 +202,7 @@ function MessageBox({ box, today, short, marked, sessionId, onAnswer, refresh }:
         ) : null}
         {box.question ? (
           <>
-            <p className="mt-[9px] text-status-warning">{`Your rules hold this message. ${box.to ?? 'The agent'} has not seen it yet.`}</p>
+            <p className="mt-[9px] text-status-warning">{`This message needs your approval. ${box.to ?? 'The agent'} has not seen it yet.`}</p>
             <p className="mt-[5px] whitespace-pre-wrap">{box.question.text}</p>
             <RuleDecision key={box.question.id} sessionId={sessionId} questionId={box.question.id} onAnswer={onAnswer} refresh={refresh} />
           </>

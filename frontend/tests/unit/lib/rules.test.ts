@@ -164,7 +164,7 @@ describe('a change', () => {
     const state = serveRules(stored(LIST))
     let reads = 0
     state.before = request => request === 'GET' && ++reads === 1 ? HttpResponse.json({}, { status: 503 }) : undefined
-    expect(await changeRules(stored(LIST), OFF)).toEqual({ rules: stored(LIST), problem: 'Rules are unavailable right now. Try again.' })
+    expect(await changeRules(stored(LIST), OFF)).toEqual({ rules: stored(LIST), problem: 'Permissions are unavailable right now. Try again.' })
     expect(state.writes).toEqual([])
   })
 
@@ -228,9 +228,9 @@ describe('the words for an answer', () => {
     expect(text('r1:a:ask:on')).toEqual({ text: 'Hybro asks you before each message.', own: true })
     expect(text('r1:a:deny:on')).toEqual({ text: 'Hybro denies every message.', own: true })
     expect(text('r1:a:allow:on r2:*:deny:on')).toEqual({ text: 'Hybro lets every message through.', own: true })
-    expect(text('r1:a:deny:off')).toEqual({ text: 'Its rule is off. Hybro lets every message through, as for every other agent.', own: true })
-    expect(text('r1:*:deny:on r2:a:allow:on r3:a:ask:off')).toEqual({ text: 'Its rule never applies. Hybro denies every message, as for every other agent.', own: true })
-    expect(text('r1:b:deny:on')).toEqual({ text: 'It has no rule of its own. Hybro lets every message through, as for every other agent.', own: false })
+    expect(text('r1:a:deny:off')).toEqual({ text: 'Its permission is off. Hybro lets every message through, as for every other agent.', own: true })
+    expect(text('r1:*:deny:on r2:a:allow:on r3:a:ask:off')).toEqual({ text: 'Its permission never applies. Hybro denies every message, as for every other agent.', own: true })
+    expect(text('r1:b:deny:on')).toEqual({ text: 'It has no permission of its own. Hybro lets every message through, as for every other agent.', own: false })
   })
 
   it('says what applies after a change and after a deletion', () => {
@@ -238,7 +238,7 @@ describe('the words for an answer', () => {
       'Hybro now asks you before each message to Echo.', 'Hybro now denies every message to Echo.', 'Messages to Echo now go through without asking you.',
     ])
     const after = (list: string) => afterDeleteText(stored(list), stored(list)[0], 'Echo')
-    expect(after('r1:a:deny:off r2:*:ask:on')).toBe('This rule is off, so nothing changes.')
+    expect(after('r1:a:deny:off r2:*:ask:on')).toBe('This permission is off, so nothing changes.')
     expect(after('r1:a:deny:on')).toBe('Messages to Echo will then go through without asking you.')
     expect(after('r1:a:deny:on r2:*:ask:on')).toBe('Hybro will then ask you before each message to Echo, as for every other agent.')
     expect(after('r1:a:ask:on r2:*:deny:on')).toBe('Hybro will then deny every message to Echo, as for every other agent.')

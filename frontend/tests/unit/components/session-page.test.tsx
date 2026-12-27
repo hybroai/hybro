@@ -406,7 +406,7 @@ describe('a held message', () => {
     expect(held).toHaveAccessibleName('Message 1, No token to Travel Planner Agent')
     expect(held).toHaveTextContent('Generate a travel plan?. word')
     expect(held).toHaveTextContent('The end.')
-    expect(within(held).getByText('Your rules hold this message. Travel Planner Agent has not seen it yet.')).toBeInTheDocument()
+    expect(within(held).getByText('This message needs your approval. Travel Planner Agent has not seen it yet.')).toBeInTheDocument()
     expect(within(held).getByText('Allow this call to Travel Planner Agent - Trip planning?')).toBeInTheDocument()
     expect(within(held).getAllByRole('button').map(item => item.textContent)).toEqual(['Reject', 'Approve'])
   })

@@ -94,7 +94,7 @@ describe('a message as a conversation', () => {
 
   it('says that the rules denied it, without the rule\'s id', () => {
     const entries = after(ended({ state: 'denied', reason: "The owner's check rule rule_abc denied this agent call." }))
-    expect(entries).toMatchObject([{ kind: 'line', tone: 'bad', text: 'Your rules denied this message, so Test Agent never saw it' }])
+    expect(entries).toMatchObject([{ kind: 'line', tone: 'bad', text: 'Your permissions denied this message, so Test Agent never saw it' }])
     expect(JSON.stringify(entries)).not.toContain('rule_abc')
   })
 

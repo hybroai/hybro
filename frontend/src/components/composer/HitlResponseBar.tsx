@@ -611,7 +611,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
   // A system question is asked by one of the owner's own check rules.
   const sourceLabel = current.source === 'agent'
     ? (current.agentName ?? 'Agent')
-    : current.source === 'system' ? 'Your check rule' : 'HYBRO AI'
+    : current.source === 'system' ? 'This message' : 'HYBRO AI'
   const heading = (text: string) => (
     <h2
       id={headingId}

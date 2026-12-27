@@ -48,6 +48,7 @@ export const THEME = 'action:theme'
 type Entry = SearchItem & { also?: string }
 
 const PAGE_WORDS: Record<string, string> = {
+  [routes.rules]: 'rules',
   [routes.settingsModelProvider]: 'api key openai anthropic model',
   [routes.connect]: 'mcp http token',
   [routes.groups]: 'network',
@@ -69,7 +70,7 @@ const actions = (dark: boolean): Entry[] => [
   { id: 'action:agent', label: 'Add agent', icon: Plus, href: routes.addAgent },
   { id: 'action:client', label: 'Create client', icon: Plus, href: routes.addClient },
   { id: 'action:logs', label: 'Open logs', icon: Server, href: routes.logs, also: 'error' },
-  { id: 'action:rule', label: 'Add rule', icon: Plus, href: routes.addRule('') },
+  { id: 'action:rule', label: 'Add permission', icon: Plus, href: routes.addRule(''), also: 'rules' },
   { id: THEME, label: dark ? 'Use light mode' : 'Use dark mode', icon: dark ? Sun : Moon, also: 'theme' },
 ]
 
@@ -107,8 +108,8 @@ export function searchConsole(query: string, { agents, groups, clients, sessions
     items: applySessionListState(sessions ?? [], { ...DEFAULT_SESSION_LIST_STATE, q: text }).slice(0, text ? 5 : 3)
       .map(session => ({ id: `session:${session.session_id}`, label: sessionName(session), hint: SESSION_STATUS[sessionStatusOf(session)].label, icon: Layers, href: routes.session(session.session_id) })),
   })
-  // The Rules page explains the others: of a deleted agent, off beside another one, or never applied.
-  add('Rules', 3, agents && rules && byWords(ruleLines(rules).flatMap(({ kind, agentId, rule }) => {
+  // The Permissions page explains the others: of a deleted agent, off beside another one, or never applied.
+  add('Permissions', 3, agents && rules && byWords(ruleLines(rules).flatMap(({ kind, agentId, rule }) => {
     const name = agentId === null ? 'Every other agent' : names.get(agentId)
     if (!name || (kind !== 'agent' && kind !== 'rest')) return []
     const label = `${name}: ${RULE_ANSWER[rule?.answer ?? 'allow'].label.toLowerCase()}`

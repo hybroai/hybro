@@ -29,7 +29,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 812 
       return route.fulfill({ status: 204 })
     })
 
-    await page.goto('/rules')
+    await page.goto('/permissions')
     if (viewport.width < 768) await page.getByRole('button', { name: 'Menu' }).click()
     const user = page.getByRole('button', { name: /Account menu$/ })
     await user.click()

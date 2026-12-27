@@ -56,7 +56,7 @@ describe('PortalFrame', () => {
 
     await user.click(menu.getByRole('link', { name: 'Settings' }))
     expect(button).toHaveAttribute('aria-expanded', 'true')
-    await user.click(menu.getByRole('link', { name: 'Rules' }))
+    await user.click(menu.getByRole('link', { name: 'Permissions' }))
     expect(button).toHaveAttribute('aria-expanded', 'false')
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(button).toHaveFocus()

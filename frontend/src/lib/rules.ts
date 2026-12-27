@@ -70,7 +70,7 @@ export interface RuleOutcome {
   problem: string | null
 }
 
-export const DELETE_FIRST = 'A rule never applies. Delete it before you change your rules.'
+export const DELETE_FIRST = 'A permission never applies. Delete it before you change your permissions.'
 
 const key = ({ rule_id, agent_id, answer, enabled }: RuleView) => JSON.stringify([rule_id, agent_id, answer, enabled])
 const same = (a: RuleView[], b: RuleView[]) => a.length === b.length && a.every((rule, index) => key(rule) === key(b[index]))
@@ -178,7 +178,7 @@ export function agentRuleText(rules: RuleView[], agentId: string): { text: strin
   const applied = appliedRule(rules, agentId)
   const does = DOES[applied?.answer ?? 'allow']
   if (applied && own.includes(applied)) return { text: `${does}.`, own: true }
-  const why = !own.length ? 'It has no rule of its own.' : own.some(rule => rule.enabled) ? 'Its rule never applies.' : 'Its rule is off.'
+  const why = !own.length ? 'It has no permission of its own.' : own.some(rule => rule.enabled) ? 'Its permission never applies.' : 'Its permission is off.'
   return { text: `${why} ${does}, as for every other agent.`, own: own.length > 0 }
 }
 
@@ -193,7 +193,7 @@ export function nowText(answer: RuleAnswer, name: string): string {
 
 /** What the deletion of a rule changes. */
 export function afterDeleteText(rules: RuleView[], rule: RuleView, name: string): string {
-  if (!rule.enabled) return 'This rule is off, so nothing changes.'
+  if (!rule.enabled) return 'This permission is off, so nothing changes.'
   return {
     ask: `Hybro will then ask you before each message to ${name}, as for every other agent.`,
     deny: `Hybro will then deny every message to ${name}, as for every other agent.`,

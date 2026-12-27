@@ -78,8 +78,8 @@ export function SessionsPage() {
   if (state.agent && !agents.some(agent => agent.value === state.agent)) agents.push({ value: state.agent, label: agentName(state.agent) })
 
   const rule = rules?.find(({ rule_id: id }) => id === state.rule)
-  const ruleText = !rules ? 'One rule' : !rule ? 'A deleted rule'
-    : rule.agent_id === null ? 'Rule for every other agent' : `Rule for ${agentName(rule.agent_id)}`
+  const ruleText = !rules ? 'One permission' : !rule ? 'A deleted permission'
+    : rule.agent_id === null ? 'Permission for every other agent' : `Permission for ${agentName(rule.agent_id)}`
 
   // A session's back link returns to this exact view.
   useEffect(() => {

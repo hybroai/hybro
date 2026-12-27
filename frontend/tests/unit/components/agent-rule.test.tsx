@@ -25,21 +25,21 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-const section = () => screen.getByRole('region', { name: 'Rule' })
+const section = () => screen.getByRole('region', { name: 'Permission' })
 const pane = () => screen.getByTestId('pane')
 
 describe('the rule of an agent', () => {
   it.each<[string, RuleView[], string, [string, string], string]>([
-    ['its rule applies', [rule('1', 'a', 'ask'), rule('2', null, 'deny')], 'Hybro asks you before each message.', ['Change in Rules', '/rules'], 'Asks you first'],
-    ['its rule is off', [rule('1', 'a', 'deny', false)], 'Its rule is off. Hybro lets every message through, as for every other agent.', ['Change in Rules', '/rules'], 'Allows every message'],
-    ['its rule never applies', [rule('2', null, 'deny'), rule('1', 'a', 'allow')], 'Its rule never applies. Hybro denies every message, as for every other agent.', ['Change in Rules', '/rules'], 'Denies every message'],
-    ['it has no rule', [rule('2', null, 'ask')], 'It has no rule of its own. Hybro asks you before each message, as for every other agent.', ['Add a rule', '/rules?add=a'], 'Asks you first'],
+    ['its rule applies', [rule('1', 'a', 'ask'), rule('2', null, 'deny')], 'Hybro asks you before each message.', ['Change in Permissions', '/permissions'], 'Asks you first'],
+    ['its rule is off', [rule('1', 'a', 'deny', false)], 'Its permission is off. Hybro lets every message through, as for every other agent.', ['Change in Permissions', '/permissions'], 'Allows every message'],
+    ['its rule never applies', [rule('2', null, 'deny'), rule('1', 'a', 'allow')], 'Its permission never applies. Hybro denies every message, as for every other agent.', ['Change in Permissions', '/permissions'], 'Denies every message'],
+    ['it has no rule', [rule('2', null, 'ask')], 'It has no permission of its own. Hybro asks you before each message, as for every other agent.', ['Add a permission', '/permissions?add=a'], 'Asks you first'],
   ])('when %s', async (_what, rules, text, [link, href], short) => {
     open(rules)
-    expect(screen.getAllByRole('status', { name: 'Loading the rule' })).toHaveLength(2)
+    expect(screen.getAllByRole('status', { name: 'Loading the permission' })).toHaveLength(2)
     expect(await screen.findByText(text)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: link })).toHaveAttribute('href', href)
-    expect(screen.getByRole('link', { name: short })).toHaveAttribute('href', '/rules')
+    expect(screen.getByRole('link', { name: short })).toHaveAttribute('href', '/permissions')
   })
 
   it('reads again when it is opened again, and when the owner comes back to the window', async () => {
@@ -59,7 +59,7 @@ describe('the rule of an agent', () => {
     await screen.findByText('Hybro lets every message through.')
     state.before = () => HttpResponse.json({}, { status: 500 })
     await act(async () => { focusManager.setFocused(false); focusManager.setFocused(true) })
-    expect(await screen.findByText("The rule couldn't load.")).toBeInTheDocument()
+    expect(await screen.findByText("The permission couldn't load.")).toBeInTheDocument()
     expect(pane()).toHaveTextContent("Couldn't load")
     expect(section()).not.toHaveTextContent('through')
     expect(screen.queryByRole('link')).toBeNull()

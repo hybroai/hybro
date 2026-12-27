@@ -190,7 +190,7 @@ describe('the side pane of an agent', () => {
     expect(detail(pane, 'Sessions')).toHaveTextContent('46 in the last 30 days')
     expect(detail(pane, 'Error rate')).toHaveTextContent('2.3%')
     expect(detail(pane, 'Last used')).toHaveTextContent('6 min ago')
-    expect(detail(pane, 'Rule')).toHaveTextContent('Allows every message')
+    expect(detail(pane, 'Permission')).toHaveTextContent('Allows every message')
     expect(within(pane).getByText('Compare')).toBeInTheDocument()
     expect(within(pane).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/agents/b')
     expect(data.filters.at(-1)).toEqual({ agentIds: ['b'], activeSince: expect.any(String) })

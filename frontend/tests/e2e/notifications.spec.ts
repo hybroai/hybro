@@ -78,7 +78,7 @@ const bell = (page: Page) => page.getByRole('button', { name: /^Notifications/ }
 const pane = (page: Page) => page.getByRole('dialog', { name: 'Notifications', exact: true })
 const card = (page: Page, title: string) => pane(page).getByRole('listitem', { name: title, exact: true })
 
-async function openPane(page: Page, path = '/rules') {
+async function openPane(page: Page, path = '/permissions') {
   await page.goto(path)
   await stopAnimations(page)
   await bell(page).click()
@@ -118,7 +118,7 @@ for (const width of [1440, 900, 375]) {
 test('everything can be answered by keyboard only', async ({ page }) => {
   const api = backend()
   await api.use(page)
-  await page.goto('/rules')
+  await page.goto('/permissions')
   await expect(bell(page)).toHaveAccessibleName('Notifications, 7 waiting')
   await bell(page).focus()
   await page.keyboard.press('Enter')

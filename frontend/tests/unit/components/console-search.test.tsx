@@ -275,7 +275,7 @@ describe('what is missing', () => {
     expect(screen.queryByText(/^Loading/)).toBeNull()
     await user.type(input(), 'zebra')
     // Groups and rules need the names of the agents.
-    expect(screen.getByText('Loading agents, groups, clients and rules...')).toBeInTheDocument()
+    expect(screen.getByText('Loading agents, groups, clients and permissions...')).toBeInTheDocument()
     expect(screen.queryByText(NOTHING)).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
   })
@@ -295,7 +295,7 @@ describe('what is missing', () => {
   it('fails the groups and the rules with the agents', async () => {
     answer('directory', { records: undefined, agentsError: 'No' })
     const user = await search('zebra')
-    expect(screen.getByRole('alert')).toHaveTextContent("Agents, groups and rules couldn't load.")
+    expect(screen.getByRole('alert')).toHaveTextContent("Agents, groups and permissions couldn't load.")
     await user.click(screen.getByRole('button', { name: 'Retry' }))
     expect(mocks.answers.directory.refresh).toHaveBeenCalledOnce()
   })

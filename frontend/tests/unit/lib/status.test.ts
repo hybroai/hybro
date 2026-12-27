@@ -63,7 +63,7 @@ describe('status mapping (spec 7.2)', () => {
     ['waiting_on_client', null, null, 'Waiting on client', 'client'],
     ['working', null, 'client-1', 'Running', 'running'],
     ['completed', null, 'client-1', 'Completed', 'done'],
-    ['denied', "The owner's check rule rule_abc denied this agent call.", 'client-1', 'Denied by a rule', 'stopped'],
+    ['denied', "The owner's check rule rule_abc denied this agent call.", 'client-1', 'Denied by your permissions', 'stopped'],
     ['rejected', null, 'client-1', 'Rejected by you', 'stopped'],
     ['failed', 'agent_failed', 'client-1', 'Failed', 'failed'],
     ['failed', null, 'client-1', 'Failed', 'failed'],

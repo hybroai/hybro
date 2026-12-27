@@ -96,7 +96,7 @@ export const SESSION_STATUS = {
   working: view('Running', 'running'),
   waiting_on_client: view('Waiting on client', 'client'),
   completed: view('Completed', 'done'),
-  denied: view('Denied by a rule', 'stopped'),
+  denied: view('Denied by your permissions', 'stopped'),
   rejected: view('Rejected by you', 'stopped'),
   canceled: view('Canceled', 'stopped'),
   closed: view('Closed', 'stopped'),

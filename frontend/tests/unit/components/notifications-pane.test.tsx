@@ -239,7 +239,7 @@ describe('the bell and the pane', () => {
 
   it('closes on a new page', async () => {
     const view = await open()
-    nav.pathname = '/rules'
+    nav.pathname = '/permissions'
     view.rerender(app())
     expect(screen.queryByRole('dialog')).toBeNull()
   })

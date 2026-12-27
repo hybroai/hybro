@@ -189,7 +189,7 @@ export function messageEntries(step: SessionStep, sessionClient: SessionClient):
       files,
     }))
   } else if (state === 'denied') {
-    entries.push(line(key('end'), `Your rules denied this message, ${neverSaw}`, end, 'bad'))
+    entries.push(line(key('end'), `Your permissions denied this message, ${neverSaw}`, end, 'bad'))
   } else if (state === 'rejected') {
     entries.push(line(key('end'), `You rejected this message, ${neverSaw}`, end, 'bad'))
   } else if (state === 'closed') {

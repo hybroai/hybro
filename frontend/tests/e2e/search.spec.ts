@@ -49,7 +49,7 @@ async function openByKey(page: Page) {
 }
 
 test('finds and opens one of each kind', async ({ page }) => {
-  await open(page, '/rules')
+  await open(page, '/permissions')
   await field(page).click()
   await expect(input(page)).toBeFocused()
   await page.keyboard.press('Escape')
@@ -63,7 +63,7 @@ test('finds and opens one of each kind', async ({ page }) => {
     ['engin', 'Engineering 1 agent', '/groups/g1'],
     ['nightly', 'Nightly bot Active', '/clients/ci'],
     ['checkout', 'Release the checkout Completed', '/sessions/session-1'],
-    ['every other', 'Every other agent: allow', '/rules'],
+    ['every other', 'Every other agent: allow', '/permissions'],
   ]) {
     await openByKey(page)
     await input(page).fill(text)
@@ -99,7 +99,7 @@ test('goes away from General only after its question', async ({ page }) => {
   await expect(page).toHaveURL('/settings/system')
 })
 
-for (const [action, path, title] of [['Add agent', '/agents', 'Add agent'], ['Create client', '/clients', 'Create client'], ['Add rule', '/rules', 'Add rule']]) {
+for (const [action, path, title] of [['Add agent', '/agents', 'Add agent'], ['Create client', '/clients', 'Create client'], ['Add permission', '/permissions', 'Add permission']]) {
   test(`"${action}" opens its window from its own page and from another`, async ({ page }) => {
     await open(page, path)
     const window = page.getByRole('dialog', { name: title })
@@ -126,7 +126,7 @@ for (const [action, path, title] of [['Add agent', '/agents', 'Add agent'], ['Cr
 }
 
 test('opens the notifications beside the page, and closes alone over them', async ({ page }) => {
-  await open(page, '/rules')
+  await open(page, '/permissions')
   await openByKey(page)
   await input(page).fill('inbox')
   await page.keyboard.press('Enter')

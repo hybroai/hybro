@@ -25,7 +25,7 @@ vi.mock('next/navigation', async () => {
       const query = useSyncExternalStore(address.subscribe, () => address.query)
       return useMemo(() => new URLSearchParams(query), [query])
     },
-    usePathname: () => '/rules',
+    usePathname: () => '/permissions',
     useRouter: () => ({ replace: address.go }),
   }
 })
@@ -36,7 +36,7 @@ vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), err
 import { toast } from 'sonner'
 import { RulesPage } from '@/components/rules/rules-page'
 
-const CHANGED = 'Your rules were changed somewhere else. Look at them again before you change one.'
+const CHANGED = 'Your permissions were changed somewhere else. Look at them again before you change one.'
 const UNFINISHED = 'Hybro could not finish this. The list shows what is stored now.'
 const ECHO = rule('echo', 'e', 'deny')
 const BILLING = rule('billing', 'b', 'ask', false)
@@ -72,7 +72,7 @@ afterEach(() => {
 })
 
 const cells = (row: HTMLElement) => within(row).getAllByRole('cell')
-const rows = () => within(screen.getByRole('table', { name: 'Rules' })).getAllByRole('row').slice(1)
+const rows = () => within(screen.getByRole('table', { name: 'Permissions' })).getAllByRole('row').slice(1)
 /** Each line: the name, then what stands under "Hybro should" and "On". */
 const lines = () => rows().map(row => {
   const [name, answer, ...others] = cells(row)
@@ -83,10 +83,10 @@ const lines = () => rows().map(row => {
 })
 const loaded = () => screen.findByRole('combobox', { name: 'Answer for every other agent' })
 const answerOf = (who: string) => screen.getByRole<HTMLSelectElement>('combobox', { name: `Answer for ${who}` })
-const switchOf = (who: string) => screen.getByRole('switch', { name: `Rule for ${who}` })
-const deleteOf = (who: string) => screen.getByRole('button', { name: `Delete the rule for ${who}` })
-const addButton = () => screen.getByRole('button', { name: 'Add rule' })
-const title = () => screen.getByRole('heading', { level: 1, name: 'Rules' })
+const switchOf = (who: string) => screen.getByRole('switch', { name: `Permission for ${who}` })
+const deleteOf = (who: string) => screen.getByRole('button', { name: `Delete the permission for ${who}` })
+const addButton = () => screen.getByRole('button', { name: 'Add permission' })
+const title = () => screen.getByRole('heading', { level: 1, name: 'Permissions' })
 const requests = () => state.writes.map(({ request }) => request)
 const focusWindow = () => act(async () => { focusManager.setFocused(false); focusManager.setFocused(true) })
 /** Holds the requests that `which` names until the returned function runs. */
@@ -141,8 +141,8 @@ describe('the list', () => {
     ])
     expect(screen.queryByText(/never/)).toBeNull()
     expect(addButton()).toBeEnabled()
-    await userEvent.click(within(rows()[3]).getByRole('button', { name: 'Delete the rule for Echo Agent' }))
-    expect(screen.getByRole('alertdialog')).toHaveTextContent('This rule is off, so nothing changes.')
+    await userEvent.click(within(rows()[3]).getByRole('button', { name: 'Delete the permission for Echo Agent' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('This permission is off, so nothing changes.')
     await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(requests()).toEqual(['DELETE old']))
   })
@@ -231,7 +231,7 @@ describe('a change', () => {
     open([ECHO, BILLING, rule('rest', null, 'deny')])
     await loaded()
     await userEvent.selectOptions(answerOf('Billing Agent'), 'Allow')
-    await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Rule saved. It is off, so nothing changes.'))
+    await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Permission saved. It is off, so nothing changes.'))
     expect(requests()).toEqual(['PUT billing b:allow:off'])
     await userEvent.click(switchOf('Billing Agent'))
     await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Messages to Billing Agent now go through without asking you.'))
@@ -291,7 +291,7 @@ describe('a change', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
   })
 
-  it.each([[503, 'Rules are unavailable right now. Try again.'], [500, UNFINISHED], [404, CHANGED]])('says why it failed with a %i, and shows what is stored', async (status, text) => {
+  it.each([[503, 'Permissions are unavailable right now. Try again.'], [500, UNFINISHED], [404, CHANGED]])('says why it failed with a %i, and shows what is stored', async (status, text) => {
     open()
     await loaded()
     fail(request => request.startsWith('PUT'), status)
@@ -402,7 +402,7 @@ describe('a change', () => {
       else if (down) return HttpResponse.json({}, { status: 500 })
     }
     await userEvent.click(switchOf('Echo Agent'))
-    expect(await screen.findByRole('alert')).toHaveTextContent('These rules may be out of date.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('These permissions may be out of date.')
     expect(switchOf('Echo Agent')).toBeChecked()
     expect(toast.success).not.toHaveBeenCalled()
     down = false
@@ -431,7 +431,7 @@ describe('a change', () => {
       release()
       await waitFor(() => expect(toast[expected]).toHaveBeenCalledTimes(1))
     }
-    expect(toast.error).toHaveBeenCalledWith('Rules are unavailable right now. Try again.')
+    expect(toast.error).toHaveBeenCalledWith('Permissions are unavailable right now. Try again.')
     expect(toast.success).toHaveBeenCalledWith('Messages to Echo Agent now go through without asking you.')
   })
 
@@ -451,7 +451,7 @@ describe('a change', () => {
     await waitFor(() => expect(state.reads).toBe(3))
     down = true
     put()
-    expect(await screen.findByRole('alert')).toHaveTextContent('These rules may be out of date.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('These permissions may be out of date.')
   })
 
   it('waits for a second try when its last read failed', async () => {
@@ -533,7 +533,7 @@ describe('deleting a rule', () => {
     open([ECHO, rest])
     await loaded()
     await userEvent.click(deleteOf('Echo Agent'))
-    const question = screen.getByRole('alertdialog', { name: 'Delete the rule for Echo Agent?' })
+    const question = screen.getByRole('alertdialog', { name: 'Delete the permission for Echo Agent?' })
     expect(question).toHaveTextContent(text)
     await userEvent.click(within(question).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(deleteOf('Echo Agent')).toHaveFocus())
@@ -545,7 +545,7 @@ describe('deleting a rule', () => {
     await loaded()
     await userEvent.click(deleteOf('Echo Agent'))
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Rule deleted.'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Permission deleted.'))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(lines()).toHaveLength(2)
     await waitFor(() => expect(title()).toHaveFocus())
@@ -568,7 +568,7 @@ describe('deleting a rule', () => {
     await userEvent.click(deleteOf('Echo Agent'))
     state.rules = [rule('any', null, 'deny'), ECHO]
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('A rule never applies. Delete it before you change your rules.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('A permission never applies. Delete it before you change your permissions.')
     await waitFor(() => expect(title()).toHaveFocus())
   })
 
@@ -593,8 +593,8 @@ describe('rules that never apply', () => {
   it('are marked, and lock everything but their removal', async () => {
     open(NEVER, 'add=d')
     await loaded()
-    const note = 'Delete them to change your rules. What Hybro answers stays the same.'
-    expect(screen.getByText(`2 rules never apply. ${note}`)).toBeInTheDocument()
+    const note = 'Delete them to change your permissions. What Hybro answers stays the same.'
+    expect(screen.getByText(`2 permissions never apply. ${note}`)).toBeInTheDocument()
     expect(lines()).toEqual([
       'Billing Agent | Allow | - Never applies, so Deny applies',
       'Echo Agent | Ask me first | off Off, so Deny applies',
@@ -604,7 +604,7 @@ describe('rules that never apply', () => {
     expect(within(rows()[0]).queryByRole('button')).toBeNull()
     for (const control of [answerOf('Echo Agent'), switchOf('Echo Agent'), deleteOf('Echo Agent'), answerOf('every other agent'), addButton()]) {
       expect(control).toBeDisabled()
-      expect(control).toHaveAccessibleDescription(`2 rules never apply. ${note}`)
+      expect(control).toHaveAccessibleDescription(`2 permissions never apply. ${note}`)
     }
     // The window does not open, not even later.
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -614,11 +614,11 @@ describe('rules that never apply', () => {
   it('go after a question, from the bottom, and then the page works', async () => {
     open(NEVER)
     await loaded()
-    await userEvent.click(screen.getByRole('button', { name: 'Delete 2 rules' }))
-    const question = screen.getByRole('alertdialog', { name: 'Delete 2 rules?' })
+    await userEvent.click(screen.getByRole('button', { name: 'Delete 2 permissions' }))
+    const question = screen.getByRole('alertdialog', { name: 'Delete 2 permissions?' })
     expect(within(question).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Billing Agent: Allow', 'Every other agent: Ask me first'])
     await userEvent.click(within(question).getByRole('button', { name: 'Delete' }))
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('2 rules deleted.'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('2 permissions deleted.'))
     expect(requests()).toEqual(['DELETE any2', 'DELETE b1'])
     await waitFor(() => expect(answerOf('Echo Agent')).toBeEnabled())
     await waitFor(() => expect(title()).toHaveFocus())
@@ -628,7 +628,7 @@ describe('rules that never apply', () => {
     open([rule('any', null, 'deny'), rule('g1', 'gone_1', 'ask'), rule('g2', 'gone_2', 'allow')])
     await loaded()
     expect(await screen.findAllByText('Deleted agent')).toHaveLength(2)
-    await userEvent.click(screen.getByRole('button', { name: 'Delete 2 rules' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete 2 permissions' }))
     expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(['Deleted agent gone_1: Ask me first', 'Deleted agent gone_2: Allow'])
   })
 
@@ -636,13 +636,13 @@ describe('rules that never apply', () => {
     const { unmount } = open(NEVER)
     await loaded()
     const release = hold(request => request.startsWith('DELETE'))
-    await userEvent.click(screen.getByRole('button', { name: 'Delete 2 rules' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete 2 permissions' }))
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
     unmount()
     render(<QueryClientProvider client={client}><RulesPage /></QueryClientProvider>)
     await loaded()
-    expect(screen.getByRole('button', { name: 'Delete 2 rules' })).toHaveAttribute('aria-disabled', 'true')
-    await userEvent.click(screen.getByRole('button', { name: 'Delete 2 rules' }))
+    expect(screen.getByRole('button', { name: 'Delete 2 permissions' })).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'Delete 2 permissions' }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     release()
     await waitFor(() => expect(answerOf('Echo Agent')).toBeEnabled())
@@ -652,22 +652,22 @@ describe('rules that never apply', () => {
     open(NEVER)
     await loaded()
     fail(request => request === 'DELETE b1')
-    await userEvent.click(screen.getByRole('button', { name: 'Delete 2 rules' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete 2 permissions' }))
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(UNFINISHED)
-    expect(screen.getByText(/^1 rule never applies\. Delete it to change your rules\./)).toBeInTheDocument()
+    expect(screen.getByText(/^1 permission never applies\. Delete it to change your permissions\./)).toBeInTheDocument()
     state.before = undefined
-    await userEvent.click(screen.getByRole('button', { name: 'Delete 1 rule' }))
-    await userEvent.click(within(screen.getByRole('alertdialog', { name: 'Delete 1 rule?' })).getByRole('button', { name: 'Delete' }))
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('1 rule deleted.'))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete 1 permission' }))
+    await userEvent.click(within(screen.getByRole('alertdialog', { name: 'Delete 1 permission?' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('1 permission deleted.'))
     expect(screen.queryByText(/never/)).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
   })
 })
 
 describe('adding a rule', () => {
-  const dialog = () => screen.findByRole('dialog', { name: 'Add rule' })
-  const submit = async () => userEvent.click(within(await dialog()).getByRole('button', { name: 'Add rule' }))
+  const dialog = () => screen.findByRole('dialog', { name: 'Add permission' })
+  const submit = async () => userEvent.click(within(await dialog()).getByRole('button', { name: 'Add permission' }))
   const agentBox = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'When a message goes to' })
 
   it('offers the agents without a rule, asks for one, and adds it', async () => {
@@ -694,7 +694,7 @@ describe('adding a rule', () => {
     expect(toast).not.toHaveBeenCalled()
     await waitFor(() => expect(addButton()).toHaveFocus())
     await userEvent.click(addButton())
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('Every agent has its own rule already.', expect.anything()))
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Every agent has its own permission already.', expect.anything()))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(address.query).toBe('')
   })
@@ -775,7 +775,7 @@ describe('adding a rule', () => {
       if (down) return HttpResponse.json({}, { status: 500 })
     }
     await submit()
-    expect(await within(await dialog()).findByRole('alert')).toHaveTextContent('These rules may be out of date.')
+    expect(await within(await dialog()).findByRole('alert')).toHaveTextContent('These permissions may be out of date.')
     state.before = undefined
     await focusWindow()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -799,7 +799,7 @@ describe('adding a rule', () => {
     unmount()
     address.query = 'add='
     render(<QueryClientProvider client={client}><RulesPage /></QueryClientProvider>)
-    const button = within(await dialog()).getByRole('button', { name: 'Add rule' })
+    const button = within(await dialog()).getByRole('button', { name: 'Add permission' })
     expect(button).toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(button)
     fireEvent.submit(button.closest('form')!)
@@ -816,7 +816,7 @@ describe('adding a rule', () => {
     await dialog()
     state.before = request => request.startsWith('POST') ? HttpResponse.json({ detail: { code: 'rule_limit_reached', message: 'x' } }, { status: 409 }) : undefined
     await submit()
-    expect(await within(await dialog()).findByRole('alert')).toHaveTextContent('Hybro holds 100 rules at most. Delete one to add another.')
+    expect(await within(await dialog()).findByRole('alert')).toHaveTextContent('Hybro holds 100 permissions at most. Delete one to add another.')
   })
 
   it('cannot get past a rule that never applies and that the page has not seen', async () => {
@@ -824,10 +824,10 @@ describe('adding a rule', () => {
     await dialog()
     state.rules = [rule('any', null, 'deny'), rule('late', 'e', 'allow')]
     await submit()
-    expect(await screen.findByRole('alert')).toHaveTextContent('A rule never applies. Delete it before you change your rules.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('A permission never applies. Delete it before you change your permissions.')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(requests()).toEqual([])
-    expect(screen.getByText(/^1 rule never applies/)).toBeInTheDocument()
+    expect(screen.getByText(/^1 permission never applies/)).toBeInTheDocument()
   })
 
   it('starts on the agent while the agents still load, and takes the one of the address then', async () => {
@@ -836,7 +836,7 @@ describe('adding a rule', () => {
     await dialog()
     expect(agentBox()).toHaveDisplayValue('Loading agents')
     expect(agentBox()).toHaveFocus()
-    expect(within(await dialog()).getByRole('button', { name: 'Add rule' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(await dialog()).getByRole('button', { name: 'Add permission' })).toHaveAttribute('aria-disabled', 'true')
     data.directory = { directory: AGENTS, agentsLoading: false, agentsError: null, refreshAgents }
     rerender(<QueryClientProvider client={client}><RulesPage /></QueryClientProvider>)
     expect(agentBox()).toHaveDisplayValue('Deploy Agent')
@@ -860,8 +860,8 @@ describe('reading', () => {
     state = serveRules([ECHO, REST])
     fail(() => true)
     render(<QueryClientProvider client={client}><RulesPage /></QueryClientProvider>)
-    expect(await screen.findByText("Rules couldn't load.")).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Add rule' })).toBeNull()
+    expect(await screen.findByText("Permissions couldn't load.")).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add permission' })).toBeNull()
     expect(screen.queryByRole('table')).toBeNull()
     state.before = undefined
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
@@ -878,7 +878,7 @@ describe('reading', () => {
     await waitFor(() => expect(lines()).toHaveLength(1))
     fail(() => true)
     await act(() => vi.advanceTimersByTimeAsync(15_100))
-    expect(await screen.findByRole('alert')).toHaveTextContent('These rules may be out of date.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('These permissions may be out of date.')
     expect(lines()).toHaveLength(1)
   })
 

@@ -40,11 +40,11 @@ describe('searchConsole', () => {
   })
 
   it('finds each page once, with the page above it', () => {
-    const pages = 'overview sessions chat agents groups clients connect rules model general system account'.split(' ')
+    const pages = 'overview sessions chat agents groups clients connect permissions model general system account'.split(' ')
       .map(text => find(text).find(({ label }) => label === 'Go to')!.items[0])
     expect(pages.map(({ label, href, hint }) => [label, href, hint])).toEqual([
       ['Overview', '/', undefined], ['Sessions', '/sessions', undefined], ['Chat', '/chat', undefined], ['Agents', '/agents', undefined], ['Groups', '/groups', 'Agents'],
-      ['Clients', '/clients', undefined], ['Connect', '/connect', 'Clients'], ['Rules', '/rules', undefined], ['Model provider', '/settings/model-provider', 'Settings'],
+      ['Clients', '/clients', undefined], ['Connect', '/connect', 'Clients'], ['Permissions', '/permissions', undefined], ['Model provider', '/settings/model-provider', 'Settings'],
       ['General', '/settings/configuration', 'Settings'], ['System', '/settings/system', 'Settings'], ['Account', '/account', undefined],
     ])
   })
@@ -54,6 +54,8 @@ describe('searchConsole', () => {
     expect(names('network', 'Go to')).toEqual(['Groups'])
     expect(names('mcp', 'Go to')).toEqual(['Connect'])
     expect(names('password', 'Go to')).toEqual(['Account'])
+    for (const old of ['rule', 'Rules']) expect(names(old, 'Go to')).toEqual(['Permissions'])
+    expect(names('add rule', 'Actions')).toEqual(['Add permission'])
     expect(names('inbox', 'Actions')).toEqual(['Open notifications'])
     expect(names('error', 'Actions')).toEqual(['See failed sessions', 'Open logs'])
     expect(names('agent add', 'Actions')).toEqual(['Add agent'])
@@ -67,7 +69,7 @@ describe('searchConsole', () => {
     expect(at('add agent')).toBe('/agents?add=1')
     expect(at('create client')).toBe('/clients?add=1')
     expect(at('open logs')).toBe('/settings/system?tab=logs')
-    expect(at('add rule')).toBe('/rules?add=')
+    expect(at('add permission')).toBe('/permissions?add=')
     expect(at('open notifications')).toBeUndefined()
   })
 
@@ -95,16 +97,16 @@ describe('searchConsole', () => {
     expect(found[0].hint).toBe('Completed')
   })
 
-  it('writes each rule as a line, and leaves out what the Rules page has to explain', () => {
-    const rules = (text: string, more?: Partial<SearchSources>) => find(text, more).find(({ label }) => label === 'Rules')?.items.map(({ label, hint, href }) => [label, hint, href])
-    expect(rules('ask deploy')).toEqual([['Deploy Agent: ask me first', undefined, '/rules']])
-    expect(rules('every')).toEqual([['Every other agent: allow', undefined, '/rules']])
-    expect(rules('docs')).toEqual([['Docs Agent: deny', 'Off', '/rules']])
+  it('writes each rule as a line, and leaves out what the Permissions page has to explain', () => {
+    const rules = (text: string, more?: Partial<SearchSources>) => find(text, more).find(({ label }) => label === 'Permissions')?.items.map(({ label, hint, href }) => [label, hint, href])
+    expect(rules('ask deploy')).toEqual([['Deploy Agent: ask me first', undefined, '/permissions']])
+    expect(rules('every')).toEqual([['Every other agent: allow', undefined, '/permissions']])
+    expect(rules('docs')).toEqual([['Docs Agent: deny', 'Off', '/permissions']])
     // The rule of a removed agent.
-    expect(rules('deny')).toEqual([['Docs Agent: deny', 'Off', '/rules']])
+    expect(rules('deny')).toEqual([['Docs Agent: deny', 'Off', '/permissions']])
     // One that never applies, and one that is off beside another.
-    expect(rules('every', { rules: [rule('a', null, 'ask'), rule('b', null, 'deny'), rule('c', null, 'allow', false)] })).toEqual([['Every other agent: ask me first', undefined, '/rules']])
-    expect(rules('every', { rules: [] })).toEqual([['Every other agent: allow', undefined, '/rules']])
+    expect(rules('every', { rules: [rule('a', null, 'ask'), rule('b', null, 'deny'), rule('c', null, 'allow', false)] })).toEqual([['Every other agent: ask me first', undefined, '/permissions']])
+    expect(rules('every', { rules: [] })).toEqual([['Every other agent: allow', undefined, '/permissions']])
   })
 
   it('gives nothing of a list that is not there, and no empty group', () => {

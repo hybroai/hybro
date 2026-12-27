@@ -13,7 +13,7 @@ export function AnswerOptions() {
   return Object.entries(RULE_ANSWER).map(([value, { label }]) => <option key={value} value={value}>{label}</option>)
 }
 
-/** The window "Add rule". `agents` are those without a rule, null while they load. */
+/** The window "Add permission". `agents` are those without a rule, null while they load. */
 export function AddRuleDialog({ agents, failed, onRetry, agentId, onAgent, busy, problem, onAdd, onClose, returnFocus }: Opened & {
   agents: { id: string; name: string }[] | null
   failed: boolean
@@ -36,7 +36,7 @@ export function AddRuleDialog({ agents, failed, onRetry, agentId, onAgent, busy,
     if (chosen) onAdd(chosen, answer)
   }
   return (
-    <ActionWindow title="Add rule" busy={busy} onClose={onClose} returnFocus={returnFocus}>
+    <ActionWindow title="Add permission" busy={busy} onClose={onClose} returnFocus={returnFocus}>
       <form onSubmit={submit} className="flex flex-col gap-[18px]">
         <DialogDescription className="sr-only">What Hybro does when a client sends a message to one agent.</DialogDescription>
         {failed ? <LoadError onRetry={onRetry}>Agents couldn&apos;t load.</LoadError> : (
@@ -59,7 +59,7 @@ export function AddRuleDialog({ agents, failed, onRetry, agentId, onAgent, busy,
           <Select id={`${id}-answer`} value={answer} locked={busy} onChange={event => setAnswer(event.target.value as RuleAnswer)}><AnswerOptions /></Select>
         </Field>
         {problem ? <Problem>{problem}</Problem> : null}
-        <Buttons action="Add rule" busy={busy} off={busy || failed || !agents} onCancel={onClose} />
+        <Buttons action="Add permission" busy={busy} off={busy || failed || !agents} onCancel={onClose} />
       </form>
     </ActionWindow>
   )

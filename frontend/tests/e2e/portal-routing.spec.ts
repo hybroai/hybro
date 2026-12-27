@@ -36,6 +36,8 @@ test.describe('Unified portal routing', () => {
     ['/network/agents/a%3Ab', '/agents/a%3Ab'],
     ['/manage/agents/a%3Ab', '/agents/a%3Ab'],
     ['/connect/clients', '/clients'],
+    ['/rules', '/permissions'],
+    ['/rules?add=a%26b', '/permissions?add=a%26b'],
     ['/connect/mcp', '/connect'],
     ['/connect/api', '/connect?with=http'],
   ]) {
@@ -164,7 +166,7 @@ test.describe('Unified portal routing', () => {
       await expect(page.getByRole('button', { name: /sidebar/i })).toHaveCount(0)
 
       for (const [name, url] of [
-        ['Overview', '/'], ['Sessions', '/sessions'], ['Agents', '/agents'], ['Groups', '/groups'], ['Clients', '/clients'], ['Connect', '/connect'], ['Rules', '/rules'],
+        ['Overview', '/'], ['Sessions', '/sessions'], ['Agents', '/agents'], ['Groups', '/groups'], ['Clients', '/clients'], ['Connect', '/connect'], ['Permissions', '/permissions'],
       ] as const) {
         await openMenu()
         // The page below an open entry can have its name.
@@ -219,7 +221,7 @@ test.describe('Unified portal routing', () => {
       await entry('Chat').click()
       await expect(page).toHaveURL('/chat')
       await expect(entry('New chat')).toHaveAttribute('aria-current', 'page')
-      await expect(entry('Rules')).toHaveCount(0)
+      await expect(entry('Permissions')).toHaveCount(0)
       await entry('Older chat 1').click()
       await expect(page).toHaveURL('/room/room-1')
       expect(await fitsWindow()).toBe(true)

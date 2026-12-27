@@ -100,7 +100,7 @@ export function ConsoleSearch() {
   )
 }
 
-/** "Agents, groups and rules" */
+/** "Agents, groups and permissions" */
 const listed = (names: string[]) => names.join(', ').replace(/, ([^,]*)$/, ' and $1')
 
 /** Mounted only while it is open, so it reads only then, and forgets the text. */
@@ -135,7 +135,7 @@ function SearchWindow({ onClose }: { onClose: (reason: Reason) => void }) {
     { name: 'groups', there: agents && allGroups, failed: agentsFailed || (!allGroups && directory.groupsFailed), retry: readDirectory },
     { name: 'clients', there: clients.data, failed: clients.isError, retry: () => { void clients.refetch() } },
     { name: 'sessions', there: sessions.data, failed: sessions.isError, retry: () => { void sessions.refetch() } },
-    { name: 'rules', there: agents && rules.data, failed: agentsFailed || (!rules.data && rules.isError), retry: () => { if (!rules.data) rules.retry() } },
+    { name: 'permissions', there: agents && rules.data, failed: agentsFailed || (!rules.data && rules.isError), retry: () => { if (!rules.data) rules.retry() } },
   ].filter(({ there }) => !there)
   const failed = missing.filter(list => list.failed)
   const loading = missing.filter(list => !list.failed)

@@ -551,7 +551,7 @@ export function NotificationsPane({ userId, approvals, questions, readAt, count,
         ) : noCard && !failed && !more ? (
           <p className="flex items-center gap-[9px] text-[13px] text-muted-foreground"><CircleCheck className="size-4 text-status-online" strokeWidth={1.6} aria-hidden="true" />Nothing is waiting for you.</p>
         ) : (
-          <p className="text-[13px] text-muted-foreground">These wait for you: messages your rules hold, and questions from agents in your chats.</p>
+          <p className="text-[13px] text-muted-foreground">These wait for you: messages that need your approval, and questions from agents in your chats.</p>
         )}
         {content ? (
           <div className="flex flex-col gap-11 empty:hidden">

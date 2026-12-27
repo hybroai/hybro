@@ -389,7 +389,7 @@ describe('HitlResponseBar decisions', () => {
       choices: ['Approve', 'Reject'],
     }])
 
-    expect(screen.getByRole('heading', { name: 'Your check rule needs your approval' })).toBeDefined()
+    expect(screen.getByRole('heading', { name: 'This message needs your approval' })).toBeDefined()
     expect(screen.queryByText(/HYBRO AI/)).toBeNull()
   })
 
