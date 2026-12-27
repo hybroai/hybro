@@ -263,7 +263,7 @@ describe('the bell and the pane', () => {
 describe('a held message', () => {
   it.each([
     ['Approve', 'approve', 'You approved this message.'],
-    ['Refuse', 'refuse', 'You refused this message.'],
+    ['Reject', 'refuse', 'You rejected this message.'],
   ])('is answered with %s, and stays with its result', async (name, answer, result) => {
     sessions = [session('s1', 'Release', 1), session('s2', 'Restart', 2)]
     await open()
@@ -274,7 +274,7 @@ describe('a held message', () => {
     await pass(0)
     expect(api.answerSessionQuestion.mock.calls.map(call => call.slice(0, 3))).toEqual([['s1', 'rule-s1-0', answer]])
     expect(within(card('Release')).getByRole('status')).toHaveTextContent(result)
-    expect(within(card('Release')).queryByRole('button', { name: /Approve|Refuse/ })).toBeNull()
+    expect(within(card('Release')).queryByRole('button', { name: /Approve|Reject/ })).toBeNull()
     expect(pane()).toHaveFocus()
     expect(bell()).toHaveAccessibleName('Notifications, 1 waiting')
     await poll()
@@ -658,7 +658,7 @@ describe('a question from a chat', () => {
 })
 
 describe('what the pane opened with', () => {
-  const buttons = () => within(pane()).getAllByRole('button', { name: /Approve|Refuse|Send|Reject/ })
+  const buttons = () => within(pane()).getAllByRole('button', { name: /Approve|Send|Reject/ })
 
   it('stays in its place over every read: one ends, one comes, the order changes', async () => {
     sessions = [session('s1', 'One', 1), session('s2', 'Two', 2), session('s3', 'Three', 3)]
@@ -915,7 +915,7 @@ describe('Show more', () => {
     })
     fireEvent.click(approve('One'))
     await click()
-    fireEvent.click(within(card('One')).getByRole('button', { name: 'Refuse' }))
+    fireEvent.click(within(card('One')).getByRole('button', { name: 'Reject' }))
     for (const answer of arrive) {
       answer()
       await pass(0)

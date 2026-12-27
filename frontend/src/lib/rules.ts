@@ -70,7 +70,7 @@ export interface RuleOutcome {
   problem: string | null
 }
 
-export const REMOVE_FIRST = 'A rule never applies. Remove it before you change your rules.'
+export const DELETE_FIRST = 'A rule never applies. Delete it before you change your rules.'
 
 const key = ({ rule_id, agent_id, answer, enabled }: RuleView) => JSON.stringify([rule_id, agent_id, answer, enabled])
 const same = (a: RuleView[], b: RuleView[]) => a.length === b.length && a.every((rule, index) => key(rule) === key(b[index]))
@@ -150,7 +150,7 @@ export async function changeRules(shown: RuleView[], change: RuleChange): Promis
   let failed: string | null = null
   try {
     const rules = await read()
-    if (change.kind !== 'remove' && neverApplied(rules).length) return { rules, problem: REMOVE_FIRST }
+    if (change.kind !== 'remove' && neverApplied(rules).length) return { rules, problem: DELETE_FIRST }
     if (!same(rules, shown)) return { rules, problem: RULES_CHANGED }
     const todo = plan(rules, change)
     applies = todo.applies

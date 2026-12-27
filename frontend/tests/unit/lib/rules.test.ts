@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { HttpResponse } from 'msw'
-import { REMOVE_FIRST, afterDeleteText, agentRuleText, appliedAnswer, changeRules, neverApplied, nowText, ruleLines, type RuleChange } from '@/lib/rules'
+import { DELETE_FIRST, afterDeleteText, agentRuleText, appliedAnswer, changeRules, neverApplied, nowText, ruleLines, type RuleChange } from '@/lib/rules'
 import { RULES_CHANGED, type RuleAnswer, type RuleView } from '@/lib/api/rules'
 import { rule, serveRules } from '../../utils/serve-rules'
 
@@ -156,7 +156,7 @@ describe('a change', () => {
     const outcome = await changeRules(stored(LIST), { kind: 'rest', answer: 'allow' })
     expect(written(outcome.rules!)).toBe(now)
     // An order that hides a rule is said first.
-    expect(outcome.problem).toBe(neverApplied(stored(now)).length ? REMOVE_FIRST : RULES_CHANGED)
+    expect(outcome.problem).toBe(neverApplied(stored(now)).length ? DELETE_FIRST : RULES_CHANGED)
     expect(state.writes).toEqual([])
   })
 
@@ -175,7 +175,7 @@ describe('a change', () => {
     for (const change of changes) {
       const state = serveRules(stored(list))
       // Also when the page has not seen that rule yet.
-      expect(await changeRules(stored('r1:*:deny:on'), change)).toEqual({ rules: stored(list), problem: REMOVE_FIRST })
+      expect(await changeRules(stored('r1:*:deny:on'), change)).toEqual({ rules: stored(list), problem: DELETE_FIRST })
       expect(state.writes).toEqual([])
     }
   })

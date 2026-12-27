@@ -380,7 +380,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
                   <ConfirmDialog
                     trigger={<Button variant="destructive" size="console" className="w-fit"><Trash2 aria-hidden="true" />Delete</Button>}
                     title="Delete this session?"
-                    text="Its messages and files are removed for good. This cannot be undone."
+                    text="Its messages and files are deleted for good. This cannot be undone."
                     action="Delete"
                     destructive
                     disabled={busy}

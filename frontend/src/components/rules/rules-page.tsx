@@ -54,7 +54,7 @@ const CELL = {
   delete: cn(PHONE_CELL, 'text-right @max-[479px]:order-2 @max-[479px]:w-[60px] @max-[479px]:justify-end'),
 }
 
-/** The names of the agents in the rules. The rules are read again and again, the agents are not: so before one reads as removed, the agents are read once more. */
+/** The names of the agents in the rules. The rules are read again and again, the agents are not: so before one reads as deleted, the agents are read once more. */
 function useRuleAgents(rules: RuleView[] | undefined) {
   const { directory, agentsLoading, agentsError, refreshAgents } = useDirectory()
   const nameOf = useAgentNames()
@@ -94,7 +94,7 @@ function useKeptFocus(title: RefObject<HTMLElement | null>) {
 }
 
 function figuresText({ asked, waiting, refused, denied }: UsageRule): string {
-  return Object.entries({ asked, waiting, refused, denied }).filter(([, count]) => count).map(([what, count]) => `${count} ${what}`).join(', ')
+  return Object.entries({ asked, waiting, rejected: refused, denied }).filter(([, count]) => count).map(([what, count]) => `${count} ${what}`).join(', ')
 }
 
 /** Locked while a change runs, with the focus kept, or switched off (`disabled`) by the note above the table. */
@@ -244,7 +244,7 @@ export function RulesPage() {
   const who = (id: string | null) => {
     if (id === null) return 'every other agent'
     const agent = agents.named(id)
-    return agent?.gone ? `the removed agent ${id}` : agent?.name ?? id
+    return agent?.gone ? `the deleted agent ${id}` : agent?.name ?? id
   }
 
   const never = list ? neverApplied(list) : []
@@ -283,7 +283,7 @@ export function RulesPage() {
     if (!asking) return
     const { shown, rule } = asking
     if (rule) run(shown, { kind: 'delete', rule }, () => 'Rule deleted.')
-    else run(shown, { kind: 'remove' }, () => `${rulesText(neverApplied(shown).length)} removed.`)
+    else run(shown, { kind: 'remove' }, () => `${rulesText(neverApplied(shown).length)} deleted.`)
   }
 
   // By name; the lines of one agent stay together, and every other agent is last.
@@ -315,13 +315,13 @@ export function RulesPage() {
         <div className="flex max-w-[880px] items-center gap-3 rounded-[10px] bg-status-warning-soft py-2.5 pr-2.5 pl-4 text-[13.5px] text-status-warning max-md:flex-wrap">
           <ShieldAlert aria-hidden="true" className="size-[17px] shrink-0" />
           <p id={noteId} className="min-w-0 flex-1 max-md:basis-3/4">
-            {never.length === 1 ? '1 rule never applies. Remove it' : `${never.length} rules never apply. Remove them`} to change your rules. What Hybro answers stays the same.
+            {never.length === 1 ? '1 rule never applies. Delete it' : `${never.length} rules never apply. Delete them`} to change your rules. What Hybro answers stays the same.
           </p>
           <Button variant="secondary" size="console" aria-disabled={busy || undefined} onClick={event => {
             if (busy) return
             reset()
             setAsking({ shown: list, rule: null, from: event.currentTarget })
-          }}>{`Remove ${rulesText(never.length)}`}</Button>
+          }}>{`Delete ${rulesText(never.length)}`}</Button>
         </div>
       ) : null}
       {problem && add === null ? <p role="alert" className="text-[13.5px] text-status-error">{problem}</p> : null}
@@ -382,14 +382,14 @@ export function RulesPage() {
       {asking ? (
         <ActionWindow
           question
-          title={rule ? `Delete the rule for ${who(rule.agent_id)}?` : `Remove ${rulesText(removed.length)}?`}
+          title={rule ? `Delete the rule for ${who(rule.agent_id)}?` : `Delete ${rulesText(removed.length)}?`}
           busy={busy}
           onClose={() => setAsking(null)}
           returnFocus={() => focusOn(asking.from)}
         >
           <Question
             text={rule ? afterDeleteText(asking.shown, rule, who(rule.agent_id)) : 'What Hybro answers stays the same.'}
-            action={rule ? 'Delete' : 'Remove'}
+            action="Delete"
             destructive
             busy={busy}
             problem={null}

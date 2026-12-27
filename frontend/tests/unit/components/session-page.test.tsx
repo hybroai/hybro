@@ -332,7 +332,7 @@ describe('close and delete', () => {
     show()
     await list()
     fireEvent.click(deleteButton())
-    expect(await screen.findByRole('alertdialog')).toHaveTextContent('Its messages and files are removed for good. This cannot be undone.')
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('Its messages and files are deleted for good. This cannot be undone.')
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(api.deleteSession).not.toHaveBeenCalled()
   })
@@ -408,12 +408,12 @@ describe('a held message', () => {
     expect(held).toHaveTextContent('The end.')
     expect(within(held).getByText('Your rules hold this message. Travel Planner Agent has not seen it yet.')).toBeInTheDocument()
     expect(within(held).getByText('Allow this call to Travel Planner Agent - Trip planning?')).toBeInTheDocument()
-    expect(within(held).getAllByRole('button').map(item => item.textContent)).toEqual(['Refuse', 'Approve'])
+    expect(within(held).getAllByRole('button').map(item => item.textContent)).toEqual(['Reject', 'Approve'])
   })
 
   it.each([
     ['Approve', 'approve'],
-    ['Refuse', 'refuse'],
+    ['Reject', 'refuse'],
   ])('is answered with %s, and reads the session once', async (name, answer) => {
     answers()
     show()
@@ -432,7 +432,7 @@ describe('a held message', () => {
     api.steps = [step(), step(HOTEL)]
     answers()
     show()
-    fireEvent.click(await button(1, 'Refuse'))
+    fireEvent.click(await button(1, 'Reject'))
     await waitFor(() => expect(api.answerSessionQuestion).toHaveBeenLastCalledWith('sess-1', 'int-2', 'refuse', expect.any(Function)))
     await waitFor(async () => expect(within((await messages())[1]).queryByRole('button')).toBeNull())
     expect(await button(0, 'Approve')).toBeInTheDocument()
@@ -446,7 +446,7 @@ describe('a held message', () => {
     approve.focus()
     fireEvent.click(approve)
     fireEvent.click(approve)
-    fireEvent.click(await button(0, 'Refuse'))
+    fireEvent.click(await button(0, 'Reject'))
     expect(approve).toHaveAttribute('aria-disabled', 'true')
     expect(approve).toHaveFocus()
     expect(api.answerSessionQuestion).toHaveBeenCalledTimes(1)
@@ -491,7 +491,7 @@ describe('a held message', () => {
     })
     show()
     fireEvent.click(await button(0, 'Approve'))
-    expect(await screen.findByText('You refused this message, so Travel Planner Agent never saw it')).toBeInTheDocument()
+    expect(await screen.findByText('You rejected this message, so Travel Planner Agent never saw it')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
   })
 

@@ -124,16 +124,16 @@ test('an add that stops at the order leaves a rule that is off, and its switch d
   expect(state.rules.map(item => item.agent_id)).toEqual(['deploy', 'billing', 'long', 'docs', null])
 })
 
-test('rules that never apply lock the page until they are removed', async ({ page }) => {
+test('rules that never apply lock the page until they are deleted', async ({ page }) => {
   const state = store([rule('any', null, 'deny'), rule('late', 'docs', 'allow')])
   await open(page, state)
-  await expect(page.getByText('1 rule never applies. Remove it to change your rules. What Hybro answers stays the same.')).toBeVisible()
+  await expect(page.getByText('1 rule never applies. Delete it to change your rules. What Hybro answers stays the same.')).toBeVisible()
   await expect(answerFor(page, 'every other agent')).toBeDisabled()
   await expect(page.getByRole('button', { name: 'Add rule' })).toBeDisabled()
-  await page.getByRole('button', { name: 'Remove 1 rule' }).click()
+  await page.getByRole('button', { name: 'Delete 1 rule' }).click()
   await expect(page.getByRole('alertdialog')).toContainText('Docs Agent: Allow')
-  await page.getByRole('button', { name: 'Remove', exact: true }).click()
-  await expect(page.getByText('1 rule removed.')).toBeVisible()
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.getByText('1 rule deleted.')).toBeVisible()
   await expect(answerFor(page, 'every other agent')).toBeEnabled()
   expect(state.rules.map(item => item.rule_id)).toEqual(['any'])
 })
@@ -156,7 +156,7 @@ test('a change on a page that is behind another one is not sent', async ({ page,
 
 test('the figures of a rule open its sessions', async ({ page }) => {
   await open(page, store(RULES))
-  await page.getByRole('link', { name: 'Deploy Agent, 12 asked, 2 waiting, 1 refused. Open the sessions' }).click()
+  await page.getByRole('link', { name: 'Deploy Agent, 12 asked, 2 waiting, 1 rejected. Open the sessions' }).click()
   await expect(page).toHaveURL(/\/sessions\?(?=.*rule=r1)(?=.*updated=30d)/)
 })
 
@@ -166,7 +166,7 @@ for (const theme of ['light', 'dark'] as const) {
       await page.addInitScript(value => localStorage.setItem('theme', value), theme)
       await page.setViewportSize({ width, height: 900 })
       await open(page, store([...RULES.slice(0, 3), rule('r5', 'gone-agent-with-a-long-id-of-its-own', 'ask', false), RULES[3]]))
-      await expect(page.getByText('Removed agent')).toBeVisible()
+      await expect(page.getByText('Deleted agent')).toBeVisible()
       await expect(page.getByRole('link', { name: /^Deploy Agent, 12 asked/ })).toBeVisible()
       await expect(page.locator('html')).toHaveClass(new RegExp(`(^| )${theme}( |$)`))
       await stopAnimations(page)

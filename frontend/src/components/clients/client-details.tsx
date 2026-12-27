@@ -54,7 +54,7 @@ export function useAgentNames(): (agentId: string) => NamedAgent | null {
     const agent = directory.find(other => other.id === id)
     if (agent) return { name: agent.name, gone: false, icon: agent.icon }
     if (agentsLoading) return null
-    return agentsError ? { name: id, gone: false } : { name: 'Removed agent', gone: true }
+    return agentsError ? { name: id, gone: false } : { name: 'Deleted agent', gone: true }
   }
 }
 

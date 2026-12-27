@@ -212,7 +212,7 @@ export function RequirementWindow({ required, ...opened }: Opened & { required: 
     <ActionWindow title={required ? 'Require a client token?' : 'Stop requiring a client token?'} question busy={busy} {...opened}>
       <Question
         text={required
-          ? 'Programs without a token are refused from their next request on. Their sessions stay under "No token".'
+          ? 'Programs without a token are rejected from their next request on. Their sessions stay under "No token".'
           : 'Any program that can reach this Hybro could then send work to your agents without a token. You could not tell these programs apart.'}
         action={required ? 'Require tokens' : 'Stop requiring tokens'}
         destructive={!required}

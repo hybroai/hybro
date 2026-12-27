@@ -89,7 +89,7 @@ describe('a message as a conversation', () => {
 
   it('says that you refused it, once', () => {
     expect(after(ended({ state: 'rejected', questions: [rule({ outcome: 'answered', answered_by: 'owner', resolved_at: END, answers: [{ label: null, text: 'Reject' }] })] })))
-      .toMatchObject([{ kind: 'line', tone: 'bad', text: 'You refused this message, so Test Agent never saw it', at: END }])
+      .toMatchObject([{ kind: 'line', tone: 'bad', text: 'You rejected this message, so Test Agent never saw it', at: END }])
   })
 
   it('says that the rules denied it, without the rule\'s id', () => {
@@ -192,7 +192,7 @@ describe('a message as a conversation', () => {
     ['agent_not_found', 'The agent was not found.'],
     ['agent_unavailable', 'The agent is not available.'],
     ['subnet_not_found', 'The group was not found.'],
-    ['forbidden', 'Access to the group was refused.'],
+    ['forbidden', 'Access to the group was rejected.'],
     ['agent_timeout', 'The message failed.'],
     [null, 'The message failed.'],
     ['The agent stopped responding.', 'The agent stopped responding.'],

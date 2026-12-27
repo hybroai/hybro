@@ -52,7 +52,7 @@ function AgentBoxes({ agents, removed, chosen, onToggle }: { agents: Agent[]; re
         <label key={id} className={row}>
           {box(id)}
           <AgentAvatar agentId={id} icon={undefined} />
-          <span className="min-w-0 flex-1 text-muted-foreground"><span className="block truncate">Removed agent</span>{' '}<span className="block truncate font-mono text-[11px]">{id}</span></span>
+          <span className="min-w-0 flex-1 text-muted-foreground"><span className="block truncate">Deleted agent</span>{' '}<span className="block truncate font-mono text-[11px]">{id}</span></span>
         </label>
       ))}
     </div>

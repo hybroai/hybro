@@ -67,7 +67,7 @@ describe('the page of a group', () => {
     expect(screen.getByText('3 agents')).toBeInTheDocument()
     expect(screen.getByText('For the invoices.')).toBeInTheDocument()
     const agents = within(region('Agents')).getAllByRole('listitem')
-    expect(agents.map(item => item.textContent)).toEqual(['Weather AgentSays the weather.Needs model provider', 'Removed agentgone', 'Billing AgentCompares invoices.Online'])
+    expect(agents.map(item => item.textContent)).toEqual(['Weather AgentSays the weather.Needs model provider', 'Deleted agentgone', 'Billing AgentCompares invoices.Online'])
     expect(within(agents[0]).getByRole('link', { name: 'Weather Agent' })).toHaveAttribute('href', '/agents/w')
     expect(within(agents[1]).queryByRole('link')).toBeNull()
     expect(region('Technical details')).toHaveTextContent('Group IDg 1A client can pass this ID to use only these agents.')

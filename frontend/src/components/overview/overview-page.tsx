@@ -54,7 +54,7 @@ export function OverviewPage() {
                 <FigureCard title="Sessions" info="Sessions that had activity in the last 30 days." value={figures.sessions} note="Last 30 days" />
                 <FigureCard
                   title="Error rate"
-                  info="The share of finished sessions that failed. Sessions that still run, wait, or were refused or denied do not count."
+                  info="The share of finished sessions that failed. Sessions that still run, wait, or were rejected or denied do not count."
                   value={errorRate(figures.finished, figures.failed) ?? '—'}
                   note={finishedNote(figures.finished, figures.failed)}
                   href={figures.failed ? routes.sessionsWith({ updated: '30d', failed: true }) : undefined}

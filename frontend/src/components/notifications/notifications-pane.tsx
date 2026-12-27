@@ -50,7 +50,7 @@ interface HeldMessage {
 type Result = 'approve' | 'refuse' | 'sent' | 'rejected' | 'gone'
 const RESULT: Record<Exclude<Result, 'gone'>, string> = {
   approve: 'You approved this message.',
-  refuse: 'You refused this message.',
+  refuse: 'You rejected this message.',
   sent: 'Answer sent.',
   rejected: 'You rejected this request.',
 }

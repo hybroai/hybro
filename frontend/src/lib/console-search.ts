@@ -107,7 +107,7 @@ export function searchConsole(query: string, { agents, groups, clients, sessions
     items: applySessionListState(sessions ?? [], { ...DEFAULT_SESSION_LIST_STATE, q: text }).slice(0, text ? 5 : 3)
       .map(session => ({ id: `session:${session.session_id}`, label: sessionName(session), hint: SESSION_STATUS[sessionStatusOf(session)].label, icon: Layers, href: routes.session(session.session_id) })),
   })
-  // The Rules page explains the others: of a removed agent, off beside another one, or never applied.
+  // The Rules page explains the others: of a deleted agent, off beside another one, or never applied.
   add('Rules', 3, agents && rules && byWords(ruleLines(rules).flatMap(({ kind, agentId, rule }) => {
     const name = agentId === null ? 'Every other agent' : names.get(agentId)
     if (!name || (kind !== 'agent' && kind !== 'rest')) return []

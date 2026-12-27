@@ -125,7 +125,7 @@ test('everything can be answered by keyboard only', async ({ page }) => {
   await expect(pane(page)).toBeFocused()
   await expect(card(page, 'Session 1')).toBeVisible()
 
-  for (const [title, button, result] of [['Session 1', 'Approve', 'You approved this message.'], ['Session 2', 'Refuse', 'You refused this message.']]) {
+  for (const [title, button, result] of [['Session 1', 'Approve', 'You approved this message.'], ['Session 2', 'Reject', 'You rejected this message.']]) {
     await card(page, title).getByRole('button', { name: button }).focus()
     await page.keyboard.press('Enter')
     await expect(card(page, title).getByRole('status')).toHaveText(result)
@@ -168,8 +168,8 @@ test('of two tabs only the first answer counts, and the second one is told so', 
     await api.use(tab)
     await openPane(tab)
   }
-  await card(page, 'Session 1').getByRole('button', { name: 'Refuse' }).click()
-  await expect(card(page, 'Session 1').getByRole('status')).toHaveText('You refused this message.')
+  await card(page, 'Session 1').getByRole('button', { name: 'Reject' }).click()
+  await expect(card(page, 'Session 1').getByRole('status')).toHaveText('You rejected this message.')
   await card(other, 'Session 1').getByRole('button', { name: 'Approve' }).click()
   await expect(card(other, 'Session 1').getByRole('status')).toHaveText('This message no longer waits for you.')
   await expect(other.getByText('You approved')).toHaveCount(0)
@@ -272,7 +272,7 @@ test('the sessions pane and this one never hide each other', async ({ page }) =>
   await bell(page).click()
   await expect(card(page, 'Session 1')).toBeVisible()
   // On top of the other one, and Escape closes only this one.
-  await card(page, 'Session 1').getByRole('button', { name: 'Refuse' }).click({ trial: true })
+  await card(page, 'Session 1').getByRole('button', { name: 'Reject' }).click({ trial: true })
   await pane(page).focus()
   await page.keyboard.press('Escape')
   await expect(pane(page)).toHaveCount(0)

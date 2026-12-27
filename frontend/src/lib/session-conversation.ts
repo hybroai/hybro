@@ -63,7 +63,7 @@ const FAILURE_TEXT: Record<string, string> = {
   agent_not_found: 'The agent was not found.',
   agent_unavailable: 'The agent is not available.',
   subnet_not_found: 'The group was not found.',
-  forbidden: 'Access to the group was refused.',
+  forbidden: 'Access to the group was rejected.',
   internal_error: 'This message could not be completed.',
   interrupted: 'Hybro stopped while the agent was working.',
   record_unreadable: 'Hybro could not read this message.',
@@ -191,7 +191,7 @@ export function messageEntries(step: SessionStep, sessionClient: SessionClient):
   } else if (state === 'denied') {
     entries.push(line(key('end'), `Your rules denied this message, ${neverSaw}`, end, 'bad'))
   } else if (state === 'rejected') {
-    entries.push(line(key('end'), `You refused this message, ${neverSaw}`, end, 'bad'))
+    entries.push(line(key('end'), `You rejected this message, ${neverSaw}`, end, 'bad'))
   } else if (state === 'closed') {
     entries.push(line(key('end'), `The session was closed before ${agentInText} answered`, end))
   } else if (state === 'failed' && isCanceled(reason)) {

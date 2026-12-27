@@ -83,7 +83,7 @@ describe('the page of a client', () => {
   it('shows the icons of its agents', async () => {
     await open(CI)
     expect(iconBeside('Test Agent')).toBe('https://icons.example/own.png')
-    expect(iconBeside('Removed agent')).toBeUndefined()
+    expect(iconBeside('Deleted agent')).toBeUndefined()
   })
 
   it('shows the client, its figures, its agents and its details', async () => {
@@ -98,7 +98,7 @@ describe('the page of a client', () => {
     expect(card('Last used')).toHaveTextContent('30 min agoThrough HTTP API')
 
     const agents = within(card('Agents it uses')).getAllByRole('listitem')
-    expect(agents.map(item => item.textContent)).toEqual(['Test Agent30 sessions2 min ago', 'Removed agent1 session6 days ago'])
+    expect(agents.map(item => item.textContent)).toEqual(['Test Agent30 sessions2 min ago', 'Deleted agent1 session6 days ago'])
     expect(within(agents[0]).getByRole('link')).toHaveAttribute('href', '/agents/test%2F1')
     expect(within(agents[1]).queryByRole('link')).toBeNull()
 
@@ -139,7 +139,7 @@ describe('the page of a client', () => {
     cleanup()
     data.directory = { directory: [], agentsLoading: true, agentsError: null }
     await open(CI)
-    expect(card('Agents it uses')).not.toHaveTextContent(/Removed agent|gone/)
+    expect(card('Agents it uses')).not.toHaveTextContent(/Deleted agent|gone/)
     expect(within(card('Agents it uses')).getAllByRole('listitem')).toHaveLength(2)
   })
 

@@ -12,7 +12,7 @@ describe('groupRows', () => {
   it('shows every stored agent once, in its order, also one that is gone', () => {
     const [finance, travel, empty] = groupRows([FINANCE, TRAVEL, EMPTY], AGENTS, FIGURES)
     expect(finance.members.map(member => [member.id, member.row?.agent.name])).toEqual([['w', 'Weather Agent'], ['gone', undefined], ['b/1', 'Billing Agent']])
-    expect(finance.members.map(memberName)).toEqual(['Weather Agent', 'Removed agent', 'Billing Agent'])
+    expect(finance.members.map(memberName)).toEqual(['Weather Agent', 'Deleted agent', 'Billing Agent'])
     expect([finance, travel, empty].map(row => groupSize(row))).toEqual(['3 agents', '1 agent', 'No agents'])
   })
 

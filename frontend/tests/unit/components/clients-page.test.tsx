@@ -252,7 +252,7 @@ describe('the side pane of a client', () => {
     expect(pane).toHaveTextContent('Active')
     const facts = [...pane.querySelectorAll('dt')].map(term => [term.textContent, term.nextElementSibling!.textContent])
     expect(facts.slice(0, 5)).toEqual([
-      ['Agents', 'Test Agent, Removed agent'], ['Sessions', '85 in the last 30 days'], ['Error rate', '5%'], ['Last used', '30 min ago'], ['Last used through', 'HTTP API'],
+      ['Agents', 'Test Agent, Deleted agent'], ['Sessions', '85 in the last 30 days'], ['Error rate', '5%'], ['Last used', '30 min ago'], ['Last used through', 'HTTP API'],
     ])
     expect(within(pane).getByRole('link', { name: /Release checkout/ })).toHaveAttribute('href', '/sessions/s1')
     expect(data.filters.at(-1)).toMatchObject({ clientIds: ['client_ci'] })

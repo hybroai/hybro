@@ -16,7 +16,7 @@ export interface GroupRow {
   used?: string | null
 }
 
-export const memberName = ({ row }: GroupMember) => (row ? agentName(row.agent) : 'Removed agent')
+export const memberName = ({ row }: GroupMember) => (row ? agentName(row.agent) : 'Deleted agent')
 
 export function groupSize({ members: { length } }: GroupRow): string {
   return length ? `${length} ${length === 1 ? 'agent' : 'agents'}` : 'No agents'

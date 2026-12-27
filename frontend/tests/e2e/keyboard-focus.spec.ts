@@ -104,7 +104,7 @@ const nextFrames = (page: Page) => page.evaluate(() => new Promise(resolve => re
 
 const messageOf = (page: Page, number: number) => page.getByRole('list', { name: 'Session record' }).locator('> li').nth(number - 1)
 
-for (const button of ['Approve', 'Refuse']) {
+for (const button of ['Approve', 'Reject']) {
   test(`${button} by keyboard gives the focus to the message, and Tab goes on from there`, async ({ page }) => {
     await openSession(page, [1, 2])
     for (const number of [1, 2]) {
@@ -115,7 +115,7 @@ for (const button of ['Approve', 'Refuse']) {
       await expect(messageOf(page, number)).toHaveAccessibleName(`Message ${number}, CI bot to Travel Planner Agent`)
       if (number === 1) {
         await page.keyboard.press('Tab')
-        await expect(messageOf(page, 2).getByRole('button', { name: 'Refuse' })).toBeFocused()
+        await expect(messageOf(page, 2).getByRole('button', { name: 'Reject' })).toBeFocused()
       }
     }
   })

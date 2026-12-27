@@ -5,7 +5,7 @@ import { AGENT_STATUS, agentStatusKey } from '@/lib/agent-list-state'
 import { memberName, type GroupRow } from '@/lib/group-rows'
 import { routes } from '@/lib/routes'
 
-/** The agents of a group. One that was removed has its id and no link. */
+/** The agents of a group. One that was deleted has its id and no link. */
 export function GroupMembers({ members }: { members: GroupRow['members'] }) {
   if (!members.length) return <p className="text-[13.5px] text-muted-foreground">No agents. Edit the group to add some.</p>
   return (

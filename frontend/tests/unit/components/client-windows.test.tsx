@@ -304,7 +304,7 @@ describe('whether a token is required', () => {
   it('asks before it stops requiring one', async () => {
     show(<ClientsPage />)
     expect(await toggle()).toBeChecked()
-    expect(await toggle()).toHaveAccessibleDescription('When this is on, Hybro refuses every program that does not send a valid token.')
+    expect(await toggle()).toHaveAccessibleDescription('When this is on, Hybro rejects every program that does not send a valid token.')
     expect(screen.queryByRole('button', { name: 'Require tokens' })).toBeNull()
     await user.click(await toggle())
     expect(shown()).toHaveAccessibleName('Stop requiring a client token?')
@@ -327,7 +327,7 @@ describe('whether a token is required', () => {
     show(<ClientsPage />)
     await user.click(await screen.findByRole('button', { name: 'Require tokens' }))
     expect(shown()).toHaveAccessibleName('Require a client token?')
-    expect(shown()).toHaveAccessibleDescription('Programs without a token are refused from their next request on. Their sessions stay under "No token".')
+    expect(shown()).toHaveAccessibleDescription('Programs without a token are rejected from their next request on. Their sessions stay under "No token".')
     await user.click(button('Cancel'))
     await gone()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Require tokens' })).toHaveFocus())

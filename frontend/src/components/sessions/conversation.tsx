@@ -81,7 +81,7 @@ export function FileChip({ entry }: { entry: FileEntry }) {
   )
 }
 
-/** Refuse and Approve for the question of a rule. */
+/** Reject and Approve for the question of a rule. */
 export function RuleDecision({ sessionId, questionId, onAnswer, onEnd, refresh }: {
   sessionId: string
   questionId: string
@@ -128,7 +128,7 @@ export function RuleDecision({ sessionId, questionId, onAnswer, onEnd, refresh }
       <ButtonRow className="mt-2.5">
         {/* `aria-disabled` and not `disabled`, which drops the keyboard focus. */}
         <Button variant="destructive" size="console" className="w-[104px]" aria-disabled={off} onClick={event => { void decide(event, 'refuse') }}>
-          <X aria-hidden="true" />Refuse
+          <X aria-hidden="true" />Reject
         </Button>
         <Button size="console" className="w-[104px]" aria-disabled={off} onClick={event => { void decide(event, 'approve') }}>
           <Check aria-hidden="true" />Approve
