@@ -23,6 +23,7 @@ import type { RoomHistoryItem } from '@/lib/api/room'
 import { getSessionRecord, getSessionSteps, type SessionStep, type SessionSummary } from '@/lib/api/session'
 import { useAuth } from '@/lib/auth'
 import { pendingQuestions, type PendingQuestion } from '@/lib/hitl/pending-questions'
+import { newRequestId } from '@/lib/log'
 import { ROOM_HISTORY_QUERY_KEY, roomHistoryQueryKey } from '@/lib/room-history-query'
 import { routes } from '@/lib/routes'
 import { messageEntries } from '@/lib/session-conversation'
@@ -340,7 +341,7 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
     } catch (error) {
       const read = refresh()
       // Something changed: the read says whether the question still waits.
-      if (error instanceof ApiError && error.status === 409) await read
+      if (error instanceof ApiError && [404, 409].includes(error.status)) await read
       throw error
     } finally {
       onSending(id, false)
@@ -357,10 +358,18 @@ function QuestionCard({ row: chat, question, latest, now, resultOf, onSending, o
   }
   const reject = async () => {
     const { version } = latest?.find(item => item.id === id) ?? question
+    const clientRequestId = question.hitls.find(hitl => hitl.clientRequestId)?.clientRequestId ?? newRequestId()
     setRejecting(true)
     try {
-      await send(() => cancelHitl(chatId, id, version, question.hitls[0].clientRequestId ?? '', getToken), 'rejected')
+      await send(async () => {
+        // The backend refuses a cancel without it. The read that follows can bring it.
+        if (version === null) throw new Error('The question has no version.')
+        await cancelHitl(chatId, id, version, clientRequestId, getToken)
+      }, 'rejected')
     } catch {
+      // From the reads and not from `latest`, which is as old as the click.
+      const reads = queryClient.getQueriesData<PendingQuestion[]>({ queryKey: ['hitl-pending', chatId] })
+      if (reads.some(([, items]) => items && !has(items, id))) return
       toast.error("Hybro couldn't confirm the rejection. Try again.")
     } finally {
       setRejecting(false)

@@ -1327,7 +1327,7 @@ know:
 |---|---|---|
 | Answered here | "You approved this message." or "You refused this message." | "Answer sent." or "You rejected this request." |
 | Answered elsewhere, or its run or session ended | "This message no longer waits for you." with the next read | "This question no longer waits for you." The form stays and is `inert` |
-| 409 | The same at once | A read decides: gone, or it can be sent again |
+| 409, or 404 for a chat question | The same at once | A read decides: gone, or it can be sent again |
 | Lost connection or 5xx | "Hybro couldn't confirm your answer. Try again." and a read | "Hybro couldn't confirm your answers. Send them again." and a read; a 503 keeps its own text |
 | The chat in the same tab sends an answer | | `acquireHitlSubmissionFence` stops the second one |
 

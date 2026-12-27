@@ -22,6 +22,10 @@ describe('pendingQuestions', () => {
     }])
   })
 
+  it.each([undefined, null, 0])('has no version when the row says %s: the backend takes none under 1', version => {
+    expect(pendingQuestions([row({ interaction_version: version })])[0].version).toBeNull()
+  })
+
   it.each(['text', 'textarea', 'choice', 'single_choice', 'multi_choice', 'confirmation', 'approval', 'authentication', 'date'] as const)('keeps the type %s', type => {
     expect(pendingQuestions([row({ prompt_type: type })])[0].hitls[0].promptType).toBe(type)
   })

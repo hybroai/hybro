@@ -8,8 +8,8 @@ import { hitlLifecycleState } from '@/lib/selectors/select-hitl'
 export interface PendingQuestion {
   /** The interaction's id. */
   id: string
-  /** The one a cancel must name. */
-  version: number
+  /** The one a cancel must name, from 1 on; null when the row has none. */
+  version: number | null
   askedAt: string | null
   hitls: HitlPromptView[]
 }
@@ -19,7 +19,7 @@ export function pendingQuestions(rows: HitlPendingRequest[]): PendingQuestion[] 
   const questions = new Map<string, PendingQuestion>()
   for (const row of rows) {
     const id = row.interaction_id ?? row.request_id
-    const question = questions.get(id) ?? { id, version: row.interaction_version ?? 0, askedAt: row.created_at ?? null, hitls: [] }
+    const question = questions.get(id) ?? { id, version: row.interaction_version || null, askedAt: row.created_at ?? null, hitls: [] }
     questions.set(id, question)
     question.hitls.push({
       hitlId: row.request_id,

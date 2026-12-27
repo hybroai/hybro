@@ -39,7 +39,7 @@ const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString()
 
 interface Held { id: string; prompt: string; open: boolean; agent?: string; files?: unknown[] }
 interface FakeSession { id: string; title: string; at: string; messages: Held[] }
-interface Asked { id: string; prompt: string; type?: string; choices?: string[]; more?: Record<string, unknown> }
+interface Asked { id: string; prompt: string; index?: number; type?: string; choices?: string[]; more?: Record<string, unknown> }
 interface FakeChat { id: string; title: string; at: string; status: string; asked: Asked[] }
 
 /** What the backend holds. The lists follow it, unless a test sets one that is behind. */
@@ -127,7 +127,7 @@ beforeEach(() => {
     message.open = false
     return { status: 'accepted' }
   })
-  api.fetchPendingHitlRequests.mockImplementation(async (id: string) => ({ requests: find(chats, id, 'Room').asked.map(asked => row(asked)) }))
+  api.fetchPendingHitlRequests.mockImplementation(async (id: string) => ({ requests: find(chats, id, 'Room').asked.map(asked => row(asked, asked.index)) }))
   const end = async (id: string, interaction: string) => {
     if (!find(chats, id, 'Room').asked.some(asked => asked.id === interaction)) throw new ApiError(409, 'Conflict', { detail: 'changed' })
     answerElsewhere(interaction)
@@ -220,6 +220,19 @@ describe('the bell and the pane', () => {
     await open()
     fireEvent.click(within(pane()).getByRole('link', { name: 'View session' }), { metaKey: true })
     expect(pane()).toBeInTheDocument()
+  })
+
+  it('stays open over Escape in the message box of a chat', async () => {
+    await open(<div contentEditable suppressContentEditableWarning data-testid="chat-input" />)
+    fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Escape' })
+    expect(pane()).toBeInTheDocument()
+  })
+
+  it('closes with an Escape that no element has', async () => {
+    await open()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await pass(0)
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('closes on a new page', async () => {
@@ -551,6 +564,52 @@ describe('a question from a chat', () => {
     await reject('Draft')
     expect(api.cancelHitl.mock.calls[0].slice(0, 4)).toEqual(['c1', 'c1-q', 7, 'client-request-of-c1-q'])
     expect(within(card('Draft')).getByRole('status')).toHaveTextContent('You rejected this request.')
+  })
+
+  it('sends no rejection without a version, and reads again for it', async () => {
+    chats = [chat('c1', 'Draft', 9)]
+    chats[0].asked[0].more = { interaction_version: null }
+    await open()
+    chats[0].asked[0].more = {}
+    await reject('Draft')
+    expect(api.cancelHitl).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith("Hybro couldn't confirm the rejection. Try again.")
+    await reject('Draft')
+    expect(api.cancelHitl.mock.calls[0][2]).toBe(7)
+  })
+
+  it('is rejected with the client request id of any of its questions', async () => {
+    const asked = { id: 'c1-q', prompt: 'Which city?' }
+    chats = [chat('c1', 'Draft', 9, [{ ...asked, more: { client_request_id: null } }, { ...asked, index: 1 }])]
+    await open()
+    await reject('Draft')
+    expect(api.cancelHitl.mock.calls[0][3]).toBe('client-request-of-c1-q')
+  })
+
+  it('is rejected with an id of its own when none of its questions has one', async () => {
+    chats = [chat('c1', 'Draft', 9)]
+    chats[0].asked[0].more = { client_request_id: null }
+    await open()
+    await reject('Draft')
+    expect(api.cancelHitl.mock.calls[0][3]).toMatch(/^[0-9a-f]{32}$/)
+  })
+
+  it.each([
+    ['answered elsewhere', () => answerElsewhere('c1-q')],
+    ['deleted with its chat', () => { chats = [] }],
+  ])('asks for no second try of a rejection when it was %s', async (_name, end) => {
+    chats = [chat('c1', 'Draft', 9)]
+    await open()
+    end()
+    const works = api.fetchPendingHitlRequests.getMockImplementation()!
+    api.fetchPendingHitlRequests.mockImplementation(async (id: string) => {
+      await new Promise(resolve => setTimeout(resolve, 1_000))
+      return works(id)
+    })
+    await reject('Draft')
+    await pass(1_000)
+    expect(within(card('Draft')).getByRole('status')).toHaveTextContent('This question no longer waits for you.')
+    expect(toast.error).not.toHaveBeenCalled()
   })
 
   it('cannot be used while its rejection is on its way', async () => {
