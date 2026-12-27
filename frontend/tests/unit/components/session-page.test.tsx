@@ -714,6 +714,19 @@ describe('find, lanes and files', () => {
     expect(screen.getByText('No files in this session.')).toBeInTheDocument()
     expect(stepCalls()).toEqual([{ limit: 50 }, null])
   })
+
+  it('says in the Files tab and beside the find box when the first messages cannot be read', async () => {
+    api.getSessionSteps.mockRejectedValue(new ApiError(503, 'unavailable'))
+    show()
+    const failed = "The record couldn't load. It refreshes automatically."
+    expect(await screen.findByText(failed)).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Files' }))
+    find('kyoto')
+    for (const part of [screen.getByRole('tabpanel', { name: 'Files' }), screen.getByRole('region', { name: 'Conversation' })]) {
+      expect(within(part).getByText(failed)).toBeInTheDocument()
+    }
+    expect(screen.queryByText('Loading the older messages')).toBeNull()
+  })
 })
 
 // -- The newest Steps first, earlier ones on request -------------------------
