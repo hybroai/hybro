@@ -1768,7 +1768,9 @@ first to last: between any two writes each agent has its old or its new
 answer, also when the writing stops halfway. Update and delete match
 `kind: check`, so no route reaches the counter. The limit of 100 rules stays a
 non-atomic check: two creates at once can pass it by a few, which the
-unbounded read and the order's own bound (twice the limit) allow for.
+unbounded read and the order's own bound (twice the limit) allow for. The
+console shows no order: before it turns on a rule that stands below the rule for
+any agent, it puts that one last, so that it decides for every other agent only.
 
 - Writes: `rules`, one document per rule: `rule_id` (`rule_` and 24 hex
   characters), `kind` (`check`), `agent_id` (null for any agent), `answer`,
