@@ -270,7 +270,7 @@ hybro
 
 ## Run on a server
 
-The default listen address is `127.0.0.1`. Serve other machines:
+Hybro listens on this machine only (`127.0.0.1` and `::1`). Serve other machines:
 
 ```bash
 hybro start -d --listen 0.0.0.0

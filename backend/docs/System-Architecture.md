@@ -2378,7 +2378,7 @@ updates and the release workflow compares with the tag.
   the npm channel for `upgrade`.
 - **Start.** Docker check, 0.3 layout check, flag validation, image, then
   `docker run -d` with the volume at `/data`, `HYBRO_HOME` (created 0700 first)
-  at `/var/lib/hybro/runtime`, `-p <bind>:<port>:8080`, `HYBRO_LISTEN`,
+  at `/var/lib/hybro/runtime`, the published port (below), `HYBRO_LISTEN`,
   `HYBRO_PUBLIC_PORT`, optional `HYBRO_INSECURE_NO_AUTH=1` (the deprecated
   `--insecure-no-auth`, which prints one notice and changes nothing),
   `--add-host host.docker.internal:host-gateway`, `--stop-timeout 60`, and
@@ -2394,6 +2394,15 @@ updates and the release workflow compares with the tag.
   within 180 seconds, prints the last 30 log lines and exits 1. Ctrl-C stops
   the container. `--listen` takes an IP address: `127.0.0.1`, `localhost`, and `::1`
   are loopback, anything else is public; a public address needs no other flag.
+- **Published port.** A loopback listener gets `-p 127.0.0.1:<port>:8080` and
+  `-p [::1]:<port>:8080`, whichever loopback address was given: `localhost`
+  names both, so Hybro holds the port on both, and the printed address stays
+  `http://localhost:<port>`. When Docker says that the host has no `::1`, the
+  script starts again with `127.0.0.1` alone; this and a taken port 1455 can
+  come together. Any other error stops the start and prints Docker's message,
+  which names a taken address, and the command to run again. A Linux Docker
+  with `userland-proxy` off leaves `::1` unpublished without an error. A public
+  listener gets `-p <address>:<port>:8080`.
 Start options are flags only.
 - **Update notice.** Release mode reads the latest release tag at most once a
   day (three-second timeout, cached in `$HYBRO_HOME/update-check`) and prints
@@ -2403,8 +2412,9 @@ Start options are flags only.
   installed file, or installed with `npm install -g @hybroai/cli@<version>`;
   the new script then continues with `upgrade --continue`. It pulls its image,
   migrates 0.3 data when found, and re-runs a running container on the new
-  image with the port, `HYBRO_LISTEN`, and `HYBRO_INSECURE_NO_AUTH` read from
-  `docker inspect`. In a checkout, `upgrade` only migrates.
+  image with the port from `docker port` and `HYBRO_LISTEN` and
+  `HYBRO_INSECURE_NO_AUTH` from `docker inspect`; a loopback container that was
+  published on one address comes back on both. In a checkout, `upgrade` only migrates.
 - **Doctor.** `hybro doctor` runs `/app/backend/diagnostics_cli.py` with the
   image's Python inside the running container (`docker exec`), after checking
   that the file exists (an older image: see Bundle). The

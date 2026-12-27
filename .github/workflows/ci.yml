@@ -374,6 +374,9 @@ jobs:
           ./scripts/hybro start -d --build
           echo "Waiting for backend health check..."
           timeout 180s bash -c 'until curl -sf http://localhost:3100/health; do sleep 2; done'
+          # The default listener answers on both loopback addresses.
+          curl -sf --max-time 10 http://127.0.0.1:3100/health
+          curl -sf --max-time 10 -g 'http://[::1]:3100/health'
 
       # The owner's routes need sign-in, and the Client API refuses until the
       # account exists. The password is generated here, masked, and reaches

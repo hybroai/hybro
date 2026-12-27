@@ -264,7 +264,7 @@ Nothing depends on an authentication mode or on how the instance was started.
      routes. The Panel's cookie replaces it.
    - the rule that a listener on another address needs Clerk, and the rule that
      leaves `/mcp` out on such a listener. `--listen` stays as a networking
-     option with its default, `127.0.0.1`.
+     option with its default, this machine only.
 
    The Clerk sign-in itself, and `?token=` with it, stop working in one step,
    in the release that enforces the owner's sign-in, with no deprecation

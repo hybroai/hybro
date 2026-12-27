@@ -68,6 +68,11 @@ to the address you open Hybro at, host and port:
   The cookie alone is refused with 401 `not_signed_in`.
 - Clients with a client token, over MCP or the Client API, are not affected.
 
+**Both local addresses.** An install on the default listener now holds its port on
+`127.0.0.1` and on `::1`; the address stays `http://localhost:<port>`. If another
+program already uses the port on `::1`, `hybro upgrade` stops, says so, and prints the
+command that starts Hybro again. Your data is not affected.
+
 ## Going back to 0.4.10
 
 The sessions you see in Hybro stay. The first start of 0.5.1 or later deletes the old
