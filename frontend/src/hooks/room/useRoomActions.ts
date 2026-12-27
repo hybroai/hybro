@@ -12,7 +12,7 @@ import { findProcessingStatusUserEntity } from './processing-status-log'
 import { hydrateRoomFromDb } from '@/lib/room-sync/hydrate-room'
 import { hitlRequestKey } from '@/lib/hitl/hitl-message-projection'
 import { acquireHitlSubmissionFence } from './hitl-submission-fence'
-import { log } from '@/lib/log'
+import { log, newRequestId } from '@/lib/log'
 
 export function useRoomActions(
   conversationId: string,
@@ -278,7 +278,7 @@ export function useRoomActions(
         conversationId,
         interactionId,
         target.hitlInteractionVersion,
-        target.clientRequestId ?? crypto.randomUUID(),
+        target.clientRequestId ?? newRequestId(),
         getToken,
       )
     } catch (error) {

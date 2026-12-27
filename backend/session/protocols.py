@@ -141,6 +141,7 @@ class OwnerSessionAccess(Protocol):
         agent_ids: list[str] | None,
         rule_id: str | None,
         active_since: datetime | None,
+        failed: bool,
         before: str | None,
     ) -> SessionListResponse: ...
 
@@ -194,8 +195,16 @@ class SessionRepository(Protocol):
         self,
         where: SessionFilter,
         *,
-        limit: int | None,
+        limit: int,
         before: tuple[datetime, str] | None = None,
+    ) -> list[SessionRecord]: ...
+
+    async def oldest(
+        self,
+        where: SessionFilter,
+        *,
+        limit: int,
+        after: tuple[datetime, str] | None = None,
     ) -> list[SessionRecord]: ...
 
     async def by_ids(

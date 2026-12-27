@@ -24,7 +24,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequen
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from itertools import batched
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -118,13 +117,13 @@ from session.steps import (
     whole_ms,
 )
 from session.stream import StepEventStream, StreamSlots
-from session.usage import UsageCount
+from session.usage import UsageCount, session_failed
 
 logger = get_logger(__name__)
 
 READ_PAGE = 200
 LIST_LIMIT = 100
-# The Sessions whose Steps the usage read holds at a time.
+# The Sessions that the usage read holds at a time, with their Steps.
 USAGE_CHUNK = 500
 # A longer Session's row of the owner's list shows only some of its Steps.
 ROW_STEPS_ALL = 10
@@ -887,12 +886,14 @@ class SessionService:
         agent_ids: list[str] | None,
         rule_id: str | None,
         active_since: datetime | None,
+        failed: bool,
         before: str | None,
     ) -> SessionListResponse:
         """The at most 100 Sessions that wait longest for the owner and are not
         among the newest, then the 100 of latest activity, all of them fitting what is
-        given. ``has_more`` when more fit than those newest. With ``before``, the
-        cursor of an earlier answer, only the next 100."""
+        given. With ``failed`` only those the usage counts as failed, for which it
+        reads every Session that fits the rest. ``has_more`` when more fit than those
+        newest. With ``before``, the cursor of an earlier answer, only the next 100."""
         async with _reading("all", "owner_list"):
             where = SessionFilter(
                 client_ids=client_ids,
@@ -901,21 +902,43 @@ class SessionService:
                 ),
                 active_since=active_since,
             )
+            if failed:
+                kept = [
+                    record.session_id
+                    async for record, steps in self._with_steps(where)
+                    if session_failed(steps)
+                ]
+                where = replace(where, session_ids=frozenset(kept))
             return await self._list_for_owner(where, before)
+
+    async def _with_steps(
+        self, where: SessionFilter
+    ) -> AsyncIterator[tuple[SessionRecord, list[StepSummary]]]:
+        """Every Session that fits, once, with all its Steps, oldest first."""
+        # The last activity only rises. So a Session that changes meanwhile moves to a
+        # later page: it may come twice, but is never missed.
+        seen: set[str] = set()
+        after = None
+        more = True
+        while more:
+            page = await self._sessions.oldest(where, limit=USAGE_CHUNK, after=after)
+            more = len(page) == USAGE_CHUNK
+            found = await self._steps.summaries([r.session_id for r in page])
+            for record in page:
+                after = record.last_activity_at, record.session_id
+                if record.session_id not in seen:
+                    seen.add(record.session_id)
+                    yield record, found[record.session_id]
 
     async def usage_for_owner(self, time_zone: str) -> SessionUsage:
         """What the Sessions of the last 30 days came to, by the days of this zone.
-        It is not one snapshot: a Session that changes meanwhile may be missing or
-        count as before."""
+        It is not one snapshot: a Session that changes meanwhile may count as before
+        or after."""
         count = UsageCount(ZoneInfo(time_zone), utcnow())
         async with _reading("all", "owner_usage"):
-            records = await self._sessions.newest(
-                SessionFilter(active_since=count.since), limit=None
-            )
-            for some in batched(records, USAGE_CHUNK):
-                found = await self._steps.summaries([r.session_id for r in some])
-                for record in some:
-                    count.add(record, found[record.session_id])
+            where = SessionFilter(active_since=count.since)
+            async for record, steps in self._with_steps(where):
+                count.add(record, steps)
         return count.usage()
 
     async def record_for_owner(self, session_id: str) -> SessionOwnerRecord:

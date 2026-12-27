@@ -5,12 +5,13 @@ import { Quote } from 'lucide-react'
 import type { MessageEntity } from '@/stores/message-store/types'
 import { UserAttachmentCard } from './UserAttachmentCard'
 import { copySelectionWithMentions } from '@/components/markdown-content'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
-import { mentionColor } from '@/lib/mention-color'
+import { AgentAvatar } from '@/components/agents/agent-avatar'
+import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
+import type { Agent } from '@/lib/types/agent'
 
 const MENTION_RE = /<@([^|]+)\|([^>]+)>/g
 
-function renderContent(content: string): ReactNode[] {
+function renderContent(content: string, catalog: Agent[] | undefined): ReactNode[] {
   const parts: ReactNode[] = []
   let lastIndex = 0
   let match: RegExpExecArray | null
@@ -22,9 +23,10 @@ function renderContent(content: string): ReactNode[] {
     }
     const [, id, name] = match
     parts.push(
-      <span key={`${id}-${match.index}`} className="room-mention" data-id={id} data-name={name} style={{ '--mention-color': mentionColor(id) } as React.CSSProperties}>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={getAgentAvatarUri(id)} alt="" className="room-mention-avatar" />
+      <span key={`${id}-${match.index}`} className="room-mention" data-id={id} data-name={name}>
+        <span className="mr-[3px] inline-flex align-text-bottom">
+          <AgentAvatar agentId={id} icon={catalog?.find(agent => agent.agent_id === id)?.icon_url} size="small" />
+        </span>
         {name}
       </span>
     )
@@ -53,7 +55,8 @@ export function UserMessageBlock({ entity }: UserMessageBlockProps) {
     setIsOverflowing(el.scrollHeight > el.clientHeight + 1)
   }, [entity.content])
 
-  const rendered = useMemo(() => renderContent(entity.content ?? ''), [entity.content])
+  const catalog = useCachedAgentCatalog()
+  const rendered = useMemo(() => renderContent(entity.content ?? '', catalog), [entity.content, catalog])
 
   const handleCopy = useCallback((e: React.ClipboardEvent<HTMLDivElement>) => {
     if (containerRef.current) copySelectionWithMentions(e, containerRef.current)

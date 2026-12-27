@@ -1,37 +1,14 @@
 /**
  * Agent-related types.
  *
- * A2A protocol types (AgentCard, AgentSkill, security schemes, etc.) are
- * imported from the canonical @a2a-js/sdk package.  Only backend-specific
- * agent wrapper types are defined here.
+ * The A2A protocol's AgentCard comes from the @a2a-js/sdk package. Only
+ * backend-specific agent wrapper types are defined here.
  */
 
-// ── Re-export A2A protocol types from SDK ────────────────────────────────
-export type {
-  AgentCard,
-  AgentCapabilities,
-  AgentExtension,
-  AgentProvider,
-  AgentSkill,
-  SecurityScheme,
-  APIKeySecurityScheme,
-  HTTPAuthSecurityScheme,
-  OAuth2SecurityScheme,
-  OpenIdConnectSecurityScheme,
-  OAuthFlows,
-  AuthorizationCodeOAuthFlow,
-  ClientCredentialsOAuthFlow,
-  ImplicitOAuthFlow,
-  PasswordOAuthFlow,
-} from '@a2a-js/sdk'
+// ── Re-export the A2A protocol type from the SDK ─────────────────────────
+export type { AgentCard } from '@a2a-js/sdk'
 
 // ── Types NOT in SDK ─────────────────────────────────────────────────────
-
-/**
- * The location of the API key.
- * (Not exported from @a2a-js/sdk as a standalone type.)
- */
-export type In = "cookie" | "header" | "query";
 
 export type AgentStatus = "active" | "inactive" | "deleted";
 

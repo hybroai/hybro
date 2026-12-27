@@ -1,7 +1,6 @@
 'use client'
 
 import { useState, useRef, useEffect, useMemo } from 'react'
-import Image from 'next/image'
 import { ArrowUp, Square, AtSign, Maximize2, Minimize2, X, Quote, ChevronsUpDown } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -23,8 +22,8 @@ import { ModeSelector } from './mode-selector'
 import type { ChatMode } from '@/lib/types/chat-mode'
 import { DEFAULT_CHAT_MODE } from '@/lib/types/chat-mode'
 import { AttachmentPreview } from './attachment-preview'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
-import { mentionColor } from '@/lib/mention-color'
+import { AgentAvatar } from '@/components/agents/agent-avatar'
+import { AGENT_ICON_ATTRIBUTES, agentIconAddress, getAgentAvatarUri } from '@/lib/agent-avatar'
 import { resolveTypedMentions } from '@/lib/typed-mentions'
 import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
 import { log } from '@/lib/log'
@@ -36,6 +35,36 @@ const MENTION_CLIPBOARD_MIME = 'application/x-hybro-mentions'
 
 function mentionsIn(message: string): { id: string; name: string }[] {
   return Array.from(message.matchAll(/<@([^|]+)\|([^>]+)>/g), match => ({ id: match[1], name: match[2] }))
+}
+
+function createMentionImage(): HTMLImageElement {
+  const image = document.createElement('img')
+  image.className = 'room-mention-avatar'
+  image.alt = ''
+  return image
+}
+
+/** A mention as shown in the editor, with the agent's robot until its own icon has loaded. */
+function createMentionNode(id: string, name: string, iconUrl: string | null | undefined): HTMLElement {
+  const mention = document.createElement('span')
+  mention.className = 'room-mention'
+  mention.dataset.id = id
+  mention.dataset.name = name
+  mention.setAttribute('contenteditable', 'false')
+  mention.style.cssText = 'user-select:text;-webkit-user-select:text;'
+  const robot = createMentionImage()
+  robot.src = getAgentAvatarUri(id)
+  mention.append(robot, name)
+
+  const address = agentIconAddress(iconUrl)
+  if (address) {
+    const icon = createMentionImage()
+    icon.crossOrigin = AGENT_ICON_ATTRIBUTES.crossOrigin
+    icon.setAttribute('referrerpolicy', AGENT_ICON_ATTRIBUTES.referrerPolicy)
+    icon.onload = () => robot.replaceWith(icon)
+    icon.src = address
+  }
+  return mention
 }
 
 export interface RoomChatInputAgent {
@@ -326,46 +355,19 @@ export function RoomChatInput({
     return () => document.removeEventListener('mousedown', handleMouseDown)
   }, [showAgentSuggestions])
 
-  // Convert storage format to display HTML
-  const convertToDisplayHTML = (content: string) => {
-    // Escape HTML to prevent XSS
-    const escapeHtml = (text: string) => {
-      const div = document.createElement('div')
-      div.textContent = text
-      return div.innerHTML
-    }
-
-    // Split by mentions and rebuild with HTML
-    const parts: string[] = []
+  // Convert storage format to the nodes shown in the editor. Ids, names and
+  // icons come from other people, so they are set as data, never parsed as HTML.
+  const convertToDisplayNodes = (content: string): DocumentFragment => {
+    const fragment = document.createDocumentFragment()
     let lastIndex = 0
-    const mentionRegex = /<@([^|]+)\|([^>]+)>/g
-    let match
-
-    while ((match = mentionRegex.exec(content)) !== null) {
-      // Add text before mention
-      if (match.index > lastIndex) {
-        parts.push(escapeHtml(content.slice(lastIndex, match.index)))
-      }
-
-      // Add mention span with avatar
-      const id = match[1]
-      const name = match[2]
-      const agent = agents.find(a => a.id === id)
-      const avatarSrc = agent?.iconUrl || getAgentAvatarUri(id)
-      const color = mentionColor(id)
-      parts.push(
-        `<span class="room-mention" data-id="${escapeHtml(id)}" data-name="${escapeHtml(name)}" contenteditable="false" style="--mention-color:${color};user-select:text;-webkit-user-select:text;"><img src="${escapeHtml(avatarSrc)}" alt="" class="room-mention-avatar" />${escapeHtml(name)}</span>`
-      )
-
-      lastIndex = match.index + match[0].length
+    for (const match of content.matchAll(/<@([^|]+)\|([^>]+)>/g)) {
+      if (match.index > lastIndex) fragment.append(content.slice(lastIndex, match.index))
+      const [mention, id, name] = match
+      fragment.append(createMentionNode(id, name, agents.find(a => a.id === id)?.iconUrl))
+      lastIndex = match.index + mention.length
     }
-
-    // Add remaining text
-    if (lastIndex < content.length) {
-      parts.push(escapeHtml(content.slice(lastIndex)))
-    }
-
-    return parts.join('')
+    if (lastIndex < content.length) fragment.append(content.slice(lastIndex))
+    return fragment
   }
 
   // Handle external value changes (e.g., quick start templates or demo typewriter)
@@ -377,7 +379,7 @@ export function RoomChatInput({
       const displayLength = externalValue.replace(/<@[^|]+\|([^>]+)>/g, '@$1').length
       setPlainTextLength(displayLength)
       if (editorRef.current) {
-        editorRef.current.innerHTML = convertToDisplayHTML(externalValue)
+        editorRef.current.replaceChildren(convertToDisplayNodes(externalValue))
         if (stealFocus) {
           const range = document.createRange()
           const selection = window.getSelection()
@@ -638,9 +640,7 @@ export function RoomChatInput({
 
     let lastNode: Node | null = null
     if (mentionStorageText) {
-      const template = document.createElement('template')
-      template.innerHTML = convertToDisplayHTML(textToInsert)
-      const fragment = template.content
+      const fragment = convertToDisplayNodes(textToInsert)
       const insertedNodes = Array.from(fragment.childNodes)
       range.insertNode(fragment)
       if (insertedNodes.length > 0) {
@@ -814,7 +814,7 @@ export function RoomChatInput({
     setPlainTextLength(displayLength)
 
     // Update editor HTML
-    editorRef.current.innerHTML = convertToDisplayHTML(newStorage)
+    editorRef.current.replaceChildren(convertToDisplayNodes(newStorage))
 
     // Set cursor after the mention
     const newCursorPos = beforeMention.length + `@${agent.name} `.length
@@ -896,7 +896,9 @@ export function RoomChatInput({
   }
 
   // Extract mentioned agents from the message
-  const mentionedAgents = useMemo(() => mentionsIn(message), [message])
+  const mentionedAgents = useMemo(() => mentionsIn(message).map(mention => (
+    { ...mention, iconUrl: agents.find(agent => agent.id === mention.id)?.iconUrl }
+  )), [message, agents])
 
   // Put a failed send's draft back, unless the user has started a new one.
   const restoreDraft = (draftMessage: string, draftAttachments: PendingAttachment[]) => {
@@ -906,7 +908,7 @@ export function RoomChatInput({
       draftAttachments.forEach(a => { if (a.previewUrl) URL.revokeObjectURL(a.previewUrl) })
       return
     }
-    editor.innerHTML = convertToDisplayHTML(draftMessage)
+    editor.replaceChildren(convertToDisplayNodes(draftMessage))
     setMessage(draftMessage)
     setPlainTextLength(getEditorText().length)
     attachmentsRef.current = draftAttachments
@@ -977,7 +979,7 @@ export function RoomChatInput({
           ref={suggestionsRef}
           className={cn(
             "absolute bottom-full left-[var(--conversation-body-inset)] right-[var(--conversation-body-inset)] -mb-px z-50",
-            "bg-popover backdrop-blur-xl",
+            "bg-popover",
             "border border-border/50 shadow-xl rounded-t-xl rounded-b-none",
             "animate-in fade-in slide-in-from-bottom-3 duration-300"
           )}
@@ -1004,30 +1006,14 @@ export function RoomChatInput({
                   className={cn(
                     "w-full text-left px-3 py-2.5 transition-all duration-100 flex items-center gap-3 mx-1 rounded-lg",
                     index === selectedAgentIndex
-                      ? 'bg-accent text-accent-foreground'
-                      : 'text-foreground hover:bg-muted'
+                      ? 'bg-secondary text-brand'
+                      : 'text-foreground hover:bg-accent'
                   )}
                   onMouseEnter={() => setSelectedAgentIndex(index)}
                   style={{ width: 'calc(100% - 8px)' }}
                 >
                   {/* Agent avatar */}
-                  <div className="w-8 h-8 rounded-full shrink-0 overflow-hidden bg-muted flex items-center justify-center">
-                    {agent.iconUrl ? (
-                      <Image
-                        src={agent.iconUrl}
-                        alt={agent.name}
-                        width={32}
-                        height={32}
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none'
-                          e.currentTarget.nextElementSibling?.classList.remove('hidden')
-                        }}
-                      />
-                    ) : null}
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={getAgentAvatarUri(agent.id)} alt="" className={cn("w-full h-full", agent.iconUrl && "hidden")} />
-                  </div>
+                  <AgentAvatar agentId={agent.id} icon={agent.iconUrl} size="small" />
 
                   <span className="font-medium truncate text-sm flex-1">
                     {agent.name}
@@ -1063,7 +1049,7 @@ export function RoomChatInput({
           "group/input relative flex flex-col rounded-xl transition-colors duration-200",
         )}>
         {/* Inner container with actual border */}
-        <div className="relative flex flex-col rounded-xl bg-muted backdrop-blur-sm shadow-sm overflow-hidden" style={{ border: '1px solid var(--conversation-border-light)' }}>
+        <div className="relative flex flex-col rounded-xl bg-muted border border-input focus-within:border-muted-foreground shadow-sm overflow-hidden">
           {/* Top slot (e.g. HITL Questions panel) */}
           {topSlot}
 
@@ -1133,7 +1119,7 @@ export function RoomChatInput({
             data-testid="composer-controls"
           >
             {/* Group selector + mode selector (left) */}
-            <div className="flex min-w-0 items-center gap-3 text-sm text-muted-foreground max-[520px]:w-full max-[520px]:gap-2 max-[520px]:overflow-hidden" data-testid="composer-selectors">
+            <div className="flex min-w-0 items-center gap-3 text-sm text-muted-foreground max-[520px]:w-full max-[520px]:gap-2" data-testid="composer-selectors">
               {showGroupSelector && (
                 <GroupSelector
                   className="w-36 min-w-0 shrink-0 max-[520px]:w-[calc(50%-0.25rem)] max-[520px]:max-w-36"
@@ -1167,7 +1153,7 @@ export function RoomChatInput({
             <div className="flex items-center justify-self-end" data-testid="composer-actions">
               {isStorageOverLimit && !isDisplayOverLimit && plainTextLength < COUNTER_VISIBLE_THRESHOLD ? (
                 <span
-                  className="text-xs font-medium text-red-600 dark:text-red-400 transition-colors duration-200 mr-2"
+                  className="text-xs font-medium text-status-error transition-colors duration-200 mr-2"
                   data-testid="char-counter"
                 >
                   Message too large (mentions)
@@ -1176,11 +1162,7 @@ export function RoomChatInput({
                 <span
                   className={cn(
                     "text-xs font-medium tabular-nums transition-colors duration-200 mr-2",
-                    isOverLimit
-                      ? "text-red-600 dark:text-red-400"
-                      : plainTextLength >= WARNING_THRESHOLD
-                        ? "text-red-500/80 dark:text-red-400/80"
-                        : "text-amber-600 dark:text-amber-400"
+                    isOverLimit || plainTextLength >= WARNING_THRESHOLD ? "text-status-error" : "text-status-warning"
                   )}
                   data-testid="char-counter"
                 >
@@ -1201,7 +1183,7 @@ export function RoomChatInput({
                           data-testid="expand-editor"
                           className={cn(
                             actionButtonClass,
-                            "text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors",
+                            "text-muted-foreground hover:text-foreground transition-colors",
                           )}
                         >
                           {isEditorExpanded ? (
@@ -1221,7 +1203,7 @@ export function RoomChatInput({
                   onFiles={addFiles}
                   disabled={disabled || sending || processing}
                   readOnly={disableAttachmentButton}
-                  className="hover:text-foreground hover:bg-muted/70"
+                  className="hover:text-foreground"
                 />
                 <TooltipProvider delayDuration={200}>
                   <Tooltip>
@@ -1233,7 +1215,7 @@ export function RoomChatInput({
                         aria-label="Mention an agent"
                         disabled={disabled || sending || processing}
                         className={cn(
-                          'h-8 w-8 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors',
+                          'h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground transition-colors',
                           disableMentionButton && 'cursor-default hover:text-muted-foreground hover:bg-transparent',
                         )}
                         onClick={() => {
@@ -1267,7 +1249,7 @@ export function RoomChatInput({
                               data-testid="sending-button"
                               className={actionButtonClass}
                             >
-                              <div className="h-4 w-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin" />
+                              <div className="h-4 w-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                             </Button>
                           </span>
                         </TooltipTrigger>
@@ -1276,7 +1258,7 @@ export function RoomChatInput({
                         </TooltipContent>
                       </Tooltip>
                     </TooltipProvider>
-                    <span className="absolute inset-0 rounded-[var(--chat-input-radius)] bg-primary/20 animate-ping" />
+                    <span className="absolute inset-0 rounded-[var(--chat-input-radius)] bg-brand/20 animate-ping" />
                   </div>
                 ) : cancelling && processing ? (
                   <TooltipProvider delayDuration={200}>
@@ -1285,15 +1267,13 @@ export function RoomChatInput({
                         <span>
                           <Button
                             disabled
+                            variant="destructive"
                             size="icon"
                             aria-label="Stopping..."
                             data-testid="cancelling-button"
-                            className={cn(
-                              actionButtonClass,
-                              "bg-destructive/60",
-                            )}
+                            className={actionButtonClass}
                           >
-                            <div className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <div className="h-4 w-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                           </Button>
                         </span>
                       </TooltipTrigger>
@@ -1308,12 +1288,9 @@ export function RoomChatInput({
                       <TooltipTrigger asChild>
                         <Button
                           onClick={onCancel}
+                          variant="secondary"
                           size="icon"
-                          className={cn(
-                            actionButtonClass,
-                            "bg-muted text-muted-foreground",
-                            "hover:bg-muted/80 transition-colors duration-200",
-                          )}
+                          className={actionButtonClass}
                           aria-label="Stop"
                           data-testid="stop-processing"
                         >
@@ -1335,14 +1312,7 @@ export function RoomChatInput({
                           size="icon"
                           aria-label="Send message"
                           data-testid="send-button"
-                          className={cn(
-                            actionButtonClass,
-                            "transition-all duration-300",
-                            "disabled:shadow-none disabled:cursor-default",
-                            isReadyToSend
-                              ? "bg-primary text-primary-foreground hover:bg-primary/90"
-                              : "bg-primary/40 text-primary-foreground/70"
-                          )}
+                          className={actionButtonClass}
                         >
                           <ArrowUp className="h-4 w-4" />
                         </Button>

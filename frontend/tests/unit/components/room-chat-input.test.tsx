@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '../../utils/test-utils'
 import { readFileSync } from 'node:fs'
 import { RoomChatInput, MAX_MESSAGE_LENGTH } from '@/components/room-chat-input'
+import { getAgentAvatarUri } from '@/lib/agent-avatar'
 
 vi.mock('@/components/group-selector', () => ({
   GroupSelector: ({ className }: { className?: string }) => <div data-testid="group-selector" className={className} />,
@@ -85,7 +86,7 @@ describe('RoomChatInput', () => {
       expect(shell.className).not.toContain('hover:shadow-2xl')
       expect(shell.className).not.toContain('rgba(0,255,255')
       expect(shell.className).not.toContain('shadow-[0_8px')
-      expect(panel.style.border).toContain('var(--conversation-border-light)')
+      expect(panel).toHaveClass('border-input', 'focus-within:border-muted-foreground')
       expect(panel.className).toContain('bg-muted')
       expect(panel.className).not.toContain('bg-background')
     })
@@ -361,7 +362,7 @@ describe('RoomChatInput', () => {
       const text = 'a'.repeat(MAX_MESSAGE_LENGTH + 1)
       setEditorText(container, text)
       const counter = screen.getByTestId('char-counter')
-      expect(counter.className).toContain('text-red-600')
+      expect(counter.className).toContain('text-status-error')
     })
 
     it('should apply amber styling when near but under warning threshold', () => {
@@ -369,7 +370,7 @@ describe('RoomChatInput', () => {
       const text = 'a'.repeat(MAX_MESSAGE_LENGTH - 400)
       setEditorText(container, text)
       const counter = screen.getByTestId('char-counter')
-      expect(counter.className).toContain('text-amber-600')
+      expect(counter.className).toContain('text-status-warning')
     })
   })
 
@@ -564,6 +565,85 @@ describe('RoomChatInput', () => {
         undefined,
         undefined,
       )
+    })
+
+    const QUOTED = `The "Best" title='x' & <b`
+
+    function mentionIn(editor: HTMLElement) {
+      const mention = editor.querySelector<HTMLElement>('.room-mention')!
+      expect(editor.querySelectorAll('.room-mention, img')).toHaveLength(2)
+      expect(mention.getAttributeNames().sort()).toEqual(['class', 'contenteditable', 'data-id', 'data-name', 'style'])
+      const allowed = ['alt', 'class', 'crossorigin', 'referrerpolicy', 'src']
+      expect(mention.querySelector('img')!.getAttributeNames().filter(name => !allowed.includes(name))).toEqual([])
+      return mention
+    }
+
+    it('keeps quotes and markup in a pasted id and name as text', () => {
+      const { container } = renderInput()
+      const editor = container.querySelector('[data-testid="chat-input"]') as HTMLElement
+      pasteMention(editor, `<i>"Hi"</i> <@${QUOTED}|${QUOTED}>`, '')
+
+      const mention = mentionIn(editor)
+      expect(mention.dataset.id).toBe(QUOTED)
+      expect(mention.dataset.name).toBe(QUOTED)
+      expect(editor.textContent).toBe(`<i>"Hi"</i> ${QUOTED}`)
+      expect(mention.querySelector('img')!.getAttribute('src')).toBe(getAgentAvatarUri(QUOTED))
+
+      selectEditorContents(editor)
+      const clipboardData = createClipboardData()
+      fireEvent.copy(editor, { clipboardData })
+      expect(clipboardData.setData)
+        .toHaveBeenCalledWith(MENTION_CLIPBOARD_MIME, `<i>"Hi"</i> <@${QUOTED}|${QUOTED}>`)
+    })
+
+    it('keeps quotes and markup in a name as text when it is chosen or prefilled', () => {
+      Element.prototype.scrollIntoView ??= vi.fn()
+      const agents = [{ id: 'a-1', name: QUOTED }]
+      const { container, rerender } = renderInput({ agents })
+      const editor = container.querySelector('[data-testid="chat-input"]') as HTMLElement
+      pasteMention(editor, '', '@')
+      fireEvent.keyDown(editor, { key: 'Enter' })
+      expect(mentionIn(editor).dataset.name).toBe(QUOTED)
+
+      editor.replaceChildren()
+      rerender(<RoomChatInput {...defaultProps} agents={agents} externalValue={`<@a-1|${QUOTED}>`} />)
+      expect(mentionIn(editor).dataset.name).toBe(QUOTED)
+    })
+
+    /** The images made for the text box, also those not in the page yet. */
+    function pasteWithIcon(iconUrl: string) {
+      const create = vi.spyOn(document, 'createElement')
+      const { container } = renderInput({ agents: [{ id: 'a-1', name: 'Alpha Agent', iconUrl }] })
+      const editor = container.querySelector('[data-testid="chat-input"]') as HTMLElement
+      create.mockClear()
+      pasteMention(editor, '<@a-1|Alpha Agent>', '@Alpha Agent')
+      const icon = create.mock.results.map(result => result.value as HTMLElement)
+        .find(element => element.getAttribute('src') === iconUrl)
+      create.mockRestore()
+      return { editor, icon, src: () => mentionIn(editor).querySelector('img')!.getAttribute('src') }
+    }
+
+    it.each(['https://icons.example/a.png', `https://icons.example/${QUOTED}`])('shows the icon %s once it loaded', iconUrl => {
+      const { editor, icon, src } = pasteWithIcon(iconUrl)
+      expect(icon).toHaveAttribute('crossorigin', 'anonymous')
+      expect(icon).toHaveAttribute('referrerpolicy', 'no-referrer')
+      expect(src()).toBe(getAgentAvatarUri('a-1'))
+
+      fireEvent.load(icon!)
+      expect(src()).toBe(iconUrl)
+      expect(editor.textContent).toBe('Alpha Agent')
+    })
+
+    it('keeps the robot when the icon fails', () => {
+      const { icon, src } = pasteWithIcon('https://icons.example/a.png')
+      fireEvent.error(icon!)
+      expect(src()).toBe(getAgentAvatarUri('a-1'))
+    })
+
+    it('loads no icon from an address that is not accepted', () => {
+      const { icon, src } = pasteWithIcon(QUOTED)
+      expect(icon).toBeUndefined()
+      expect(src()).toBe(getAgentAvatarUri('a-1'))
     })
   })
 })

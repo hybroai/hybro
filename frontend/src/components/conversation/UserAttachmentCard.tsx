@@ -67,7 +67,7 @@ export function UserAttachmentCard({ attachment }: { attachment: AttachmentData 
     )
   }
 
-  const { icon: Icon, color } = getFileIcon(
+  const { icon: Icon } = getFileIcon(
     attachment.mimeType,
     attachment.fileName,
   )
@@ -82,9 +82,9 @@ export function UserAttachmentCard({ attachment }: { attachment: AttachmentData 
         setDownloadError(false)
         void download(attachment.fileName).catch(() => setDownloadError(true))
       }}
-      className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-muted transition-colors"
+      className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-accent transition-colors"
     >
-      <Icon className={`h-4 w-4 shrink-0 ${color}`} />
+      <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
       <span className="truncate max-w-[120px]">{attachment.fileName}</span>
       <span className="text-muted-foreground">{sizeLabel}</span>
     </button>

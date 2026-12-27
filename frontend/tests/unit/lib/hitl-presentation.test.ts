@@ -4,7 +4,7 @@ import { buildPendingHitlIncomingMessage } from '@/lib/hitl/hitl-message-project
 import { selectPendingHitls } from '@/lib/selectors/select-hitl'
 
 describe('parseHitlPresentation', () => {
-  it('reads header, optional flag, Other, and described choices from the wire', () => {
+  it('reads header, Other, and described choices from the wire', () => {
     expect(parseHitlPresentation({
       header: 'Destination',
       required: false,
@@ -15,7 +15,6 @@ describe('parseHitlPresentation', () => {
       ],
     })).toEqual({
       header: 'Destination',
-      required: false,
       allowOther: true,
       choiceOptions: [
         { value: 'Kyoto', description: 'Temples and food' },
@@ -24,8 +23,8 @@ describe('parseHitlPresentation', () => {
     })
   })
 
-  it('defaults to a required question without Other', () => {
-    expect(parseHitlPresentation({})).toEqual({ required: true, allowOther: false })
+  it('defaults to a question without Other', () => {
+    expect(parseHitlPresentation({})).toEqual({ allowOther: false })
   })
 
   it('ignores malformed fields from untrusted payloads', () => {
@@ -34,7 +33,7 @@ describe('parseHitlPresentation', () => {
       required: 'no',
       allow_other: 'yes',
       choice_options: [{ value: 7 }, 'Kyoto', { value: 'Osaka', description: null }],
-    })).toEqual({ required: true, allowOther: false, choiceOptions: [{ value: 'Osaka' }] })
+    })).toEqual({ allowOther: false, choiceOptions: [{ value: 'Osaka' }] })
   })
 
   it('compares presentations by value', () => {

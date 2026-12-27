@@ -71,18 +71,14 @@ describe('rule API client', () => {
   })
 
   it('shows fixed text for each refusal, never the backend message', () => {
-    expect(ruleErrorMessage(refusal(404, 'rule_not_found'))).toBe('This rule no longer exists.')
-    expect(ruleErrorMessage(refusal(409, 'rule_order_mismatch'))).toBe('The rules changed since this page loaded. Try again.')
-    expect(ruleErrorMessage(refusal(409, 'rule_limit_reached'))).toBe('The list holds the most rules it can. Delete a rule to add another.')
-    expect(ruleErrorMessage(refusal(422, 'invalid_request', { fields: ['agent_id', 'answer'] }))).toBe('The rule was not saved. Check: agent_id, answer.')
-    expect(ruleErrorMessage(refusal(422, 'invalid_request'))).toBe('The rule was not saved. Check the rule and try again.')
-    expect(ruleErrorMessage(refusal(503, 'rules_unavailable'))).toBe('Rules are unavailable right now. Try again.')
-    expect(ruleErrorMessage(new ApiError(500, 'boom'))).toBe('Something went wrong. Try again.')
-    expect(ruleErrorMessage(new Error('network'))).toBe('Something went wrong. Try again.')
-  })
-
-  it('names only the fields the backend may name in a 422', () => {
-    const odd = refusal(422, 'invalid_request', { fields: ['answer', '<script>', 42] })
-    expect(ruleErrorMessage(odd)).toBe('The rule was not saved. Check: answer.')
+    const changed = 'Your permissions were changed somewhere else. Look at them again before you change one.'
+    const unfinished = 'Hybro could not finish this. The list shows what is stored now.'
+    expect(ruleErrorMessage(refusal(404, 'rule_not_found'))).toBe(changed)
+    expect(ruleErrorMessage(refusal(409, 'rule_order_mismatch'))).toBe(changed)
+    expect(ruleErrorMessage(refusal(409, 'rule_limit_reached'))).toBe('Hybro holds 100 permissions at most. Delete one to add another.')
+    expect(ruleErrorMessage(refusal(503, 'rules_unavailable'))).toBe('Permissions are unavailable right now. Try again.')
+    expect(ruleErrorMessage(refusal(422, 'invalid_request', { fields: ['answer'] }))).toBe(unfinished)
+    expect(ruleErrorMessage(new ApiError(500, 'boom'))).toBe(unfinished)
+    expect(ruleErrorMessage(new Error('network'))).toBe(unfinished)
   })
 })

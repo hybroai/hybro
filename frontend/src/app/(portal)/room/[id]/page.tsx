@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useParams } from 'next/navigation'
 import { useUser, useAuth } from '@/lib/auth'
-import { SubnetDialogHost } from '@/components/subnets/subnet-dialog-host'
+import { PickedGroupWindow } from '@/components/groups/group-windows'
 import { RoomPageShell, type TimelineAdapter } from '@/components/room-page-shell'
 import { useRoomWebhook } from '@/hooks/useRoomWebhook'
 import { useGroupManagement } from '@/hooks/useGroupManagement'
@@ -222,7 +222,7 @@ export default function RoomChatPage() {
 
   if (!isLoaded || loading) {
     return (
-      <div className="flex items-center justify-center h-full">
+      <div className="flex flex-1 items-center justify-center">
         <div className="text-muted-foreground">Loading room...</div>
       </div>
     )
@@ -230,14 +230,14 @@ export default function RoomChatPage() {
 
   if (!room) {
     return (
-      <div className="flex items-center justify-center h-full">
-        <div className="text-destructive">Room not found</div>
+      <div className="flex flex-1 items-center justify-center">
+        <div className="text-status-error">Room not found</div>
       </div>
     )
   }
 
   return (
-    <div className="flex h-[calc(100dvh-3.5rem)] flex-col bg-background md:h-screen">
+    <div className="flex h-[calc(100dvh-var(--topbar-height))] flex-col bg-background">
       <div className="flex-1 overflow-hidden">
         <div className="w-full h-full flex flex-col">
           <RoomPageShell
@@ -246,19 +246,7 @@ export default function RoomChatPage() {
         </div>
       </div>
 
-      <SubnetDialogHost
-        open={gm.groupManagementOpen}
-        onOpenChange={open => { gm.setGroupManagementOpen(open); if (!open) gm.setGroupAction(null) }}
-        action={gm.groupAction}
-        availableAgents={gm.availableAgents}
-        loadingAgents={gm.loadingAgents}
-        agentsError={gm.agentsError}
-        loadAgents={gm.loadAvailableAgents}
-        userId={user?.id || ''}
-        getToken={getToken}
-        onSaved={(group, kind) => { void gm.handleGroupsChange(); if (kind === 'create') gm.handleGroupCreated(group) }}
-        onDeleted={() => { void gm.handleGroupsChange() }}
-      />
+      <PickedGroupWindow gm={gm} />
     </div>
   )
 }

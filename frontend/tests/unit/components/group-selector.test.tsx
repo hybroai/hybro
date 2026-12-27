@@ -14,12 +14,12 @@ describe('GroupSelector', () => {
         selectedGroup="all_agents"
         onGroupChange={vi.fn()}
         groups={[]}
-        mentionedAgents={[{ id: 'a-1', name: 'Hello World Agent With A Long Name' }]}
+        mentionedAgents={[{ id: 'a-1', name: 'Hello World Agent With A Long Name', iconUrl: null }]}
         className="min-w-0 max-w-[11rem]"
       />,
     )
 
-    expect(screen.getByAltText('Hello World Agent With A Long Name')).toBeInTheDocument()
+    expect(screen.getByText('Hello World Agent With A Long Name')).toBeInTheDocument()
     const label = screen.getByText('1 agent')
     const pill = label.closest('div')
 
@@ -36,15 +36,15 @@ describe('GroupSelector', () => {
         onGroupChange={vi.fn()}
         groups={[]}
         mentionedAgents={[
-          { id: 'a-1', name: 'Agent One' },
-          { id: 'a-2', name: 'Agent Two' },
+          { id: 'a-1', name: 'Agent One', iconUrl: null },
+          { id: 'a-2', name: 'Agent Two', iconUrl: null },
         ]}
       />,
     )
 
     expect(screen.getByText('2 agents')).toBeInTheDocument()
-    expect(screen.getByAltText('Agent One')).toBeInTheDocument()
-    expect(screen.getByAltText('Agent Two')).toBeInTheDocument()
+    expect(screen.getByText('Agent One')).toBeInTheDocument()
+    expect(screen.getByText('Agent Two')).toBeInTheDocument()
   })
 
   it('does not render a separate clear control for an override', () => {
@@ -97,7 +97,22 @@ describe('GroupSelector', () => {
     expect(onGroupChange).toHaveBeenCalledWith('all_agents')
   })
 
-  it('uses subnet terminology for saved agent collections', async () => {
+  it.each([['room_team', 'Weather Agent'], ['all_agents', 'All agents'], ['research', 'Research']])('marks only the chosen row: %s', async (selectedGroup, name) => {
+    render(
+      <GroupSelector
+        selectedGroup={selectedGroup}
+        roomMembershipLabel="Weather Agent"
+        onGroupChange={vi.fn()}
+        groups={[{ group_id: 'research', name: 'Research', type: 'user', owner_id: 'o', agents: [] }]}
+      />,
+    )
+    await userEvent.click(screen.getByRole('button'))
+    const marked = (await screen.findAllByRole('menuitem')).filter(item => item.getAttribute('aria-current') === 'true')
+    expect(marked).toHaveLength(1)
+    expect(marked[0]).toHaveTextContent(name)
+  })
+
+  it('says group for saved agent collections', async () => {
     const user = userEvent.setup()
     render(
       <GroupSelector
@@ -121,7 +136,7 @@ describe('GroupSelector', () => {
     await user.click(screen.getByRole('button', { name: /all agents/i }))
 
     expect(await screen.findByText('Research Team')).toBeInTheDocument()
-    expect(screen.getByText('Create subnet')).toBeInTheDocument()
+    expect(screen.getByText('Create group')).toBeInTheDocument()
     expect(screen.queryByText('Create Team')).not.toBeInTheDocument()
     expect(screen.queryByText('Saved Teams')).not.toBeInTheDocument()
     expect(screen.queryByText('Saved Groups')).not.toBeInTheDocument()
@@ -164,7 +179,7 @@ describe('GroupSelector', () => {
     )
 
     expect(screen.getByRole('button', { name: /research team/i })).toBeInTheDocument()
-    expect(screen.queryByText('Loading subnets…')).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading groups…')).not.toBeInTheDocument()
   })
 
   it('falls back to All Agents when the selected team no longer exists', () => {

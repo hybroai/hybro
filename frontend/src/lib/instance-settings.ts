@@ -1,4 +1,4 @@
-// Form logic of the Configuration page. The backend validates again on save;
+// Form logic of the General page. The backend validates again on save;
 // these checks only catch typing mistakes and the bounds the field reports.
 import type { FieldValue, SettingsField } from '@/lib/api/settings'
 
@@ -28,6 +28,19 @@ export function parseDraft(field: SettingsField, draft: DraftValue): { value: Fi
   if (field.minimum !== null && number < field.minimum) return { error: `Must be at least ${field.minimum}.` }
   if (field.maximum !== null && number > field.maximum) return { error: `Must be at most ${field.maximum}.` }
   return { value: number }
+}
+
+/** Whether the value on the page is the default. `draft` is `undefined` when the page holds no edit. */
+export function isDefault(field: SettingsField, draft: DraftValue | undefined): boolean {
+  if (draft === undefined) return field.value === field.default
+  const parsed = parseDraft(field, draft)
+  return 'value' in parsed && (parsed.value ?? field.default) === field.default
+}
+
+/** Leaves out a setting whose switch is off on the page, unless `kept` names it: someone typed in it, or it has an error. */
+export function shownFields(fields: SettingsField[], drafts: Record<string, DraftValue>, kept: string[]): SettingsField[] {
+  const off = fields.filter(field => field.kind === 'boolean' && (drafts[field.key] ?? field.value) === false).map(field => field.key)
+  return fields.filter(field => field.depends_on === null || kept.includes(field.key) || !off.includes(field.depends_on))
 }
 
 export interface PendingChanges {

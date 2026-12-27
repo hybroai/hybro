@@ -1,14 +1,10 @@
 import type { AgentDisplayProps } from '@/lib/selectors/conversation-types'
+import type { StatusTone } from '@/lib/status'
 import { OWNER_WAIT_LABEL } from '@/lib/turn-lifecycle/owner-wait'
 import type { AgentResultViewModel } from './types'
 
-function make(
-  name: string,
-  label: string,
-  tone: AgentDisplayProps['tone'],
-  isAnimated: boolean,
-): AgentDisplayProps {
-  return { label, tone, isAnimated, ariaLabel: `${name} — ${label}` }
+function make(name: string, label: string, tone: StatusTone): AgentDisplayProps {
+  return { label, tone, ariaLabel: `${name} — ${label}` }
 }
 
 export function mapResultDisplayProps(
@@ -22,18 +18,20 @@ export function mapResultDisplayProps(
   switch (result.status) {
     case 'working':
       if (result.isSummaryAgent) {
-        return make(name, 'Synthesizing', 'accent', true)
+        return make(name, 'Synthesizing', 'running')
       }
       return isStreaming && visibleContent.length > 0
-        ? make(name, 'Streaming', 'accent', true)
-        : make(name, 'Working', 'accent', true)
+        ? make(name, 'Streaming', 'running')
+        : make(name, 'Working', 'running')
     case 'completed':
-      return make(name, 'Completed', 'muted', false)
+      return make(name, 'Completed', 'done')
     case 'failed':
-      return make(name, 'Failed', 'danger', false)
+      return make(name, 'Failed', 'failed')
     case 'canceled':
-      return make(name, 'Canceled', 'neutral', false)
+      return make(name, 'Canceled', 'stopped')
     case 'awaiting_input':
-      return make(name, result.awaitsOwner ? OWNER_WAIT_LABEL : 'Needs Input', 'warning', true)
+      return result.awaitsOwner
+        ? make(name, OWNER_WAIT_LABEL, 'waiting')
+        : make(name, 'Needs Input', 'question')
   }
 }

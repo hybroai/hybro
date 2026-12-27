@@ -44,7 +44,7 @@ class CheckRule(BaseModel):
 
     ``agent_id`` is the one agent it matches, or null for any agent. A rule
     whose ``enabled`` is false (off) never matches. ``position`` orders the
-    list; it can have gaps after a delete.
+    list; it can have gaps after a delete, and is negative after a reorder.
     """
 
     model_config = ConfigDict(frozen=True)

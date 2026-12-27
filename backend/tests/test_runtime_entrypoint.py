@@ -135,7 +135,7 @@ def test_the_public_listener_line_names_what_guards_it(boot, monkeypatch, capsys
     # and warns itself; the entrypoint does not read the database.
     assert lines[0].startswith("entrypoint | ")
     assert "sign-in" in lines[0]
-    assert "Access, Clients" in lines[0]
+    assert "is set on the Clients page" in lines[0]
     assert "without a client token" not in lines[0]
 
 

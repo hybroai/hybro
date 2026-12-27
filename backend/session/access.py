@@ -123,6 +123,7 @@ class BoundOwnerSessionAccess:
         agent_ids: list[str] | None,
         rule_id: str | None,
         active_since: datetime | None,
+        failed: bool,
         before: str | None,
     ) -> SessionListResponse:
         return await self._service.list_for_owner(
@@ -130,6 +131,7 @@ class BoundOwnerSessionAccess:
             agent_ids=agent_ids,
             rule_id=rule_id,
             active_since=active_since,
+            failed=failed,
             before=before,
         )
 

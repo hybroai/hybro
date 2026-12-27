@@ -49,7 +49,7 @@ export function useTextSelectionQuote(
         fontSize: '13px',
         fontWeight: '700',
         lineHeight: '1',
-        color: 'hsl(var(--color-foreground))',
+        color: 'hsl(var(--color-brand))',
         background: 'hsl(var(--color-popover))',
         border: '1px solid hsl(var(--color-border))',
         boxShadow: '0 4px 20px rgba(0,0,0,.25), 0 0 0 1px rgba(0,0,0,.06)',

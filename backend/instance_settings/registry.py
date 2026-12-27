@@ -30,10 +30,10 @@ class GroupSpec:
 
 
 GROUPS: tuple[GroupSpec, ...] = (
-    GroupSpec("runs_agents", "Runs & agents"),
-    GroupSpec("discovery", "Local agent discovery"),
+    GroupSpec("runs_agents", "Approvals and agents"),
+    GroupSpec("discovery", "Local agents"),
     GroupSpec("chat_memory", "Chat"),
-    GroupSpec("logging", "Logging"),
+    GroupSpec("logging", "Logs"),
     GroupSpec("advanced", "Advanced"),
 )
 
@@ -57,6 +57,10 @@ class FieldSpec:
     minimum: float | None
     maximum: float | None
     exclusive_minimum: float | None
+    # Key of the switch that must be on for this setting to matter.
+    depends_on: str | None
+    # Nothing reads it any more; shown only while it has a value of its own.
+    unused: bool
 
 
 def _model(section: Section) -> type[BaseModel]:
@@ -74,6 +78,8 @@ def _spec(
     *,
     apply: Apply = "restart",
     options: tuple[str, ...] | None = None,
+    depends_on: str | None = None,
+    unused: bool = False,
 ) -> FieldSpec:
     info = _model(section).model_fields[name]
     minimum = maximum = exclusive_minimum = None
@@ -102,11 +108,13 @@ def _spec(
         minimum=minimum,
         maximum=maximum,
         exclusive_minimum=exclusive_minimum,
+        depends_on=depends_on,
+        unused=unused,
     )
 
 
 def _profile_fields(profile: Literal["fast", "ultimate"]) -> tuple[FieldSpec, ...]:
-    title = profile.capitalize()
+    chat = f"{profile.capitalize()} chat"
     prefix = f"orchestrator_{profile}"
     return (
         _spec(
@@ -115,8 +123,8 @@ def _profile_fields(profile: Literal["fast", "ultimate"]) -> tuple[FieldSpec, ..
             "advanced",
             "advanced",
             "integer",
-            f"{title}: model turns per Run",
-            f"Most model turns one {title} Run may take.",
+            f"{chat}: model turns",
+            "The most model turns for one message.",
         ),
         _spec(
             "backend",
@@ -124,8 +132,8 @@ def _profile_fields(profile: Literal["fast", "ultimate"]) -> tuple[FieldSpec, ..
             "advanced",
             "advanced",
             "integer",
-            f"{title}: agent calls per Run",
-            f"Most agent calls one {title} Run may make.",
+            f"{chat}: agent calls",
+            "The most agent calls for one message.",
         ),
         _spec(
             "backend",
@@ -133,8 +141,8 @@ def _profile_fields(profile: Literal["fast", "ultimate"]) -> tuple[FieldSpec, ..
             "advanced",
             "advanced",
             "number",
-            f"{title}: Run deadline (seconds)",
-            f"Active time one {title} Run may take; a paused Run's clock stops.",
+            f"{chat}: time limit (seconds)",
+            "Time that waits for you does not count.",
         ),
     )
 
@@ -147,8 +155,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "number",
         "Approval deadline (hours)",
-        "How long a question waits for you before it expires. For no limit, set "
-        "null in config.json.",
+        "How long a message waits for your decision before it expires. For no limit, "
+        "set null in config.json.",
     ),
     _spec(
         "backend",
@@ -156,19 +164,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "runs_agents",
         "basic",
         "number",
-        "Remote agent wait limit (hours)",
-        "How long an agent may work on a step, counted from the last message to it. "
-        "A step may set a shorter limit.",
-    ),
-    _spec(
-        "backend",
-        "a2a_push_callback_base_url",
-        "runs_agents",
-        "basic",
-        "url",
-        "Push callback base URL",
-        "Has no effect: Hybro reads each remote task until it ends, and gives no "
-        "agent an address for push notifications. A later release removes it.",
+        "Time limit for an agent (hours)",
+        "How long an agent may work, counted from the last message to it.",
     ),
     _spec(
         "backend",
@@ -177,7 +174,7 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "boolean",
         "Agent health checks",
-        "Check registered agents periodically.",
+        "Check from time to time that each agent still answers.",
     ),
     _spec(
         "backend",
@@ -185,8 +182,20 @@ FIELDS: tuple[FieldSpec, ...] = (
         "runs_agents",
         "basic",
         "integer",
-        "Health check interval (seconds)",
-        "Time between agent health checks.",
+        "Time between checks (seconds)",
+        "",
+        depends_on="backend.agent_health_check_enabled",
+    ),
+    _spec(
+        "backend",
+        "a2a_push_callback_base_url",
+        "runs_agents",
+        "basic",
+        "url",
+        "Push callback address",
+        "Has no effect, except that Hybro still answers to its host name. A later "
+        "release removes it.",
+        unused=True,
     ),
     _spec(
         "backend",
@@ -194,8 +203,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "discovery",
         "basic",
         "boolean",
-        "Discover local agents",
-        "Find A2A agents running on this computer's ports.",
+        "Find local agents",
+        "Look for A2A agents on this computer.",
     ),
     _spec(
         "backend",
@@ -204,7 +213,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "integer",
         "First port",
-        "First port scanned for local agents.",
+        "",
+        depends_on="backend.local_agent_discovery_enabled",
     ),
     _spec(
         "backend",
@@ -213,7 +223,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "integer",
         "Last port",
-        "Last port scanned for local agents; not below the first port.",
+        "",
+        depends_on="backend.local_agent_discovery_enabled",
     ),
     _spec(
         "frontend",
@@ -221,8 +232,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "chat_memory",
         "basic",
         "integer",
-        "Maximum message length",
-        "Most characters in one chat message.",
+        "Longest message (characters)",
+        "",
     ),
     _spec(
         "backend",
@@ -231,7 +242,7 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "enum",
         "Log level",
-        "Least severe backend log lines written. Applies immediately.",
+        "The least serious entries to keep. Applies right away.",
         apply="live",
         options=LOG_LEVELS,
     ),
@@ -242,7 +253,7 @@ FIELDS: tuple[FieldSpec, ...] = (
         "basic",
         "enum",
         "Log format",
-        "Backend log line format; auto picks logfmt in development.",
+        "How each line looks in the terminal.",
         options=LOG_FORMATS,
     ),
     *_profile_fields("fast"),
@@ -253,11 +264,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "advanced",
         "number",
-        "Direct call deadline (seconds)",
-        "How long an agent may take to name its task; most agents do at once, and "
-        "the remote agent wait limit covers the work on it. An agent that answers "
-        "only when it is done has this long, and at most 600 seconds without "
-        "sending data.",
+        "Time for an agent to accept a message (seconds)",
+        "An agent that answers only when it is done has this long for all its work.",
     ),
     _spec(
         "backend",
@@ -265,8 +273,9 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "advanced",
         "integer",
-        "Direct call transport retries",
+        "Direct call retries",
         "Has no effect. A later release removes it.",
+        unused=True,
     ),
     _spec(
         "backend",
@@ -276,6 +285,7 @@ FIELDS: tuple[FieldSpec, ...] = (
         "number",
         "Session start grace (seconds)",
         "Has no effect. A later release removes it.",
+        unused=True,
     ),
     _spec(
         "backend",
@@ -284,7 +294,7 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "integer",
         "Model call attempts",
-        "Attempts per model request, including the first.",
+        "Attempts for each model call, the first one included.",
     ),
     _spec(
         "backend",
@@ -292,8 +302,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "advanced",
         "number",
-        "Model request timeout (seconds)",
-        "Time limit of one model request; allow for slow reasoning models.",
+        "Model call time limit (seconds)",
+        "",
     ),
     _spec(
         "backend",
@@ -301,8 +311,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "advanced",
         "number",
-        "Model stream timeout (seconds)",
-        "Time limit of one streamed model response.",
+        "Streamed model answer time limit (seconds)",
+        "",
     ),
     _spec(
         "backend",
@@ -310,8 +320,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "advanced",
         "integer",
-        "Discovery interval (seconds)",
-        "Time between local agent scans.",
+        "Time between local agent scans (seconds)",
+        "",
     ),
     _spec(
         "backend",
@@ -319,12 +329,10 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "advanced",
         "integer",
-        "Reverse proxies in front",
-        "How many reverse proxies, such as nginx for HTTPS, forward to this "
-        "instance; 0 trusts no forwarded header. Above 0, anything that "
-        "reaches the port directly can forge the forwarded scheme, host and "
-        "client address, so only the proxy may reach it. Applies after "
-        "`hybro stop` and `hybro`.",
+        "Reverse proxies in front of Hybro",
+        "With 0, Hybro trusts no forwarded address. Above 0, only the proxy may be "
+        "able to reach Hybro. Applies after “hybro stop” and "
+        "“hybro”, not after a restart here.",
     ),
     _spec(
         "frontend",
@@ -332,8 +340,8 @@ FIELDS: tuple[FieldSpec, ...] = (
         "advanced",
         "advanced",
         "integer",
-        "Agent inspection timeout (ms)",
-        "Time limit of an agent inspection request from the browser.",
+        "Agent check time limit (milliseconds)",
+        "When the console reads an agent you add.",
     ),
 )
 

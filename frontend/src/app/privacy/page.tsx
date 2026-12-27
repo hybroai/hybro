@@ -13,7 +13,7 @@ export default function PrivacyPage() {
         ← Back to Hybro AI
       </Link>
 
-      <h1 className="mt-8 text-3xl font-semibold tracking-tight">Privacy Policy</h1>
+      <h1 className="mt-8 font-title text-[29px] leading-tight">Privacy Policy</h1>
       <p className="mt-2 text-muted-foreground">Last updated: November 2026</p>
 
       <Section title="1. Overview">

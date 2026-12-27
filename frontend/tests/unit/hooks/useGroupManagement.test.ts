@@ -89,7 +89,6 @@ describe('useGroupManagement', () => {
       result.current.handleCreateGroup()
     })
 
-    expect(result.current.groupManagementOpen).toBe(true)
     expect(result.current.groupAction).toEqual({ type: 'create' })
   })
 
@@ -128,7 +127,6 @@ describe('useGroupManagement', () => {
       result.current.handleDeleteGroup(fakeGroup)
     })
 
-    expect(result.current.groupManagementOpen).toBe(true)
     expect(result.current.groupAction).toEqual({ type: 'delete', group: fakeGroup })
   })
 

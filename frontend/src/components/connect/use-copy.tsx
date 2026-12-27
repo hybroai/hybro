@@ -1,63 +1,64 @@
 'use client'
 
-import { useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ComponentProps } from 'react'
+import { flushSync } from 'react-dom'
 import { Check, Copy } from 'lucide-react'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 
-const COPY_FAILED = 'Unable to copy. Select and copy the text manually.'
+const capitalize = (text: string) => text[0].toUpperCase() + text.slice(1)
 
-/** Copy buttons, their feedback, and selectable blocks that a failed copy selects. */
-export function useCopy() {
-  const [feedback, setFeedback] = useState<{ id: string; failed: boolean } | null>(null)
-  const [copying, setCopying] = useState(false)
-  const blocks = useRef<Record<string, HTMLElement | null>>({})
+/**
+ * Copying the texts of a page or a window, each with its own `id`. It says what
+ * happened beside the text, because a toast is outside an open window. Without a
+ * clipboard, as over plain HTTP, it selects the text; `show` then first puts the
+ * real one in the place of a hidden one.
+ */
+export function useCopy(show?: () => void) {
+  const [last, setLast] = useState<{ id: string; failed: boolean } | null>(null)
+  const texts = useRef<Record<string, HTMLElement | null>>({})
 
   async function copy(id: string, value: string) {
-    if (copying) return
-    setCopying(true)
     try {
       await navigator.clipboard.writeText(value)
-      setFeedback({ id, failed: false })
+      setLast({ id, failed: false })
     } catch {
-      setFeedback({ id, failed: true })
-      const block = blocks.current[id]
-      if (block) {
-        block.focus()
-        const range = document.createRange()
-        range.selectNodeContents(block)
-        const selection = window.getSelection()
-        selection?.removeAllRanges()
-        selection?.addRange(range)
-      }
-    } finally {
-      setCopying(false)
+      const text = texts.current[id]
+      if (!text) return
+      flushSync(() => {
+        show?.()
+        setLast({ id, failed: true })
+      })
+      text.focus()
+      window.getSelection()?.selectAllChildren(text)
     }
   }
+  const copied = (id: string) => last?.id === id && !last.failed
 
-  const button = (id: string, value: string, label: string, primary = false) => (
-    <Button variant={primary ? 'default' : 'secondary'} size="sm" disabled={copying} onClick={() => { void copy(id, value) }}>
-      {feedback?.id === id && !feedback.failed ? <Check data-icon="inline-start" aria-hidden="true" /> : <Copy data-icon="inline-start" aria-hidden="true" />}
-      {label}
-    </Button>
-  )
-  const state = (id: string, label: string): ReactNode => {
-    if (feedback?.id !== id) return null
-    return feedback.failed
-      ? <Alert variant="destructive"><AlertDescription>{COPY_FAILED}</AlertDescription></Alert>
-      : <p role="status" className="text-xs text-muted-foreground">{`${label} copied`}</p>
+  return {
+    /** Forgets what happened: call it when other text comes in the place of the copied one. */
+    clear: () => setLast(null),
+    /** The ref of the element that holds the text. */
+    text: (id: string) => (element: HTMLElement | null) => { texts.current[id] = element },
+    /** Copies `value`; `name` says what that is. */
+    button: (id: string, value: string, name: string, more?: Pick<ComponentProps<typeof Button>, 'variant' | 'autoFocus' | 'aria-describedby' | 'children'>) => (
+      <>
+        <Button
+          variant="secondary"
+          size="console"
+          aria-label={`Copy ${name}`}
+          {...more}
+          onClick={() => { void copy(id, value) }}
+        >
+          {copied(id) ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{more?.children ?? 'Copy'}
+        </Button>
+        {/* The icon says it to the eye. */}
+        <span role="status" className="sr-only">{copied(id) ? `${capitalize(name)} copied` : null}</span>
+      </>
+    ),
+    problem: (id: string) => last?.id === id && last.failed
+      ? <p role="alert" className="mt-2 text-[13px] text-status-error">Couldn&apos;t copy. The text is selected, so you can copy it yourself.</p>
+      : null,
   }
-  const block = (id: string, label: string, text: string) => (
-    <pre
-      ref={element => { blocks.current[id] = element }}
-      tabIndex={0}
-      aria-label={label}
-      className="min-w-0 select-text overflow-x-auto rounded-lg border bg-muted/40 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere"
-    >
-      {text}
-    </pre>
-  )
-  return { button, state, block }
 }
 
 export type Copier = ReturnType<typeof useCopy>

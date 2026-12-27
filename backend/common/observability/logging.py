@@ -167,8 +167,13 @@ def release_version(start: Path) -> str:
     return "unknown"
 
 
-def _is_sensitive_key(key: str, value: Any = None) -> bool:
+def is_sensitive_key(key: str, value: Any = None) -> bool:
+    """Whether a field of this name is hidden, in the writer and in the read."""
+
     leaf = key.rsplit(".", 1)[-1].lower().replace("-", "_")
+    # The address of an agent: its host, port and path can each be private.
+    if leaf == "url" or leaf.endswith("_url"):
+        return True
     canonical_leaf = re.sub(r"[^a-z0-9]", "", leaf)
     if canonical_leaf in _CANONICAL_SENSITIVE_FIELD_PARTS:
         return True
@@ -247,7 +252,7 @@ def _safe_value(  # noqa: C901
     key: str,
     seen: set[int],
 ) -> Any:
-    if _is_sensitive_key(key, value):
+    if is_sensitive_key(key, value):
         return "[REDACTED]"
     if value is None or isinstance(value, (bool, int)):
         return value
@@ -709,6 +714,7 @@ __all__ = [
     "get_log_context",
     "get_instance_id",
     "get_logger",
+    "is_sensitive_key",
     "log_id",
     "log_ids",
     "release_version",

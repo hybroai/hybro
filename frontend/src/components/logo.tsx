@@ -1,49 +1,9 @@
-import Link from "next/link"
-import { cn } from "@/lib/utils"
-import { routes } from "@/lib/routes"
-
-interface LogoProps {
-  className?: string
-  size?: 'sm' | 'md' | 'lg'
-  hideOnMobile?: boolean
-}
-
-export function Logo({ 
-  className, 
-  size = 'md', 
-  hideOnMobile = false 
-}: LogoProps) {
-  const sizeClasses = {
-    sm: 'text-lg',
-    md: 'text-2xl',
-    lg: 'text-3xl'
-  }
-
+/** "HYBRO" in its two brand colors; the font and size come from the place that shows it. */
+export function Logo() {
   return (
-    <div className={cn(
-      "flex items-center",
-      "group-data-[collapsible=icon]/sidebar-wrapper:hidden",
-      hideOnMobile && "max-sm:hidden",
-      className
-    )}>
-      <Link href={routes.overview} className="flex items-center gap-0.5">
-        <span
-          className={cn(
-            "font-bold font-spaceGrotesk text-[hsl(var(--color-hybro-hy))]",
-            sizeClasses[size]
-          )}
-        >
-          HY
-        </span>
-        <span
-          className={cn(
-            "font-bold font-spaceGrotesk text-[hsl(var(--color-hybro-bro))]",
-            sizeClasses[size]
-          )}
-        >
-          BRO
-        </span>
-      </Link>
-    </div>
+    <>
+      <span className="text-hybro-hy">HY</span>
+      <span className="text-hybro-bro">BRO</span>
+    </>
   )
 }

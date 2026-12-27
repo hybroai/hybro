@@ -22,15 +22,15 @@ type NoticeCopy = Omit<SetupNotice, 'code' | 'blocking'>
 const NOT_SET_UP: NoticeCopy = {
   tone: 'warning',
   title: 'Connect a model provider',
-  message: 'Room Chat and 4 sample agents need one. Until then, MCP clients can use the Echo agent.',
-  chatMessage: 'Room Chat needs a model to plan and answer. This stays until a provider works.',
+  message: 'Chat and most agents that come with Hybro need one. Your own agents work without it.',
+  chatMessage: 'Chat needs a model to plan and answer. This stays until a provider works.',
   action: 'Set up provider',
 }
 const EXPIRED: NoticeCopy = {
   tone: 'error',
   title: 'ChatGPT sign-in expired',
-  message: 'Room Chat and 4 sample agents are paused until you sign in again.',
-  chatMessage: 'Room Chat is paused. Existing chats are kept; sign in again to continue.',
+  message: 'Chat and most agents that come with Hybro are paused until you sign in again.',
+  chatMessage: 'Chat is paused. Your chats are kept; sign in again to go on.',
   action: 'Sign in again',
 }
 

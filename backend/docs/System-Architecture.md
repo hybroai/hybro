@@ -478,7 +478,8 @@ task is left to its runner or `accept`, which read the request, and an
 open turn not held here is recovered once; it answers a `CancellationAck`
 read from the stored turn after up to 10 s),
 `active_turns` (the rooms' open turns as `RunInfo`: `awaiting_input` while
-a shown card is all the turn waits on, the card's own Step aside), and the
+it shows a card and every Step with no end has an open card, shown or
+queued), and the
 card port `pending_questions`, `answer_question` and `cancel_question`
 (see `questions` and `choices` below), plus `holds_question` (whether a
 chat turn of the room holds a card id). The rooms routes call them:
@@ -1057,15 +1058,18 @@ registered on `events.CATALOG`. Code logs through
 - An unknown event, a missing required field, or a renamed key still emits the
   line, annotated with `catalog_violation`. The test suite sets
   `CATALOG.strict = True`, which raises instead.
-- `system=True` marks lifecycle events, and `emit` sets `_hybro_system` on
-  their records; the diagnostics store keeps them at INFO and above (subject to `backend.log_level`): `startup_completed`,
+- `system=True` marks the events the diagnostics store keeps at INFO and above
+  (subject to `backend.log_level`), and `emit` sets `_hybro_system` on their
+  records. They are the lifecycle events and the end of each step's work, which
+  holds ids, the state, the error code, the duration and the class of an
+  exception, and no text or address: `startup_completed`,
   `shutdown_started`, `provider_config_reloaded`,
   `provider_config_reload_failed`, `agent_registered`,
   `bundled_agent_registered`, `agent_deactivated`, `agent_reactivated`,
   `local_agents_deactivated`, `job_run_completed`, `job_iteration_failed`,
   `sse_subscription_refused`,
-  `client_token_not_required_on_public_listener`, `released_sessions_copied` and
-  `released_sessions_deleted`.
+  `client_token_not_required_on_public_listener`, `released_sessions_copied`,
+  `released_sessions_deleted` and `step_call_ended`.
   The per-call transport events (`http_request_completed`,
   `llm_call_completed`, `a2a_call_completed`) are not system events.
 - `common.middleware.request_logging` emits one `http_request_completed` per
@@ -1209,7 +1213,9 @@ redacted mapping hides everything under it:
   `base64` (`user_prompt`, `raw_body`), or holding a credential word elsewhere,
   plurals included (`token_usage`, `api_keys`, `tokenizer`), is redacted
   unless the value is a number or flag, so counts such as `tokens_saved` and
-  `prompt_tokens` stay. `content_type` matches no rule and stays.
+  `prompt_tokens` stay. `content_type` matches no rule and stays;
+- a leaf named `url` or ending with `_url` is redacted, because the address of an
+  agent can hold a secret.
 
 Each line carries `version`, read from the nearest `VERSION` file above the
 module: the repository root in a checkout, `/app/VERSION` in the image.
@@ -1403,7 +1409,7 @@ handler (`common.observability.sinks`) once its collections exist.
   documents by size, so there is no TTL and no secondary index; history
   survives a restart on the data volume. The store only sees records that
   pass `backend.log_level`: at `WARNING`, INFO system events such as
-  `startup_completed` are not stored.
+  `startup_completed` and `step_call_ended` are not stored.
 - `ensure_indexes` creates both collections capped (converting one that exists
   uncapped) and never raises: a failure emits `diagnostics_store_unavailable`
   and the store is not started.
@@ -1755,10 +1761,16 @@ Reorders: each `set_positions` claims the next value of a counter document in
 `rules` (`rule_id` and `kind` `order_revision`, never read as a rule), and a
 rule takes a position only from a revision newer than the `order_revision` it
 holds. Two reorders at the same moment so leave the later claim's whole
-order, never a mix. Update and delete match `kind: check`, so no route
-reaches the counter. The limit of 100 rules stays a non-atomic check: two
-creates at once can pass it by a few, which the unbounded read and the
-order's own bound (twice the limit) allow for.
+order, never a mix. The rules are written one by one, and a call can be
+decided between two of these writes. So each order takes the places from
+`-revision * MAX_ORDER` up, below every place stored before, and is written
+first to last: between any two writes each agent has its old or its new
+answer, also when the writing stops halfway. Update and delete match
+`kind: check`, so no route reaches the counter. The limit of 100 rules stays a
+non-atomic check: two creates at once can pass it by a few, which the
+unbounded read and the order's own bound (twice the limit) allow for. The
+console shows no order: before it turns on a rule that stands below the rule for
+any agent, it puts that one last, so that it decides for every other agent only.
 
 - Writes: `rules`, one document per rule: `rule_id` (`rule_` and 24 hex
   characters), `kind` (`check`), `agent_id` (null for any agent), `answer`,
@@ -1766,7 +1778,8 @@ order's own bound (twice the limit) allow for.
   `order_revision` (after a reorder), `created_at`, `updated_at`; and the one
   reorder counter. Indexes: `rule_id_unique`, and
   `rule_kind_position` on `kind` and `position`. The list is ordered by
-  `position`, then `created_at`; positions may have gaps after a delete.
+  `position`, then `created_at`; positions may have gaps after a delete, and are
+  negative after a reorder.
 - Exposes: `RuleRegistry` to `api_gateway`; declares `RuleStore`.
 
 Owner routes under `{api_prefix}/rules` (`rule_routes.py`), signed in as the
@@ -2149,8 +2162,8 @@ boots into `credential_invalid`), generates missing internal credentials, and
 reads the transport variables `HYBRO_LISTEN` (`loopback` or `public`; missing
 means `public`), `HYBRO_PUBLIC_PORT`, and `HYBRO_INSECURE_NO_AUTH`. A public listener needs no
 flag; the entrypoint prints one routine line for it, saying that the Panel
-needs the owner's sign-in and that the client-token requirement is set under
-Access, Clients (the backend, which reads it, warns when it is off). With
+needs the owner's sign-in and that the client-token requirement is set on
+the Clients page (the backend, which reads it, warns when it is off). With
 `backend.proxy_hops` above 0 on a public listener it also prints a `WARNING`
 line: anything that reaches the port around the proxy can forge the forwarded
 headers.
@@ -2828,8 +2841,7 @@ admit `[::1]`).
 
 ### Settings API
 
-The client is the frontend Settings page (not yet built); the response shapes
-may still change before it ships. `api_gateway/routes/settings_routes.py` is a
+The client is the General and System pages of the frontend. `api_gateway/routes/settings_routes.py` is a
 thin adapter over `instance_settings.protocols.SettingsAccess`. All routes are
 under `{api_prefix}/settings` and owner-only, including the read: they require
 the owner's sign-in, else 401 `not_signed_in`; a missing
@@ -2837,7 +2849,7 @@ the owner's sign-in, else 401 `not_signed_in`; a missing
 
 | Route | Behavior |
 |---|---|
-| `GET ""` | `SettingsView`: `revision`, `config_error`, top-level `restart_pending`, `restart` status, `groups`, `fields` (registry spec, `default`, effective `value`, `source`, per-field `restart_pending`), `notices` (`removed_fields`, `instances_ignored`, `unlisted_fields`, names only), and `system` (version, `image` or `checkout`, port, listen mode, auth mode (always `account`, the built-in owner account; `mock` and `clerk` stay in the type until Clerk mode is removed), MCP availability (true in the image, which serves MCP on every listener; null in a checkout), a generic config location). |
+| `GET ""` | `SettingsView`: `revision`, `config_error`, top-level `restart_pending`, `restart` status, `groups`, `fields` (registry spec with `depends_on`, the switch that must be on for the field to matter, `default`, effective `value`, `source`, per-field `restart_pending`), `notices` (`removed_fields`, `instances_ignored`, `unlisted_fields`, names only), and `system` (version, `image` or `checkout`, port, listen mode, auth mode (always `account`, the built-in owner account; `mock` and `clerk` stay in the type until Clerk mode is removed), MCP availability (true in the image, which serves MCP on every listener; null in a checkout), a generic config location). |
 | `PUT ""` | `SettingsUpdate` `{revision, values}`, registry keys only, `null` removes a key. A retired key (`REMOVED_FIELDS`) is dropped, so a form an older release rendered still saves, unless `config.json` itself held a retired key: that key counted in the old form's revision, so the form is stale (409). A body of retired keys only changes nothing. Returns `SettingsSaved` `{changed, restart_required, settings}`. |
 | `POST "/restart"` | 202 `RestartAccepted` `{restart}`; the helper is launched in a background task after the response. |
 
@@ -2851,7 +2863,8 @@ unreadable). `RuntimeConfig.settings_revision` hashes `backend`, `frontend` and
 and models are in neither, so a setup save does not conflict with a settings
 form or mark a restart pending. An invalid file returns `revision: null`,
 `config_error`, and the running values. Values of non-registry keys are never
-returned.
+returned. A field marked `unused` in the registry has no effect any more: it is
+left out while its value is the default, and `PUT` still takes it.
 
 Write: retired keys are dropped and unknown keys refused before any file I/O (`unknown_field`, without
 echoing the key), then each value's JSON type is checked against its kind
@@ -2991,7 +3004,7 @@ the `AgentExclusionReader` excludes, after the visibility and group reads; a
 failed exclusion read fails the request. Search also leaves them out; profile,
 group counts and a send's target resolution do not.
 
-- `GET /agents/groups` lists the caller's saved groups (subnets in the UI and
+- `GET /agents/groups` lists the caller's saved groups (groups in the UI, subnets in
   MCP) with `agent_count`, the number of active, visible members.
 - `GET /agents/search?query=&group_id=&limit=` ranks through
   `AgentMatcher.match_agents` with visibility enforced and the selected group's
@@ -3054,7 +3067,7 @@ that cannot be an id (blank, or for any but a `step_id`, which the client
 chooses, `.`, `..`, or with a `/` or a control character; also the `session_id`
 `mine`, the path of the list) is a tool error `INVALID_ID` that says where to
 get the value, and nothing is sent. Tool arguments
-call saved groups subnets (`subnet_id`) and translate to `group_id`;
+call saved groups subnets (`subnet_id`), where the UI says group, and translate to `group_id`;
 `list_subnets` strips the app's `[hybro-use-case:<id>]` preset tag. It runs
 from the backend environment with the `mcp` extra of `backend/pyproject.toml`
 (one lockfile, `backend/uv.lock`), installed in the image's backend
@@ -3159,8 +3172,7 @@ needs no credential, with a two-second deadline, sends no `Authorization`,
 and returns only `service: "hybro-mcp"` and `status: "ready"` (the backend
 answered `{"status": "ok"}`) or `"unavailable"`, which includes a degraded
 backend;
-The frontend's `GET /hybro-mcp` route returns the sanitized status, which the
-Overview MCP tile shows. See the [local MCP instructions](../README.md#local-mcp-access). The
+The frontend's `GET /hybro-mcp` route returns the sanitized status. See the [local MCP instructions](../README.md#local-mcp-access). The
 `MCP CI (local adapter)` job runs
 `uv run --project backend --frozen --extra mcp --extra dev --no-env-file pytest MCP/tests`
 from the root.
@@ -3679,7 +3691,7 @@ sees the sessions that clients opened; another signed-in user is 403.
 | DELETE | `/sessions/{session_id}` | deletes the session and all its data (below), an open one too; returns `session_id`, `status` (`deleted`) |
 | POST | `/sessions/{session_id}/questions/{question_id}/answer` | the client's answer to its agent's question, body exactly one of `{"text"}` (1 to 10,000 characters), `{"items": [{"item_id", "value"}]}` and `{"answer": "approve" \| "refuse"}` (a permission question); returns `session_id`, `question_id`, `answer` (for an approval or a refusal), `status` (`accepted`) (see [Waiting for the client](#waiting-for-the-client)) |
 | GET | `/sessions/{session_id}/events` | the session's events as server-sent events (`text/event-stream`), from query `after` or the `Last-Event-ID` header (below) |
-| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `reason`, `conversation_id` (always null), times, `total_steps` and `steps` (below): first the sessions that wait for the owner and are not among the 100 most recently active (at most 100, the longest wait first), then those 100; `has_more` (true when more sessions match than the 100), `total` and `next_cursor` (below). Optional filters, in both parts and joined with "and": `client_id`, repeatable up to 100 times, each 1 to 128 letters, digits, `.`, `_`, `:` or `-`, an unknown id lists none; `agent_id`, repeatable up to 100 times, `rule_id` and `active_since` (below). Optional `before`: the next 100 older ones. A bad parameter is 422 `invalid_request` with its name in `fields` and fixed text, never the input |
+| GET | `/sessions` | owner list with `client_label`, `client` (`client_id`, `name`, `has_token`), `title`, `agents`, `state`, `reason`, `conversation_id` (always null), times, `total_steps` and `steps` (below): first the sessions that wait for the owner and are not among the 100 most recently active (at most 100, the longest wait first), then those 100; `has_more` (true when more sessions match than the 100), `total` and `next_cursor` (below). Optional filters, in both parts and joined with "and": `client_id`, repeatable up to 100 times, each 1 to 128 letters, digits, `.`, `_`, `:` or `-`, an unknown id lists none; `agent_id`, repeatable up to 100 times, `rule_id`, `active_since` and `failed` (below). Optional `before`: the next 100 older ones. A bad parameter is 422 `invalid_request` with its name in `fields` and fixed text, never the input |
 | GET | `/sessions/usage` | what the owner's sessions of the last 30 days came to (below), for the required query `time_zone`, an IANA name of at most 64 characters: `since`, `days`, `sessions`, `finished`, `failed`, `sessions_by_day`, `failed_by_day`, `agents`, `clients`, `rules`. A missing or unknown name is 422 `invalid_request` with `fields: ["time_zone"]`, never the input |
 | GET | `/sessions/{session_id}/record` | owner record: `state`, `reason`, `paused_agent_id`, `agents`, `client_label`, `client`, `title`, `status`, `conversation_id` (always null), `opened_at`, `last_activity_at`, `closed_at`, and `waiting_question` (`question_id`, `step_id`, `asked_at`, `text`), the oldest Question that waits for the owner, or null |
 | GET | `/sessions/{session_id}/steps` | the session's Steps, oldest first (below): `session_id`, `steps`, `total_steps` (every Step of the session). No parameter: every Step. Optional query `limit` (1 to 200): the newest `limit` Steps; or `since` (a step id, 1 to 256 characters): that Step and every later one, 404 `step_not_found` with `step_id` when the session has no such Step. Both together, or a bad value or path id, is 422 `invalid_request` naming `limit`, `since` or `session_id`, never the input |
@@ -3909,7 +3921,7 @@ Step `waiting_on_client`, one pending Question with `asked_by` `agent`, and
 the Step's Event, whose frame carries the question. The 21st Question of a Step
 fails it `question_limit_reached` instead. The client reads the question as the
 Step's `question`, in `GET /sessions/{session_id}`, the Step read and the
-`step_state` frame; the owner's Inbox never lists it.
+`step_state` frame; in Sessions it never waits for the owner.
 
 | Change | The Question | The Step |
 |---|---|---|
@@ -4173,7 +4185,11 @@ waiting rows and the count, so they always agree.
   rule asked about or denied, maybe another one. For these two the Steps give the
   Sessions' ids first (`core_step_agent_session`, `core_step_rule_session`).
   `active_since` (a date-time with an offset, from 2000-01-01 to 2100-01-01): last
-  activity at or after it. `client_id` reads `core_session_client_activity`.
+  activity at or after it. `failed=true`: the Sessions the usage below counts as
+  `failed`, by the same function, closed ones too. It is not stored: the states of
+  every Session that fits the rest are read first, as the usage reads them, so give
+  `active_since` with it.
+  `client_id` reads `core_session_client_activity`.
 - `total` counts every Session that fits, whatever `before` is.
 - Paging. `next_cursor` is the last activity in milliseconds and the id of the last of
   the newest rows, null when `has_more` is false. Sent as `before` with the same
@@ -4185,9 +4201,10 @@ waiting rows and the count, so they always agree.
   counts them all.
 
 The owner's usage (`usage_for_owner`). It reads the Sessions last active since the first
-of 30 calendar days in the caller's time zone, on `core_session_activity`, then their
-Steps' summaries 500 Sessions at a time; `session/usage.py` adds them up. Nothing is
-stored, and it is not one snapshot. The time zones come from the `tzdata` package: the
+of 30 calendar days in the caller's time zone, with their Steps' summaries, 500
+Sessions at a time on `core_session_activity`; `session/usage.py` adds them up. The
+oldest activity comes first: it only rises, so a Session that changes meanwhile is met
+again later, and counts once. Nothing is stored, and it is not one snapshot. The time zones come from the `tzdata` package: the
 image's system has none.
 
 - A Session counts on the day of its last activity (one after today on the last day),
@@ -4198,7 +4215,8 @@ image's system has none.
   the Session, with the `agents` each called. `rules`: Steps that a check rule denied
   (`denied`) or asked about (`asked`; of these `waiting` still wait and `refused` were
   refused).
-- `since` as the list's `active_since` lists the same Sessions.
+- `since` as the list's `active_since` lists the same Sessions, and with `failed=true`
+  the ones that `failed` counts.
 
 Chat guard: chat writes refuse the rooms of Sessions that 0.4.x opened with 409 (`require_chat_room`
 in `api_gateway/errors.py`): message sends, room rename/pin, pinned order, room
@@ -4319,7 +4337,7 @@ produced inside the request, found with `trace_id=<request id>`. An unhandled
 exception's `uvicorn.error` record is logged after the request context ends
 and carries no id.
 
-**System events.** The 14 system events and their marker are listed under
+**System events.** The system events and their marker are listed under
 "Logging events". For the jobs the store holds transitions, not one record per tick
 (see "Background Jobs"); `job_iteration_failed` is logged on every occurrence.
 `startup_completed` carries an allowlisted configuration summary
@@ -4358,7 +4376,9 @@ describe the running process (`service.instance_id`).
 - `events` and `logs` page newest first (`limit` 1 to 500, `before` cursor
   from `next_before`) with `service`, `level`, `event` (up to 20), `trace_id`,
   `instance_id`, `since` and `until` filters; `logs?source=memory` reads the
-  ring buffer. A store that is not ready or fails is a 503 with
+  ring buffer. Every read hides sensitive keys once more and every address in a
+  text, because an entry stored by an older release can hold one. A store that is
+  not ready or fails is a 503 with
   `detail.code == "store_unavailable"`; an invalid cursor is a 422.
 - Authorisation: before startup binds the service (or after shutdown) every
   route is a 503 `diagnostics_unavailable`. A request whose

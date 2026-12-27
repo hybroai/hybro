@@ -1,164 +1,61 @@
 'use client'
 
-import { useRouter } from 'next/navigation'
-import { PlainHttpWarning } from '@/components/auth/plain-http-warning'
+import { WIDE_DETAILS } from '@/components/clients/client-details'
+import { CreateClient, TokenHttpWarning } from '@/components/clients/client-windows'
+import { DetailList } from '@/components/detail-list'
 import { PageHeader } from '@/components/page-header'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { publicConfig } from '@/lib/config'
-import { mcpUrl } from '@/lib/mcp'
-import { routes } from '@/lib/routes'
-import { usePageOrigin } from '@/hooks/usePageOrigin'
-import { buildAccessMaterial, type AccessKind } from './access-material'
-import { clientSetups } from './client-setups'
-import { ClientsPanel } from './clients-panel'
-import { TokenRequirementBanner } from './token-requirement'
-import { useCopy, type Copier } from './use-copy'
+import { useUrlState } from '@/hooks/useUrlState'
+import { FIRST_PROGRAM, PROGRAMS, ProgramTabs, Snippet, useProgram } from './program-setup'
+import { useCopy } from './use-copy'
 
-const TAB_ROUTES: Record<AccessKind, string> = {
-  clients: routes.connectClients,
-  mcp: routes.connectMcp,
-  api: routes.connectApi,
-}
+const TITLE = 'text-[15px] font-medium'
+const TOOLS: [string, string][] = [
+  ['find_agents', 'Find the agents that fit a task'],
+  ['get_agent', 'Read what an agent can do before choosing it'],
+  ['send_message', 'Give a task to an agent, or continue one'],
+  ['check_session', 'See whether the agent is done, or the message waits for your approval'],
+]
 
-const TOKEN_IN_TRANSIT = 'This page is served over plain HTTP from another machine, so a token shown or pasted here, and every request a client sends with it, travels the network readable. Use HTTPS, through a reverse proxy in front of Hybro, before connecting from another machine.'
+const parse = (params: URLSearchParams) => ({ program: PROGRAMS.find(({ id }) => id === params.get('with'))?.id ?? FIRST_PROGRAM })
+const serialize = ({ program }: { program: string }) => (program === FIRST_PROGRAM ? '' : `with=${program}`)
 
-function Features({ items }: { items: { title: string; detail: string; tool?: string }[] }) {
-  return (
-    <section aria-labelledby="features-heading" className="flex flex-col gap-3">
-      <h2 id="features-heading" className="text-[15px] font-semibold">Features</h2>
-      <ul className="grid gap-3 sm:grid-cols-2">
-        {items.map(item => (
-          <li key={item.title} className="rounded-xl border bg-card p-4">
-            <p className="text-sm font-medium">{item.title}</p>
-            {item.tool ? <code className="mt-1 inline-block font-mono text-xs text-muted-foreground">{item.tool}</code> : null}
-            <p className="mt-1 text-sm text-muted-foreground">{item.detail}</p>
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
-}
-
-function AddressCard({ label, url, copy }: { label: string; url: string; copy: Copier }) {
-  return (
-    <section aria-label={label} className="flex flex-col gap-3 rounded-xl border bg-card p-5">
-      <p className="text-sm font-medium">{label}</p>
-      <div className="flex flex-wrap items-center gap-3">
-        <code className="min-w-0 break-all rounded-lg border bg-muted/40 px-3 py-2 font-mono text-sm">{url}</code>
-        {copy.button('url', url, 'Copy address', true)}
-        {copy.state('url', 'Address')}
-      </div>
-    </section>
-  )
-}
-
-function McpSetup() {
+/** How a program connects to Hybro. */
+export function ConnectPage() {
+  const [{ program }, update] = useUrlState(parse, serialize)
+  const { isHttp, address, texts } = useProgram(program)
   const copy = useCopy()
-  const url = mcpUrl(usePageOrigin())
-  const setups = clientSetups(url)
+  const change = (next: string) => {
+    copy.clear()
+    update({ program: next })
+  }
   return (
-    <div className="flex flex-col gap-8">
-      <AddressCard label="MCP address" url={url} copy={copy} />
-      <section aria-labelledby="setup-heading" className="flex flex-col gap-3">
-        <h2 id="setup-heading" className="text-[15px] font-semibold">Add Hybro to your assistant</h2>
-        <p className="text-sm text-muted-foreground">Replace &lt;client token&gt; with a token from the Clients tab. Each snippet sends it as an Authorization header.</p>
-        <Tabs defaultValue={setups[0].id} className="gap-3">
-          <TabsList aria-label="Assistants" className="h-auto max-w-full flex-wrap justify-start">
-            {setups.map(setup => (
-              <TabsTrigger key={setup.id} value={setup.id} className="min-h-9 flex-none">{setup.label}</TabsTrigger>
-            ))}
-          </TabsList>
-          {setups.map(setup => (
-            <TabsContent key={setup.id} value={setup.id} className="flex flex-col gap-2 rounded-xl border bg-card p-5">
-              <p className="text-xs font-medium text-muted-foreground">{setup.hint}</p>
-              {copy.block(setup.id, `${setup.label} ${setup.kind}`, setup.snippet)}
-              <div className="flex flex-wrap items-center gap-2">
-                {copy.button(setup.id, setup.snippet, setup.kind === 'command' ? 'Copy command' : 'Copy configuration')}
-                {copy.state(setup.id, setup.kind === 'command' ? 'Command' : 'Configuration')}
-              </div>
-            </TabsContent>
+    <div className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-3.5 max-md:pt-5">
+      <PageHeader title="Connect" description="Connect a program to Hybro, so it can use your agents." action={<CreateClient />} />
+      <TokenHttpWarning />
+      <div className="max-w-[820px]">
+        <ProgramTabs program={program} onProgram={change} className="flex flex-col gap-8 pt-8">
+          <section aria-labelledby="address">
+            <h2 id="address" className={`mb-3 ${TITLE}`}>Address</h2>
+            <div className="flex items-center gap-3 rounded-[9px] bg-card py-2 pr-2 pl-[15px]">
+              <span ref={copy.text('address')} tabIndex={-1} className="min-w-0 flex-1 font-mono text-xs wrap-anywhere">{address}</span>
+              {copy.button('address', address, 'address')}
+            </div>
+            {copy.problem('address')}
+          </section>
+          {texts().map(text => (
+            <section key={text.id} aria-labelledby={text.id} className="pb-2.5">
+              <h2 id={text.id} className={TITLE}>{text.title}</h2>
+              <Snippet copy={copy} {...text} />
+            </section>
           ))}
-        </Tabs>
-      </section>
-      <Features items={[
-        { title: 'Find the right agent', tool: 'find_agents', detail: 'Your assistant describes the task and gets the best matching agents, ranked by their skills.' },
-        { title: 'Browse subnets', tool: 'list_subnets', detail: 'Your assistant sees your subnets and can search within one team of agents.' },
-        { title: 'Check an agent', tool: 'get_agent', detail: 'Your assistant reads an agent’s skills, examples, and accepted inputs before choosing.' },
-        { title: 'Send tasks and follow up', tool: 'send_message', detail: 'Your assistant opens a session, hands a task to an agent, and continues the same session with any of your agents. Every turn is recorded in Hybro.' },
-        { title: 'Wait for your approval', tool: 'check_session', detail: 'When an agent needs your decision, you approve or reject it in Hybro; your assistant checks the session for the outcome.' },
-      ]} />
-    </div>
-  )
-}
-
-function ApiPanel() {
-  const copy = useCopy()
-  const config = publicConfig()
-  const pageOrigin = usePageOrigin()
-  // An empty base URL means the API is served on this page's origin.
-  const origin = config.api_base_url || pageOrigin
-  const material = buildAccessMaterial('api', origin, config.api_prefix)
-  return (
-    <div className="flex flex-col gap-8">
-      <AddressCard label="API base URL" url={origin} copy={copy} />
-      <section aria-labelledby="requests-heading" className="flex flex-col gap-3">
-        <h2 id="requests-heading" className="text-[15px] font-semibold">Requests</h2>
-        <p className="text-sm text-muted-foreground">Replace &lt;client token&gt; with a token from the Clients tab. Every request sends it as Authorization: Bearer.</p>
-        <div className="flex flex-col gap-2 rounded-xl border bg-card p-5">
-          <p className="text-xs font-medium text-muted-foreground">Find agents for a task</p>
-          {copy.block('search', 'Search request', material.searchRequest)}
-          <div className="flex flex-wrap items-center gap-2">
-            {copy.button('search', material.searchRequest, 'Copy search request')}
-            {copy.state('search', 'Search request')}
-          </div>
-        </div>
-        <div className="flex flex-col gap-2 rounded-xl border bg-card p-5">
-          <p className="text-xs font-medium text-muted-foreground">Discover agents</p>
-          {copy.block('discover', 'Discovery request', material.configuration)}
-          <div className="flex flex-wrap items-center gap-2">
-            {copy.button('discover', material.configuration, 'Copy discovery request')}
-            {copy.state('discover', 'Discovery request')}
-          </div>
-        </div>
-        <div className="flex flex-col gap-2 rounded-xl border bg-card p-5">
-          <p className="text-xs font-medium text-muted-foreground">Send a message to an agent</p>
-          {copy.block('send', 'Message request', material.toolCalls)}
-          <div className="flex flex-wrap items-center gap-2">
-            {copy.button('send', material.toolCalls, 'Copy message request')}
-            {copy.state('send', 'Message request')}
-          </div>
-        </div>
-      </section>
-      <Features items={[
-        { title: 'Find agents', tool: `GET ${config.api_prefix}/agents/search`, detail: 'Ranks agents for a capability query, optionally within one subnet.' },
-        { title: 'List subnets', tool: `GET ${config.api_prefix}/agents/groups`, detail: 'Lists your subnets with their number of active agents.' },
-        { title: 'Agent profiles', tool: `GET ${config.api_prefix}/agents/{agent_id}/profile`, detail: 'Shows an agent’s skills, examples, and accepted inputs.' },
-        { title: 'Discover agents', tool: `GET ${config.api_prefix}/agents/discovery`, detail: 'Returns every agent visible to you with its public Agent Card fields.' },
-        { title: 'Send messages', tool: `POST ${config.api_prefix}/sessions/messages`, detail: 'Sends a task to one agent in a session and returns a receipt with its session_id.' },
-        { title: 'Check sessions', tool: `GET ${config.api_prefix}/sessions/{session_id}`, detail: 'Shows the session’s state and the agents’ replies.' },
-      ]} />
-    </div>
-  )
-}
-
-export function ConnectPage({ kind }: { kind: AccessKind }) {
-  const router = useRouter()
-  return (
-    <div className="page-container">
-      <div className="page-content flex min-w-0 flex-col gap-6">
-        <PageHeader title="Access" />
-        <PlainHttpWarning>{TOKEN_IN_TRANSIT}</PlainHttpWarning>
-        <TokenRequirementBanner />
-        <Tabs value={kind} onValueChange={value => { if (value !== kind) router.push(TAB_ROUTES[value as AccessKind], { scroll: false }) }} className="gap-6">
-          <TabsList aria-label="Connection methods">
-            <TabsTrigger value="clients" className="min-h-9">Clients</TabsTrigger>
-            <TabsTrigger value="mcp" className="min-h-9">MCP</TabsTrigger>
-            <TabsTrigger value="api" className="min-h-9">API</TabsTrigger>
-          </TabsList>
-          <TabsContent value="clients">{kind === 'clients' ? <ClientsPanel /> : null}</TabsContent>
-          <TabsContent value="mcp">{kind === 'mcp' ? <McpSetup /> : null}</TabsContent>
-          <TabsContent value="api">{kind === 'api' ? <ApiPanel /> : null}</TabsContent>
-        </Tabs>
+          <p className="-mt-6 text-[13px] text-muted-foreground">Replace &lt;client token&gt; with the token you got when you created the client.</p>
+          {isHttp ? null : (
+            <section aria-labelledby="tools">
+              <h2 id="tools" className={`mb-2 ${TITLE}`}>What the assistant can do</h2>
+              <DetailList rows={TOOLS} className={`${WIDE_DETAILS} [&>dt]:font-mono [&>dt]:text-[12.5px]`} />
+            </section>
+          )}
+        </ProgramTabs>
       </div>
     </div>
   )

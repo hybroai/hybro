@@ -14,6 +14,8 @@ from common.a2a_constants import (
     HYBRO_A2A_ERROR_METADATA_KEY,
     HYBRO_A2A_SELECTED_SKILL_METADATA_KEY,
 )
+from common.observability.logging import StructuredFormatter
+from common.observability.sinks import LogEntry, SinkHandler
 from tests._step_rig import (
     AGENT_ID,
     AGENT_URL,
@@ -595,6 +597,33 @@ async def test_a_bug_in_the_call_is_a_call_error(make_rig, monkeypatch, caplog):
     assert "secret detail" not in json.dumps(step)
     assert _ended_error_classes(caplog) == ["KeyError"]
     assert "secret detail" not in caplog.text
+
+
+async def test_the_stored_end_of_a_call_holds_no_text_and_no_address(make_rig, caplog):
+    """The log page shows it, so it says how the call ended and no more."""
+    stub = streaming_stub(frames=[_failed(text="the agent's words")])
+    rig = await make_rig(stub=stub)
+    handler = SinkHandler(StructuredFormatter(output_format="json", environment="test"))
+    entries: list[LogEntry] = []
+    handler.add_sink(entries.append)
+    with caplog.at_level(logging.INFO):
+        await _run(rig, text="the client's words")
+    for record in caplog.records:
+        handler.emit(record)
+    (entry,) = [entry for entry in entries if entry.event == "step_call_ended"]
+    assert entry.system
+    on_every_entry = {"environment", "version", "instance_id", "trace_id", "request_id"}
+    assert set(entry.fields) - on_every_entry == {
+        "session_id",
+        "step_id",
+        "call_id",
+        "state",
+        "code",
+        "duration_ms",
+    }
+    assert entry.fields["state"] == "failed"
+    stored = json.dumps(dict(entry.fields))
+    assert "words" not in stored and "agent.test" not in stored
 
 
 @pytest.mark.parametrize("missing", ["file", "artifact"])

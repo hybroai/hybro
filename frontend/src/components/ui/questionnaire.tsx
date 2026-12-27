@@ -20,22 +20,6 @@ function Questionnaire({
   )
 }
 
-function QuestionnaireProgress({
-  className,
-  ...props
-}: React.ComponentProps<typeof QuestionnairePrimitive.Progress>) {
-  return (
-    <QuestionnairePrimitive.Progress
-      data-slot="questionnaire-progress"
-      className={cn(
-        'min-h-[1lh] w-fit min-w-[14ch] font-medium text-muted-foreground tabular-nums',
-        className,
-      )}
-      {...props}
-    />
-  )
-}
-
 function QuestionnaireItem({
   className,
   ...props
@@ -65,19 +49,6 @@ function QuestionnaireTitle({
   )
 }
 
-function QuestionnaireDescription({
-  className,
-  ...props
-}: React.ComponentProps<typeof QuestionnairePrimitive.Description>) {
-  return (
-    <QuestionnairePrimitive.Description
-      data-slot="questionnaire-description"
-      className={cn('text-pretty text-muted-foreground', className)}
-      {...props}
-    />
-  )
-}
-
 function QuestionnaireChoices({
   className,
   ...props
@@ -100,8 +71,8 @@ function QuestionnaireChoice({
     <QuestionnairePrimitive.Choice
       data-slot="questionnaire-choice"
       className={cn(
-        'group/questionnaire-choice relative flex min-h-11 cursor-pointer items-start rounded-md border border-border bg-background px-3 py-2.5 text-start transition-colors outline-none select-none',
-        'hover:bg-muted/50 has-[:focus-visible]:border-ring has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50',
+        'group/questionnaire-choice relative flex min-h-11 cursor-pointer items-start rounded-md border border-border bg-background px-3 py-2.5 text-start transition-colors select-none',
+        'hover:bg-accent has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring',
         'data-checked:border-primary/60 data-checked:bg-primary/5',
         'data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-50',
         className,
@@ -116,7 +87,7 @@ function QuestionnaireChoice({
         aria-hidden="true"
         data-slot="questionnaire-choice-indicator"
         className={cn(
-          'pointer-events-none relative mt-0.5 flex size-4.5 shrink-0 items-center justify-center border border-border text-transparent',
+          'pointer-events-none relative mt-0.5 flex size-4.5 shrink-0 items-center justify-center border border-muted-foreground text-transparent',
           'group-data-checked/questionnaire-choice:border-primary group-data-checked/questionnaire-choice:bg-primary group-data-checked/questionnaire-choice:text-primary-foreground',
           'group-data-[type=radio]/questionnaire-choice:rounded-full',
         )}
@@ -170,10 +141,9 @@ function QuestionnaireInput({
       <QuestionnairePrimitive.Input
         data-slot="questionnaire-input"
         className={cn(
-          'flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm',
+          'flex h-9 w-full min-w-0 rounded-md border border-input bg-muted px-3 py-1 text-base transition-colors disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm',
           'selection:bg-primary selection:text-primary-foreground placeholder:text-muted-foreground',
-          'focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]',
-          'data-invalid:border-destructive data-invalid:ring-destructive/20',
+          'data-invalid:border-status-error',
           className,
         )}
         {...props}
@@ -198,10 +168,9 @@ function QuestionnaireTextarea({
         data-slot="questionnaire-input"
         render={<textarea rows={rows} />}
         className={cn(
-          'min-h-24 w-full min-w-0 resize-y rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs transition-[color,box-shadow,background-color] outline-none disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm',
+          'min-h-24 w-full min-w-0 resize-y rounded-md border border-input bg-muted px-3 py-2 text-base transition-colors disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm',
           'selection:bg-primary selection:text-primary-foreground placeholder:text-muted-foreground',
-          'focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]',
-          'data-invalid:border-destructive data-invalid:ring-destructive/20',
+          'data-invalid:border-status-error',
           className,
         )}
         {...props}
@@ -217,23 +186,7 @@ function QuestionnaireError({
   return (
     <QuestionnairePrimitive.Error
       data-slot="questionnaire-error"
-      className={cn('text-destructive', className)}
-      {...props}
-    />
-  )
-}
-
-function QuestionnaireActions({
-  className,
-  ...props
-}: React.ComponentProps<'div'>) {
-  return (
-    <div
-      data-slot="questionnaire-actions"
-      className={cn(
-        'grid min-h-11 w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2',
-        className,
-      )}
+      className={cn('text-status-error', className)}
       {...props}
     />
   )
@@ -261,31 +214,6 @@ function QuestionnairePrevious({
     >
       {children ?? 'Previous'}
     </QuestionnairePrimitive.Previous>
-  )
-}
-
-function QuestionnaireSkip({
-  children,
-  className,
-  size = 'default',
-  variant = 'outline',
-  ...props
-}: React.ComponentProps<typeof QuestionnairePrimitive.Skip> &
-  Pick<React.ComponentProps<typeof Button>, 'size' | 'variant'>) {
-  return (
-    <QuestionnairePrimitive.Skip
-      data-slot="questionnaire-skip"
-      data-size={size}
-      data-variant={variant}
-      className={cn(
-        buttonVariants({ size, variant }),
-        'col-start-2 row-start-1 min-h-11 justify-self-end sm:min-h-0',
-        className,
-      )}
-      {...props}
-    >
-      {children ?? 'Skip'}
-    </QuestionnairePrimitive.Skip>
   )
 }
 
@@ -341,19 +269,15 @@ function QuestionnaireSubmit({
 
 export {
   Questionnaire,
-  QuestionnaireActions,
   QuestionnaireChoice,
   QuestionnaireChoiceDescription,
   QuestionnaireChoices,
-  QuestionnaireDescription,
   QuestionnaireError,
   QuestionnaireInput,
   QuestionnaireTextarea,
   QuestionnaireItem,
   QuestionnaireNext,
   QuestionnairePrevious,
-  QuestionnaireProgress,
-  QuestionnaireSkip,
   QuestionnaireSubmit,
   QuestionnaireTitle,
 }

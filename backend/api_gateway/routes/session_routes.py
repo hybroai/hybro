@@ -312,6 +312,7 @@ _OWNER_READ_FIELD_HINTS = {
     "rule_id": "rule_id, 1 to 256 characters",
     "active_since": "active_since, a date-time with an offset, from 2000-01-01 to "
     "2100-01-01",
+    "failed": "failed, true or false",
     "before": "before, the next_cursor of an earlier answer",
     "time_zone": "time_zone, an IANA name such as America/New_York",
     "limit": "limit, an integer from 1 to 200, and not with since",
@@ -360,6 +361,7 @@ async def list_sessions(
     agent_id: Annotated[list[SessionIdentifier] | None, Query(max_length=100)] = None,
     rule_id: SessionIdentifier | None = None,
     active_since: ActiveSince | None = None,
+    failed: bool = False,
     before: SessionListCursor | None = None,
 ) -> SessionListResponse:
     """List the owner's 100 most recently active sessions. The sessions that wait
@@ -371,7 +373,10 @@ async def list_sessions(
     with a message to one of these agents. `rule_id`: the sessions with a message
     that this check rule denied or asked about, which may be another message than
     the one `agent_id` found. `active_since`, a date-time with an offset: the
-    sessions last active then or later. A session must fit every parameter given.
+    sessions last active then or later. `failed=true`: the sessions whose last
+    message failed, closed ones too, as `GET /sessions/usage` counts them; give
+    `active_since` with it, because it reads every session that fits the rest. A
+    session must fit every parameter given.
 
     `has_more` is true when more sessions match than the 100 most recently active;
     `next_cursor` is then the `before` that reads the next 100 older ones, with the
@@ -384,6 +389,7 @@ async def list_sessions(
             agent_ids=agent_id,
             rule_id=rule_id,
             active_since=active_since,
+            failed=failed,
             before=before,
         )
     except AppError as exc:

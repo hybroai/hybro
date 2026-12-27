@@ -10,39 +10,38 @@ import type { LucideIcon } from 'lucide-react'
 
 interface FileIconConfig {
   icon: LucideIcon
-  color: string
 }
 
 const MIME_FILE_ICONS: [RegExp, FileIconConfig][] = [
-  // Spreadsheets — green
-  [/spreadsheetml|\.csv$|^text\/csv$/, { icon: FileSpreadsheet, color: 'text-green-600' }],
-  // Word docs — blue
-  [/wordprocessingml|msword/, { icon: FileText, color: 'text-blue-600' }],
-  // Presentations — orange
-  [/presentationml|powerpoint/, { icon: Presentation, color: 'text-orange-500' }],
-  // PDF — red
-  [/^application\/pdf$/, { icon: FileText, color: 'text-red-500' }],
-  // Archives — amber
-  [/^application\/(zip|x-tar|gzip|x-7z|x-rar)/, { icon: FileArchive, color: 'text-amber-600' }],
-  // JSON / XML / code — purple
-  [/^application\/(json|xml)$/, { icon: FileCode, color: 'text-purple-500' }],
-  // Plain text / markdown / HTML — slate
-  [/^text\//, { icon: FileText, color: 'text-slate-500' }],
+  // Spreadsheets
+  [/spreadsheetml|\.csv$|^text\/csv$/, { icon: FileSpreadsheet }],
+  // Word docs
+  [/wordprocessingml|msword/, { icon: FileText }],
+  // Presentations
+  [/presentationml|powerpoint/, { icon: Presentation }],
+  // PDF
+  [/^application\/pdf$/, { icon: FileText }],
+  // Archives
+  [/^application\/(zip|x-tar|gzip|x-7z|x-rar)/, { icon: FileArchive }],
+  // JSON / XML / code
+  [/^application\/(json|xml)$/, { icon: FileCode }],
+  // Plain text / markdown / HTML
+  [/^text\//, { icon: FileText }],
 ]
 
 const EXT_FILE_ICONS: [RegExp, FileIconConfig][] = [
-  [/\.(xlsx?|csv)$/i, { icon: FileSpreadsheet, color: 'text-green-600' }],
-  [/\.(docx?)$/i, { icon: FileText, color: 'text-blue-600' }],
-  [/\.(pptx?)$/i, { icon: Presentation, color: 'text-orange-500' }],
-  [/\.pdf$/i, { icon: FileText, color: 'text-red-500' }],
-  [/\.(zip|tar|gz|7z|rar)$/i, { icon: FileArchive, color: 'text-amber-600' }],
-  [/\.(json|xml|ya?ml|toml)$/i, { icon: FileCode, color: 'text-purple-500' }],
-  [/\.(txt|md|html?|csv)$/i, { icon: FileText, color: 'text-slate-500' }],
+  [/\.(xlsx?|csv)$/i, { icon: FileSpreadsheet }],
+  [/\.(docx?)$/i, { icon: FileText }],
+  [/\.(pptx?)$/i, { icon: Presentation }],
+  [/\.pdf$/i, { icon: FileText }],
+  [/\.(zip|tar|gz|7z|rar)$/i, { icon: FileArchive }],
+  [/\.(json|xml|ya?ml|toml)$/i, { icon: FileCode }],
+  [/\.(txt|md|html?|csv)$/i, { icon: FileText }],
 ]
 
-const DEFAULT_FILE_ICON: FileIconConfig = { icon: FileIcon, color: 'text-muted-foreground' }
+const DEFAULT_FILE_ICON: FileIconConfig = { icon: FileIcon }
 
-/** Get a file-type-specific icon and color from MIME type and/or filename. */
+/** Get a file-type-specific icon from MIME type and/or filename. */
 export function getFileIcon(mimeType?: string, fileName?: string): FileIconConfig {
   if (mimeType) {
     for (const [pattern, config] of MIME_FILE_ICONS) {

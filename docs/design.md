@@ -500,7 +500,8 @@ attaches what the step points to. It never rewords the prompt.
 
 Check rules are an ordered list. A check rule matches one agent or any
 agent, the first rule that is on and matches decides, and no match means
-allow. A check rule gates the start of a call only: a client's answer to a
+allow. The Panel shows no order: one answer for each agent, and one for every
+other agent, above whose rule it keeps every rule that is on. A check rule gates the start of a call only: a client's answer to a
 running call's question is not checked.
 
 `session` asks the rules when a Step is sent, before it is stored, and an
@@ -549,7 +550,7 @@ answers:
 
 | Who asked | Example | Who answers | Where |
 |---|---|---|---|
-| A check rule that answered "ask" | "May this step go to the coder agent?" | The owner | The Panel's Inbox |
+| A check rule that answered "ask" | "May this step go to the coder agent?" | The owner | The Panel's Notifications |
 | The agent, during its call | "Which branch should I fix?", "May I push to `main`?", "Sign in to the airline." | The client that sent the Step | The Client API |
 
 Why the two differ:
@@ -557,7 +558,7 @@ Why the two differ:
 - **A check rule is the owner's control over what clients send.** A client
   never answers a rule's ask: a gate that the gated client can open is not a
   gate.
-  In Room chat the Chat page says that the call waits and links to the Inbox;
+  In Room chat the Chat page says that the call waits and opens Notifications;
   the orchestrator goes on after the answer.
 - **An agent's question is part of the work the client asked for.** The
   client wrote the prompt, so it has the context. The owner does not answer it
@@ -565,6 +566,8 @@ Why the two differ:
 - **This is how A2A works.** An agent that needs input is answered by its
   caller's next message. Hybro carries the question to the client and the
   answer back.
+- **Room chat's client is the person who chats.** They answer its questions in
+  the chat, or in the Panel's Notifications.
 
 How a client answers an agent's question:
 
@@ -683,20 +686,27 @@ conditional write.
 
 The Panel has one page for each concept. A page's layout is decided when the
 work on it starts. This list fixes which pages exist and what belongs on each.
+Notifications is not a page: it opens over every page, and there the owner
+answers a check rule's asks and the questions from Room chat. The search in the
+top bar finds pages, agents, groups, clients, recent sessions and rules. The
+page of the Rules is called Permissions: that is the word the owner reads in the
+Panel, and Rule stays the name of the concept.
 
 | Page | What it shows | Today |
 |---|---|---|
-| Overview | What needs the owner now, what failed, and recent activity. Its Inbox is the one home for the Questions the owner answers: a check rule's asks. | Exists |
+| Overview | What the Agents did in the last 30 days: how many Sessions, how many failed, and which Agents worked. | Exists |
 | Chat | Room chat, where a person places an order with the bundled orchestrator. | Exists |
-| Sessions | Every Session from every client, Room chat included. One Session shows its Steps: the prompt, the agent and how it was chosen, the result, the timing, the Questions and the Scores. | Exists under the name Inbox, for API and MCP clients, with each Step; how the agent was chosen and the Scores are new |
-| Network | Agents and Groups. | Exists |
-| Rules | The ordered route rules, and the check rules. | Exists, with the check rules; route rules are new |
+| Sessions | Every Session from every client, Room chat included. One Session shows its Steps: the prompt, the agent and how it was chosen, the result, the timing, the Questions and the Scores. | Exists, with each Step; how the agent was chosen and the Scores are new |
+| Agents | Every Agent with its Groups, its state and when it last worked. One Agent shows its figures, its Sessions, its skills and its address. An Agent is added here. | Exists |
+| Groups | Every Group with its Agents, as a list and as a map. One Group shows its Agents and their Sessions. A Group is made, changed and deleted here. | Exists |
+| Permissions | What Hybro does with a message to each Agent and to every other one: ask the owner, deny or allow, and what each rule did in the last 30 days. Later the ordered route rules too. | Exists, with the check rules; route rules are new |
 | Evaluation | Standards, and checking one against a run. | New |
-| Connect | The owner's clients and their tokens, and how a client connects, over the API or MCP. | Exists under the name Access, without clients |
-| Settings | Model provider, configuration and system. | Exists |
+| Clients | The owner's clients: their tokens, their sessions and the agents they use. | Exists |
+| Connect | How a client connects, over the API or MCP. | Exists |
+| Settings | Model provider, General, and System with its status and logs. | Exists |
 
-The owner's account is not a page. It sits in the user menu: profile, password,
-signed-in browsers, and sign out.
+The owner's account is a page of its own, reached from the user menu: profile,
+password and signed-in browsers. Sign out is in the user menu.
 
 ## Community and enterprise
 

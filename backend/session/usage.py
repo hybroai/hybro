@@ -31,6 +31,17 @@ def _outcome(read: Released) -> tuple[bool, bool]:
     return failed or state == "completed", failed
 
 
+def _session_outcome(steps: Sequence[StepSummary]) -> tuple[bool, bool]:
+    """The outcome of a Session with these Steps. A closed one counts as what it was
+    before the close."""
+    return _outcome(session_state("open", [released(step) for step in steps]))
+
+
+def session_failed(steps: Sequence[StepSummary]) -> bool:
+    """Whether a Session with these Steps, oldest first, counts as failed."""
+    return _session_outcome(steps)[1]
+
+
 class UsageCount:
     """Adds up Sessions by day, agent, client and check rule."""
 
@@ -64,9 +75,7 @@ class UsageCount:
         day = (at.astimezone(self._zone).date() - self._first).days
         # The host's clock may have moved back since: then the last day.
         day = min(day, DAYS - 1)
-        reads = [released(step) for step in steps]
-        # A closed Session counts as what it was before the close.
-        finished, failed = _outcome(session_state("open", reads))
+        finished, failed = _session_outcome(steps)
 
         client = self._clients.get(record.client_id)
         if client is None:
@@ -81,7 +90,8 @@ class UsageCount:
         self._total.failed_by_day[day] += failed
 
         by_agent: dict[str, list[tuple[bool, bool]]] = {}
-        for step, read in zip(steps, reads, strict=True):
+        for step in steps:
+            read = released(step)
             if step.agent_id is not None:
                 by_agent.setdefault(step.agent_id, []).append(_outcome(read))
             if step.rule_id is not None:

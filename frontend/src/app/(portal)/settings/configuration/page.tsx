@@ -1,8 +1,8 @@
 import type { Metadata } from 'next'
+import { GeneralPage } from '@/components/settings/general-page'
 
-export const metadata: Metadata = { title: 'Configuration · Settings – Hybro' }
+export const metadata: Metadata = { title: 'General · Settings – Hybro' }
 
-// The section renders in the Settings layout (SettingsPanes), so it stays mounted across tabs.
-export default function ConfigurationSettingsPage() {
-  return null
+export default function GeneralSettingsPage() {
+  return <GeneralPage />
 }

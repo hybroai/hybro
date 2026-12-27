@@ -63,7 +63,7 @@ export function FileAttachmentButton({
               disabled={disabled}
               aria-label="Add photos and files"
               className={cn(
-                'h-8 w-8 rounded-full text-muted-foreground hover:text-foreground transition-colors',
+                'h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground transition-colors',
                 className,
                 readOnly && 'cursor-default hover:text-muted-foreground hover:bg-transparent',
               )}

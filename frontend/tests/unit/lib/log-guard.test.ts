@@ -60,4 +60,11 @@ describe('log call guard', () => {
       .map((file) => relative(process.cwd(), file))
     expect(offenders).toEqual([])
   })
+
+  it('makes no id with crypto.randomUUID, which a page over plain http from another computer does not have', () => {
+    const offenders = sourceFiles()
+      .filter(file => readFileSync(file, 'utf8').includes('crypto.randomUUID('))
+      .map(file => relative(process.cwd(), file))
+    expect(offenders).toEqual([])
+  })
 })

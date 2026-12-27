@@ -1,0 +1,60 @@
+.groups-map svg[role='group'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+.groups-map svg.dragging,
+.groups-map svg.dragging .ball { cursor: grabbing; }
+.groups-map svg[role='group']:focus-visible {
+  outline: 2px solid hsl(var(--graph-group));
+  outline-offset: -3px;
+}
+
+.groups-map .ball { cursor: pointer; outline: none; }
+.groups-map .hit { fill: transparent; }
+.groups-map .dot { fill: hsl(var(--graph-agent)); }
+.groups-map .group-ball .dot { fill: hsl(var(--graph-group)); }
+.groups-map .offline .dot {
+  fill: none;
+  stroke: hsl(var(--graph-agent));
+  stroke-width: 1.5;
+  stroke-dasharray: 2 2;
+}
+.groups-map .ball:is(:hover, :focus-visible, .lit) .dot { stroke: hsl(var(--graph-group)); stroke-width: 2; }
+.groups-map .group-ball:is(:hover, :focus-visible, [aria-pressed='true']) .dot { stroke: hsl(var(--color-foreground)); }
+
+.groups-map text {
+  fill: hsl(var(--graph-label));
+  font-size: 11px;
+  text-anchor: middle;
+  paint-order: stroke;
+  stroke: hsl(var(--color-card));
+  stroke-width: 3;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.groups-map .group-ball text { font-size: 12px; font-weight: 500; fill: hsl(var(--color-foreground)); }
+
+.groups-map line { stroke: hsl(var(--graph-edge)); vector-effect: non-scaling-stroke; }
+.groups-map line.lit { stroke: hsl(var(--graph-group)); stroke-width: 1.5; }
+.groups-map .ball { transition: opacity 120ms ease-out; }
+.groups-map .ball.dim { opacity: 0.3; }
+.groups-map line.dim { opacity: 0.25; }
+
+.groups-map .legend li { display: flex; align-items: center; gap: 7px; }
+.groups-map .legend i { width: 10px; height: 10px; border-radius: 50%; background: hsl(var(--graph-agent)); }
+.groups-map .legend .group-ball { background: hsl(var(--graph-group)); }
+.groups-map .legend .offline { background: none; border: 1.5px dashed hsl(var(--graph-agent)); }
+
+@media (max-width: 767px) {
+  .groups-map text { font-size: 13px; }
+  .groups-map .group-ball text { font-size: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .groups-map .ball { transition: none; }
+}

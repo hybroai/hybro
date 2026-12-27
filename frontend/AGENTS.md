@@ -9,6 +9,8 @@ These rules apply to `frontend/` in addition to the repository-root `AGENTS.md`.
 - Hooks live in `src/hooks`, shared logic and API clients in `src/lib`, and Zustand stores in `src/stores`.
 - Use the `@/*` alias for `src/`, 2-space indentation, single quotes, no semicolons, PascalCase components, and `use*` hook names.
 - Prefer feature-local code unless it is genuinely shared.
+- Colors and fonts come from the tokens in `src/app/globals.css`; a component holds no color or focus ring of its own.
+- The icon and color of a state come from `src/lib/status.ts`, drawn by `StatusIndicator`.
 - Preserve `client_request_id` correlation in room, SSE, streaming, HITL, processing-status, sending, and agent-response flows.
 
 ## Configuration
