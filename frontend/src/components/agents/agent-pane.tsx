@@ -15,6 +15,7 @@ import { AGENT_ORIGIN, AGENT_STATUS, agentName, agentStatusKey, type AgentRow } 
 import { routes } from '@/lib/routes'
 import { formatAgo } from '@/lib/session-format'
 import { SetupNote, TechnicalDetails } from './agent-details'
+import { AgentRuleValue } from './agent-rule'
 
 const DETAILS = 'grid-cols-[128px_minmax(0,1fr)] max-md:grid-cols-[112px_minmax(0,1fr)]'
 export const NOT_USED = 'Not in the last 30 days'
@@ -66,6 +67,7 @@ function Details({ row: { agent, groups, usage }, now }: { row: AgentRow; now: n
       ['Last used', usage ? <time key="used" dateTime={usage.last_session_at}>{formatAgo(usage.last_session_at, now)}</time> : NOT_USED],
     )
   }
+  rows.push(['Rule', <AgentRuleValue key="rule" agentId={agent.agent_id} />])
   return (
     <>
       {agent.description ? <p className="wrap-anywhere">{agent.description}</p> : null}

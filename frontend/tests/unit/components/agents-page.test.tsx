@@ -17,6 +17,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'u' }, isLoaded: true, isSignedIn: true }) }))
 vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
+vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: { rules: [] }, isError: false }) }))
 vi.mock('@/hooks/useSessions', () => ({
   useSessionList: ({ filters }: { filters: unknown }) => {
     data.filters.push(filters)
@@ -185,6 +186,7 @@ describe('the side pane of an agent', () => {
     expect(detail(pane, 'Sessions')).toHaveTextContent('46 in the last 30 days')
     expect(detail(pane, 'Error rate')).toHaveTextContent('2.3%')
     expect(detail(pane, 'Last used')).toHaveTextContent('6 min ago')
+    expect(detail(pane, 'Rule')).toHaveTextContent('Allows every message')
     expect(within(pane).getByText('Compare')).toBeInTheDocument()
     expect(within(pane).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/agents/b')
     expect(data.filters.at(-1)).toEqual({ agentIds: ['b'], activeSince: expect.any(String) })
