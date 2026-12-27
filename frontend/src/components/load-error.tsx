@@ -6,7 +6,7 @@ export function LoadError({ children, onRetry }: { children: ReactNode; onRetry:
   return (
     <p role="alert" className="flex flex-wrap items-center gap-3 py-8 text-[13.5px]">
       {children}
-      <Button variant="secondary" size="console" onClick={onRetry}>Retry</Button>
+      <Button type="button" variant="secondary" size="console" onClick={onRetry}>Retry</Button>
     </p>
   )
 }
