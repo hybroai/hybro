@@ -727,7 +727,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
                     onClick={() => goTo(index)}
                     className={cn(
                       'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors',
-                      selected ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
+                      selected ? 'bg-secondary font-medium text-brand' : 'text-muted-foreground hover:text-foreground',
                     )}
                   >
                     {answered ? <Check className="size-3 text-status-online" aria-hidden="true" /> : null}

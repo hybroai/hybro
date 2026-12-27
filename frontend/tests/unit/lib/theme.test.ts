@@ -50,9 +50,10 @@ const over = (top: Rgb, bottom: Rgb, alpha: number): Rgb =>
 
 const SURFACES = ['sidebar', 'background', 'card', 'popover', 'muted', 'accent', 'secondary']
 const STATES = ['status-online', 'status-offline', 'status-warning', 'status-error', 'status-running', 'status-client']
-const TEXTS = ['foreground', 'muted-foreground', 'sidebar-foreground', 'link', ...STATES]
+const TEXTS = ['foreground', 'muted-foreground', 'sidebar-foreground', 'brand', 'link', ...STATES]
 const FILLS: [text: string, fill: string][] = [
   ['primary-foreground', 'primary'],
+  ['brand', 'brand-soft'],
   ['destructive-foreground', 'destructive'],
   ['secondary-foreground', 'secondary'],
   ['sidebar-accent-foreground', 'sidebar-accent'],
@@ -79,6 +80,12 @@ describe.each(Object.entries(themes))('%s theme contrast', (_name, theme) => {
       const text = rgb(theme, state)
       return [`${state} on its tint over ${surface}`, contrast(text, over(text, rgb(theme, surface), 0.1))]
     }))
+    expect(below(4.5, pairs)).toEqual([])
+  })
+
+  it('keeps a button readable under the mouse, when what is behind it shows through a little', () => {
+    const pairs = ['brand-soft', 'secondary'].flatMap((fill) => ['background', 'card', 'popover'].map((surface): [string, number] =>
+      [`brand on ${fill}/80 over ${surface}`, contrast(rgb(theme, 'brand'), over(rgb(theme, fill), rgb(theme, surface), 0.8))]))
     expect(below(4.5, pairs)).toEqual([])
   })
 
@@ -132,6 +139,9 @@ const FIXED: [what: string, pattern: RegExp, allowed: string[]][] = [
   ['the old brand', /\bhybro-(?:hy|bro)\b/, ['app/globals.css', 'components/logo.tsx']],
 ]
 
+// A new button takes its look from `ui/button.tsx`; this was the look of the main one.
+const OWN_BUTTON = /\bbg-primary(?![\w-]).*\btext-primary-foreground\b|\btext-primary-foreground\b.*\bbg-primary(?![\w-])/
+
 function styleSources(): [file: string, text: string][] {
   const root = join(process.cwd(), 'src')
   return readdirSync(root, { recursive: true, encoding: 'utf8' })
@@ -151,5 +161,12 @@ describe('components take every color from the tokens', () => {
         return found ? [`${file}:${index + 1}: ${found[0].trim()}`] : []
       }))
     expect(offenders.join('\n')).toBe('')
+  })
+
+  it('finds no button that draws the main look itself', () => {
+    const offenders = styleSources()
+      .filter(([file]) => !file.startsWith('components/ui/'))
+      .flatMap(([file, text]) => text.split('\n').flatMap((line, index) => OWN_BUTTON.test(line) ? [`${file}:${index + 1}`] : []))
+    expect(offenders).toEqual([])
   })
 })

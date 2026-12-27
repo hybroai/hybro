@@ -249,13 +249,13 @@ export function GroupSelector({
                   <TooltipTrigger asChild>
                     <DropdownMenuItem
                       onClick={readOnly ? undefined : () => handleGroupSelect(BUILTIN_GROUP_ROOM_TEAM)}
+                      aria-current={selectedGroup === BUILTIN_GROUP_ROOM_TEAM || undefined}
                       className={cn(
                         "flex items-start gap-3 py-2.5",
-                        selectedGroup === BUILTIN_GROUP_ROOM_TEAM && "bg-accent",
                         readOnly && 'cursor-default',
                       )}
                     >
-                      <Users className="h-4 w-4 mt-0.5 text-muted-foreground" />
+                      <Users className="h-4 w-4 mt-0.5" />
                       <div className="flex-1 min-w-0">
                         <div className="font-medium truncate">{roomMembershipLabel}</div>
                         <div className="text-xs text-muted-foreground">Agents in this room</div>
@@ -281,13 +281,13 @@ export function GroupSelector({
                 <TooltipTrigger asChild>
                   <DropdownMenuItem
                     onClick={readOnly ? undefined : () => handleGroupSelect(BUILTIN_GROUP_ALL_AGENTS)}
+                    aria-current={selectedGroup === BUILTIN_GROUP_ALL_AGENTS || undefined}
                     className={cn(
                       "flex items-start gap-3 py-2.5",
-                      selectedGroup === BUILTIN_GROUP_ALL_AGENTS && "bg-accent",
                       readOnly && 'cursor-default',
                     )}
                   >
-                    <Globe className="h-4 w-4 mt-0.5 text-muted-foreground" />
+                    <Globe className="h-4 w-4 mt-0.5" />
                     <div className="flex-1">
                       <div className="font-medium">All agents</div>
                     </div>
@@ -313,13 +313,13 @@ export function GroupSelector({
                       <TooltipTrigger asChild>
                         <DropdownMenuItem
                           onClick={readOnly ? undefined : () => handleGroupSelect(group.group_id)}
+                          aria-current={selectedGroup === group.group_id || undefined}
                           className={cn(
                             "flex items-start gap-3 py-2.5",
-                            selectedGroup === group.group_id && "bg-accent",
                             readOnly && 'cursor-default',
                           )}
                         >
-                          <Waypoints className="h-4 w-4 mt-0.5 text-muted-foreground" />
+                          <Waypoints className="h-4 w-4 mt-0.5" />
                           <div className="flex-1 min-w-0">
                             <div className="font-medium truncate">{group.name}</div>
                             <div className="text-xs text-muted-foreground truncate">

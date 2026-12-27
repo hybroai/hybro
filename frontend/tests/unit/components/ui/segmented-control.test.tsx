@@ -13,6 +13,8 @@ describe('SegmentedControl', () => {
     const onValueChange = vi.fn()
     render(<SegmentedControl label="View" value="list" options={options} onValueChange={onValueChange} />)
     expect(screen.getByRole('radio', { name: 'List' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('radio', { name: 'List' })).toHaveClass('text-brand')
+    expect(screen.getByRole('radio', { name: 'Map' })).not.toHaveClass('text-brand')
     expect(screen.getByRole('radio', { name: 'Map' }).querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
     expect(screen.getByRole('radio', { name: 'List' }).querySelector('svg')).toBeNull()
     await userEvent.click(screen.getByRole('radio', { name: 'Map' }))

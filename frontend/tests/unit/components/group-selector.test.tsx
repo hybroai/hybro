@@ -97,6 +97,21 @@ describe('GroupSelector', () => {
     expect(onGroupChange).toHaveBeenCalledWith('all_agents')
   })
 
+  it.each([['room_team', 'Weather Agent'], ['all_agents', 'All agents'], ['research', 'Research']])('marks only the chosen row: %s', async (selectedGroup, name) => {
+    render(
+      <GroupSelector
+        selectedGroup={selectedGroup}
+        roomMembershipLabel="Weather Agent"
+        onGroupChange={vi.fn()}
+        groups={[{ group_id: 'research', name: 'Research', type: 'user', owner_id: 'o', agents: [] }]}
+      />,
+    )
+    await userEvent.click(screen.getByRole('button'))
+    const marked = (await screen.findAllByRole('menuitem')).filter(item => item.getAttribute('aria-current') === 'true')
+    expect(marked).toHaveLength(1)
+    expect(marked[0]).toHaveTextContent(name)
+  })
+
   it('says group for saved agent collections', async () => {
     const user = userEvent.setup()
     render(

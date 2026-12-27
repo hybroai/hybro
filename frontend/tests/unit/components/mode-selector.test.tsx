@@ -115,6 +115,13 @@ describe('ModeSelector', () => {
     expect(await screen.findByText('Debate (Coming Soon)')).toBeTruthy()
   })
 
+  it('marks the chosen mode in the menu', async () => {
+    render(<ModeSelector mode="fast" onModeChange={vi.fn()} />)
+    await userEvent.click(screen.getByText('Fast'))
+    const items = await screen.findAllByRole('menuitem')
+    expect(items.map(item => item.getAttribute('aria-current'))).toEqual([null, 'true', null])
+  })
+
   it('opens the menu in readOnly mode without changing the mode', async () => {
     const onModeChange = vi.fn()
     const user = userEvent.setup()

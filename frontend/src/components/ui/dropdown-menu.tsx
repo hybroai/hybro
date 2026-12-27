@@ -58,6 +58,8 @@ function DropdownMenuItem({
       data-inset={inset}
       data-variant={variant}
       className={cn(
+        // The chosen one is blue, also under the focus: its text and its own icon, not the small buttons in it.
+        "aria-[current=true]:bg-accent aria-[current=true]:text-brand aria-[current=true]:focus:bg-secondary aria-[current=true]:focus:text-brand aria-[current=true]:[&>svg]:text-brand!",
         "focus:bg-secondary focus:text-secondary-foreground data-[variant=destructive]:text-status-error data-[variant=destructive]:focus:text-status-error data-[variant=destructive]:*:[svg]:!text-status-error [&_svg:not([class*='text-'])]:text-muted-foreground relative flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[inset]:pl-8 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className
       )}
@@ -86,7 +88,7 @@ function DropdownMenuRadioItem({
     <DropdownMenuPrimitive.RadioItem
       data-slot="dropdown-menu-radio-item"
       className={cn(
-        "focus:bg-secondary focus:text-secondary-foreground relative flex cursor-default items-center gap-2 rounded-md py-1.5 pr-2 pl-8 text-sm outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "data-[state=checked]:text-brand data-[state=checked]:focus:text-brand focus:bg-secondary focus:text-secondary-foreground relative flex cursor-default items-center gap-2 rounded-md py-1.5 pr-2 pl-8 text-sm outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className
       )}
       {...props}

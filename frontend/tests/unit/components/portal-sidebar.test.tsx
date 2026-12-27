@@ -73,6 +73,7 @@ describe('PortalSidebar', () => {
   ])('at %s marks only %s', (pathname, name) => {
     openAt(pathname)
     expect(current()).toEqual([name])
+    expect(within(menu()).getAllByRole('link').filter(item => item.classList.contains('text-brand')).map(item => item.textContent)).toEqual([name])
   })
 
   it('marks nothing at a page without an entry', () => {

@@ -44,11 +44,11 @@ function Cards<T extends string>({ label, cards, value, onChange, className }: {
           key={card.value}
           className={cn(
             'relative flex cursor-pointer flex-col gap-0.5 rounded-[9px] bg-muted px-3.5 py-3 text-[13px] outline-offset-2 outline-ring hover:bg-accent has-[:focus-visible]:outline-2',
-            card.value === value && 'inset-ring-[1.5px] inset-ring-foreground',
+            card.value === value && 'inset-ring-[1.5px] inset-ring-brand',
           )}
         >
           <input type="radio" name={label} className="sr-only" checked={card.value === value} onChange={() => onChange(card.value)} />
-          <b className="font-medium">{card.label}</b>{' '}
+          <b className={cn('font-medium', card.value === value && 'text-brand')}>{card.label}</b>{' '}
           <span className="text-[12.5px] text-muted-foreground">{card.note}</span>
         </label>
       ))}

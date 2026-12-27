@@ -49,7 +49,7 @@ function EntryLink({ entry, current, open, stays, onClick, ref }: {
       aria-expanded={entry.pages ? open : undefined}
       onClick={onClick}
       data-stays={stays || undefined}
-      className={cn(ROW, open && 'text-foreground', current && 'bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent')}
+      className={cn(ROW, open && 'text-foreground', current && 'bg-sidebar-accent text-brand hover:bg-sidebar-accent hover:text-brand')}
     >
       <entry.icon className="size-[17px]" strokeWidth={1.6} />
       <span className="flex-1 truncate">{entry.name}</span>

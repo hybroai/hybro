@@ -163,6 +163,12 @@ describe('ChatHistory', () => {
     expect(await screen.findByLabelText(label)).toBeInTheDocument()
   })
 
+  it('writes the open chat in blue, and no other', async () => {
+    renderHistory()
+    expect(await screen.findByText('Recent new')).toHaveClass('text-brand')
+    expect(screen.getByText('Recent old')).not.toHaveClass('text-brand')
+  })
+
   it('shows no indicator for idle rooms', async () => {
     renderHistory([{ ...history.items[0], status: 'idle' }])
     await screen.findByText(history.items[0].title)

@@ -68,7 +68,7 @@ describe('what is in use', () => {
     expect(screen.getByTestId('setup-banner')).toHaveTextContent(title)
     // The notice stands on the page that its link would open.
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: button })).toHaveClass('bg-primary')
+    expect(screen.getByRole('button', { name: button })).toHaveClass('bg-brand-soft')
   })
 
   it('says why it could not load, and tries again', async () => {
