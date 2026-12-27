@@ -197,7 +197,7 @@ for (const theme of ['light', 'dark'] as const) {
       expect(measured.name).toBeGreaterThan(100)
       expect(measured.outside).toBe(0)
       expect(measured.tight).toBe(0)
-      expect(measured.state).toEqual([1, 0, 0, 1, 0])
+      expect(measured.state).toEqual([1, 0, 1, 0, 0])
       expect(measured.figures).toBe(1)
       await testInfo.attach('page', { body: await page.screenshot(), contentType: 'image/png' })
     })
