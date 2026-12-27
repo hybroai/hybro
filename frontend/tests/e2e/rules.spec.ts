@@ -154,6 +154,21 @@ test('a change on a page that is behind another one is not sent', async ({ page,
   expect(state.requests).toEqual(['PUT r2'])
 })
 
+test('the bin is faint until the pointer or the keyboard is on its row', async ({ page }) => {
+  await open(page, store(RULES))
+  const bin = page.getByRole('button', { name: 'Delete the permission for Billing Agent' })
+  const light = () => bin.evaluate(element => getComputedStyle(element.parentElement!).opacity)
+  await page.mouse.move(0, 0)
+  await expect.poll(light).toBe('0.65')
+  await bin.hover()
+  await expect.poll(light).toBe('1')
+  await page.mouse.move(0, 0)
+  await expect.poll(light).toBe('0.65')
+  await answerFor(page, 'Billing Agent').focus()
+  await page.keyboard.press('Tab')
+  await expect.poll(light).toBe('1')
+})
+
 test('the figures of a rule open its sessions', async ({ page }) => {
   await open(page, store(RULES))
   await page.getByRole('link', { name: 'Deploy Agent, 12 asked, 2 waiting, 1 rejected. Open the sessions' }).click()

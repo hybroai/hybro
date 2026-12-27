@@ -113,6 +113,11 @@ describe.each(Object.entries(themes))('%s theme shapes', (name, theme) => {
     // Bright, so that it stands out; the text needs a darker one in light.
     expect(luminance(rgb(theme, 'status-warning-fill'))).toBeGreaterThan(name === 'light' ? 0.2 : 0.4)
   })
+
+  it('shows the bin of a permission before the pointer is on its row', () => {
+    const rest = /inline-flex opacity-(\d+) transition-opacity/.exec(readFileSync(join(process.cwd(), 'src/components/rules/rules-page.tsx'), 'utf8'))
+    expect(least('muted-foreground', ['background'], Number(rest?.[1]) / 100)).toBeGreaterThanOrEqual(3)
+  })
 })
 
 describe('color tokens', () => {

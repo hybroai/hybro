@@ -197,7 +197,7 @@ function RuleRow({ line: { kind, agentId, rule }, agent, who, applies, figures, 
       <td className={CELL.delete}>
         {rule && (kind === 'agent' || kind === 'spare') ? (
           // Around the button, which has a look of its own while it is locked.
-          <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
+          <span className="inline-flex opacity-65 transition-opacity group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
             <Button
               {...locked}
               variant="ghost"
