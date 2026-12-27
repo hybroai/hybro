@@ -773,6 +773,26 @@ describe('adding a rule', () => {
     expect(toast).not.toHaveBeenCalled()
   })
 
+  it('waits, and asks for nothing, while a change from before runs', async () => {
+    const { unmount } = open()
+    await loaded()
+    const release = hold(request => request.startsWith('PUT'))
+    await userEvent.click(switchOf('Echo Agent'))
+    unmount()
+    address.query = 'add='
+    render(<QueryClientProvider client={client}><RulesPage /></QueryClientProvider>)
+    const button = within(await dialog()).getByRole('button', { name: 'Add rule' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(button)
+    fireEvent.submit(button.closest('form')!)
+    expect(screen.queryByText('Choose an agent.')).toBeNull()
+    release()
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'))
+    await userEvent.click(button)
+    expect(screen.getByText('Choose an agent.')).toBeInTheDocument()
+    expect(requests()).toEqual(['PUT echo e:deny:off'])
+  })
+
   it('says that the list is full', async () => {
     open([ECHO, REST], 'add=d')
     await dialog()

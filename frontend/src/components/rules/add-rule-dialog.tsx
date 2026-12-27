@@ -31,7 +31,7 @@ export function AddRuleDialog({ agents, failed, onRetry, agentId, onAgent, busy,
   const chosen = agents?.find(agent => agent.id === agentId)?.id ?? ''
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (failed || !agents) return
+    if (busy || failed || !agents) return
     setTried(true)
     if (chosen) onAdd(chosen, answer)
   }
