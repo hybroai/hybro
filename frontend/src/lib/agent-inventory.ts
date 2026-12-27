@@ -1,15 +1,5 @@
 import type { Agent } from '@/lib/types/response'
 
-function isVisibleAgent(agent: Agent): boolean {
-  if (agent.status === 'deleted') return false
-  if (agent.source === 'local') return agent.status === 'active'
-  return true
-}
-
-export function mergeAgents(discovered: Agent[], registered: Agent[]): Agent[] {
-  return mergeAgentDirectory(discovered, registered).filter(isVisibleAgent)
-}
-
 /**
  * Every agent the owner has that is not deleted, including local and bundled
  * agents that are not running. Rules name these, so they are not "missing".

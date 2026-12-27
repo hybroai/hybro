@@ -78,7 +78,7 @@ describe('AgentPage', () => {
     expect(screen.getByText('Online')).toBeInTheDocument()
     expect(screen.getByText('Runs tests.')).toBeInTheDocument()
     expect(screen.getByText('Remote agent')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Engineering' })).toHaveAttribute('href', '/network?select=subnet%3Ag%2F1')
+    expect(screen.getByRole('link', { name: 'Engineering' })).toHaveAttribute('href', '/groups/g%2F1')
     expect(screen.getByRole('link', { name: 'Documentation' })).toHaveAttribute('href', 'https://docs.example.com')
 
     expect(card('Sessions')).toHaveTextContent('46Last 30 days')

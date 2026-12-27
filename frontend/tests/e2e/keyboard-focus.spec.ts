@@ -226,7 +226,7 @@ test('Tab goes through the bar, then the menu from top to bottom, then the page'
   await openFrame(page, '/settings/system', 'wide')
   await expect(page.getByRole('main').getByRole('button').first()).toBeVisible()
   const order: string[] = []
-  for (let presses = 0; presses < 20; presses++) {
+  for (let presses = 0; presses < 19; presses++) {
     await page.keyboard.press('Tab')
     order.push(await page.evaluate(() => {
       const element = document.activeElement!
@@ -234,7 +234,7 @@ test('Tab goes through the bar, then the menu from top to bottom, then the page'
     }))
   }
   expect(order).toEqual([
-    'Hybro, go to Overview', 'Notifications', 'Overview', 'Sessions', 'Chat', 'Agents', 'Network', 'Clients', 'Rules', 'Settings', 'Model provider', 'General', 'System',
+    'Hybro, go to Overview', 'Notifications', 'Overview', 'Sessions', 'Chat', 'Agents', 'Clients', 'Rules', 'Settings', 'Model provider', 'General', 'System',
     ...['Documentation', 'Discord', 'X', 'LinkedIn', 'GitHub'].map(name => `${name}, opens in a new tab`),
     expect.stringMatching(/Owner Account menu$/), 'page',
   ])

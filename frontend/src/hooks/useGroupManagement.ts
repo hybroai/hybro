@@ -43,9 +43,8 @@ interface GroupManagementState {
   /** When set, the selector should offer this as the room-membership menu row. */
   roomMembershipLabel?: string
   // Modal state
-  groupManagementOpen: boolean
   groupAction: { type: 'create' | 'edit' | 'delete'; group?: AgentGroup } | null
-  // Agent state (for modal & mentions)
+  // Agent state (for mentions)
   availableAgents: Agent[]
   loadingAgents: boolean
   agentsError: string | null
@@ -60,11 +59,7 @@ interface GroupManagementActions {
   handleGroupCreated: (group: AgentGroup) => void
   handleGroupChange: (groupId: string, groupName?: string) => void
   handleClearOverride: () => void
-  setGroupManagementOpen: (open: boolean) => void
   setGroupAction: (action: { type: 'create' | 'edit' | 'delete'; group?: AgentGroup } | null) => void
-  // Agent loading
-  loadAvailableAgents: () => Promise<void>
-  setAvailableAgents: (agents: Agent[]) => void
 }
 
 function isBuiltinSelection(groupId: string): boolean {
@@ -140,7 +135,7 @@ export function useGroupManagement(
 
   const selectedGroupName = catalogDisplayName
     ?? (isOverride && !isBuiltinSelection(selectedGroup)
-      ? overrideGroupName ?? 'Selected subnet'
+      ? overrideGroupName ?? 'Selected group'
       : selectedGroup === BUILTIN_GROUP_ROOM_TEAM
         ? defaultGroupName ?? 'Room agents'
         : selectedGroup === validatedDefaultGroup || selectedGroup === defaultGroup
@@ -163,7 +158,6 @@ export function useGroupManagement(
   }, [conversationId])
 
   // Modal state
-  const [groupManagementOpen, setGroupManagementOpen] = useState(false)
   const [groupAction, setGroupAction] = useState<{
     type: 'create' | 'edit' | 'delete'
     group?: AgentGroup
@@ -255,15 +249,14 @@ export function useGroupManagement(
     }
   }, [userId, getToken])
 
-  // Group management entry points
+  // Group management entry points. Each reads the agents for mentions again if that failed before.
   const handleCreateGroup = useCallback(() => {
     if (!userId) {
       onRequireAuth?.()
       return
     }
-    loadAvailableAgents()
+    void loadAvailableAgents()
     setGroupAction({ type: 'create' })
-    setGroupManagementOpen(true)
   }, [userId, onRequireAuth, loadAvailableAgents])
 
   const handleEditGroup = useCallback((group: AgentGroup) => {
@@ -271,9 +264,8 @@ export function useGroupManagement(
       onRequireAuth?.()
       return
     }
-    loadAvailableAgents()
+    void loadAvailableAgents()
     setGroupAction({ type: 'edit', group })
-    setGroupManagementOpen(true)
   }, [userId, onRequireAuth, loadAvailableAgents])
 
   const handleDeleteGroup = useCallback((group: AgentGroup) => {
@@ -281,9 +273,8 @@ export function useGroupManagement(
       onRequireAuth?.()
       return
     }
-    loadAvailableAgents()
+    void loadAvailableAgents()
     setGroupAction({ type: 'delete', group })
-    setGroupManagementOpen(true)
   }, [userId, onRequireAuth, loadAvailableAgents])
 
   const persistOverride = useCallback((groupId: string, groupName: string | null) => {
@@ -363,7 +354,6 @@ export function useGroupManagement(
     isOverride,
     resolvedTargetMode,
     roomMembershipLabel,
-    groupManagementOpen,
     groupAction,
     availableAgents,
     loadingAgents,
@@ -376,9 +366,6 @@ export function useGroupManagement(
     handleGroupCreated,
     handleGroupChange,
     handleClearOverride,
-    setGroupManagementOpen,
     setGroupAction,
-    loadAvailableAgents,
-    setAvailableAgents,
   }
 }

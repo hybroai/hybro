@@ -36,6 +36,7 @@ vi.mock("@/hooks/useRoomWebhook", () => ({
 }))
 
 // Mock useGroupManagement
+const action = vi.hoisted(() => ({ current: null as { type: string } | null }))
 vi.mock("@/hooks/useGroupManagement", () => ({
   useGroupManagement: (options: unknown) => {
     mockUseGroupManagement(options)
@@ -48,8 +49,7 @@ vi.mock("@/hooks/useGroupManagement", () => ({
       selectedGroup: "all_agents",
       isOverride: false,
       resolvedTargetMode: { message_target_mode: "all_agents" },
-      groupManagementOpen: false,
-      groupAction: null,
+      groupAction: action.current,
       handleGroupsChange: vi.fn(),
       handleCreateGroup: vi.fn(),
       handleEditGroup: vi.fn(),
@@ -57,10 +57,7 @@ vi.mock("@/hooks/useGroupManagement", () => ({
       handleGroupCreated: vi.fn(),
       handleGroupChange: vi.fn(),
       handleClearOverride: vi.fn(),
-      setGroupManagementOpen: vi.fn(),
       setGroupAction: vi.fn(),
-      loadAvailableAgents: vi.fn(),
-      setAvailableAgents: vi.fn(),
     }
   },
 }))
@@ -85,8 +82,8 @@ vi.mock("@/components/room-page-shell", () => ({
     </div>
   ),
 }))
-vi.mock("@/components/subnets/subnet-dialog-host", () => ({
-  SubnetDialogHost: () => null,
+vi.mock("@/components/groups/group-windows", () => ({
+  PickedGroupWindow: ({ gm }: { gm: { groupAction: { type: string } | null } }) => gm.groupAction && <p>Window: {gm.groupAction.type}</p>,
 }))
 
 let RoomChatPage: React.ComponentType
@@ -101,6 +98,13 @@ beforeEach(async () => {
 })
 
 describe("Room page — prefill handoff consumer", () => {
+  it("shows the window that its group picker opens", async () => {
+    action.current = { type: "create" }
+    const { findByText } = render(<RoomChatPage />)
+    expect(await findByText("Window: create")).toBeInTheDocument()
+    action.current = null
+  })
+
   it("defaults room routing to room_default when the room has agents", async () => {
     render(<RoomChatPage />)
 

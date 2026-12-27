@@ -97,7 +97,7 @@ describe('GroupSelector', () => {
     expect(onGroupChange).toHaveBeenCalledWith('all_agents')
   })
 
-  it('uses subnet terminology for saved agent collections', async () => {
+  it('says group for saved agent collections', async () => {
     const user = userEvent.setup()
     render(
       <GroupSelector
@@ -121,7 +121,7 @@ describe('GroupSelector', () => {
     await user.click(screen.getByRole('button', { name: /all agents/i }))
 
     expect(await screen.findByText('Research Team')).toBeInTheDocument()
-    expect(screen.getByText('Create subnet')).toBeInTheDocument()
+    expect(screen.getByText('Create group')).toBeInTheDocument()
     expect(screen.queryByText('Create Team')).not.toBeInTheDocument()
     expect(screen.queryByText('Saved Teams')).not.toBeInTheDocument()
     expect(screen.queryByText('Saved Groups')).not.toBeInTheDocument()
@@ -164,7 +164,7 @@ describe('GroupSelector', () => {
     )
 
     expect(screen.getByRole('button', { name: /research team/i })).toBeInTheDocument()
-    expect(screen.queryByText('Loading subnets…')).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading groups…')).not.toBeInTheDocument()
   })
 
   it('falls back to All Agents when the selected team no longer exists', () => {

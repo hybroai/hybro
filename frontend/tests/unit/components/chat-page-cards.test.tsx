@@ -18,7 +18,6 @@ const presetTeam = {
 }
 const mockEnsureUseCaseTeam = vi.fn().mockResolvedValue(presetTeam)
 const mockCreateAndNavigate = vi.fn().mockResolvedValue(true)
-const mockLoadAvailableAgents = vi.fn()
 
 function makeAgent(id: string, name: string): Agent {
   return createAgent({ agent_id: id, name })
@@ -77,9 +76,9 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }))
 
-// Mock the subnet dialog host to avoid rendering complexity
-vi.mock("@/components/subnets/subnet-dialog-host", () => ({
-  SubnetDialogHost: () => null,
+// Its own tests cover the window of the group picker.
+vi.mock("@/components/groups/group-windows", () => ({
+  PickedGroupWindow: () => null,
 }))
 
 // Dynamic import of the page component (after mocks are set up)
@@ -100,7 +99,6 @@ beforeEach(async () => {
     selectedGroup: "all_agents",
     isOverride: false,
     resolvedTargetMode: { message_target_mode: "all_agents" },
-    groupManagementOpen: false,
     groupAction: null,
     handleGroupsChange: vi.fn(),
     handleCreateGroup: vi.fn(),
@@ -109,10 +107,7 @@ beforeEach(async () => {
     handleGroupCreated: vi.fn(),
     handleGroupChange: vi.fn(),
     handleClearOverride: vi.fn(),
-    setGroupManagementOpen: vi.fn(),
     setGroupAction: vi.fn(),
-    loadAvailableAgents: mockLoadAvailableAgents,
-    setAvailableAgents: vi.fn(),
   }
   const mod = await import("@/app/(portal)/chat/page")
   ChatPage = mod.default
@@ -351,6 +346,5 @@ describe("Chat page — Use Case Cards integration", () => {
     })
     expect(screen.queryByText("Failed to load agents")).toBeNull()
     expect(screen.queryByText("Retry")).toBeNull()
-    expect(mockLoadAvailableAgents).not.toHaveBeenCalled()
   })
 })

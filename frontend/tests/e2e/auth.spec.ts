@@ -40,19 +40,19 @@ test.describe('Public Pages', () => {
     await expect(page.getByRole('heading', { name: /Simple, Transparent Pricing Plans/i })).toBeVisible()
   })
 
-  test('should load the network page', async ({ page }) => {
-    await page.goto('/network')
-    await expect(page.getByRole('heading', { name: 'Network' })).toBeVisible()
+  test('should load the groups page', async ({ page }) => {
+    await page.goto('/groups')
+    await expect(page.getByRole('heading', { name: 'Groups' })).toBeVisible()
   })
 })
 
 test.describe('Navigation', () => {
-  test('should navigate to the network page from the menu', async ({ page }) => {
+  test('should navigate to the groups page from the menu', async ({ page }) => {
     await page.goto('/')
-    const networkLink = page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'Network' })
-    await expect(networkLink).toBeVisible({ timeout: 15000 })
-    await networkLink.click()
-    await expect(page).toHaveURL(/\/network$/)
+    const menu = page.getByRole('navigation', { name: 'Console' })
+    await menu.getByRole('link', { name: 'Agents' }).click({ timeout: 15000 })
+    await menu.getByRole('link', { name: 'Groups' }).click()
+    await expect(page).toHaveURL(/\/groups$/)
   })
 })
 
