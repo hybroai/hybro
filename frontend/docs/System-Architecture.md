@@ -165,7 +165,8 @@ src/app/
     |-- network/page.tsx         # deprecated redirect -> /groups?view=map, or the group or agent it chose
     |-- network/agents/[id]/page.tsx  # deprecated redirect -> /agents/[id]
     |-- network/agents/new/page.tsx   # deprecated redirect -> /agents?add=1
-    |-- rules/page.tsx           # Rules: the owner's check rules
+    |-- permissions/page.tsx     # Permissions: the owner's check rules
+    |-- rules/page.tsx           # deprecated redirect -> /permissions, with its query
     |-- clients/page.tsx         # Clients: the list, with a side pane
     |-- clients/[id]/page.tsx    # one client
     |-- connect/page.tsx         # how a program connects
@@ -203,6 +204,8 @@ The application exposes one unprefixed route tree with these destinations:
 - `/clients` and `/clients/[id]`: the owner's clients, and one of them
   (`?tab=sessions` opens its sessions). `/clients?add=1` opens the window
   "Create client".
+- `/permissions`: what Hybro does with a message to each agent. `?add=` opens the
+  window "Add permission".
 - `/connect`: how a program connects; `?with=` names the program (`cursor`,
   `codex`, `vscode`, `other`, `http`), Claude Code without it.
 - `/settings/model-provider`, `/settings/configuration`, and
@@ -212,7 +215,7 @@ The application exposes one unprefixed route tree with these destinations:
   from the user menu.
 
 There is no host-based route rewrite. `/manage`, `/manage/agents*`, `/agents/new`,
-`/network`, `/network/agents/*`, `/connect/clients`, `/connect/mcp` and `/connect/api` are
+`/network`, `/network/agents/*`, `/rules`, `/connect/clients`, `/connect/mcp` and `/connect/api` are
 page-level `redirect()` routes that go to their canonical equivalents in one
 step. They are
 deprecated and will be removed in a later release. `src/lib/routes.ts` is the canonical route vocabulary
@@ -260,7 +263,7 @@ Every portal route, `/about` and `/pricing` included, is drawn inside
 `ConsoleSearch` (`src/components/portal/console-search.tsx`) is the search in the
 top bar. The field, Command K on a Mac and Ctrl K elsewhere open its window;
 the key does nothing while another window or the picture viewer is open. It
-finds pages, actions, agents, groups, clients, the recent sessions and rules.
+finds pages, actions, agents, groups, clients, the recent sessions and permissions.
 The match is made in the browser (`searchConsole` in `src/lib/console-search.ts`)
 over the lists that the pages use too; they are read only while the window is
 open. A list that fails is named with Retry, and the other lists still give
@@ -299,7 +302,7 @@ src/components/
 |-- groups/                   # groups list, map (`groups-map.tsx`, `map-controller.ts`), side pane, page of one group, windows
 |-- clients/                  # Clients list, its side pane, the page of a client, and their windows
 |-- connect/                  # Connect page, the setup of each program, token requirement switch and notice
-|-- rules/                    # Rules page: one line for each agent, the window "Add rule"
+|-- rules/                    # Permissions page: one line for each agent, the window "Add permission"
 |-- providers/                # React Query provider
 |-- settings/                 # Settings page sections and form rows, restart banner
 |-- setup/                    # model provider banners
@@ -310,6 +313,7 @@ src/components/
 |-- status-indicator.tsx      # shared state icon and label (src/lib/status.ts mapping)
 |-- page-header.tsx           # shared page title and one-line description
 |-- page-shell.tsx            # the page of one thing: its breadcrumb and spacing
+|-- actions-menu.tsx          # the "..." menu of the page of an agent, group or client
 |-- action-window.tsx         # shared window with buttons, problem and question, for clients
 |-- agent-source-badge.tsx
 |-- artifact-list.tsx
@@ -811,7 +815,7 @@ The projection preserves HITL `source` (`agent`, `supervisor` or `system`) as
 first-class message state. Agent requests therefore render the external agent
 name (for example, `Cyber Broker Agent · Needs Input`), supervisor requests
 render HYBRO AI, and `system` requests, a check rule asking the owner about one
-Agent call, render "Your check rule" with the Approve and Reject buttons.
+Agent call, render "This message needs your approval" with the Approve and Reject buttons.
 Raw agent task states such as `input-required`, `auth-required`, and
 `policy-required` are not actionable UI state by themselves: until the message
 has a durable `hitlRequestId`, the timeline and agent header continue to show
@@ -1139,9 +1143,10 @@ segment.
   `useUrlState`), with `add=1` for the window "Add agent". `useAgentRows` joins
   the agents, their groups and their figures. Quickview opens `AgentPane` beside
   the list, from the Overview too; it shows the list's own agent.
-- `/agents/[id]`: one agent (`AgentPage`): state, Chat, Remove for a remote
-  agent, its groups, and two tabs. "Overview" has its figures, its skills, whose
-  examples start a chat, its rule (see Rules page), and technical details;
+- `/agents/[id]`: one agent (`AgentPage`): state, its groups, a "..." menu
+  with Chat while it is online and Delete for the owner's own remote agent, and
+  two tabs. "Overview" has its figures, its skills, whose
+  examples start a chat, its permission (see Permissions page), and technical details;
   "Sessions" (`?tab=sessions`)
   lists the sessions its figure counts, with the shared `SessionsTable`. The
   page reads the agent itself every 30 s (`GET /agent/getAgent/{id}`), which
@@ -1227,13 +1232,13 @@ segment.
   - *Conversation* (`Conversation`, over `messageEntries` in
     `src/lib/session-conversation.ts`): each Step becomes boxes (what the
     client sent, an agent's question, its answer, the reply or the failure) and
-    lines (approved, refused, denied, canceled, closed), in order of time. Find
+    lines (approved, rejected, denied, canceled, closed), in order of time. Find
     and the Files tab use the same result. A client's text is shown as it was
     sent, a reply as markdown. A failure code becomes a sentence
     (`FAILURE_TEXT`), then the agent's own `agent_message`. The answerer comes
     from the Question's `answered_by`. An agent's question has no control here:
     its client answers it.
-  - *Decisions*: every Step with an open check rule question shows Refuse and
+  - *Decisions*: every Step with an open check rule question shows Reject and
     Approve in its own box (`answerSessionQuestion`), with the rule's question
     and the whole text. `visibleText` shows hidden characters in that text and
     its names as "?", the same way as `backend/approval/text.py`; change both
@@ -1339,7 +1344,7 @@ know:
 
 | Case | Held message | Chat question |
 |---|---|---|
-| Answered here | "You approved this message." or "You refused this message." | "Answer sent." or "You rejected this request." |
+| Answered here | "You approved this message." or "You rejected this message." | "Answer sent." or "You rejected this request." |
 | Answered elsewhere, or its run or session ended | "This message no longer waits for you." with the next read | "This question no longer waits for you." The form stays and is `inert` |
 | 409, or 404 for a chat question | The same at once | A read decides: gone, or it can be sent again |
 | Lost connection or 5xx | "Hybro couldn't confirm your answer. Try again." and a read | "Hybro couldn't confirm your answers. Send them again." and a read; a 503 keeps its own text |
@@ -1356,7 +1361,7 @@ The menu is `PortalSidebar`. It draws the entries of `CONSUMER_NAV`
   Room routes too. The menu has no numbers; the bell has (see Notifications).
 - Manage: **Agents** (`/agents`, current on `/groups` too), **Clients** (`/clients`,
   current on `/connect` too),
-  **Rules**, and **Settings**.
+  **Permissions**, and **Settings**.
 
 Four entries open more of the menu:
 
@@ -1408,7 +1413,7 @@ subnet. `useGroupRows` joins the groups with `useAgentRows` in the browser, for
 the list, the map, the side pane and the page:
 
 - A group shows every member it stores, in the stored order. A member whose agent
-  was deleted is a "Removed agent" with its id. "Last used" is the
+  was deleted is a "Deleted agent" with its id. "Last used" is the
   newest session of its agents in the last 30 days.
 - The note `[hybro-use-case:<id>]` in the description of a preset group is not
   shown. It goes when the owner changes the description; the Backend's
@@ -1438,7 +1443,7 @@ delete when it is gone. A failed create shows its error. Removed members stay in
 The map: React draws the balls and the lines (`groups-map.tsx`), and
 `map-controller.ts` moves them with one two-dimensional `d3-force` simulation.
 There is one ball for each agent and each group and one line for each
-membership; a removed agent has none. Every name shows, cut at 30 letters.
+membership; a deleted agent has none. Every name shows, cut at 30 letters.
 Type is shown by color from the `--graph-*` tokens; an offline agent is hollow
 with a dashed outline. The balls get their places before the first paint: a few
 starts are tried, and the one with the fewest crossing lines is kept. The view
@@ -1523,9 +1528,10 @@ plain HTTP, it shows the real text and selects it. Opened over plain HTTP from
 another machine, Connect, the create window and the rotate question show
 `PlainHttpWarning` with text about client tokens.
 
-### Rules page
+### Permissions page
 
-`/rules` renders `RulesPage` (`src/components/rules/rules-page.tsx`): one line
+The Panel says permission where the code, the API and `docs/design.md` say rule.
+`/permissions` renders `RulesPage` (`src/components/rules/rules-page.tsx`): one line
 for each agent with a rule, by name, and "Every other agent" last. A line has
 the answer (Ask me first, Deny, Allow), what the rule did in 30 days with a link
 to its sessions (`rules` of `GET /sessions/usage`), a switch and Delete. The
@@ -1539,7 +1545,7 @@ one into the other:
 - A rule that is off gets a line that can only be deleted when another one
   stands for the same agent, or when it is for any agent. A rule that is on but
   never applies, because one above it always decides, locks the page: a note
-  offers to remove these rules, which changes no answer. The API, older
+  offers to delete these rules, which changes no answer. The API, older
   versions, and two tabs that change rules at the same moment can make such
   rules.
 - `changeRules` makes every change: a fresh read, the requests, and a fresh
@@ -1568,16 +1574,16 @@ left the page, a message says what came of the change.
 While a change runs, the controls carry `aria-disabled` and keep the keyboard
 focus. When the control with the focus goes away, the focus goes to the title.
 
-- *Add rule* (`AddRuleDialog`) is in the URL: `?add=` or `?add=<agent id>`, which
+- *Add permission* (`AddRuleDialog`) is in the URL: `?add=` or `?add=<agent id>`, which
   the page of an agent links to. It offers the agents without a rule. A failure
   before anything was stored keeps it open.
-- A question ("Delete the rule for ...?") keeps the list it was asked about, so
+- A question ("Delete the permission for ...?") keeps the list it was asked about, so
   a change behind it sends nothing.
-- *Names.* An agent that is not in the directory reads as "Removed agent" with
+- *Names.* An agent that is not in the directory reads as "Deleted agent" with
   its id, after the agents were read once more. If the agents cannot load, the
   ids stand there.
 - *Errors* are fixed texts from `ruleErrorMessage`, never the backend's. If the
-  last read failed, the list stays with "These rules may be out of date." and
+  last read failed, the list stays with "These permissions may be out of date." and
   **Retry**; what came of a change is said once the list can be read again.
 
 An agent's page (`AgentRule`) and its side pane (`AgentRuleValue`) say what
@@ -1814,9 +1820,9 @@ but `ghost` and `destructive`. The primary button also has its soft fill
 (`--color-brand-soft`). Other color is only for state
 (`--color-status-online`, `-running`, `-warning`, `-client`, `-error`,
 `-offline`), the focus outline (`--color-ring`), the
-fill of a button that removes or refuses (`--color-destructive`), and the
+soft fill of a button that deletes or rejects (`--color-destructive-soft`), and the
 map of the groups (`--graph-group`, `-agent`, `-edge`, `-label`). Red text uses
-`status-error`, not `destructive`. A component holds no color of its own;
+`status-error`. A component holds no color of its own;
 `tests/unit/lib/theme.test.ts` checks this and the text contrast in both themes.
 
 Text is Geist and code is Geist Mono (`next/font`, set in `src/app/layout.tsx`).
@@ -1827,8 +1833,10 @@ Page titles, window titles and the wordmark use Georgia through the
 `StatusView` (label and tone). Its `STATUS_LOOK` table gives each tone one icon
 and one color, and `StatusIndicator` draws them; offline is never the error
 color. `Button` variants are `default` (primary), `secondary` (gray fill),
-`outline`, `ghost`, `destructive` (red fill) and `link`; sizes include `icon`
+`outline`, `ghost`, `destructive` (red text on a soft red fill) and `link`; sizes include `icon`
 (36px) and `iconSm` (32px). Buttons have 7px corners, cards and windows 12px.
+Two text buttons beside each other stand in a `ButtonRow`, 16px apart
+(`tests/unit/lib/button-distance.test.ts` checks it).
 Keyboard focus is one rule in `globals.css`, a 2px outline. Components
 do not add their own, except where the focused element is invisible (a
 questionnaire choice) or is the map or a ball on it; menu rows show a fill and the
