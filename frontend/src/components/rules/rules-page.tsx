@@ -149,7 +149,7 @@ function RuleRow({ line: { kind, agentId, rule }, agent, who, applies, figures, 
   // What an "Allow" let through is not counted.
   const figure = text && rule
     ? <Link href={routes.sessionsWith({ rule: rule.rule_id, updated: '30d' })} aria-label={`${who}, ${text}. Open the sessions`} className={LINK}>{text}</Link>
-    : figures && agentId !== null && answer !== 'allow' ? 'None' : null
+    : figures && answer !== 'allow' ? 'None' : null
   return (
     <tr className={ROW}>
       <td className={cn('max-w-0', CELL.name)}>
@@ -275,6 +275,10 @@ export function RulesPage() {
     if (document.activeElement !== element) title.current?.focus()
   }
   const answerNow = (agentId: string | null) => (after: RuleView[]) => nowText(appliedAnswer(after, agentId), who(agentId))
+  const save = (shown: RuleView[], wanted: RuleChange, agentId: string | null) => {
+    const staysOff = wanted.kind === 'set' && !wanted.rule.enabled && !wanted.enabled
+    run(shown, wanted, staysOff ? () => 'Rule saved. It is off, so nothing changes.' : answerNow(agentId))
+  }
   const confirm = () => {
     if (!asking) return
     const { shown, rule } = asking
@@ -348,7 +352,7 @@ export function RulesPage() {
                     applies={appliedAnswer(list, line.agentId)}
                     figures={figures}
                     lock={lock}
-                    onChange={wanted => run(list, wanted, answerNow(line.agentId))}
+                    onChange={wanted => save(list, wanted, line.agentId)}
                     onDelete={(target, from) => { reset(); setAsking({ shown: list, rule: target, from }) }}
                   />
                 ))}

@@ -186,7 +186,10 @@ export function createMapController(graph: SVGSVGElement, scene: SVGGElement): M
    * where they are.
    */
   function settle(anew: boolean) {
+    // A held ball would stay where it is held.
+    cancelDrag()
     if (home) home.view = null
+    if (!balls.length) return
     const { full: width, height } = room()
     // A tall, narrow map pulls the balls into a tall, narrow shape.
     const shape = Math.max(0.35, Math.min(2.4, width / height))
@@ -629,7 +632,6 @@ export function createMapController(graph: SVGSVGElement, scene: SVGGElement): M
     zoom: (factor) => zoom(factor),
     fitAll,
     resetLayout() {
-      cancelDrag()
       settle(true)
       fitAll()
     },

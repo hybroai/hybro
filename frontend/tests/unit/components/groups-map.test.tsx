@@ -440,6 +440,37 @@ describe('the map of groups', () => {
     expect(select).not.toHaveBeenCalled()
   })
 
+  it.each(['another size', 'their font'])('lets go of a held ball when %s changes the names beside the pane', async cause => {
+    let ready = () => {}
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: new Promise<void>(done => { ready = done }) } })
+    try {
+      const { rerender } = render(map())
+      rerender(map(FINANCE))
+      await frames()
+      const target = ball(FINANCE)
+      const graph = document.querySelector('svg[role="group"]')!
+      fireEvent.pointerDown(target, { pointerId: 1, button: 0, clientX: 300, clientY: 9 })
+      fireEvent.pointerMove(target, { pointerId: 1, clientX: 900, clientY: 9 })
+      await frames()
+      const [held] = numbers(target)
+      expect(graph).toHaveClass('dragging')
+      Object.assign(SVGElement.prototype, { getComputedTextLength(this: SVGElement) { return this.textContent!.length * LETTER * 1.6 } })
+      if (cause === 'their font') ready()
+      else resized()
+      await frames()
+      expect(graph).not.toHaveClass('dragging')
+      // It finds its place with the others instead of staying under the pointer.
+      expect(numbers(target)[0]).toBeLessThan(held - 50)
+      const settled = places()
+      fireEvent.pointerMove(target, { pointerId: 1, clientX: 950, clientY: 9 })
+      fireEvent.pointerUp(target, { pointerId: 1, clientX: 950, clientY: 9 })
+      await frames()
+      expect(places()).toEqual(settled)
+    } finally {
+      Reflect.deleteProperty(document, 'fonts')
+    }
+  })
+
   it('zooms, pans and shows all again, by buttons and keys', async () => {
     render(map())
     const before = view()

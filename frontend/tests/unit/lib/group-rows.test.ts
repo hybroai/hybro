@@ -19,6 +19,9 @@ describe('groupRows', () => {
   it('was last used when its last agent was, a removed one too', () => {
     expect(groupRows([FINANCE, TRAVEL, EMPTY], AGENTS, FIGURES).map(row => row.used)).toEqual(['2026-12-25T10:00:00Z', '2026-12-24T10:00:00Z', null])
     expect(groupRows([FINANCE], AGENTS, [...FIGURES, used('gone', '2026-12-25T11:00:00Z')])[0].used).toBe('2026-12-25T11:00:00Z')
+    // The backend leaves out the part of a second when it is zero.
+    const close = [used('w', '2026-12-25T10:00:00Z'), used('b/1', '2026-12-25T10:00:00.500000Z')]
+    for (const figures of [close, close.toReversed()]) expect(groupRows([FINANCE], AGENTS, figures)[0].used).toBe('2026-12-25T10:00:00.500000Z')
     expect(groupRows([FINANCE], AGENTS, [])[0].used).toBeNull()
     // Not known yet is not "never".
     expect(groupRows([FINANCE], AGENTS)[0].used).toBeUndefined()
