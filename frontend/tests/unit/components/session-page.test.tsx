@@ -261,9 +261,22 @@ describe('the head and the details', () => {
     expect(await screen.findByText('No messages yet.')).toBeInTheDocument()
     expect(within(head()).getByText('Open')).toBeInTheDocument()
     view.unmount()
-    api.getSessionRecord.mockRejectedValueOnce(new Error('404'))
+    api.getSessionRecord.mockRejectedValueOnce(new ApiError(404, 'Session not found'))
     show()
     expect(await screen.findByText('This session was not found.')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a 503', new ApiError(503, 'unavailable')],
+    ['a network error', new Error('Failed to fetch')],
+  ])('offers to try again when the first read fails with %s', async (_name, error) => {
+    api.getSessionRecord.mockRejectedValueOnce(error)
+    show()
+    expect(await screen.findByRole('alert')).toHaveTextContent("This session couldn't load.")
+    expect(screen.queryByText('This session was not found.')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('list', { name: 'Session record' })).toBeInTheDocument()
   })
 
   it.each([

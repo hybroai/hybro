@@ -10,6 +10,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { DetailList } from '@/components/detail-list'
 import { SearchBox } from '@/components/filter-box'
+import { LoadError } from '@/components/load-error'
 import { PageShell } from '@/components/page-shell'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
@@ -218,11 +219,19 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
       </PageShell>
     )
   }
-  // A later read that fails keeps what the page shows, unless the session is gone.
-  if (!record.data || (record.error instanceof ApiError && record.error.status === 404)) {
+  if (record.error instanceof ApiError && record.error.status === 404) {
     return (
       <PageShell parent={parent}>
         <p className="text-sm text-muted-foreground">This session was not found.</p>
+      </PageShell>
+    )
+  }
+
+  // A later read that fails keeps what the page shows.
+  if (!record.data) {
+    return (
+      <PageShell parent={parent}>
+        <LoadError onRetry={() => { void record.refetch() }}>This session couldn&apos;t load.</LoadError>
       </PageShell>
     )
   }
