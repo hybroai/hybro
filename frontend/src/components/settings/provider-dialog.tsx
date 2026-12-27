@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Loader2 } from 'lucide-react'
 import { FIELD_CLASS, Field, WINDOW_CLASS, noteId } from '@/components/settings/form-rows'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/native-select'
@@ -238,7 +238,7 @@ export function ProviderDialog({ status, keyOnly, onSaved, onClose, returnFocus 
   )
   const mainLabel = view === 'key' ? 'Save key' : view === 'models' ? `Use ${name}` : oauth && !signedIn ? 'Sign in with ChatGPT' : 'Continue'
   const buttons = (
-    <div className="flex flex-wrap items-center justify-end gap-2">
+    <ButtonRow>
       {saving ? <span role="status" className="mr-auto text-[13px] text-muted-foreground">Saving…</span> : null}
       {view === 'models' ? (
         <Button type="button" variant="secondary" size="console" aria-disabled={busy} onClick={() => {
@@ -262,7 +262,7 @@ export function ProviderDialog({ status, keyOnly, onSaved, onClose, returnFocus 
           {mainLabel}
         </Button>
       )}
-    </div>
+    </ButtonRow>
   )
 
   return (

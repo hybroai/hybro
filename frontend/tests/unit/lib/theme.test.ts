@@ -54,7 +54,7 @@ const TEXTS = ['foreground', 'muted-foreground', 'sidebar-foreground', 'brand', 
 const FILLS: [text: string, fill: string][] = [
   ['primary-foreground', 'primary'],
   ['brand', 'brand-soft'],
-  ['destructive-foreground', 'destructive'],
+  ['status-error', 'destructive-soft'],
   ['secondary-foreground', 'secondary'],
   ['sidebar-accent-foreground', 'sidebar-accent'],
   ['status-warning', 'status-warning-soft'],
@@ -84,9 +84,15 @@ describe.each(Object.entries(themes))('%s theme contrast', (_name, theme) => {
   })
 
   it('keeps a button readable under the mouse, when what is behind it shows through a little', () => {
-    const pairs = ['brand-soft', 'secondary'].flatMap((fill) => ['background', 'card', 'popover'].map((surface): [string, number] =>
-      [`brand on ${fill}/80 over ${surface}`, contrast(rgb(theme, 'brand'), over(rgb(theme, fill), rgb(theme, surface), 0.8))]))
+    const pairs = [['brand', 'brand-soft'], ['brand', 'secondary'], ['status-error', 'destructive-soft']].flatMap(([text, fill]) => ['background', 'card', 'popover'].map((surface): [string, number] =>
+      [`${text} on ${fill}/80 over ${surface}`, contrast(rgb(theme, text), over(rgb(theme, fill), rgb(theme, surface), 0.8))]))
     expect(below(4.5, pairs)).toEqual([])
+  })
+
+  it('gives the red button the same light as the blue one', () => {
+    const apart = (a: string, b: string) => Math.abs(luminance(rgb(theme, a)) - luminance(rgb(theme, b)))
+    expect(apart('status-error', 'brand')).toBeLessThan(0.02)
+    expect(apart('destructive-soft', 'brand-soft')).toBeLessThan(0.02)
   })
 
   it('keeps the focus outline visible on every surface', () => {
@@ -124,7 +130,7 @@ const FIXED: [what: string, pattern: RegExp, allowed: string[]][] = [
     'hooks/useTextSelectionQuote.ts',
   ]],
   ['a Tailwind palette class', new RegExp(String.raw`-(?:(?:${PALETTE})-\d{2,3}|black|white)(?=[\s'"\`/\]!]|$)`), []],
-  ['red text in the color of a red fill', /\btext-destructive(?!-foreground)/, []],
+  ['a red of its own: the text is status-error, the fill destructive-soft', /\b(?:text|bg|border)-destructive(?!-soft)/, []],
   ['a hidden focus outline', /\boutline-(?:none|hidden)\b|\boutline:\s*none/, [
     // Code moves the focus here, or a parent shows it.
     'components/composer/HitlResponseBar.tsx', 'components/sessions/conversation.tsx',

@@ -7,7 +7,7 @@ import { Field, FormGroup2, noteId } from '@/components/settings/form-rows'
 import { ProviderDialog, providerName } from '@/components/settings/provider-dialog'
 import { NoticeBanner } from '@/components/setup/setup-banner'
 import { StatusIndicator } from '@/components/status-indicator'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { Select } from '@/components/ui/native-select'
 import { AGENT_CATALOG_KEY } from '@/hooks/room/useAgentCatalog'
 import { instanceSettingsQueryKey } from '@/hooks/useInstanceSettings'
@@ -156,12 +156,12 @@ export function ProviderPage() {
                   <b className="text-sm font-medium">{providerName(status.provider)}</b>
                   <StatusIndicator view={providerState(status)} className="gap-[7px] text-[13px]" />
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <ButtonRow className="justify-start">
                   {status.auth === 'oauth'
                     ? <Button variant={main} size="console" onClick={openWindow('steps')}>Sign in again</Button>
                     : <Button variant={main} size="console" onClick={openWindow('key')}>Replace key</Button>}
                   <Button ref={changeButton} variant="secondary" size="console" onClick={openWindow('steps')}>Change provider</Button>
-                </div>
+                </ButtonRow>
               </div>
             </FormGroup2>
             <FormGroup2 title="Models"><ModelFields key={`${status.provider}/${status.auth}/${changes}`} status={status} onSaved={saved} /></FormGroup2>

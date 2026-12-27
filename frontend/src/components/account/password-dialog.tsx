@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react'
 import { Loader2 } from 'lucide-react'
 import { FIELD_CLASS, Field, WINDOW_CLASS, noteId } from '@/components/settings/form-rows'
 import { PasswordInput } from '@/components/settings/password-input'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { accountErrorCode, accountErrorMessage, changePassword } from '@/lib/api/account'
 import { cn } from '@/lib/utils'
@@ -79,13 +79,13 @@ export function PasswordDialog({ email, onChanged, onClose, returnFocus }: {
           <p className="text-[13px] text-muted-foreground">
             Forgot your current password? Run <code>hybro owner reset-password</code> on the computer that runs Hybro.
           </p>
-          <div className="flex flex-wrap justify-end gap-2">
+          <ButtonRow>
             <Button type="button" variant="secondary" size="console" aria-disabled={saving} onClick={() => { if (!saving) onClose() }}>Cancel</Button>
             <Button type="submit" size="console" aria-disabled={saving}>
               {saving ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
               Change password
             </Button>
-          </div>
+          </ButtonRow>
         </form>
       </DialogContent>
     </Dialog>

@@ -2,7 +2,7 @@
 
 import Script from "next/script"
 import { useEffect, useRef, useState } from "react"
-import { Button } from "@/components/ui/button"
+import { Button, ButtonRow } from "@/components/ui/button"
 import { publicConfig } from "@/lib/config"
 
 const CONSENT_KEY = "cookie_consent"
@@ -94,10 +94,10 @@ export function CookieBanner() {
         </a>
         .
       </p>
-      <div className="mt-2 flex shrink-0 gap-2 sm:mt-0">
+      <ButtonRow className="mt-2 shrink-0 justify-start sm:mt-0">
         <Button variant="outline" size="console" onClick={decline}>Decline</Button>
         <Button size="console" onClick={accept}>Accept</Button>
-      </div>
+      </ButtonRow>
     </div>
   )
 }

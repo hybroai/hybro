@@ -11,7 +11,7 @@ import { DetailList } from '@/components/detail-list'
 import { FilterBox } from '@/components/filter-box'
 import { LoadError } from '@/components/load-error'
 import { WINDOW_CLASS } from '@/components/settings/form-rows'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDirectory } from '@/hooks/useDirectory'
@@ -76,12 +76,12 @@ function LogWindow({ entry, about, onClose, returnFocus }: { entry: LogEntry; ab
           className="grid-cols-[128px_minmax(0,1fr)] max-sm:grid-cols-[112px_minmax(0,1fr)] [&>dt]:wrap-anywhere"
           rows={rows.map(([label, value, code]): [string, ReactNode] => [label, code ? <span className="font-mono text-[12.5px]">{value}</span> : value])}
         />
-        <div className="flex flex-wrap justify-end gap-2">
+        <ButtonRow>
           <CopyButton value={rows.map(([label, value]) => `${label}: ${value}`).join('\n')} label="Copy">
             <Copy aria-hidden="true" />Copy
           </CopyButton>
           {about ? <Button asChild size="console"><Link href={about.href}>Open {about.kind.toLowerCase()}</Link></Button> : null}
-        </div>
+        </ButtonRow>
       </DialogContent>
     </Dialog>
   )

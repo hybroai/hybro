@@ -136,7 +136,7 @@ export function AddAgentDialog({ onClose, returnFocus }: { onClose: () => void; 
         {error ? <p role="alert" className="text-[13px] text-status-error">{error}</p> : null}
         {good ? <ConnectionTest url={found.url} card={found.card} /> : null}
 
-        <DialogFooter className="flex-row justify-end">
+        <DialogFooter>
           <Button variant="secondary" size="console" aria-disabled={busy === 'add'} onClick={() => { if (busy !== 'add') onClose() }}>Cancel</Button>
           <Button type="submit" form={form} size="console" aria-disabled={busy !== null}>
             {busy === 'check' || busy === 'add' ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}

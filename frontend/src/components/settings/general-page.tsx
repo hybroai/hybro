@@ -295,7 +295,7 @@ export function GeneralPage() {
       {changed.length ? (
         <section
           aria-label="Unsaved changes"
-          className="sticky bottom-[calc(var(--cookie-banner-height,0px)+16px)] z-10 flex max-w-[880px] items-center gap-2 rounded-[10px] bg-popover py-2.5 pr-2.5 pl-[18px] text-[13.5px] shadow-2xl max-md:flex-wrap"
+          className="sticky bottom-[calc(var(--cookie-banner-height,0px)+16px)] z-10 flex max-w-[880px] items-center gap-4 rounded-[10px] bg-popover py-2.5 pr-2.5 pl-[18px] text-[13.5px] shadow-2xl max-md:flex-wrap"
         >
           <div className="min-w-0 flex-1 max-md:basis-full" aria-live="polite">
             {errorCount ? <p className="text-status-error">{plural(errorCount, 'setting needs', 'settings need')} fixing before saving.</p> : (

@@ -436,7 +436,7 @@ describe('HitlResponseBar decisions', () => {
     renderBar([{ ...baseHitl, prompt: 'Share floor-plan.pdf with the client?' }], onSubmit)
 
     const reject = screen.getByRole('button', { name: 'Reject' })
-    expect(reject.className).toContain('bg-destructive')
+    expect(reject.className).toContain('bg-destructive-soft')
     fireEvent.click(reject)
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(
@@ -469,7 +469,7 @@ describe('HitlResponseBar decisions', () => {
       />,
     )
     const reject = screen.getByRole('button', { name: 'Reject' })
-    expect(reject.className).toContain('bg-destructive')
+    expect(reject.className).toContain('bg-destructive-soft')
     fireEvent.click(reject)
     fireEvent.click(await screen.findByRole('button', { name: 'Reject request' }))
     await waitFor(() => expect(onCancel).toHaveBeenCalledWith('hitl-1', 'interaction-1'))

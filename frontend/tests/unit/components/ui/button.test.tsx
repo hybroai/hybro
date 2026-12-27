@@ -5,9 +5,9 @@ import { Button } from '@/components/ui/button'
 afterEach(cleanup)
 
 describe('Button variants', () => {
-  it('fills destructive with red under white text', () => {
+  it('draws destructive as the main button, in red', () => {
     render(<Button variant="destructive">Delete</Button>)
-    expect(screen.getByRole('button', { name: 'Delete' })).toHaveClass('bg-destructive', 'text-destructive-foreground')
+    expect(screen.getByRole('button', { name: 'Delete' })).toHaveClass('bg-destructive-soft', 'text-status-error', 'hover:bg-destructive-soft/80')
   })
 
   it('fills secondary without a line around it', () => {

@@ -31,7 +31,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import {
@@ -234,7 +234,7 @@ function RecoveryState({
             </p>
           ) : null}
         </div>
-        <div className="flex shrink-0 flex-wrap gap-2">
+        <ButtonRow className="shrink-0 justify-start">
           {state === 'delivery_uncertain' && onRefresh ? (
             <Button type="button" variant="outline" disabled={working} onClick={() => run(onRefresh)}>
               <RefreshCw data-icon="inline-start" aria-hidden="true" />
@@ -246,7 +246,7 @@ function RecoveryState({
               Cancel request
             </Button>
           ) : null}
-        </div>
+        </ButtonRow>
       </CardContent>
     </Card>
   )
@@ -654,7 +654,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
           {submissionError ? (
             <p className="text-sm text-status-error" role="alert">{submissionError}</p>
           ) : null}
-          <div className="flex items-center justify-end gap-2">
+          <ButtonRow>
             <Button type="button" variant="destructive" disabled={submitting} onClick={event => decide(event, decline)}>
               {decline}
             </Button>
@@ -664,7 +664,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
               ) : null}
               {accept}
             </Button>
-          </div>
+          </ButtonRow>
         </div>
       </section>
     )
@@ -762,7 +762,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
             <p className="text-sm text-status-error" role="alert">{submissionError}</p>
           ) : null}
 
-          <div className="flex flex-wrap items-center gap-2">
+          <ButtonRow className="justify-start">
             {onCancel ? (
               <AlertDialog>
                 <AlertDialogTrigger asChild>
@@ -789,7 +789,7 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
                 </AlertDialogContent>
               </AlertDialog>
             ) : null}
-            <div className="ml-auto flex items-center gap-2">
+            <ButtonRow className="ml-auto">
               {ordered.length > 1 ? (
                 <QuestionnairePrevious variant="ghost" disabled={submitting || currentIndex === 0}>
                   Back
@@ -812,8 +812,8 @@ export function HitlResponseBar({ hitls, onSubmit, onCancel, onRefresh, whole = 
                   <ArrowRight data-icon="inline-end" aria-hidden="true" />
                 </QuestionnaireNext>
               )}
-            </div>
-          </div>
+            </ButtonRow>
+          </ButtonRow>
         </div>
       </Questionnaire>
     </section>

@@ -14,7 +14,7 @@ import { LineTabs } from '@/components/line-tabs'
 import { LoadError } from '@/components/load-error'
 import { PageShell } from '@/components/page-shell'
 import { StatusIndicator } from '@/components/status-indicator'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { closeSession, deleteSession, type SessionRecord } from '@/lib/api/session'
 import { recordKey, stepsKey, useSessionConversation } from '@/hooks/useSessionConversation'
@@ -280,7 +280,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
             <li><Clock aria-hidden="true" /><time dateTime={data.last_activity_at} title={formatSessionTime(data.last_activity_at)}>{ago}</time></li>
           </ul>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <ButtonRow className="justify-start">
           {data.status === 'open' ? (
             <ConfirmDialog
               trigger={<Button variant="secondary" size="console">Close session</Button>}
@@ -293,7 +293,7 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
           ) : null}
           <CopyButton value={`${origin}${routes.session(sessionId)}`} label="Copy link"><Link2 aria-hidden="true" />Copy link</CopyButton>
           {held ? <Button size="console" onClick={() => goTo(held.step_id)}>Review request</Button> : null}
-        </div>
+        </ButtonRow>
         {/* Out of flow in the gap under the head, so it never moves the messages. */}
         {steps.isError && steps.data ? (
           <p role="status" className="absolute top-full right-0 mt-0.5 text-xs text-muted-foreground">Couldn&apos;t refresh. Retrying.</p>

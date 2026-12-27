@@ -5,6 +5,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { XIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { ButtonRow } from "@/components/ui/button"
 
 function Dialog({
   ...props
@@ -90,17 +91,8 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="dialog-footer"
-      className={cn(
-        "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
-        className
-      )}
-      {...props}
-    />
-  )
+function DialogFooter(props: React.ComponentProps<typeof ButtonRow>) {
+  return <ButtonRow data-slot="dialog-footer" {...props} />
 }
 
 function DialogTitle({

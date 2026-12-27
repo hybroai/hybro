@@ -22,8 +22,7 @@
   --color-muted-foreground: hsl(var(--color-muted-foreground));
   --color-accent: hsl(var(--color-accent));
   --color-accent-foreground: hsl(var(--color-accent-foreground));
-  --color-destructive: hsl(var(--color-destructive));
-  --color-destructive-foreground: hsl(var(--color-destructive-foreground));
+  --color-destructive-soft: hsl(var(--color-destructive-soft));
   --color-border: hsl(var(--color-border));
   --color-input: hsl(var(--color-input));
   --color-ring: hsl(var(--color-ring));
@@ -85,9 +84,8 @@
   --color-muted-foreground: 40 3.4% 34.5%;
   --color-accent: 40 14.3% 91.8%;
 
-  /* Red fill of a button that removes or refuses. Red text is status-error. */
-  --color-destructive: 1.3 56.3% 49.4%;
-  --color-destructive-foreground: 0 0% 100%;
+  /* Fills a button that deletes or rejects, as light as brand-soft. Its text is status-error. */
+  --color-destructive-soft: 4.8 43.9% 88.8%;
   --color-border: 37.5 12.5% 87.5%;
   --color-ring: 191.4 81% 26.9%;
   /* The logo's blue: what is selected, and the text of buttons. The soft one fills the main button. */
@@ -153,9 +151,8 @@
   --color-muted-foreground: 60 0.6% 66.9%;
   --color-accent: 60 1.2% 16.7%;
 
-  /* Red fill of a button that removes or refuses. Red text is status-error. */
-  --color-destructive: 1.3 56.3% 49.4%;
-  --color-destructive-foreground: 0 0% 100%;
+  /* Fills a button that deletes or rejects, as light as brand-soft. Its text is status-error. */
+  --color-destructive-soft: 0 17.1% 21.8%;
   --color-border: 60 1.1% 18.6%;
   --color-ring: 191.1 73% 72.4%;
   --color-brand: 186 62% 52%;

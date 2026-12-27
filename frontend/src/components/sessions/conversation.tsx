@@ -4,7 +4,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Mouse
 import { Check, X } from 'lucide-react'
 import { MarkdownContent } from '@/components/markdown-content'
 import { StatusIndicator } from '@/components/status-indicator'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { ApiError } from '@/lib/api-client'
 import { answerSessionQuestion, type SessionClient, type SessionStep } from '@/lib/api/session'
 import { useAuth } from '@/lib/auth'
@@ -125,7 +125,7 @@ export function RuleDecision({ sessionId, questionId, onAnswer, onEnd, refresh }
   return (
     <>
       {failed ? <p role="alert" className="mt-2 text-status-error">Hybro couldn&apos;t confirm your answer. Try again.</p> : null}
-      <div className="mt-2.5 flex flex-wrap justify-end gap-2">
+      <ButtonRow className="mt-2.5">
         {/* `aria-disabled` and not `disabled`, which drops the keyboard focus. */}
         <Button variant="destructive" size="console" className="w-[104px]" aria-disabled={off} onClick={event => { void decide(event, 'refuse') }}>
           <X aria-hidden="true" />Refuse
@@ -133,7 +133,7 @@ export function RuleDecision({ sessionId, questionId, onAnswer, onEnd, refresh }
         <Button size="console" className="w-[104px]" aria-disabled={off} onClick={event => { void decide(event, 'approve') }}>
           <Check aria-hidden="true" />Approve
         </Button>
-      </div>
+      </ButtonRow>
     </>
   )
 }

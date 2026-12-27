@@ -18,7 +18,7 @@ const buttonVariants = cva(
         ghost:
           "text-muted-foreground hover:bg-accent hover:text-foreground",
         destructive:
-          "bg-destructive text-destructive-foreground hover:brightness-90",
+          "bg-destructive-soft text-status-error hover:bg-destructive-soft/80",
         link: "text-link underline-offset-4 hover:underline",
       },
       size: {
@@ -58,4 +58,9 @@ function Button({
   )
 }
 
-export { Button, buttonVariants }
+/** Text buttons beside each other, at the right. Without room for all they go below each other, just as far apart. */
+function ButtonRow({ className, ...props }: React.ComponentProps<"div">) {
+  return <div className={cn("flex flex-wrap items-center justify-end gap-4", className)} {...props} />
+}
+
+export { Button, ButtonRow, buttonVariants }
