@@ -172,6 +172,7 @@ describe('the list', () => {
     await loaded()
     expect(screen.queryByRole('columnheader', { name: 'Last 30 days' })).toBeNull()
     expect(screen.getByText("The figures couldn't load.")).toBeInTheDocument()
+    expect(screen.queryByText(/^None/)).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(refetchUsage).toHaveBeenCalled()
   })
