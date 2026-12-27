@@ -154,7 +154,7 @@ function AgentResponseDetailHeader({
           {profileAgentId ? (
             <Link
               href={routes.agent(profileAgentId)}
-              className="hover:underline truncate"
+              className="truncate text-link hover:underline"
             >
               {detail.agentName}
             </Link>
@@ -168,7 +168,7 @@ function AgentResponseDetailHeader({
             />
           )}
           <span
-            className="conversation-detail-status-pill ml-auto"
+            className="ml-auto shrink-0 text-[13px]"
             role="status"
             aria-label={detail.display.ariaLabel}
           >
@@ -177,7 +177,7 @@ function AgentResponseDetailHeader({
           <button
             type="button"
             aria-label="Close agent response"
-            className="conversation-detail-close-button shrink-0"
+            className="conversation-detail-close-button"
             onClick={onClose}
           >
             <X className="h-4 w-4" />

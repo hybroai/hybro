@@ -126,8 +126,7 @@ export function AgentIndex({
       style={{ overflowAnchor: 'none' }}
     >
       <CollapsibleTrigger
-        className="flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors hover:bg-accent"
-        style={{ borderColor: 'var(--conversation-border-subtle)', color: 'var(--conversation-text-secondary)' }}
+        className="flex min-h-7 items-center gap-[7px] text-left text-[13px] text-muted-foreground transition-colors hover:text-foreground max-md:min-h-11"
         aria-label={`${summary}, expandable`}
       >
         <ChevronRight className={cn('h-4 w-4 shrink-0 transition-transform', expanded && 'rotate-90')} />

@@ -326,8 +326,8 @@ function ChatPageContent() {
                         {/* Separator */}
                         <div className="flex items-center gap-3 px-4 mb-6">
                             <div className="flex-1 h-px bg-border/60" />
-                            <span className="text-xs font-medium text-muted-foreground tracking-wide uppercase">
-                                Featured Use Cases
+                            <span className="text-xs text-muted-foreground">
+                                Featured use cases
                             </span>
                             <div className="flex-1 h-px bg-border/60" />
                         </div>

@@ -1,7 +1,7 @@
 import React from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { render, screen, within } from '../../../utils/test-utils'
+import { cleanup, render, screen, within } from '../../../utils/test-utils'
 import { AgentResponseDetailPane } from '@/components/conversation/AgentResponseDetailPane'
 import type { AgentResponseDetail } from '@/lib/selectors/conversation-types'
 import { TASK_STATE } from '@/lib/types/sse'
@@ -59,6 +59,18 @@ describe('AgentResponseDetailPane', () => {
     expect(screen.queryByText('help me research a2a agents')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Report' })).toBeInTheDocument()
     expect(screen.getByText('A2A findings.')).toBeInTheDocument()
+  })
+
+  it('links the name to the page of the agent, and only writes the name of a part of Hybro', () => {
+    cleanup()
+    render(<AgentResponseDetailPane detail={detail} onClose={vi.fn()} />)
+    const name = screen.getByText('Researcher Alex')
+    expect(name).toHaveAttribute('href', '/agents/researcher-1')
+    expect(name).toHaveClass('text-link')
+    cleanup()
+    render(<AgentResponseDetailPane detail={{ ...detail, agentId: undefined, agentName: 'Someone' }} onClose={vi.fn()} />)
+    expect(screen.queryByRole('link', { name: 'Someone' })).not.toBeInTheDocument()
+    expect(screen.getByText('Someone')).not.toHaveClass('text-link')
   })
 
   it('groups A2A text before data while preserving order within each type', async () => {

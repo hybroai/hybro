@@ -42,7 +42,8 @@ describe("UseCaseCard", () => {
 
   it('renders "New" tag when tag is "new"', () => {
     const { container } = render(<UseCaseCard template={template} catalog={catalog} onClick={vi.fn()} />)
-    expect(within(container).getByText("New")).toBeDefined()
+    expect(within(container).getByText("New").className).not.toContain("uppercase")
+    expect(within(container).getByRole("button").classList.contains("border")).toBe(false)
   })
 
   it('does not render tag when tag is null', () => {
