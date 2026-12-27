@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Component, Pencil, Trash2 } from 'lucide-react'
+import { Component, MessageCircle, Pencil, Trash2 } from 'lucide-react'
 import { ActionsMenu } from '@/components/actions-menu'
 import { WIDE_DETAILS } from '@/components/clients/client-details'
 import { DetailList } from '@/components/detail-list'
@@ -11,8 +11,7 @@ import { LineTabs } from '@/components/line-tabs'
 import { LoadError } from '@/components/load-error'
 import { PageSection, PageShell } from '@/components/page-shell'
 import { SessionsTable } from '@/components/sessions/sessions-table'
-import { Button } from '@/components/ui/button'
-import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useGroupChat } from '@/hooks/useAgentChat'
 import { useGroupRows } from '@/hooks/useGroupRows'
@@ -90,16 +89,15 @@ export function GroupPage({ groupId }: { groupId: string }) {
         <div className="flex min-w-0 flex-1 gap-3.5">
           <span className="inline-flex size-[46px] shrink-0 items-center justify-center rounded-[11px] bg-secondary/70"><Component aria-hidden="true" className="size-[22px]" /></span>
           <div className="flex min-w-0 flex-col gap-1 text-[13px] text-muted-foreground">
-            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 text-foreground">
-              <h1 className="min-w-0 font-title text-[29px] leading-tight wrap-anywhere">{group.name}</h1>
-              {isOnline(row) ? <Button size="console" onClick={() => chat(group)}>Chat</Button> : null}
-            </div>
+            <h1 className="font-title text-[29px] leading-tight text-foreground wrap-anywhere">{group.name}</h1>
             <p>{groupSize(row)}</p>
             {description ? <p className="wrap-anywhere">{description}</p> : null}
           </div>
         </div>
         <ActionsMenu button={menu} name={group.name}>
+          {isOnline(row) ? <DropdownMenuItem onSelect={() => chat(group)}><MessageCircle aria-hidden="true" />Chat</DropdownMenuItem> : null}
           <DropdownMenuItem onSelect={() => setOpen({ action: 'edit', row })}><Pencil aria-hidden="true" />Edit</DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={() => setOpen({ action: 'delete', row })}><Trash2 aria-hidden="true" />Delete</DropdownMenuItem>
         </ActionsMenu>
       </header>

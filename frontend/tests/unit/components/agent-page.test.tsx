@@ -29,6 +29,7 @@ vi.mock('@/hooks/useSessions', () => ({
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import { toast } from 'sonner'
+import { menuLines } from '../../utils/menu-lines'
 import { AgentPage } from '@/components/agents/agent-page'
 import { useRoomUiStore } from '@/stores/room-ui-store'
 
@@ -51,7 +52,7 @@ const menu = () => screen.queryByRole('button', { name: 'Actions for Test Agent'
 /** Opens the menu of the page and gives back what it offers. */
 async function openMenu() {
   await userEvent.click(await screen.findByRole('button', { name: 'Actions for Test Agent' }))
-  return screen.getAllByRole('menuitem').map(item => item.textContent)
+  return menuLines()
 }
 const card = (name: string) => screen.getByRole('region', { name })
 
@@ -115,7 +116,7 @@ describe('AgentPage', () => {
 
   it('starts a chat, plain or with an example', async () => {
     render(page())
-    expect(await openMenu()).toEqual(['Chat', 'Delete'])
+    expect(await openMenu()).toEqual(['Chat', '-', 'Delete'])
     await userEvent.click(screen.getByRole('menuitem', { name: 'Chat' }))
     expect(useRoomUiStore.getState().pendingChatHandoff).toEqual({ draft: '', seedAgents: [AGENT] })
     await userEvent.click(screen.getByRole('button', { name: 'Test the login page.' }))
@@ -282,7 +283,7 @@ describe('AgentPage', () => {
     await confirmDelete()
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The agent couldn't be deleted. Try again."))
     expect(nav.replace).not.toHaveBeenCalled()
-    expect(await openMenu()).toEqual(['Chat', 'Delete'])
+    expect(await openMenu()).toEqual(['Chat', '-', 'Delete'])
     expect(screen.getByRole('menuitem', { name: 'Delete' })).not.toHaveAttribute('aria-disabled')
   })
 })

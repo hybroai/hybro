@@ -15,7 +15,7 @@ import { PageShell } from '@/components/page-shell'
 import { SessionsTable } from '@/components/sessions/sessions-table'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
-import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAgentChat } from '@/hooks/useAgentChat'
 import { useAgentRows } from '@/hooks/useAgentRows'
@@ -147,6 +147,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
         {online || mayDelete ? (
           <ActionsMenu button={menu} name={name}>
             {online ? <DropdownMenuItem onSelect={() => chat(agent)}><MessageCircle aria-hidden="true" />Chat</DropdownMenuItem> : null}
+            {online && mayDelete ? <DropdownMenuSeparator /> : null}
             {mayDelete ? <DropdownMenuItem variant="destructive" disabled={removing} onSelect={() => setAsking(true)}><Trash2 aria-hidden="true" />Delete</DropdownMenuItem> : null}
           </ActionsMenu>
         ) : null}

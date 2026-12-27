@@ -29,6 +29,7 @@ vi.mock('@/hooks/useSessions', () => ({
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import { toast } from 'sonner'
+import { menuLines } from '../../utils/menu-lines'
 import { GroupPage } from '@/components/groups/group-page'
 import { useRoomUiStore } from '@/stores/room-ui-store'
 
@@ -107,7 +108,6 @@ describe('the page of a group', () => {
     nav.query = ''
     rerender(<GroupPage groupId="g3" />)
     expect(region('Agents')).toHaveTextContent('No agents. Edit the group to add some.')
-    expect(screen.queryByRole('button', { name: 'Chat' })).toBeNull()
   })
 
   it('says that a large group shows the sessions of its first 100 agents', async () => {
@@ -119,17 +119,21 @@ describe('the page of a group', () => {
     expect((data.asked.at(-1)?.filters.agentIds as string[])).toHaveLength(100)
   })
 
-  it('starts a chat with the group only when one of its agents is online', async () => {
+  it('starts a chat with the group from its menu, only when one of its agents is online', async () => {
     serveGroups()
     const { unmount } = render(<GroupPage groupId="g 1" />)
     await title()
-    await userEvent.click(screen.getByRole('button', { name: 'Chat' }))
+    expect(screen.queryByRole('button', { name: 'Chat' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Finance' }))
+    expect(menuLines()).toEqual(['Chat', 'Edit', '-', 'Delete'])
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Chat' }))
     expect(useRoomUiStore.getState().pendingChatHandoff).toEqual({ draft: '', seedGroup: FINANCE })
     expect(nav.push).toHaveBeenCalledWith('/chat')
     unmount()
     render(<GroupPage groupId="g2" />)
     await title('Travel')
-    expect(screen.queryByRole('button', { name: 'Chat' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Travel' }))
+    expect(menuLines()).toEqual(['Edit', '-', 'Delete'])
     expect(document.body.textContent).not.toContain('hybro-use-case')
   })
 

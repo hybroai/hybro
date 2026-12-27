@@ -13,7 +13,7 @@ import { LoadError } from '@/components/load-error'
 import { PageSection, PageShell } from '@/components/page-shell'
 import { SessionsTable } from '@/components/sessions/sessions-table'
 import { StatusIndicator } from '@/components/status-indicator'
-import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useClients } from '@/hooks/useClients'
 import { usePageTab } from '@/hooks/usePageTab'
@@ -37,6 +37,7 @@ function ClientMenu({ button, client, onAction }: { button: Ref<HTMLButtonElemen
       {client.has_token ? (
         <>
           <DropdownMenuItem onSelect={() => onAction('rotate')}><RefreshCw aria-hidden="true" />Rotate token</DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={() => onAction('revoke')}><Ban aria-hidden="true" />Revoke</DropdownMenuItem>
         </>
       ) : null}

@@ -32,6 +32,7 @@ vi.mock('@/hooks/useSessions', () => ({
   },
 }))
 
+import { menuLines } from '../../utils/menu-lines'
 import { ClientPage } from '@/components/clients/client-page'
 
 const NOW = Date.parse('2026-12-26T10:00:00Z')
@@ -196,11 +197,11 @@ describe('what can be done with a client', () => {
     const user = userEvent.setup()
     await open(client)
     await user.click(screen.getByRole('button', { name: `Actions for ${client.name}` }))
-    return (await screen.findAllByRole('menuitem')).map(item => item.textContent)
+    return menuLines()
   }
 
   it('is Rename, Rotate token and Revoke, and only Rename once revoked', async () => {
-    expect(await actions(CI)).toEqual(['Rename', 'Rotate token', 'Revoke'])
+    expect(await actions(CI)).toEqual(['Rename', 'Rotate token', '-', 'Revoke'])
     cleanup()
     expect(await actions(OLD)).toEqual(['Rename'])
   })

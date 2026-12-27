@@ -1430,8 +1430,8 @@ nothing else has it. When another pane opened, that one keeps it.
 `GroupPage` (`/groups/[id]`) has two tabs: "Overview" with its agents, and "Sessions", the
 sessions its members had in the last 30 days (`GET /sessions` with an `agent_id`
 for each of the first 100 members). Without members it sends no such request,
-because one without `agent_id` lists every session. Its menu has Edit and
-Delete.
+because one without `agent_id` lists every session. Its menu has Chat while
+a member is online, Edit and Delete.
 
 The windows (`group-windows.tsx`) create, edit and delete a group, on these
 pages and from the group picker of Chat and Room. They write through

@@ -124,7 +124,8 @@ test('the row, the side pane and the page of a group agree', async ({ page }) =>
 
 test('a chat starts with the group', async ({ page }) => {
   await open(page, '/groups/g1')
-  await page.getByRole('button', { name: 'Chat', exact: true }).click()
+  await page.getByRole('button', { name: 'Actions for Engineering' }).click()
+  await page.getByRole('menuitem', { name: 'Chat' }).click()
   await expect(page).toHaveURL('/chat')
   await expect(page.getByRole('main').getByRole('button', { name: 'Engineering' })).toBeVisible()
 })
