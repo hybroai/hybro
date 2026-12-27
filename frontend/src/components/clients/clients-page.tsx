@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { ShieldAlert } from 'lucide-react'
 import { REQUIREMENT_SWITCH_ID, RequirementSwitch } from '@/components/connect/token-requirement'
 import { ColumnHeader, DataRow, SortHeader } from '@/components/data-table'
@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useClients, useTokenRequirement } from '@/hooks/useClients'
 import { useSessionUsage } from '@/hooks/useSessionUsage'
+import { useUrlState } from '@/hooks/useUrlState'
 import type { ClientView } from '@/lib/api/clients'
 import { routes } from '@/lib/routes'
 import { formatAgo } from '@/lib/session-format'
@@ -105,6 +106,9 @@ function ClientRow({ client, now, selected, onQuickview }: { client: Row; now: n
   )
 }
 
+const parseAddress = (params: URLSearchParams) => ({ add: params.get('add') === '1' })
+const writeAddress = ({ add }: { add: boolean }) => (add ? 'add=1' : '')
+
 /** The programs that send work, and whether they need a token. */
 export function ClientsPage() {
   // Read often, so that "Not connected yet" changes while the owner looks.
@@ -113,6 +117,9 @@ export function ClientsPage() {
   const requirement = useTokenRequirement().data
   const [state, setState] = useState<ListState>({ q: '', status: '', sort: 'used', dir: 'desc' })
   const update = (patch: Partial<ListState>) => setState(last => ({ ...last, ...patch }))
+  // Once is enough: Back or a reload does not open the window again.
+  const [{ add }, setAddress] = useUrlState(parseAddress, writeAddress)
+  useEffect(() => { if (add) setAddress({ add: false }) }, [add, setAddress])
   const all = data?.clients
   const rows = useMemo(() => applyListState(
     (all ?? []).map(client => ({ ...client, sessions: clientFigures(usage.data, client.client_id)?.sessions })), state,
@@ -147,7 +154,7 @@ export function ClientsPage() {
 
   return (
     <div className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-3.5 max-md:pt-5">
-      <PageHeader title="Clients" description="The programs that send work to your agents. Each has its own token." action={<CreateClient />} />
+      <PageHeader title="Clients" description="The programs that send work to your agents. Each has its own token." action={<CreateClient asked={add} />} />
       {requirement && !requirement.required ? (
         <div className="flex max-w-[880px] items-center gap-3 rounded-[10px] bg-status-warning-soft py-2.5 pr-2.5 pl-4 text-[13.5px] text-status-warning max-md:flex-wrap">
           <ShieldAlert aria-hidden="true" className="size-[17px] shrink-0" />

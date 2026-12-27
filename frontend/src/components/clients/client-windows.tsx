@@ -107,9 +107,14 @@ function CreateWindow({ onClose, returnFocus }: Opened) {
   )
 }
 
-/** The button that creates a client, with its window. */
-export function CreateClient() {
-  const [open, setOpen] = useState(false)
+/** The button that creates a client, with its window. `asked` only opens it: the window can show a token once, so nothing else closes it. */
+export function CreateClient({ asked = false }: { asked?: boolean }) {
+  const [open, setOpen] = useState(asked)
+  const [before, setBefore] = useState(asked)
+  if (asked !== before) {
+    setBefore(asked)
+    if (asked) setOpen(true)
+  }
   const id = useId()
   return (
     <>

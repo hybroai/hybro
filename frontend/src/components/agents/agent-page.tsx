@@ -120,7 +120,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
     <PageShell parent={PARENT} title={name}>
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex min-w-0 flex-1 gap-3.5">
-          <AgentAvatar agentId={agentId} large />
+          <AgentAvatar agentId={agentId} size="large" />
           <div className="flex min-w-0 flex-col gap-1 text-[13px] text-muted-foreground">
             <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 text-foreground">
               <h1 className="min-w-0 font-title text-[29px] leading-tight wrap-anywhere">{name}</h1>

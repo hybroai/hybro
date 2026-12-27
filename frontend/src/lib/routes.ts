@@ -26,6 +26,8 @@ export const routes = {
   /** The agents list with the window "Add agent". */
   addAgent: '/agents?add=1',
   clients: '/clients',
+  /** The clients list with the window "Create client". */
+  addClient: '/clients?add=1',
   client: (id: string) => withId('/clients', id),
   connect: '/connect',
   /** Connect at the tab of one program. */
@@ -35,4 +37,5 @@ export const routes = {
   settingsModelProvider: '/settings/model-provider',
   settingsConfiguration: '/settings/configuration',
   settingsSystem: '/settings/system',
+  logs: '/settings/system?tab=logs',
 } as const
