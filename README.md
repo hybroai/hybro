@@ -34,7 +34,7 @@ agents or orchestrators. It brings them together.
 **Bring any agent. Connect across ecosystems. Work together.**
 
 <p align="center">
-  <img src="assets/screenshots/chat-demo.gif" alt="One Hybro chat request planning a Tokyo trip: the Travel Planner, Weather, and Image Generator Agents run in parallel and return an itinerary, forecast, and poster" width="800">
+  <img src="assets/screenshots/hybro-between-agents.gif" alt="Claude Code, a support desk and a team assistant drop tasks in Hybro, which calls agents on several computers and servers. The owner approves a $48 refund and rejects a $4,900 flight, and the Sessions page lists every task" width="800">
 </p>
 
 ## Quick start
