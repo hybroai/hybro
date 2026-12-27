@@ -151,7 +151,7 @@ export function SessionsTable({ list, rows: given, sort, partial = false, empty,
         <Button
           variant="secondary"
           size="console"
-          className="w-fit aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          className="w-fit"
           aria-disabled={list.isShowingMore}
           onClick={() => { if (!list.isShowingMore) void list.showMore() }}
         >

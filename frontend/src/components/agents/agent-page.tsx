@@ -7,13 +7,13 @@ import { MessageCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { errorRate, FigureCard, finishedNote } from '@/components/figure-card'
+import { LineTabs } from '@/components/line-tabs'
 import { LoadError } from '@/components/load-error'
 import { PageShell } from '@/components/page-shell'
 import { SessionsTable } from '@/components/sessions/sessions-table'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useAgentChat } from '@/hooks/useAgentChat'
 import { useAgentRows } from '@/hooks/useAgentRows'
 import { usePageTab } from '@/hooks/usePageTab'
@@ -114,7 +114,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
   const docs = agent.documentation_url
   const figures = usage.data ? usage.data.agents.find(({ agent_id: id }) => id === agentId) ?? { sessions: 0, finished: 0, failed: 0, last_session_at: null } : null
   const newest = applySessionListState(sessions.sessions, DEFAULT_SESSION_LIST_STATE).at(0)
-  const tabs = [['overview', 'Overview'], ['sessions', figures ? `Sessions (${figures.sessions})` : 'Sessions']]
+  const tabs = [{ id: 'overview', label: 'Overview' }, { id: 'sessions', label: figures ? `Sessions (${figures.sessions})` : 'Sessions' }]
 
   return (
     <PageShell parent={PARENT} title={name}>
@@ -153,74 +153,70 @@ export function AgentPage({ agentId }: { agentId: string }) {
         ) : null}
       </header>
 
-      <Tabs value={tab} onValueChange={setTab} className="gap-6">
-        <TabsList variant="line" aria-label="Sections" className="w-full justify-start gap-[22px] border-b p-0 group-data-[orientation=horizontal]/tabs:h-auto">
-          {tabs.map(([value, label]) => (
-            <TabsTrigger
-              key={value}
-              value={value}
-              className="h-auto flex-none rounded-none px-0 pt-2 pb-2.5 text-[13.5px] font-normal group-data-[orientation=horizontal]/tabs:after:-bottom-px max-md:min-h-11"
-            >
-              {label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-
-        <TabsContent value="overview" className="@container flex flex-col gap-[34px]">
-          {usage.isError && !figures ? <LoadError onRetry={() => { void usage.refetch() }}>The figures couldn&apos;t load.</LoadError> : (
-            <div className="grid gap-4 @min-[640px]:grid-cols-3">
-              {!figures ? Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-[122px] rounded-xl" />) : (
-                <>
-                  <FigureCard title="Sessions" info="Sessions that had activity in the last 30 days." value={figures.sessions} note="Last 30 days" />
-                  <FigureCard
-                    title="Error rate"
-                    info="The share of the sessions an agent finished work in where one of its messages failed."
-                    value={errorRate(figures.finished, figures.failed) ?? '—'}
-                    note={finishedNote(figures.finished, figures.failed)}
-                  />
-                  <FigureCard
-                    title="Last used"
-                    value={figures.last_session_at ? <time dateTime={figures.last_session_at}>{formatAgo(figures.last_session_at, usage.dataUpdatedAt)}</time> : '—'}
-                    note={figures.last_session_at ? newest && <span className="block truncate">{sessionName(newest)}</span> : NOT_USED}
-                  />
-                </>
-              )}
-            </div>
-          )}
-          {agent.skills.length ? (
-            <section aria-labelledby="skills">
-              <h2 id="skills" className="mb-2 text-[15px] font-medium">What it can do</h2>
-              {online && agent.skills.some(skill => skill.examples.length) ? <p className="text-[13px] text-muted-foreground">Pick an example to try it in a chat.</p> : null}
-              <ul className="divide-y text-[13.5px]">
-                {agent.skills.map(({ id, name: skill, description, examples: [example] }) => (
-                  <li key={id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 py-3">
-                    <div className="min-w-0 flex-[1_1_240px] wrap-anywhere">
-                      <h3 className="font-normal">{skill}</h3>
-                      {description ? <p className="text-[13px] text-muted-foreground">{description}</p> : null}
-                    </div>
-                    {online && example ? (
-                      <Button variant="outline" size="console" className="max-w-full font-normal" onClick={() => chat(agent, example)}>
-                        <MessageCircle aria-hidden="true" /><span className="truncate">{example}</span>
-                      </Button>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
+      <LineTabs
+        label="Sections"
+        tabs={tabs}
+        value={tab}
+        onChange={setTab}
+        className={tab === 'overview' ? '@container flex flex-col gap-[34px] pt-6' : 'flex flex-col gap-4 pt-6'}
+      >
+        {tab === 'overview' ? (
+          <>
+            {usage.isError && !figures ? <LoadError onRetry={() => { void usage.refetch() }}>The figures couldn&apos;t load.</LoadError> : (
+              <div className="grid gap-4 @min-[640px]:grid-cols-3">
+                {!figures ? Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-[122px] rounded-xl" />) : (
+                  <>
+                    <FigureCard title="Sessions" info="Sessions that had activity in the last 30 days." value={figures.sessions} note="Last 30 days" />
+                    <FigureCard
+                      title="Error rate"
+                      info="The share of the sessions an agent finished work in where one of its messages failed."
+                      value={errorRate(figures.finished, figures.failed) ?? '—'}
+                      note={finishedNote(figures.finished, figures.failed)}
+                    />
+                    <FigureCard
+                      title="Last used"
+                      value={figures.last_session_at ? <time dateTime={figures.last_session_at}>{formatAgo(figures.last_session_at, usage.dataUpdatedAt)}</time> : '—'}
+                      note={figures.last_session_at ? newest && <span className="block truncate">{sessionName(newest)}</span> : NOT_USED}
+                    />
+                  </>
+                )}
+              </div>
+            )}
+            {agent.skills.length ? (
+              <section aria-labelledby="skills">
+                <h2 id="skills" className="mb-2 text-[15px] font-medium">What it can do</h2>
+                {online && agent.skills.some(skill => skill.examples.length) ? <p className="text-[13px] text-muted-foreground">Pick an example to try it in a chat.</p> : null}
+                <ul className="divide-y text-[13.5px]">
+                  {agent.skills.map(({ id, name: skill, description, examples: [example] }) => (
+                    <li key={id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 py-3">
+                      <div className="min-w-0 flex-[1_1_240px] wrap-anywhere">
+                        <h3 className="font-normal">{skill}</h3>
+                        {description ? <p className="text-[13px] text-muted-foreground">{description}</p> : null}
+                      </div>
+                      {online && example ? (
+                        <Button variant="outline" size="console" className="max-w-full font-normal" onClick={() => chat(agent, example)}>
+                          <MessageCircle aria-hidden="true" /><span className="truncate">{example}</span>
+                        </Button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+            <AgentRule agentId={agentId} />
+            <section aria-labelledby="technical">
+              <h2 id="technical" className="mb-2 text-[15px] font-medium">Technical details</h2>
+              <TechnicalDetails agent={agent} className={TABLE} />
+              {agent.source === 'local' ? <p className="mt-3 text-[13px] text-muted-foreground">Hybro removes a local agent by itself after it has been stopped for a while.</p> : null}
             </section>
-          ) : null}
-          <AgentRule agentId={agentId} />
-          <section aria-labelledby="technical">
-            <h2 id="technical" className="mb-2 text-[15px] font-medium">Technical details</h2>
-            <TechnicalDetails agent={agent} className={TABLE} />
-            {agent.source === 'local' ? <p className="mt-3 text-[13px] text-muted-foreground">Hybro removes a local agent by itself after it has been stopped for a while.</p> : null}
-          </section>
-        </TabsContent>
-
-        <TabsContent value="sessions" className="flex flex-col gap-4">
-          <SessionsTable list={sessions} empty="No client has used it in the last 30 days." focusFallback={() => document.querySelector<HTMLElement>('[role=tab][data-state=active]')} />
-          <Link href={routes.sessionsWith({ agent: agentId })} className={`w-fit text-[13.5px] ${LINK}`}>All sessions with this agent</Link>
-        </TabsContent>
-      </Tabs>
+          </>
+        ) : (
+          <>
+            <SessionsTable list={sessions} empty="No client has used it in the last 30 days." focusFallback={() => document.querySelector<HTMLElement>('[role=tab][data-state=active]')} />
+            <Link href={routes.sessionsWith({ agent: agentId })} className={`w-fit text-[13.5px] ${LINK}`}>All sessions with this agent</Link>
+          </>
+        )}
+      </LineTabs>
     </PageShell>
   )
 }

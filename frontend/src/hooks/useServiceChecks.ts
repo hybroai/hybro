@@ -1,9 +1,9 @@
 'use client'
 
 import { useQuery } from '@tanstack/react-query'
-import { useMcpStatus } from '@/hooks/useMcpStatus'
 import { getAuthStatus } from '@/lib/api/account'
 import { publicConfig } from '@/lib/config'
+import { parseMcpStatus } from '@/lib/mcp'
 
 export type ServiceState = 'ready' | 'not_ready' | 'checking' | 'restarting'
 
@@ -13,6 +13,12 @@ const CHECK_LIMIT_MS = 6000
 async function askBackend(signal: AbortSignal): Promise<void> {
   const response = await fetch(`${publicConfig().api_base_url}/health`, { cache: 'no-store', signal })
   await response.json()
+}
+
+/** The web server asks MCP and says how it is. */
+async function askMcp(signal: AbortSignal): Promise<void> {
+  const response = await fetch('/hybro-mcp', { cache: 'no-store', signal })
+  if (!response.ok || parseMcpStatus(await response.json()) !== 'ready') throw new Error('MCP is not ready')
 }
 
 /** Asked when the page opens, when the window gets the focus, and when `enabled` comes back. */
@@ -47,11 +53,11 @@ export function useServiceChecks(restarting: boolean): { backend: ServiceState; 
   const backend = useCheck(['backend', restarting], askBackend, !restarting)
   // It reads the owner from the database, and needs no sign-in, which would read the database first.
   const database = useCheck(['database'], getAuthStatus, !restarting)
-  const mcp = useMcpStatus(!restarting)
+  const mcp = useCheck(['mcp', restarting], askMcp, !restarting)
 
   return {
     backend: restarting ? 'restarting' : backend,
-    mcp: restarting ? 'restarting' : mcp === 'ready' || mcp === 'checking' ? mcp : 'not_ready',
+    mcp: restarting ? 'restarting' : mcp,
     database,
   }
 }

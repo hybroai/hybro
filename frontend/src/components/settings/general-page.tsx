@@ -247,7 +247,6 @@ export function GeneralPage() {
       size="console"
       variant={main ? 'default' : 'secondary'}
       aria-disabled={readOnly || errorCount > 0 || undefined}
-      className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
       onClick={() => submit(restartToo)}
     >
       {save.isPending && save.variables.restart === restartToo ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}

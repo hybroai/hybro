@@ -529,10 +529,6 @@
 
 /* ---------- V2 live turn: stable primary surface + activity strip ---------- */
 
-.turn-primary-surface {
-  min-height: 6rem;
-}
-
 .turn-activity-strip {
   overflow-anchor: none;
 }
@@ -849,10 +845,6 @@
 }
 
 /* ---------- Distilled Marker-based Turn Trace ---------- */
-
-.turn-primary-surface {
-  min-height: 0;
-}
 
 .canonical-turn-trace {
   min-width: 0;

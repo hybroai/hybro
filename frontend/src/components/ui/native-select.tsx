@@ -2,11 +2,6 @@ import type { ComponentProps, KeyboardEvent } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
-export const SELECT_CLASS = cn(
-  'border-input flex h-9 w-full min-w-0 rounded-md border bg-muted px-3 py-1 text-base md:text-sm',
-  'disabled:cursor-not-allowed disabled:opacity-50',
-)
-
 /** Tab and the browser's own shortcuts still work in a locked select. */
 export const lockKeys = (event: KeyboardEvent) => {
   if (event.key !== 'Tab' && !event.metaKey && !event.ctrlKey) event.preventDefault()

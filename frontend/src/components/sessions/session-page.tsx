@@ -10,12 +10,12 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { DetailList } from '@/components/detail-list'
 import { SearchBox } from '@/components/filter-box'
+import { LineTabs } from '@/components/line-tabs'
 import { LoadError } from '@/components/load-error'
 import { PageShell } from '@/components/page-shell'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { closeSession, deleteSession, type SessionRecord } from '@/lib/api/session'
 import { recordKey, stepsKey, useSessionConversation } from '@/hooks/useSessionConversation'
 import { usePageOrigin } from '@/hooks/usePageOrigin'
@@ -340,60 +340,56 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
           aria-label="Details"
           className="min-w-0 rounded-xl bg-card px-[18px] pt-4 pb-[18px] min-[1000px]:sticky min-[1000px]:top-[calc(var(--topbar-height)+1.5rem)] min-[1000px]:max-h-[calc(100dvh-var(--topbar-height)-3rem)] min-[1000px]:overflow-y-auto"
         >
-          <Tabs value={tab} onValueChange={setTab} className="gap-4">
-            <TabsList
-              variant="line"
-              aria-label="Details"
-              className="-mt-1.5 w-full justify-start gap-[22px] border-b p-0 group-data-[orientation=horizontal]/tabs:h-auto"
+          <div className="-mt-1.5">
+            <LineTabs
+              label="Details"
+              tabs={[{ id: 'session', label: 'Session' }, { id: 'files', label: allLoaded ? `Files (${files.length})` : 'Files' }]}
+              value={tab}
+              onChange={setTab}
+              className={tab === 'files' ? 'flex flex-col gap-3 pt-4' : 'flex flex-col gap-4 pt-4'}
             >
-              {[['session', 'Session'], ['files', allLoaded ? `Files (${files.length})` : 'Files']].map(([value, name]) => (
-                <TabsTrigger
-                  key={value}
-                  value={value}
-                  className="h-auto flex-none rounded-none px-0 pt-2 pb-2.5 text-[13.5px] font-normal group-data-[orientation=horizontal]/tabs:after:-bottom-px max-md:min-h-11"
-                >
-                  {name}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-            <TabsContent value="session" className="flex flex-col gap-4">
-              <DetailList rows={[
-                ['Client', <ClientLink key="client" session={data} />],
-                ...(label ? [['Name it gave itself', `“${label}”`] as [string, ReactNode]] : []),
-                ['Agents', data.agents.length ? (
-                  <span key="agents" className="flex flex-wrap gap-x-3 gap-y-0.5">
-                    {data.agents.map(({ agent_id: id, name }) => (
-                      <Link key={id} href={routes.agent(id)} className="text-link underline-offset-[3px] hover:underline">{name || id}</Link>
-                    ))}
-                  </span>
-                ) : 'None yet'],
-                ['Created', <time key="created" dateTime={data.opened_at}>{formatSessionTime(data.opened_at)}</time>],
-                ['Last activity', <time key="activity" dateTime={data.last_activity_at}>{ago}</time>],
-                ...(allLoaded ? [['Working time', workingTime ? formatSessionDuration(workingTime) : 'None yet'] as [string, ReactNode]] : []),
-                ['Session ID', (
-                  <span key="id" className="flex min-w-0 items-center gap-1">
-                    <span className="min-w-0 truncate font-mono text-xs leading-[inherit]" title={data.session_id}>{data.session_id}</span>
-                    <CopyButton value={data.session_id} label="Copy session ID" />
-                  </span>
-                )],
-              ]} />
-              <ConfirmDialog
-                trigger={<Button variant="destructive" size="console" className="w-fit"><Trash2 aria-hidden="true" />Delete</Button>}
-                title="Delete this session?"
-                text="Its messages and files are removed for good. This cannot be undone."
-                action="Delete"
-                destructive
-                disabled={busy}
-                onConfirm={() => remove.mutate()}
-              />
-            </TabsContent>
-            <TabsContent value="files" className="flex flex-col gap-3">
-              {older}
-              {files.length ? (
-                <ul className="divide-y">{files.map(entry => <li key={entry.file.file_id}><FileRow entry={entry} today={today} /></li>)}</ul>
-              ) : allLoaded ? <p className="text-[13px] text-muted-foreground">No files in this session.</p> : null}
-            </TabsContent>
-          </Tabs>
+              {tab === 'files' ? (
+                <>
+                  {older}
+                  {files.length ? (
+                    <ul className="divide-y">{files.map(entry => <li key={entry.file.file_id}><FileRow entry={entry} today={today} /></li>)}</ul>
+                  ) : allLoaded ? <p className="text-[13px] text-muted-foreground">No files in this session.</p> : null}
+                </>
+              ) : (
+                <>
+                  <DetailList rows={[
+                    ['Client', <ClientLink key="client" session={data} />],
+                    ...(label ? [['Name it gave itself', `“${label}”`] as [string, ReactNode]] : []),
+                    ['Agents', data.agents.length ? (
+                      <span key="agents" className="flex flex-wrap gap-x-3 gap-y-0.5">
+                        {data.agents.map(({ agent_id: id, name }) => (
+                          <Link key={id} href={routes.agent(id)} className="text-link underline-offset-[3px] hover:underline">{name || id}</Link>
+                        ))}
+                      </span>
+                    ) : 'None yet'],
+                    ['Created', <time key="created" dateTime={data.opened_at}>{formatSessionTime(data.opened_at)}</time>],
+                    ['Last activity', <time key="activity" dateTime={data.last_activity_at}>{ago}</time>],
+                    ...(allLoaded ? [['Working time', workingTime ? formatSessionDuration(workingTime) : 'None yet'] as [string, ReactNode]] : []),
+                    ['Session ID', (
+                      <span key="id" className="flex min-w-0 items-center gap-1">
+                        <span className="min-w-0 truncate font-mono text-xs leading-[inherit]" title={data.session_id}>{data.session_id}</span>
+                        <CopyButton value={data.session_id} label="Copy session ID" />
+                      </span>
+                    )],
+                  ]} />
+                  <ConfirmDialog
+                    trigger={<Button variant="destructive" size="console" className="w-fit"><Trash2 aria-hidden="true" />Delete</Button>}
+                    title="Delete this session?"
+                    text="Its messages and files are removed for good. This cannot be undone."
+                    action="Delete"
+                    destructive
+                    disabled={busy}
+                    onConfirm={() => remove.mutate()}
+                  />
+                </>
+              )}
+            </LineTabs>
+          </div>
         </aside>
       </div>
     </PageShell>

@@ -75,6 +75,8 @@ describe('the services', () => {
     ['the backend is gone', () => http.get(HEALTH, () => HttpResponse.error()), 0],
     ['the proxy answers in its place', () => http.get(HEALTH, () => new HttpResponse('<h1>Bad gateway</h1>', { status: 502 })), 0],
     ['MCP does not run', () => http.get(`*${MCP}`, () => HttpResponse.json({ service: 'hybro-mcp', status: 'unavailable' })), 1],
+    ['MCP does not take the sign-in', () => http.get(`*${MCP}`, () => HttpResponse.json({ service: 'hybro-mcp', status: 'unsupported_auth' })), 1],
+    ['another program answers for MCP', () => http.get(`*${MCP}`, () => HttpResponse.json({ service: 'other', status: 'ready' })), 1],
     ['the web app cannot ask MCP', () => http.get(`*${MCP}`, () => new HttpResponse(null, { status: 500 })), 1],
     ['the database is gone', () => http.get(getApiUrl('auth/status'), () => HttpResponse.json({ detail: 'Down' }, { status: 503 })), 2],
   ])('says so when %s', async (_what, handler, at) => {

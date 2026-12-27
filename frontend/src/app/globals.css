@@ -210,17 +210,6 @@
   }
 }
 
-@keyframes fadeSlideIn {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @keyframes fadeUp {
   from {
     opacity: 0;
@@ -232,7 +221,7 @@
   }
 }
 
-/* Radix Collapsible open/close slide animation */
+/* Radix Collapsible slides open */
 @keyframes collapsible-down {
   from {
     height: 0;
@@ -244,33 +233,15 @@
   }
 }
 
-@keyframes collapsible-up {
-  from {
-    height: var(--radix-collapsible-content-height);
-    opacity: 1;
-  }
-  to {
-    height: 0;
-    opacity: 0;
-  }
-}
-
 .animate-collapsible-down {
   animation: collapsible-down 150ms ease-out;
 }
 
-.animate-collapsible-up {
-  animation: collapsible-up 150ms ease-in;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .animate-collapsible-down,
-  .animate-collapsible-up {
+  .animate-collapsible-down {
     animation: none;
   }
 }
-
-/* ── Timeline event animations ── */
 
 @keyframes side-pane-in {
   from {
@@ -279,66 +250,8 @@
   }
 }
 
-@keyframes event-slide-in {
-  from {
-    opacity: 0;
-    transform: translateX(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes dot-pulse {
-  0% {
-    transform: scale(1);
-  }
-  50% {
-    transform: scale(1.4);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-@keyframes breathing-glow {
-  0%, 100% {
-    opacity: 0.7;
-  }
-  50% {
-    opacity: 1.0;
-  }
-}
-
 .animate-side-pane-in {
   animation: side-pane-in 0.18s ease-out;
-}
-
-.animate-event-slide-in {
-  animation: event-slide-in 150ms ease-out;
-}
-
-.animate-dot-pulse {
-  animation: dot-pulse 300ms ease-out;
-}
-
-.animate-breathing-glow {
-  animation: breathing-glow 2s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .animate-event-slide-in {
-    animation: none;
-    opacity: 1;
-  }
-  .animate-dot-pulse {
-    animation: none;
-  }
-  .animate-breathing-glow {
-    animation: none;
-    opacity: 1;
-  }
 }
 
 @layer base {
@@ -388,7 +301,7 @@ pre code.hljs { display: block; overflow-x: auto; padding: 1em; }
 .hljs-title, .hljs-name, .hljs-built_in, .hljs-type { color: hsl(var(--color-status-running)); }
 .hljs-deletion { color: hsl(var(--color-status-error)); }
 
-/* Auto-hiding scrollbars: hidden by default, visible on hover or while scrolling */
+/* Auto-hiding scrollbars: hidden by default, visible on hover */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -403,22 +316,22 @@ pre code.hljs { display: block; overflow-x: auto; padding: 1em; }
   border-radius: 3px;
 }
 
-/* Show scrollbar on hover or while actively scrolling */
-:is(*:hover, .is-scrolling)::-webkit-scrollbar-thumb {
+/* Show scrollbar on hover */
+*:hover::-webkit-scrollbar-thumb {
   background: hsl(var(--color-foreground) / 0.15);
 }
 
-:is(*:hover, .is-scrolling)::-webkit-scrollbar-thumb:hover {
+*:hover::-webkit-scrollbar-thumb:hover {
   background: hsl(var(--color-foreground) / 0.25);
 }
 
-/* Firefox: hidden by default, visible on hover or while scrolling */
+/* Firefox: hidden by default, visible on hover */
 * {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
 }
 
-:is(*:hover, .is-scrolling) {
+*:hover {
   scrollbar-color: hsl(var(--color-foreground) / 0.15) transparent;
 }
 
@@ -479,50 +392,11 @@ a.room-mention {
   opacity: 0.7;
 }
 
-/* ── Page layout ── */
-
-.page-container {
-  padding: 2rem 2rem;
-}
-@media (min-width: 640px) {
-  .page-container {
-    padding-left: 3rem;
-    padding-right: 3rem;
-  }
-}
-
-.page-content {
-  width: 100%;
-  max-width: 60rem;
-  margin-left: auto;
-  margin-right: auto;
-}
-
-/* Auto-fill card grid (1 col on mobile, auto-fill on sm+) */
-.grid-auto-fill-cards {
-  grid-template-columns: 1fr;
-}
-@media (min-width: 640px) {
-  .grid-auto-fill-cards {
-    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-  }
-}
-
-/* Full-page centered loading */
-.page-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 85vh;
-}
-
 /* Entrance animation — use on sections/cards for scroll-triggered feel */
 .animate-fade-up {
   animation: fadeUp 0.5s ease-out both;
 }
 .animate-fade-up-delay-1 { animation-delay: 100ms; }
-.animate-fade-up-delay-2 { animation-delay: 200ms; }
-.animate-fade-up-delay-3 { animation-delay: 300ms; }
 
 /* Dramatic scroll reveals — long, weighty entrances used to separate
    marketing sections. Expo-out easing gives the big overshoot-free drop. */
@@ -599,11 +473,6 @@ body[data-cookie-banner="visible"] {
   body[data-cookie-banner="visible"] {
     padding-bottom: 68px;
   }
-}
-
-/* ── Timeline turn spacing ── */
-.timeline-turn + .timeline-turn {
-  padding-top: 0.5rem;
 }
 
 } /* end @layer components */
