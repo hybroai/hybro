@@ -82,6 +82,7 @@ def _owner_session() -> requests.Session:
     )
     if resp.status_code != 200:
         _fail_missing_stack(f"signing in as the owner failed: HTTP {resp.status_code}")
+    session.headers["X-Hybro-Browser-Token"] = resp.json()["browser_token"]
     return session
 
 

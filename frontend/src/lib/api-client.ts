@@ -37,7 +37,7 @@ interface ApiClientOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
   body?: unknown
   headers?: HeadersInit
-  /** Ignored: the owner's sign-in cookie is the credential. */
+  /** Ignored: `getClientAuthHeaders` adds the owner's sign-in. */
   getToken?: () => Promise<string | null>
   signal?: AbortSignal  // Support for request cancellation
   timeoutMs?: number  // Optional per-request timeout

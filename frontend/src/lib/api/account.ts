@@ -1,7 +1,9 @@
 // The owner account API (backend `api_gateway/routes/auth_routes.py`).
-// The sign-in cookie is HttpOnly: the browser sends it, no code reads it.
+// Sign-in and setup answer with the page's half of the sign-in; the other half is
+// an HttpOnly cookie, which no code reads (see `lib/browser-token.ts`).
 import { getApiUrl } from '../utils'
 import { ApiError, apiClient } from '../api-client'
+import { BrowserStorageRefused, clearBrowserToken, saveBrowserToken } from '../browser-token'
 
 export interface OwnerProfile {
   user_id: string
@@ -15,8 +17,8 @@ export interface AuthStatus {
   owner: OwnerProfile | null
 }
 
-export interface SignedInResponse {
-  owner: OwnerProfile
+interface SignedInResponse extends OwnerProfile {
+  browser_token: string
 }
 
 export interface BrowserSession {
@@ -40,16 +42,24 @@ export function getAuthStatus(signal?: AbortSignal): Promise<AuthStatus> {
   return apiClient<AuthStatus>(url('status'), { signal })
 }
 
-export function setupOwner(input: SetupInput): Promise<SignedInResponse> {
-  return apiClient<SignedInResponse>(url('setup'), { method: 'POST', body: input })
+/** Creates the owner and signs this browser in. */
+export async function setupOwner(input: SetupInput): Promise<void> {
+  const signedIn = await apiClient<SignedInResponse>(url('setup'), { method: 'POST', body: input })
+  saveBrowserToken(signedIn.browser_token)
 }
 
-export function signIn(email: string, password: string): Promise<SignedInResponse> {
-  return apiClient<SignedInResponse>(url('sign-in'), { method: 'POST', body: { email, password } })
+export async function signIn(email: string, password: string): Promise<void> {
+  const signedIn = await apiClient<SignedInResponse>(url('sign-in'), { method: 'POST', body: { email, password } })
+  saveBrowserToken(signedIn.browser_token)
 }
 
-export function signOut(): Promise<void> {
-  return apiClient<void>(url('sign-out'), { method: 'POST', body: {} })
+/** The request needs the token to end the session, so it is forgotten after it. */
+export async function signOut(): Promise<void> {
+  try {
+    await apiClient<void>(url('sign-out'), { method: 'POST', body: {} })
+  } finally {
+    clearBrowserToken()
+  }
 }
 
 export function updateProfile(update: { name: string; email: string }): Promise<OwnerProfile> {
@@ -74,8 +84,9 @@ function refusal(error: unknown): { code?: unknown; message?: unknown } {
   return typeof detail === 'object' && detail !== null ? detail : {}
 }
 
-/** The backend's message for a refused account request, else `fallback`. */
+/** The message for a refused account request, from the backend or the browser, else `fallback`. */
 export function accountErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof BrowserStorageRefused) return error.message
   const { message } = refusal(error)
   return typeof message === 'string' && message ? message : fallback
 }

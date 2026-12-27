@@ -62,7 +62,7 @@ _TOUCH_INTERVAL = timedelta(minutes=5)
 _USER_AGENT_LIMIT = 512
 # Each hash holds about 32 MiB while it runs. Sign-in's checks, which anyone
 # can ask for, run at most two at a time; the hashes of a caller who has
-# already proved something (a setup code, the cookie, the machine token) run
+# already proved something (a setup code, a sign-in, the machine token) run
 # one at a time beside them, so a flood of sign-ins does not hold them up.
 _CONCURRENT_SIGN_IN_HASHES = 2
 # Password checks taken at one time (sign-in, setup, password change),
@@ -243,9 +243,11 @@ class AccountService:
         ``owner`` is the record whose password the caller checked. Whether
         that password is still the stored one is looked at after the session
         exists: a replacement before that point is seen here, and one after
-        it deletes the session itself.
+        it deletes the session itself. The token is two random halves joined
+        by a dot, which the browser keeps in two places; only the whole
+        resolves.
         """
-        token = secrets.token_urlsafe(32)
+        token = f"{secrets.token_urlsafe(32)}.{secrets.token_urlsafe(32)}"
         session_id = uuid.uuid4().hex
         now = self._now()
         try:
@@ -261,7 +263,7 @@ class AccountService:
             )
             current = await self._store.get_owner()
         except BaseException:
-            # Nobody holds the cookie value yet; do not leave its session.
+            # Nobody holds the token yet; do not leave its session.
             await self._discard_session(owner.user_id, session_id)
             raise
         if current is None or current.password_id != owner.password_id:

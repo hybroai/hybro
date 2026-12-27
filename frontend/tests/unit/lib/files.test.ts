@@ -1,10 +1,33 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { fetchRoomFileBlob, uploadFile } from '@/lib/api/files'
+import { BROWSER_TOKEN_HEADER, saveBrowserToken } from '@/lib/browser-token'
 import { getApiUrl } from '@/lib/utils'
 import publicConfig from '../../fixtures/public-config.json'
 
 const REQUEST_ID = expect.stringMatching(/^[0-9a-f]{32}$/)
+
+describe('the browser token', () => {
+  afterEach(() => {
+    localStorage.clear()
+    vi.unstubAllGlobals()
+  })
+
+  it('goes with a download and an upload', async () => {
+    const fetchMock = vi.fn(async () => Response.json({}))
+    vi.stubGlobal('fetch', fetchMock)
+    saveBrowserToken('fixture-half')
+
+    await fetchRoomFileBlob('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+    await uploadFile(new File(['x'], 'x.txt'), 'room-1')
+
+    const sent = fetchMock.mock.calls.map(call => (call as unknown as [string, RequestInit])[1].headers)
+    expect(sent).toEqual([
+      { 'X-Request-ID': REQUEST_ID, [BROWSER_TOKEN_HEADER]: 'fixture-half' },
+      { 'X-Request-ID': REQUEST_ID, [BROWSER_TOKEN_HEADER]: 'fixture-half' },
+    ])
+  })
+})
 
 describe('fetchRoomFileBlob', () => {
   afterEach(() => {

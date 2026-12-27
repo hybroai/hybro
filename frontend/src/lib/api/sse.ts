@@ -3,6 +3,7 @@ import { reportSignedOut } from '@/lib/session-events'
 import { hasSSEFrameEnvelope } from '@/lib/types/sse'
 import { getApiUrl } from '../utils'
 import { getClientAuthHeaders } from '../auth'
+import { browserTokenHeader } from '../browser-token'
 import { log, requestHeaders } from '../log'
 
 const API_BASE_URL = getApiUrl('sse')
@@ -73,11 +74,12 @@ export class SSEConnection {
         // (Room Stream Snapshot plan §4 rule 3 gap recovery).
         const url = `${API_BASE_URL}/room/${this.conversationId}/stream${this.options.snapshot ? '?snapshot=1' : ''}`
 
-        // The sign-in cookie is the credential; the browser sends it.
-        // Each connect attempt carries its own X-Request-ID.
+        // The page's half of the sign-in; the browser sends the cookie.
+        // Each connect attempt reads it again and carries its own X-Request-ID.
         const { headers, requestId } = requestHeaders({
           'Accept': 'text/event-stream',
           'Cache-Control': 'no-cache',
+          ...browserTokenHeader(),
         })
 
         this.abortController = new AbortController()

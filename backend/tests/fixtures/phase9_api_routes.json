@@ -632,7 +632,7 @@
     "owning_protocol": "account.protocols.OwnerAccount",
     "path": "/api/v1/auth/setup",
     "response_class": null,
-    "response_model": "OwnerProfile",
+    "response_model": "SignedInOwner",
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": []
@@ -654,7 +654,7 @@
     "owning_protocol": "account.protocols.OwnerAccount",
     "path": "/api/v1/auth/sign-in",
     "response_class": null,
-    "response_model": "OwnerProfile",
+    "response_model": "SignedInOwner",
     "status_code": null,
     "streaming_response": null,
     "supporting_protocols": []

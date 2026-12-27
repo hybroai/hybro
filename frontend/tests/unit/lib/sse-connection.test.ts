@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest'
 import { SSEConnection, cancelMessage, getSSEStatus, type SSEConnectionOptions } from '@/lib/api/sse'
+import { BROWSER_TOKEN_HEADER, saveBrowserToken } from '@/lib/browser-token'
 import { recentLogs } from '@/lib/log'
 import { MockSSEStream } from '../../setup/mock-fetch-sse'
 import { server } from '../../setup/msw-server'
@@ -56,7 +57,23 @@ describe('SSEConnection', () => {
       expect(call.url).toContain('/sse/room/test-room/stream')
     })
 
-    it('sends no token: the sign-in cookie is the credential', async () => {
+    it('sends the browser token of the moment with every connect', async () => {
+      const sent = () => (MockSSEStream.getLastFetchCallOrFail().options.headers as Record<string, string>)[BROWSER_TOKEN_HEADER]
+      try {
+        saveBrowserToken('first-half')
+        const { connection } = await connectAndOpen()
+        expect(sent()).toBe('first-half')
+        connection.disconnect()
+        saveBrowserToken('second-half')
+        await connectAndOpen()
+        expect(sent()).toBe('second-half')
+        expect(MockSSEStream.getLastFetchCallOrFail().url).not.toContain('half')
+      } finally {
+        localStorage.clear()
+      }
+    })
+
+    it('sends no bearer token and no query token', async () => {
       const getToken = vi.fn().mockResolvedValue('test-token')
       await connectAndOpen({ getToken })
 

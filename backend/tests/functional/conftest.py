@@ -57,7 +57,7 @@ def client_headers(environ: Mapping[str, str]) -> dict[str, str]:
 
 
 async def sign_in_as_owner(client: httpx.AsyncClient) -> None:
-    """Signs the client in; the owner's routes need the session cookie."""
+    """Signs the client in; the owner's routes need the cookie and the token."""
     email = os.environ.get(OWNER_EMAIL_ENV)
     password = os.environ.get(OWNER_PASSWORD_ENV)
     if not (email and password):
@@ -70,6 +70,7 @@ async def sign_in_as_owner(client: httpx.AsyncClient) -> None:
     )
     if response.status_code != 200:
         pytest.fail(f"signing in as the owner failed (HTTP {response.status_code})")
+    client.headers["X-Hybro-Browser-Token"] = response.json()["browser_token"]
 
 
 @pytest.fixture

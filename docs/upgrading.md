@@ -56,6 +56,18 @@ changes these for every install:
   `frontend.server_url` to that address, or every request on it is refused with 421 `unknown_host`.
   Loopback names and IP addresses need no setting.
 
+**Upgrading to the sign-in bound to Hybro's own address.** A sign-in now belongs
+to the address you open Hybro at, host and port:
+
+- Every browser signs in once more after the upgrade, with the same email and
+  password. A tab that was open during the upgrade may ask twice.
+- The sign-ins from before stay in the list of signed-in browsers until you sign
+  them out there, or for 30 days. They open nothing.
+- A script of yours that signs in as the owner must also send the `browser_token`
+  from the answer of `POST /auth/sign-in`, as the header `X-Hybro-Browser-Token`.
+  The cookie alone is refused with 401 `not_signed_in`.
+- Clients with a client token, over MCP or the Client API, are not affected.
+
 ## Going back to 0.4.10
 
 The sessions you see in Hybro stay. The first start of 0.5.1 or later deletes the old

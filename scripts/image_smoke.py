@@ -190,6 +190,10 @@ def main() -> None:
             json={"email": OWNER_EMAIL, "password": password},
         )
         assert signed_in.status_code == 200, signed_in.status_code
+        # The cookie alone is not signed in; the page's half goes with it.
+        refused = http.get(f"{API}/setup/status")
+        assert refused.status_code == 401, refused.status_code
+        http.headers["X-Hybro-Browser-Token"] = signed_in.json()["browser_token"]
         assert http.get(f"{API}/setup/status").status_code == 200
         requirement = http.get(f"{API}/clients/token-requirement").json()
         assert requirement["required"] is True, requirement

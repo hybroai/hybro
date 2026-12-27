@@ -398,9 +398,11 @@ Four more files hold request checks. `client_token.py` defines
 `get_request_client`, the dependency of the sixteen Client API routes,
 `require_client_token`, which `GET /sessions/mine` adds, and
 `client_token_refusal`, the token check the send, answer and add-file pools
-run before admission (see [`client`](#client)). `owner_session.py` names the owner's
-sign-in cookie (`hybro_session`) and defines `get_owner_session`, the
-dependency that resolves it (401 `not_signed_in` without a valid cookie), and
+run before admission (see [`client`](#client)). `owner_session.py` holds the owner's
+sign-in, the `hybro_session` cookie together with the `X-Hybro-Browser-Token`
+header (see [Owner account API](#owner-account-api)), and defines
+`get_owner_session`, the dependency that resolves both (401 `not_signed_in`
+when one is missing or they do not match), and
 `get_current_user` and `get_optional_user`, which every owner route takes: the
 signed-in owner as a `ClerkUser` (the name stays until Clerk mode is removed),
 with the owner record's id, email and name.
@@ -412,7 +414,7 @@ the outermost middleware after the request log and the path check (see
 422 body is a fixed message, because FastAPI's default repeats the rejected
 input and these bodies carry passwords and setup codes.
 
-Every frontend-facing route needs the owner's sign-in cookie, in every
+Every frontend-facing route needs the owner's sign-in, in every
 `backend.auth_mode`; a bearer token, a Clerk token and the `?token=` query
 parameter open nothing. The Client API uses client tokens instead. Before the
 owner account exists the owner routes answer 401 and the Client API 401
@@ -1350,14 +1352,15 @@ Behaviour:
   refused, and an upgrade is never mistaken for a change. If a
   request fails or is cancelled after its session was stored, that session
   is deleted on the way out; where that delete cannot run or the insert lands
-  after it, a row whose cookie value nobody received can remain in the
+  after it, a row whose token nobody received can remain in the
   browser list until its 30-day expiry. Hashing runs in a worker
   thread: sign-in's checks at most two at a time, and the hashes of setup, a
   password change and the machine actions one at a time beside them, so
   queued sign-ins do not hold those up. A password is 8 to 1024
   characters.
-- **Browser sessions.** Sign-in and setup create a random value
-  (`secrets.token_urlsafe(32)`) and store only its SHA-256. A session that has
+- **Browser sessions.** Sign-in and setup create a token of two random halves
+  (`secrets.token_urlsafe(32)` each, joined by a dot) and store only the
+  SHA-256 of the whole, so a half alone resolves nothing. A session that has
   not been used for 30 days ends: `resolve` refuses it, and a TTL index on
   `last_used_at` removes the document. `last_used_at` is written at most
   every five minutes. A password change deletes the owner's other sessions,
@@ -1705,7 +1708,7 @@ is required, a tokenless request passes the check and holds a slot as before.
 Owner routes under `{api_prefix}/clients` (`client_routes.py`), signed in as
 the owner. They and the owner's session routes take `get_signed_in_owner`
 (`client_token.py`): the signed-in owner from `get_current_user`, with the
-owner record's id and name. The cookie is the owner's, so no other user can
+owner record's id and name. The sign-in is the owner's, so no other user can
 reach them.
 
 | Route | Does |
@@ -2701,23 +2704,37 @@ Routes under `{api_prefix}/auth`:
 
 | Route | Credential | Does |
 |---|---|---|
-| `GET /status` | none | `{account_exists, owner}`; `owner` is set only for a request that carries a valid cookie. |
-| `POST /setup` | the setup code in the body | Creates the owner (`code`, `name`, `email`, `password`, optional `owner_id`) and signs in. 409 `account_exists`, 403 `invalid_setup_code`, 409 `owner_id_required` with `choices`. |
-| `POST /sign-in` | email and password | Sets the cookie and returns the owner. 401 `invalid_credentials`; 429 `too_many_attempts` when 256 password checks are already waiting, as for setup and a password change. |
-| `POST /sign-out` | the cookie, if any | Ends that browser's session and clears the cookie. Always 204. |
-| `PATCH /profile` | the cookie | Changes the name and the email. |
-| `POST /password` | the cookie | Needs the current password; signs out the other browsers. 401 `invalid_credentials`. |
-| `GET /browsers` | the cookie | The signed-in browsers: `id`, `created_at`, `last_used_at`, `user_agent`, `current`. |
-| `DELETE /browsers/{browser_id}` | the cookie | Signs that browser out. 404 `browser_not_found`. |
+| `GET /status` | none | `{account_exists, owner}`; `owner` is set only for a request that carries a valid sign-in. |
+| `POST /setup` | the setup code in the body | Creates the owner (`code`, `name`, `email`, `password`, optional `owner_id`) and signs in; answers as `POST /sign-in` does. 409 `account_exists`, 403 `invalid_setup_code`, 409 `owner_id_required` with `choices`. |
+| `POST /sign-in` | email and password | Sets the cookie and returns the owner with `browser_token`, under `Cache-Control: no-store`. 401 `invalid_credentials`; 429 `too_many_attempts` when 256 password checks are already waiting, as for setup and a password change. |
+| `POST /sign-out` | the sign-in, if any | Ends that browser's session and clears the cookie. Always 204. |
+| `PATCH /profile` | the sign-in | Changes the name and the email. |
+| `POST /password` | the sign-in | Needs the current password; signs out the other browsers. 401 `invalid_credentials`. |
+| `GET /browsers` | the sign-in | The signed-in browsers: `id`, `created_at`, `last_used_at`, `user_agent`, `current`. |
+| `DELETE /browsers/{browser_id}` | the sign-in | Signs that browser out. 404 `browser_not_found`. |
 
-A route that takes the cookie answers 401 `not_signed_in` without a valid one;
-an `Authorization` header counts for nothing there.
+A sign-in has two halves, and a request needs both:
 
-The cookie is `hybro_session`: an opaque random value, `HttpOnly`,
+- the `hybro_session` cookie, which the browser adds by itself to every request
+  to this host, on every port of it;
+- the browser token, which Hybro's page sends as `X-Hybro-Browser-Token`. The
+  page keeps it in the browser's storage for Hybro's own address, host and
+  port, so only that address has it.
+
+Only the answers of `POST /sign-in` and `POST /setup` hold the browser token;
+no other route returns it. The header is read from the request and not
+declared in the schema. It is not among the CORS middleware's allowed
+headers, so a page on another origin cannot send it: its preflight is refused.
+A route that takes the sign-in answers 401 `not_signed_in` without both
+halves; an `Authorization` header counts for nothing there. A script that signs
+in keeps the cookie, sends the token as that header and, on a request that
+changes something, Hybro's own address as `Origin`.
+
+The cookie is an opaque random value, `HttpOnly`,
 `SameSite=Lax`, `Path=/`, `Max-Age` 30 days, and `Secure` when the request
 arrived over HTTPS (the request's scheme, which uvicorn takes from
 `X-Forwarded-Proto` when the peer is `127.0.0.1`). It has no `Domain`, so the
-browser sends it to this host only, on every port of it.
+browser sends it to this host only.
 
 Routes under `{api_prefix}/machine`, for the `hybro` command:
 
@@ -2732,7 +2749,7 @@ Routes under `{api_prefix}/machine`, for the `hybro` command:
 They take the per-start token of `/tmp/hybro/machine.json` in the
 `X-Hybro-Machine-Token` header, which is read from the request and not
 declared in the schema; anything else is a 401 `machine_token_required`. The
-owner's cookie and a bearer token open nothing here.
+owner's sign-in and a bearer token open nothing here.
 `Settings.machine_handoff_file` names the file: `/tmp/hybro/machine.json` in
 the image, which the entrypoint writes, and `<HYBRO_HOME>/run/machine.json`
 in a checkout, which the backend writes itself at startup

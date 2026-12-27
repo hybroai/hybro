@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api_gateway.cross_site import CrossSiteCheckMiddleware
-from api_gateway.owner_session import SESSION_COOKIE
+from api_gateway.owner_session import BROWSER_TOKEN_HEADER, SESSION_COOKIE
 from api_gateway.routes import auth_routes
 from tests.fakes.account import MemoryAccountStore, build_service
 
@@ -42,6 +42,8 @@ def _signed_in_client(service, **kwargs) -> TestClient:
         "/api/v1/auth/sign-in", json={"email": OWNER["email"], "password": PASSWORD}
     )
     assert response.status_code == 200, response.text
+    # What the page does: keep the browser token and send it with each request.
+    client.headers[BROWSER_TOKEN_HEADER] = response.json()["browser_token"]
     return client
 
 
@@ -103,7 +105,9 @@ def test_setup_creates_the_owner_and_sets_the_session_cookie():
 
     assert response.status_code == 200
     assert response.json()["user_id"] == "user_local_developer"
+    assert response.headers["cache-control"] == "no-store"
     assert SESSION_COOKIE in client.cookies
+    client.headers[BROWSER_TOKEN_HEADER] = response.json()["browser_token"]
     assert client.get("/api/v1/auth/status").json()["owner"]["name"] == "Ada"
 
 
@@ -164,12 +168,20 @@ def test_sign_in_sets_an_http_only_lax_cookie_for_the_whole_site():
     )
 
     assert response.status_code == 200
-    assert response.json() == {
+    body = response.json()
+    browser_token = body.pop("browser_token")
+    assert body == {
         "user_id": "user_local_developer",
         "name": "Ada",
         "email": "ada@example.com",
     }
+    assert response.headers["cache-control"] == "no-store"
     cookie = response.headers["set-cookie"]
+    # Each half is a full random value, and neither holds the other.
+    assert len(browser_token) >= 43
+    assert len(client.cookies[SESSION_COOKIE]) >= 43
+    assert browser_token not in cookie
+    assert client.cookies[SESSION_COOKIE] not in response.text
     assert cookie.startswith(f"{SESSION_COOKIE}=")
     attributes = {part.strip().lower() for part in cookie.split(";")[1:]}
     assert {"httponly", "samesite=lax", "path=/", "max-age=2592000"} <= attributes
@@ -205,11 +217,12 @@ def test_a_wrong_password_is_401_without_a_cookie():
 
 def test_sign_in_records_the_browser_user_agent():
     client = _client(_owner_service())
-    client.post(
+    signed_in = client.post(
         "/api/v1/auth/sign-in",
         json={"email": OWNER["email"], "password": PASSWORD},
         headers={"User-Agent": "Firefox/140"},
     )
+    client.headers[BROWSER_TOKEN_HEADER] = signed_in.json()["browser_token"]
 
     browsers = client.get("/api/v1/auth/browsers").json()["items"]
 
@@ -240,12 +253,123 @@ def test_sign_out_without_a_session_still_succeeds():
     assert _client(_owner_service()).post("/api/v1/auth/sign-out").status_code == 204
 
 
-# ---- The owner's own routes need the cookie ----
+def test_sign_out_without_the_browser_token_ends_no_session():
+    client = _signed_in_client(_owner_service())
+    cookie = client.cookies[SESSION_COOKIE]
+    token = client.headers.pop(BROWSER_TOKEN_HEADER)
+
+    response = client.post("/api/v1/auth/sign-out")
+
+    assert response.status_code == 204
+    client.cookies.set(SESSION_COOKIE, cookie)
+    client.headers[BROWSER_TOKEN_HEADER] = token
+    assert client.get("/api/v1/auth/browsers").status_code == 200
 
 
-def test_owner_routes_refuse_a_request_without_a_valid_cookie():
+# ---- The session needs both halves ----
+
+
+def _halves(service) -> tuple[str, str]:
+    client = _signed_in_client(service)
+    return client.cookies[SESSION_COOKIE], client.headers[BROWSER_TOKEN_HEADER]
+
+
+def _refused(service, cookie: str | None, token: str | None) -> None:
+    """No session on a read, on a write, and in the status."""
+    client = _client(service)
+    if cookie is not None:
+        client.cookies.set(SESSION_COOKIE, cookie)
+    if token is not None:
+        client.headers[BROWSER_TOKEN_HEADER] = token
+    read = client.get("/api/v1/auth/browsers")
+    write = client.patch("/api/v1/auth/profile", json={"name": "A", "email": "a@b.co"})
+    for response in (read, write):
+        assert response.status_code == 401
+        assert response.json()["detail"]["code"] == "not_signed_in"
+    status = client.get("/api/v1/auth/status")
+    assert status.json() == {"account_exists": True, "owner": None}
+
+
+def test_one_half_or_a_wrong_pair_opens_nothing():
+    service = _owner_service()
+    cookie, token = _halves(service)
+    other_cookie, other_token = _halves(service)
+
+    for pair in (
+        (cookie, None),
+        (None, token),
+        (cookie, ""),
+        ("", token),
+        (cookie, "wrong"),
+        (cookie, token[:-1]),
+        (cookie, other_token),
+        (other_cookie, token),
+        (token, cookie),
+        (f"{cookie}.{token}", None),
+        (f"{cookie}.{token}", ""),
+        (None, f"{cookie}.{token}"),
+        (cookie, f".{token}"),
+    ):
+        _refused(service, *pair)
+
+    # The refused requests did not end the real session.
+    client = _client(service)
+    client.cookies.set(SESSION_COOKIE, cookie)
+    client.headers[BROWSER_TOKEN_HEADER] = token
+    assert client.get("/api/v1/auth/browsers").status_code == 200
+    status = client.get("/api/v1/auth/status").json()
+    assert status["owner"]["name"] == "Ada"
+
+
+def test_a_session_of_the_one_part_form_is_refused():
+    import asyncio
+    import hashlib
+
+    from account.models import UserSessionRecord
+    from common.utils.time import utcnow
+
+    store = MemoryAccountStore()
+    service = asyncio.run(_with_owner(store))
+    old = "o" * 43
+    asyncio.run(
+        store.create_session(
+            UserSessionRecord(
+                session_id="old-session",
+                user_id="user_local_developer",
+                token_hash=hashlib.sha256(old.encode()).hexdigest(),
+                created_at=utcnow(),
+                last_used_at=utcnow(),
+                user_agent="",
+            )
+        )
+    )
+
+    for token in (None, "", old, "x", "."):
+        _refused(service, old, token)
+    _refused(service, old[:20], old[20:])
+
+
+def test_only_sign_in_and_setup_return_the_browser_token():
+    client = _signed_in_client(_owner_service())
+    token = client.headers[BROWSER_TOKEN_HEADER]
+
+    for response in (
+        client.get("/api/v1/auth/status"),
+        client.get("/api/v1/auth/browsers"),
+        client.patch("/api/v1/auth/profile", json={"name": "A", "email": "a@b.co"}),
+    ):
+        assert response.status_code == 200
+        assert "browser_token" not in response.text
+        assert token not in response.text
+
+
+# ---- The owner's own routes need the sign-in ----
+
+
+def test_owner_routes_refuse_a_request_without_a_valid_sign_in():
     client = _client(_owner_service())
     client.cookies.set(SESSION_COOKIE, "not-a-session")
+    client.headers[BROWSER_TOKEN_HEADER] = "not-a-token"
     calls = [
         client.get("/api/v1/auth/browsers"),
         client.delete("/api/v1/auth/browsers/abc"),

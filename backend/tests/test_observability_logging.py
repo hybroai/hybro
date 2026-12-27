@@ -670,6 +670,9 @@ def test_passthrough_is_limited_to_exact_logger_names():
         "passwords=PRIVATE_VALUE",
         "api_keys=PRIVATE_VALUE",
         "tokens: PRIVATE_VALUE",
+        "X-Hybro-Browser-Token: PRIVATE_VALUE",
+        "{'x-hybro-browser-token': 'PRIVATE_VALUE', 'accept': '*/*'}",
+        '{"browser_token": "PRIVATE_VALUE"}',
     ],
 )
 def test_passthrough_text_redacts_suffixed_and_quoted_credentials(text):
@@ -706,6 +709,8 @@ def test_header_redaction_keeps_the_rest_of_a_quoted_mapping():
         "request_payload",
         "message_content",
         "response_headers",
+        "x-hybro-browser-token",
+        "browser_token",
     ],
 )
 def test_formatter_redacts_sensitive_key_variants(key):

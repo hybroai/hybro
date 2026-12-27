@@ -5478,7 +5478,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OwnerProfile"
+                  "$ref": "#/components/schemas/SignedInOwner"
                 }
               }
             }
@@ -5519,7 +5519,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OwnerProfile"
+                  "$ref": "#/components/schemas/SignedInOwner"
                 }
               }
             }
@@ -13476,6 +13476,35 @@
           "password"
         ],
         "title": "SignInRequest"
+      },
+      "SignedInOwner": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "browser_token": {
+            "type": "string",
+            "title": "Browser Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "name",
+          "email",
+          "browser_token"
+        ],
+        "title": "SignedInOwner",
+        "description": "The answer to sign-in and setup, the only place that holds the token."
       },
       "SnapshotError": {
         "properties": {

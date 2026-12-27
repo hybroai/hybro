@@ -1,5 +1,6 @@
 import { getApiUrl } from '../utils'
 import { reportSignedOut } from '@/lib/session-events'
+import { browserTokenHeader } from '../browser-token'
 import { publicConfig } from '../config'
 import { requestHeaders } from '../log'
 
@@ -29,8 +30,7 @@ export async function fetchRoomFileBlob(
   if (!FILE_ID_PATTERN.test(fileId)) {
     throw new Error('Invalid file id')
   }
-  // The sign-in cookie is the credential; the browser sends it.
-  const { headers } = requestHeaders()
+  const { headers } = requestHeaders(browserTokenHeader())
 
   const response = await fetch(`${getAuthenticatedFilePath()}/${fileId}/content`, {
     headers,
@@ -56,7 +56,7 @@ export async function uploadFile(
   formData.append('file', file)
   formData.append('conversation_id', conversationId)
 
-  const { headers } = requestHeaders()
+  const { headers } = requestHeaders(browserTokenHeader())
 
   const response = await fetch(`${API_BASE_URL}/upload`, {
     method: 'POST',

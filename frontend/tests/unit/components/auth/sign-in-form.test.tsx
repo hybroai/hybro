@@ -37,7 +37,7 @@ async function renderSetup() {
 
 describe('SignInForm', () => {
   it('signs in and returns to the page that asked', async () => {
-    signIn.mockResolvedValue({ owner: {} })
+    signIn.mockResolvedValue({})
     const { SignInForm } = await import('@/components/auth/sign-in-form')
     render(<SignInForm redirectUrl="/sessions" />)
     fill(/^Email/, 'ada@example.com')
@@ -48,7 +48,7 @@ describe('SignInForm', () => {
   })
 
   it('never redirects to another site', async () => {
-    signIn.mockResolvedValue({ owner: {} })
+    signIn.mockResolvedValue({})
     const { SignInForm } = await import('@/components/auth/sign-in-form')
     render(<SignInForm redirectUrl="//evil.example/x" />)
     fill(/^Email/, 'ada@example.com')
@@ -71,10 +71,32 @@ describe('SignInForm', () => {
   })
 })
 
+describe('a browser that stores nothing', () => {
+  it.each(['sign-in', 'setup'])('gets the reason on the %s page, which stays open', async (page) => {
+    const { BrowserStorageRefused } = await import('@/lib/browser-token')
+    signIn.mockRejectedValue(new BrowserStorageRefused())
+    setupOwner.mockRejectedValue(new BrowserStorageRefused())
+    if (page === 'sign-in') {
+      const { SignInForm } = await import('@/components/auth/sign-in-form')
+      render(<SignInForm redirectUrl="/" />)
+    } else {
+      window.location.hash = '#fixture-code'
+      await renderSetup()
+      fill(/^Name/, 'Ada')
+      fill(/^Confirm password/, 'fixture-password')
+    }
+    fill(/^Email/, 'ada@example.com')
+    fill(/^Password/, 'fixture-password')
+    fireEvent.click(screen.getByRole('button', { name: page === 'sign-in' ? 'Sign in' : 'Create account' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your browser did not let Hybro save the sign-in.')
+    expect(assign).not.toHaveBeenCalled()
+  })
+})
+
 describe('SetupForm', () => {
   it('reads the code from the fragment and creates the owner', async () => {
     window.location.hash = '#fixture-code'
-    setupOwner.mockResolvedValue({ owner: {} })
+    setupOwner.mockResolvedValue({})
     await renderSetup()
     fill(/^Name/, 'Ada')
     fill(/^Email/, 'ada@example.com')
@@ -95,7 +117,7 @@ describe('SetupForm', () => {
   })
 
   it('uses a pasted setup link as the code', async () => {
-    setupOwner.mockResolvedValue({ owner: {} })
+    setupOwner.mockResolvedValue({})
     await renderSetup()
     fill(/^Setup link/, 'http://localhost:3100/setup#pasted-code')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -112,7 +134,7 @@ describe('SetupForm', () => {
   })
 
   it('sends the code currently in the fragment after a paste', async () => {
-    setupOwner.mockResolvedValue({ owner: {} })
+    setupOwner.mockResolvedValue({})
     await renderSetup()
     fill(/^Setup link/, 'http://localhost:3100/setup#old-code')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -129,7 +151,7 @@ describe('SetupForm', () => {
   })
 
   it('accepts a bare code and drops trailing punctuation', async () => {
-    setupOwner.mockResolvedValue({ owner: {} })
+    setupOwner.mockResolvedValue({})
     await renderSetup()
     fill(/^Setup link/, 'bare-code.')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))

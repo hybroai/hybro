@@ -1,7 +1,7 @@
 """The owner's setup, sign-in and account pages; behaviour lives in ``account``.
 
 Status, setup and sign-in take no credential. The other routes take the
-owner's sign-in cookie and nothing else.
+owner's sign-in (see ``owner_session``) and nothing else.
 """
 
 from __future__ import annotations
@@ -23,9 +23,10 @@ from api_gateway.owner_session import (
     OptionalOwnerSessionDependency,
     OwnerAccountDependency,
     OwnerSessionDependency,
+    SignedInOwner,
     clear_session_cookie,
     refuse_account_error,
-    set_session_cookie,
+    signed_in,
 )
 from api_gateway.registry import mark_declared_owner
 
@@ -52,14 +53,13 @@ async def auth_setup(
     request: Request,
     response: Response,
     account: OwnerAccountDependency,
-) -> OwnerProfile:
+) -> SignedInOwner:
     address, user_agent = _caller(request)
     try:
         new = await account.setup(body, address=address, user_agent=user_agent)
     except ACCOUNT_ERRORS as exc:
         refuse_account_error(exc)
-    set_session_cookie(request, response, new.token)
-    return new.owner
+    return signed_in(request, response, new)
 
 
 @router.post("/sign-in")
@@ -68,14 +68,13 @@ async def auth_sign_in(
     request: Request,
     response: Response,
     account: OwnerAccountDependency,
-) -> OwnerProfile:
+) -> SignedInOwner:
     address, user_agent = _caller(request)
     try:
         new = await account.sign_in(body, address=address, user_agent=user_agent)
     except ACCOUNT_ERRORS as exc:
         refuse_account_error(exc)
-    set_session_cookie(request, response, new.token)
-    return new.owner
+    return signed_in(request, response, new)
 
 
 @router.post("/sign-out", status_code=204, response_class=Response)

@@ -849,6 +849,7 @@ class Rig:
             json={"email": email, "password": password},
         )
         response.raise_for_status()
+        owner.headers["X-Hybro-Browser-Token"] = response.json()["browser_token"]
 
     # -- rooms and turns ----------------------------------------------------------
 

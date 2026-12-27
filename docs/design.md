@@ -322,7 +322,9 @@ container.
 - Sign-in is required on every install. The owner changes the profile and the
   password in the Panel, sees the signed-in browsers, and resets a forgotten
   password with `hybro owner reset-password` on the machine that runs Hybro.
-- The Panel keeps the sign-in in a cookie. Sign-in and setup limit repeated
+- A sign-in belongs to Hybro's own address, the host and the port. The browser
+  keeps it in two halves, a cookie and a value in the storage of that address,
+  and a request needs both. Sign-in and setup limit repeated
   attempts, and a request that changes something is checked against
   cross-site request forgery.
 - More people, roles and single sign-on are enterprise (see
@@ -330,8 +332,9 @@ container.
 
 ### Requests from other websites
 
-A browser sends the owner's cookie with a request that any web page starts, so
-Hybro checks where a request came from:
+A browser sends the owner's cookie with a request that any web page starts. The
+other half of the sign-in goes only with the requests of Hybro's own page. Hybro
+also checks where a request came from:
 
 - A request that changes something and carries the owner's cookie must come
   from Hybro's own address, and so must sign-in and setup. The browser states

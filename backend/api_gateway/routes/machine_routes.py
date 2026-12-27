@@ -4,7 +4,7 @@ The ``hybro`` command reaches them from inside the container, over loopback,
 with the per-start token of the handoff file the entrypoint writes. Caddy
 refuses the path, so no request from outside the container arrives here. The
 header is read from the request, not declared, so the schema does not
-advertise it. The owner's cookie and a bearer token open nothing here.
+advertise it. The owner's sign-in and a bearer token open nothing here.
 """
 
 from __future__ import annotations

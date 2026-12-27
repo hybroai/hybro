@@ -4,19 +4,20 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { usePathname, useRouter } from 'next/navigation'
 import { Loader2 } from 'lucide-react'
 import { getAuthStatus, signOut as signOutRequest, type OwnerProfile } from '@/lib/api/account'
+import { browserTokenHeader } from '@/lib/browser-token'
 import { log } from '@/lib/log'
 import { goTo } from '@/lib/navigation'
 import { onSignedOut } from '@/lib/session-events'
 
 /**
- * Headers for a client-side API request. The owner's sign-in cookie is the
- * credential, and the browser sends it itself, so no Authorization header is
- * added. `getToken` is accepted and ignored until its call sites go.
+ * Headers for a client-side API request. The browser sends the sign-in cookie
+ * itself; the page adds its half of the sign-in, and no Authorization header.
+ * `getToken` is accepted and ignored until its call sites go.
  */
 export async function getClientAuthHeaders(
   _getToken?: () => Promise<string | null>
 ): Promise<Record<string, string>> {
-  return { 'Content-Type': 'application/json' }
+  return { 'Content-Type': 'application/json', ...browserTokenHeader() }
 }
 
 /** The signed-in owner, in the shape the portal components read. */
@@ -150,7 +151,7 @@ export function useUser() {
   return { isLoaded: state.phase !== 'loading', isSignedIn: user !== null, user }
 }
 
-/** The cookie is the credential, so there is no token to hand out. */
+/** The requests add the sign-in themselves, so there is no token to hand out. */
 const noToken = async (): Promise<string | null> => null
 
 export function useAuth() {
