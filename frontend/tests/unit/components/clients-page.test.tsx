@@ -8,12 +8,12 @@ import { CHAT, CI, CLAUDE, FRESH, OLD, serveClients } from '../../utils/serve-cl
 import { getApiUrl } from '@/lib/utils'
 import type { ClientView } from '@/lib/api/clients'
 
-const data = vi.hoisted(() => ({ usage: {} as Record<string, unknown>, list: {} as Record<string, unknown>, networks: {} as Record<string, unknown>, filters: [] as unknown[] }))
+const data = vi.hoisted(() => ({ usage: {} as Record<string, unknown>, list: {} as Record<string, unknown>, directory: {} as Record<string, unknown>, filters: [] as unknown[] }))
 vi.mock('next/link', () => ({
   default: ({ children, href, prefetch: _prefetch, ...props }: React.ComponentProps<'a'> & { prefetch?: boolean }) => <a href={String(href)} {...props}>{children}</a>,
 }))
 vi.mock('@/lib/auth', async original => ({ ...await original<typeof import('@/lib/auth')>(), useUser: () => ({ user: { id: 'owner' }, isLoaded: true, isSignedIn: true }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => data.directory }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
 vi.mock('@/hooks/useSessions', () => ({
   useSessionList: ({ filters }: { filters: unknown }) => {
@@ -53,7 +53,7 @@ const setList = (more: Record<string, unknown> = {}) => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW })
   data.filters = []
-  data.networks = { directory: [{ id: 'test', name: 'Test Agent' }], agentsLoading: false, agentsError: null }
+  data.directory = { directory: [{ id: 'test', name: 'Test Agent' }], agentsLoading: false, agentsError: null }
   setUsage()
   setList()
   stubFetchWithoutSignal()

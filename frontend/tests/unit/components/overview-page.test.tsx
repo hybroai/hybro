@@ -5,10 +5,10 @@ import { render } from '../../utils/test-utils'
 import { createAgent } from '../../fixtures'
 
 const NOW = Date.parse('2026-12-26T10:00:00Z')
-const data = vi.hoisted(() => ({ networks: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, sessions: {} as Record<string, unknown>, refetchSetup: vi.fn() }))
+const data = vi.hoisted(() => ({ directory: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, sessions: {} as Record<string, unknown>, refetchSetup: vi.fn() }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'u' }, isLoaded: true, isSignedIn: true }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => data.directory }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
 vi.mock('@/hooks/useSetupStatus', () => ({ useSetupStatus: () => ({ refetch: data.refetchSetup }) }))
 vi.mock('@/hooks/useSessions', () => ({
@@ -37,9 +37,9 @@ const AGENTS = [
 ]
 const none = { ...USAGE, sessions: 0, finished: 0, failed: 0, sessions_by_day: lastDay(0), failed_by_day: lastDay(0), agents: [] }
 
-function set({ usage = {}, networks = {}, total = 200 }: { usage?: object; networks?: object; total?: number } = {}) {
+function set({ usage = {}, directory = {}, total = 200 }: { usage?: object; directory?: object; total?: number } = {}) {
   data.usage = { data: USAGE, dataUpdatedAt: NOW, isError: false, isPending: false, refetch: vi.fn(), ...usage }
-  data.networks = { records: AGENTS, networks: [], groupsLoaded: true, agentsError: null, refreshAgents: vi.fn(), ...networks }
+  data.directory = { records: AGENTS, groups: [], groupsLoaded: true, agentsError: null, refreshAgents: vi.fn(), ...directory }
   data.sessions = { data: { sessions: [], total }, isLoading: false }
 }
 beforeEach(() => set())
@@ -126,7 +126,7 @@ describe('OverviewPage', () => {
   })
 
   it('shows no number before it is there', () => {
-    set({ usage: { data: undefined, isPending: true }, networks: { records: undefined } })
+    set({ usage: { data: undefined, isPending: true }, directory: { records: undefined } })
     render(<OverviewPage />)
     expect(screen.queryByRole('region', { name: 'Sessions' })).toBeNull()
     expect(screen.queryByText(/No sessions|^0$/)).toBeNull()
@@ -146,12 +146,12 @@ describe('OverviewPage', () => {
   })
 
   it('counts no part of the agents when they failed', async () => {
-    set({ networks: { records: undefined, agentsError: 'x' } })
+    set({ directory: { records: undefined, agentsError: 'x' } })
     render(<OverviewPage />)
     expect(card('Sessions').getByText('167')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Agents' })).toBeNull()
     expect(screen.getByRole('alert')).toHaveTextContent("Agents couldn't load.")
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(data.networks.refreshAgents).toHaveBeenCalled()
+    expect(data.directory.refreshAgents).toHaveBeenCalled()
   })
 })

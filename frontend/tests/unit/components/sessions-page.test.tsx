@@ -30,7 +30,7 @@ vi.mock('@/hooks/useSessions', () => ({
   },
 }))
 vi.mock('@/hooks/useClients', () => ({ useClients: () => ({ data: { clients: data.clients } }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => ({ directory: data.agents }) }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => ({ directory: data.agents }) }))
 vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: data.rules && { rules: data.rules } }) }))
 
 import { SessionsPage } from '@/components/sessions/sessions-page'

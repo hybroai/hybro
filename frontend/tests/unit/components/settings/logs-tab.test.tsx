@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({ writeText: vi.fn(), success: vi.fn(), error: v
 vi.mock('sonner', () => ({ toast: { success: mocks.success, error: mocks.error } }))
 vi.mock('@/lib/api/diagnostics', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api/diagnostics')>()), readLog: vi.fn() }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'owner' } }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => ({ directory: [{ id: 'agent-docs', name: 'Docs Agent' }] }) }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => ({ directory: [{ id: 'agent-docs', name: 'Docs Agent' }] }) }))
 vi.mock('@/hooks/useSessions', () => ({ useSessions: () => ({ data: { sessions: [{ session_id: 'session-1', title: 'Release checkout' }] } }) }))
 // Next keeps this in step with the browser's own history calls.
 vi.mock('next/navigation', () => ({

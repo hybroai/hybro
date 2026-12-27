@@ -18,7 +18,7 @@ vi.mock('next/link', () => ({
 }))
 vi.mock('@/lib/config', () => ({ publicConfig: () => ({ api_base_url: 'https://hybro.example', api_prefix: '/api/v1' }) }))
 vi.mock('@/lib/auth', async original => ({ ...await original<typeof import('@/lib/auth')>(), useUser: () => ({ user: { id: 'owner' }, isLoaded: true, isSignedIn: true }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => ({ directory: [], agentsLoading: false, agentsError: null }) }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => ({ directory: [], agentsLoading: false, agentsError: null }) }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => ({ data: { clients: [] }, isError: false }) }))
 vi.mock('@/hooks/useSessions', () => ({ useSessionList: () => ({ sessions: [], total: 0, data: {}, isPending: false, isError: false }) }))
 const plainHttp = vi.hoisted(() => ({ on: false }))

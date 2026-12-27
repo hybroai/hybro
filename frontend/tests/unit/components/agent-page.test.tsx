@@ -7,7 +7,7 @@ import { rangeStart } from '@/lib/session-list-state'
 import { createAgent } from '../../fixtures'
 
 const nav = vi.hoisted(() => ({ query: '', replace: vi.fn(), push: vi.fn() }))
-const data = vi.hoisted(() => ({ networks: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, list: {} as Record<string, unknown>, filters: [] as unknown[] }))
+const data = vi.hoisted(() => ({ directory: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, list: {} as Record<string, unknown>, filters: [] as unknown[] }))
 const api = vi.hoisted(() => ({ getAgent: vi.fn(), deleteAgent: vi.fn() }))
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(nav.query),
@@ -16,7 +16,7 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'owner' }, isLoaded: true, isSignedIn: true }) }))
 vi.mock('@/lib/api/agent', () => api)
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => data.directory }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
 vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: { rules: [] }, isError: false, retry: vi.fn() }) }))
 vi.mock('@/hooks/useSessions', () => ({
@@ -58,7 +58,7 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   nav.query = ''
   data.filters = []
-  data.networks = { records: undefined, networks: [{ group_id: 'g/1', name: 'Engineering', agents: ['t'] }], groupsLoaded: true, agentsError: null, refreshAgents: vi.fn() }
+  data.directory = { records: undefined, groups: [{ group_id: 'g/1', name: 'Engineering', agents: ['t'] }], groupsLoaded: true, agentsError: null, refreshAgents: vi.fn() }
   data.list = {
     sessions: [session('old', 'Older', '2026-10-14T10:00:00Z'), session('new', 'Release checkout', '2026-10-15T09:59:00Z')], total: 46,
     data: {}, dataUpdatedAt: NOW, isPending: false, isError: false, hasNextPage: false, refetch: vi.fn(), showMore: vi.fn(),
@@ -145,7 +145,7 @@ describe('AgentPage', () => {
 
   it('shows the copy of the list while the agent is asked', () => {
     api.getAgent.mockImplementation(() => new Promise(() => {}))
-    data.networks.records = [AGENT]
+    data.directory.records = [AGENT]
     render(page())
     expect(screen.getByRole('heading', { level: 1, name: 'Test Agent' })).toBeInTheDocument()
   })
@@ -168,7 +168,7 @@ describe('AgentPage', () => {
     ['a 404', () => api.getAgent.mockRejectedValue(new ApiError(404, 'x'))],
   ])('says that it is gone after %s', async (_, set) => {
     set()
-    data.networks.records = [AGENT]
+    data.directory.records = [AGENT]
     render(page())
     expect(await screen.findByText("This agent isn't here anymore.")).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'All agents' })).toHaveAttribute('href', '/agents')
@@ -216,7 +216,7 @@ describe('AgentPage', () => {
     await remove()
     await waitFor(() => expect(nav.replace).toHaveBeenCalledWith('/agents'))
     expect(api.deleteAgent).toHaveBeenCalledWith({ agent_id: 't' })
-    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey?.[0]).sort()).toEqual(['agents', 'networks'])
+    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey?.[0]).sort()).toEqual(['agents', 'directory'])
     expect(toast.success).toHaveBeenCalledWith('Test Agent removed.')
     expect(screen.getByRole('heading', { level: 1, name: 'Test Agent' })).toBeInTheDocument()
     expect(api.getAgent).toHaveBeenCalledTimes(1)

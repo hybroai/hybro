@@ -106,7 +106,7 @@
   --color-client-badge-soft: 335.6 65.9% 92%;
 
   /* Network map */
-  --graph-subnet: 187.6 77% 34.1%;
+  --graph-group: 187.6 77% 34.1%;
   --graph-agent: 42.9 2.8% 50.8%;
   --graph-edge: 40 6.4% 72.4%;
   --graph-label: 45 4% 20%;
@@ -170,7 +170,7 @@
   --color-client-badge-soft: 333.3 34% 20.8%;
 
   /* Network map */
-  --graph-subnet: 186 60% 52%;
+  --graph-group: 186 60% 52%;
   --graph-agent: 60 1.1% 63.5%;
   --graph-edge: 0 0% 31.4%;
   --graph-label: 45 6% 86%;

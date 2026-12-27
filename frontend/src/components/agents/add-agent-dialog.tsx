@@ -50,7 +50,7 @@ export function AddAgentDialog({ onClose, returnFocus }: { onClose: () => void; 
   }
   // The lists here, and Chat's own.
   const refreshLists = () => {
-    void queryClient.invalidateQueries({ queryKey: ['networks'] })
+    void queryClient.invalidateQueries({ queryKey: ['directory'] })
     void queryClient.invalidateQueries({ queryKey: ['agents'] })
   }
 

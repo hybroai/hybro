@@ -13,7 +13,7 @@ import { DialogDescription } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { useGroupManagement } from '@/hooks/useGroupManagement'
-import { useNetworks } from '@/hooks/useNetworks'
+import { useDirectory } from '@/hooks/useDirectory'
 import { AGENT_STATUS, agentName, agentStatusKey } from '@/lib/agent-list-state'
 import type { Agent } from '@/lib/types/agent'
 import type { AgentGroup, AgentGroupUpdateRequest } from '@/lib/types/agent-group'
@@ -62,7 +62,7 @@ function AgentBoxes({ agents, removed, chosen, onToggle }: { agents: Agent[]; re
 /** Creates a group, or edits `group`. After a save it stays, and nothing in it can be pressed, until `onSaved` takes it away. */
 export function GroupWindow({ group, onSaved, ...opened }: Opened & { group?: AgentGroup; onSaved: (group: AgentGroup) => void }) {
   const id = useId()
-  const { records, agentsError, refreshAgents, create, update } = useNetworks()
+  const { records, agentsError, refreshAgents, create, update } = useDirectory()
   const [before] = useState(() => ({ name: group?.name ?? '', description: group ? groupDescription(group) : '', agents: [...new Set(group?.agents)] }))
   const [name, setName] = useState(before.name)
   const [description, setDescription] = useState(before.description)
@@ -160,7 +160,7 @@ export function GroupWindow({ group, onSaved, ...opened }: Opened & { group?: Ag
 
 /** Asks, and deletes. As the other window it stays until `onDeleted` takes it away. */
 export function DeleteGroupWindow({ group, onDeleted, ...opened }: Opened & { group: AgentGroup; onDeleted: () => void }) {
-  const { remove } = useNetworks()
+  const { remove } = useDirectory()
   const { mutate, isPending, isSuccess, isError } = useMutation({
     ...REQUEST,
     mutationFn: () => remove(group.group_id),

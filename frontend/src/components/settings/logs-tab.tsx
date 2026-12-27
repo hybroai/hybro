@@ -14,7 +14,7 @@ import { WINDOW_CLASS } from '@/components/settings/form-rows'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useNetworks } from '@/hooks/useNetworks'
+import { useDirectory } from '@/hooks/useDirectory'
 import { useSessions } from '@/hooks/useSessions'
 import { readLog, type LogEntry } from '@/lib/api/diagnostics'
 import { useUser } from '@/lib/auth'
@@ -111,7 +111,7 @@ export function LogsTab() {
   const today = new Date(log.dataUpdatedAt).toDateString()
 
   const { user } = useUser()
-  const { directory } = useNetworks()
+  const { directory } = useDirectory()
   // The notifications hold this list too, so it is one request. A session that is not in it shows its id.
   const sessions = useSessions({ userId: user?.id ?? '', enabled: Boolean(user) }).data?.sessions
   const aboutOf = ({ fields: { session_id: sessionId, agent_id: agentId } }: LogEntry): About | null => {

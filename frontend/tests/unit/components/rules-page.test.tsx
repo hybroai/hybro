@@ -7,7 +7,7 @@ import { stubFetchWithoutSignal } from '../../utils/fetch-without-signal'
 import { rule, serveRules } from '../../utils/serve-rules'
 import type { RuleView } from '@/lib/api/rules'
 
-const data = vi.hoisted(() => ({ networks: {} as Record<string, unknown>, usage: {} as Record<string, unknown> }))
+const data = vi.hoisted(() => ({ directory: {} as Record<string, unknown>, usage: {} as Record<string, unknown> }))
 // The address, as the router keeps it.
 const address = vi.hoisted(() => {
   const listeners = new Set<() => void>()
@@ -28,7 +28,7 @@ vi.mock('next/navigation', async () => {
     useRouter: () => ({ replace: address.go }),
   }
 })
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => data.directory }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }))
 
@@ -56,7 +56,7 @@ function open(rules: RuleView[] = [ECHO, BILLING, REST], query = '') {
 beforeEach(() => {
   // The app's own defaults.
   client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: false } } })
-  data.networks = { directory: AGENTS, agentsLoading: false, agentsError: null, refreshAgents }
+  data.directory = { directory: AGENTS, agentsLoading: false, agentsError: null, refreshAgents }
   data.usage = { data: { rules: [used('echo', 0, 0, 0, 1)] }, isError: false, refetch: refetchUsage }
   stubFetchWithoutSignal()
 })
@@ -184,7 +184,7 @@ describe('the list', () => {
   })
 
   it('shows ids, not "Removed agent", when the agents could not load', async () => {
-    data.networks = { directory: [], agentsLoading: false, agentsError: 'x', refreshAgents }
+    data.directory = { directory: [], agentsLoading: false, agentsError: 'x', refreshAgents }
     open()
     await loaded()
     expect(lines()[0]).toMatch(/^b \|/)
@@ -756,7 +756,7 @@ describe('adding a rule', () => {
   })
 
   it('opens without any agent, and does not say that each has a rule', async () => {
-    data.networks = { directory: [], agentsLoading: false, agentsError: null, refreshAgents }
+    data.directory = { directory: [], agentsLoading: false, agentsError: null, refreshAgents }
     open([REST], 'add=')
     expect(await dialog()).toBeInTheDocument()
     expect(within(agentBox()).getAllByRole('option')).toHaveLength(1)
@@ -783,20 +783,20 @@ describe('adding a rule', () => {
   })
 
   it('starts on the agent while the agents still load, and takes the one of the address then', async () => {
-    data.networks = { directory: [], agentsLoading: true, agentsError: null, refreshAgents }
+    data.directory = { directory: [], agentsLoading: true, agentsError: null, refreshAgents }
     const { rerender } = open([ECHO, REST], 'add=d')
     await dialog()
     expect(agentBox()).toHaveDisplayValue('Loading agents')
     expect(agentBox()).toHaveFocus()
     expect(within(await dialog()).getByRole('button', { name: 'Add rule' })).toHaveAttribute('aria-disabled', 'true')
-    data.networks = { directory: AGENTS, agentsLoading: false, agentsError: null, refreshAgents }
+    data.directory = { directory: AGENTS, agentsLoading: false, agentsError: null, refreshAgents }
     rerender(<QueryClientProvider client={client}><RulesPage /></QueryClientProvider>)
     expect(agentBox()).toHaveDisplayValue('Deploy Agent')
     expect(agentBox()).toHaveFocus()
   })
 
   it('has "Retry" in place of the agents when they could not load', async () => {
-    data.networks = { directory: [], agentsLoading: false, agentsError: 'x', refreshAgents }
+    data.directory = { directory: [], agentsLoading: false, agentsError: 'x', refreshAgents }
     open([REST], 'add=')
     const window = await dialog()
     expect(within(window).getByRole('alert')).toHaveTextContent("Agents couldn't load.")

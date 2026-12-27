@@ -5,7 +5,7 @@ import { FilterBox, FilterChip, SearchBox } from '@/components/filter-box'
 import { PageHeader } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { useClients } from '@/hooks/useClients'
-import { useNetworks } from '@/hooks/useNetworks'
+import { useDirectory } from '@/hooks/useDirectory'
 import { useRules } from '@/hooks/useRules'
 import { useSessionList } from '@/hooks/useSessions'
 import { useSessionListUrlState } from '@/hooks/useSessionListUrlState'
@@ -58,7 +58,7 @@ export function SessionsPage() {
   const loaded = list.sessions
   const rows = useMemo(() => applySessionListState(loaded, state), [loaded, state])
   const ownerClients = useClients(signedIn).data?.clients
-  const { directory } = useNetworks()
+  const { directory } = useDirectory()
   const rules = useRules().data?.rules
 
   const clients = useMemo(() => {

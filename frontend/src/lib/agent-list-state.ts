@@ -1,8 +1,7 @@
 // The search, filters and order of the agents list, kept in the URL so Back,
 // refresh, and shared links return to the same view.
 import type { UsageAgent } from '@/lib/api/session'
-import { projectAgent } from '@/lib/network-agent'
-import { agentMatches } from '@/lib/network-search'
+import { agentMatches, projectAgent } from '@/lib/agent-search'
 import { agentStatusView, type StatusView } from '@/lib/status'
 import type { Agent } from '@/lib/types/agent'
 import type { AgentGroup } from '@/lib/types/agent-group'

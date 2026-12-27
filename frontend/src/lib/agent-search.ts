@@ -1,7 +1,7 @@
 import type { Agent } from '@/lib/types/response'
 
 /** What the lists search and show of an agent. */
-export interface NetworkAgent {
+export interface SearchedAgent {
   id: string
   name: string
   description: string
@@ -11,7 +11,7 @@ export interface NetworkAgent {
   provider?: string
 }
 
-export function projectAgent(agent: Agent): NetworkAgent {
+export function projectAgent(agent: Agent): SearchedAgent {
   return {
     id: agent.agent_id,
     name: agent.name || agent.agent_id,
@@ -21,4 +21,13 @@ export function projectAgent(agent: Agent): NetworkAgent {
     status: agent.status,
     provider: agent.provider_organization || agent.provider_name || undefined,
   }
+}
+
+const includes = (value: string | null | undefined, needle: string) => Boolean(value?.toLowerCase().includes(needle))
+
+export function agentMatches(agent: SearchedAgent, query: string, groupNames: readonly string[]): boolean {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return true
+  return [agent.name, agent.description, agent.provider, ...agent.skills, ...agent.tags, ...groupNames]
+    .some((value) => includes(value, needle))
 }

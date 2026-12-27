@@ -63,7 +63,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
     },
     onError: () => toast.error("The agent couldn't be removed. Try again."),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['networks'] })
+      void queryClient.invalidateQueries({ queryKey: ['directory'] })
       void queryClient.invalidateQueries({ queryKey: ['agents'] })
       toast.success(`${agent ? agentName(agent) : 'The agent'} removed.`)
     },

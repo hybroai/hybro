@@ -28,7 +28,7 @@ vi.mock('@/lib/auth', () => ({
 }))
 vi.mock('@/hooks/useSessions', () => ({ useSessionList: () => api.list }))
 vi.mock('@/hooks/useClients', () => ({ useClients: () => ({ data: { clients: [] } }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => ({ directory: [] }) }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => ({ directory: [] }) }))
 vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: undefined }) }))
 vi.mock('@/lib/api/session', () => ({
   getSessionRecord: api.getSessionRecord,

@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button'
 import { lockKeys, openWithKeys } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { useNetworks } from '@/hooks/useNetworks'
+import { useDirectory } from '@/hooks/useDirectory'
 import { useRuleChange, useRules } from '@/hooks/useRules'
 import { useSessionUsage } from '@/hooks/useSessionUsage'
 import { useUrlState } from '@/hooks/useUrlState'
@@ -56,7 +56,7 @@ const CELL = {
 
 /** The names of the agents in the rules. The rules are read again and again, the agents are not: so before one reads as removed, the agents are read once more. */
 function useRuleAgents(rules: RuleView[] | undefined) {
-  const { directory, agentsLoading, agentsError, refreshAgents } = useNetworks()
+  const { directory, agentsLoading, agentsError, refreshAgents } = useDirectory()
   const nameOf = useAgentNames()
   const [asked, setAsked] = useState<string[]>([])
   const missing = (rules ?? []).flatMap(({ agent_id: id }) => (id !== null && nameOf(id)?.gone && !asked.includes(id) ? id : [])).join('\n')

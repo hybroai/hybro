@@ -3,7 +3,7 @@
 import type { ReactNode } from 'react'
 import { CopyButton } from '@/components/copy-button'
 import { DetailList } from '@/components/detail-list'
-import { useNetworks } from '@/hooks/useNetworks'
+import { useDirectory } from '@/hooks/useDirectory'
 import type { ClientView } from '@/lib/api/clients'
 import type { SessionUsage } from '@/lib/api/session'
 import { formatDay, sessionClientName } from '@/lib/session-format'
@@ -43,7 +43,7 @@ export function aboutClient(client: ClientView, now: number): string {
 
 /** The names of agents, which the figures do not have; null while they load. */
 export function useAgentNames(): (agentId: string) => { name: string; gone: boolean } | null {
-  const { directory, agentsLoading, agentsError } = useNetworks()
+  const { directory, agentsLoading, agentsError } = useDirectory()
   return id => {
     const name = directory.find(agent => agent.id === id)?.name
     if (name) return { name, gone: false }

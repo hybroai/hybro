@@ -8,14 +8,14 @@ import type { Agent } from '@/lib/types/agent'
 
 const NOW = Date.parse('2026-10-15T10:00:00Z')
 const nav = vi.hoisted(() => ({ query: '', replace: vi.fn(), push: vi.fn() }))
-const data = vi.hoisted(() => ({ networks: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, filters: [] as unknown[] }))
+const data = vi.hoisted(() => ({ directory: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, filters: [] as unknown[] }))
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(nav.query),
   usePathname: () => '/agents',
   useRouter: () => nav,
 }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'u' }, isLoaded: true, isSignedIn: true }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => data.directory }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
 vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: { rules: [] }, isError: false }) }))
 vi.mock('@/hooks/useSessions', () => ({
@@ -37,8 +37,8 @@ const AGENTS: Agent[] = [
 const GROUPS = [{ group_id: 'g1', name: 'Finance', type: 'user', owner_id: 'u', agents: ['b', 'w'] }, { group_id: 'g2', name: 'Travel', type: 'user', owner_id: 'u', agents: ['w'] }]
 const USED = { agent_id: 'b', sessions: 46, finished: 44, failed: 1, last_session_at: '2026-10-15T09:54:00Z' }
 
-function setData(networks: Record<string, unknown> = {}, usage: Record<string, unknown> = {}) {
-  data.networks = { records: AGENTS, networks: GROUPS, groupsLoaded: true, agentsError: null, refreshAgents: vi.fn(), ...networks }
+function setData(directory: Record<string, unknown> = {}, usage: Record<string, unknown> = {}) {
+  data.directory = { records: AGENTS, groups: GROUPS, groupsLoaded: true, agentsError: null, refreshAgents: vi.fn(), ...directory }
   data.usage = { data: { agents: [USED] }, dataUpdatedAt: NOW, isError: false, refetch: vi.fn(), ...usage }
 }
 beforeEach(() => {
@@ -109,7 +109,7 @@ describe('AgentsPage', () => {
 
   it('leaves the groups out, and does not filter by one, until they are there', () => {
     nav.query = 'group=g1'
-    setData({ networks: [], groupsLoaded: false })
+    setData({ groups: [], groupsLoaded: false })
     const { rerender } = render(<AgentsPage />)
     expect(heads()).toEqual(['Agent', 'What it does', 'Status', 'Origin', 'Last used'])
     expect(screen.queryByRole('combobox', { name: 'Group' })).toBeNull()
@@ -140,7 +140,7 @@ describe('AgentsPage', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("Agents couldn't load.")
     expect(document.body.textContent).not.toContain('secret text')
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(data.networks.refreshAgents).toHaveBeenCalled()
+    expect(data.directory.refreshAgents).toHaveBeenCalled()
 
     // A failed refresh keeps what is on screen.
     setData({ agentsError: 'x' })
@@ -223,7 +223,7 @@ describe('the side pane of an agent', () => {
   })
 
   it('leaves out what could not load', async () => {
-    setData({ networks: [], groupsLoaded: false }, { data: undefined, isError: true })
+    setData({ groups: [], groupsLoaded: false }, { data: undefined, isError: true })
     render(<AgentsPage />)
     const pane = await open()
     for (const term of ['Groups', 'Sessions', 'Error rate', 'Last used']) expect(within(pane).queryByText(term)).toBeNull()
