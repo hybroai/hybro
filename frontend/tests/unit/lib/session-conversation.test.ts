@@ -192,7 +192,7 @@ describe('a message as a conversation', () => {
     ['agent_not_found', 'The agent was not found.'],
     ['agent_unavailable', 'The agent is not available.'],
     ['subnet_not_found', 'The group was not found.'],
-    ['forbidden', 'Access to the group was rejected.'],
+    ['forbidden', 'Hybro did not allow access to the group.'],
     ['agent_timeout', 'The message failed.'],
     [null, 'The message failed.'],
     ['The agent stopped responding.', 'The agent stopped responding.'],

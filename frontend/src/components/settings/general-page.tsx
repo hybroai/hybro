@@ -10,7 +10,7 @@ import { SettingsPage, SettingsQueryState } from '@/components/settings/settings
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
@@ -309,8 +309,10 @@ export function GeneralPage() {
               </>
             )}
           </div>
-          <Button variant="secondary" size="console" disabled={save.isPending} onClick={clearDrafts}>Discard</Button>
-          {withRestart ? <>{saveButton('Save', false, false)}{saveButton('Save and restart', true, true)}</> : saveButton('Save', false, true)}
+          <ButtonRow>
+            <Button variant="secondary" size="console" disabled={save.isPending} onClick={clearDrafts}>Discard</Button>
+            {withRestart ? <>{saveButton('Save', false, false)}{saveButton('Save and restart', true, true)}</> : saveButton('Save', false, true)}
+          </ButtonRow>
         </section>
       ) : null}
       <LeaveQuestion changes={changed.length} title={title} />

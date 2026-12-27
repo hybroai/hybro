@@ -34,7 +34,8 @@ const DOTS = { cell: 'hidden w-[262px] @min-[632px]:table-cell @min-[704px]:w-[1
 const COLUMNS: { label: string; field: SessionSortField; className?: string }[] = [
   { label: 'Session', field: 'name' },
   { label: 'Client', field: 'client', className: CLIENT.cell },
-  { label: 'Status', field: 'status', className: 'w-[146px] @min-[632px]:w-[196px]' },
+  // The longest status takes two lines where the name needs the room.
+  { label: 'Status', field: 'status', className: 'w-[146px] @min-[632px]:w-[196px] @min-[900px]:w-[216px]' },
   { label: 'Messages sent', field: 'messages', className: DOTS.cell },
   { label: 'Last activity', field: 'updated', className: TIME.cell },
 ]
@@ -66,7 +67,7 @@ function SessionRow({ session, now, selected, onQuickview }: { session: SessionS
       )}
     >
       <td className={cn('max-w-0 truncate', CLIENT.cell)}>{client}</td>
-      <td className="whitespace-nowrap"><StatusIndicator view={SESSION_STATUS[sessionStatusOf(session)]} className="gap-[7px] align-middle text-[13px] max-md:text-[12.5px]" /></td>
+      <td><StatusIndicator view={SESSION_STATUS[sessionStatusOf(session)]} className="gap-[7px] align-middle text-[13px] max-md:text-[12.5px]" /></td>
       <td className={cn('whitespace-nowrap', DOTS.cell)}><MessageDots session={session} /></td>
       <td className={cn('truncate', TIME.cell)}>{ago}</td>
     </DataRow>

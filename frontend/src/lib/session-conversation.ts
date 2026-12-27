@@ -63,7 +63,7 @@ const FAILURE_TEXT: Record<string, string> = {
   agent_not_found: 'The agent was not found.',
   agent_unavailable: 'The agent is not available.',
   subnet_not_found: 'The group was not found.',
-  forbidden: 'Access to the group was rejected.',
+  forbidden: 'Hybro did not allow access to the group.',
   internal_error: 'This message could not be completed.',
   interrupted: 'Hybro stopped while the agent was working.',
   record_unreadable: 'Hybro could not read this message.',

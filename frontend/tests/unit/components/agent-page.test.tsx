@@ -265,6 +265,9 @@ describe('AgentPage', () => {
     const invalidate = vi.spyOn(client, 'invalidateQueries')
     const { unmount } = render(page())
     await confirmDelete()
+    // No second one while it runs.
+    await openMenu()
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toHaveAttribute('aria-disabled', 'true')
     unmount()
     done({ success: true })
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Test Agent deleted.'))

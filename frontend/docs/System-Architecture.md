@@ -1438,7 +1438,7 @@ pages and from the group picker of Chat and Room. They write through
 `useDirectory`. An edit sends only what changed, so a change of the name keeps a
 member that was added elsewhere meanwhile. After a failed write the groups are
 read again: an edit counts as saved when the group then is as asked, and a
-delete when it is gone. A failed create shows its error. Removed members stay in the window until the owner takes them out.
+delete when it is gone. A failed create shows its error. Deleted agents stay in the window until the owner takes them out.
 
 The map: React draws the balls and the lines (`groups-map.tsx`), and
 `map-controller.ts` moves them with one two-dimensional `d3-force` simulation.
@@ -1891,7 +1891,7 @@ component test that lets MSW answer real API-client requests calls
 `stubFetchWithoutSignal()` in `beforeEach` and `vi.unstubAllGlobals()` in
 `afterEach`.
 
-Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), the Rules page (`rules.spec.ts`), the Clients and Connect pages, and the search (`search.spec.ts`).
+Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), the Permissions page (`rules.spec.ts`), the Clients and Connect pages, and the search (`search.spec.ts`).
 
 ## 15. Current Directory Inventory
 

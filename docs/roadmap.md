@@ -405,7 +405,8 @@ what each step did.
    the client that gave it is recorded. Information questions follow in
    phase 4. Phase 5 removes the grant: a client never answers a check rule's
    ask.
-4. **The Rules page** in the Panel, with the check rules. Done.
+4. **The Rules page** in the Panel, now called Permissions, with the check
+   rules. Done.
 5. **The step view.** Done (issue #273). The Sessions page shows each step
    of a session: its prompt, agent and skill, its Questions with how each
    ended and who answered, its result and its timing. The backend builds the
