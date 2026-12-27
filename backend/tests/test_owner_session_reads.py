@@ -279,6 +279,51 @@ async def test_failed_lists_the_sessions_the_usage_counts_as_failed(
     assert without == everything
 
 
+@pytest.mark.parametrize("window", [True, False])
+async def test_every_session_is_read_in_pages_and_counts_once(rig, monkeypatch, window):
+    monkeypatch.setattr(session_service, "USAGE_CHUNK", 2)
+    names = ["s0", "s1", "s2", "s3", "s4", "s5"]
+    for n, name in enumerate(names):
+        # Three share a last activity: a page ends between them.
+        at = NOW - (2 - n // 3) * DAY
+        await store(rig, name, step("failed", "agent_failed"), at=at)
+    sessions = rig.mongo.collection("core_sessions")
+    find, summaries = type(sessions).find, rig.step_path.sessions._steps.summaries
+    pages: list[int] = []
+    moves = iter(["s1", "s3"])
+
+    async def counted(self, query, **kwargs):
+        found = await find(self, query, **kwargs)
+        if self.name == sessions.name:
+            pages.append(len(found))
+        return found
+
+    async def then_active_again(session_ids):
+        # Between two pages: first a Session read already, then one that was not.
+        found = await summaries(session_ids)
+        if name := next(moves, None):
+            events, repository = rig.step_path.events, rig.step_path.sessions._sessions
+            await events.commit(
+                name, lambda change: repository.touch(change, name, at=utcnow())
+            )
+        return found
+
+    monkeypatch.setattr(type(sessions), "find", counted)
+    monkeypatch.setattr(rig.step_path.sessions._steps, "summaries", then_active_again)
+    if window:
+        usage = await get(rig, "/sessions/usage", time_zone="UTC")
+        assert (usage["sessions"], usage["failed"]) == (6, 6)
+    else:
+        # The filter holds on the later pages too.
+        await store(rig, "other", step("failed", "x", agent="a2"), at=NOW)
+        listed = await get(rig, "/sessions", failed="true", agent_id=AGENT_ID)
+        assert sorted(ids(listed)) == names
+        assert listed["total"] == 6
+        # The last read is the list itself.
+        pages.pop()
+    assert len(pages) >= 3 and max(pages) == 2
+
+
 async def test_a_waiting_session_shows_only_when_it_fits_the_filters(rig, limit_two):
     async with rig.client() as client:
         rule = await rig.rule(client, "ask")

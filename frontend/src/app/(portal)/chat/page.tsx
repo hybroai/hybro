@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo, useCallback } from "react"
 import { useUser, useAuth } from "@/lib/auth"
 import { Logo } from "@/components/logo"
 import { RoomChatInput } from "@/components/room-chat-input"
-import { SubnetDialogHost } from "@/components/subnets/subnet-dialog-host"
+import { PickedGroupWindow } from "@/components/groups/group-windows"
 import { toast } from "sonner"
 import {
     Loader2,
@@ -32,6 +32,7 @@ import { ensureUseCaseTeam } from '@/lib/use-case-team'
 import { isMentionDispatchInput, type MessageDispatchInput } from "@/lib/types/agent-group"
 import {
   BUILTIN_GROUP_ROOM_TEAM,
+  type AgentGroup,
 } from "@/lib/types/agent-group"
 import { log } from '@/lib/log'
 
@@ -44,6 +45,9 @@ function ChatPageContent() {
     const { getToken } = useAuth()
     const [promptPrefill, setPromptPrefill] = useState("")
     const [seedAgents, setSeedAgents] = useState<Agent[]>([])
+    // The default choice of this chat. It stays when another scope is picked:
+    // to pick the default again only clears that choice.
+    const [seedGroup, setSeedGroup] = useState<AgentGroup>()
     const [hasError, setHasError] = useState(false)
     const [settingUpTemplate, setSettingUpTemplate] = useState<string | null>(null)
 
@@ -62,8 +66,9 @@ function ChatPageContent() {
         if (handoff.seedAgents?.length) {
             setSeedAgents(handoff.seedAgents)
         }
+        setSeedGroup(handoff.seedGroup)
         // Empty drafts never reach RoomChatInput's consumer; clear the store
-        // once seed agents are copied into local state.
+        // once the seeds are copied into local state.
         if (!handoff.draft) {
             useRoomUiStore.getState().clearPendingChatHandoff()
         }
@@ -95,8 +100,8 @@ function ChatPageContent() {
         getToken,
         isLoaded,
         onRequireAuth: handleRequireAuth,
-        defaultGroup: seedAgents.length > 0 ? BUILTIN_GROUP_ROOM_TEAM : undefined,
-        defaultGroupName: seedLabel,
+        defaultGroup: seedAgents.length > 0 ? BUILTIN_GROUP_ROOM_TEAM : seedGroup?.group_id,
+        defaultGroupName: seedLabel ?? seedGroup?.name,
         defaultTargetMode: seedAgents.length > 0
           ? { message_target_mode: 'room_default' }
           : undefined,
@@ -278,7 +283,7 @@ function ChatPageContent() {
                             <div className="flex items-center gap-3 px-4 py-2 bg-primary/10 rounded-lg border border-primary/20">
                                 <Loader2 className="h-4 w-4 animate-spin text-status-running" />
                                 <span className="text-sm">
-                                    {settingUpTemplate ? 'Preparing your preset subnet...' : 'Finding the best agents for you...'}
+                                    {settingUpTemplate ? 'Preparing your preset group…' : 'Finding the best agents for you...'}
                                 </span>
                             </div>
                         </div>
@@ -352,20 +357,8 @@ function ChatPageContent() {
                 </div>
             </div>
 
-            {/* Subnet dialog (create, edit, delete) */}
-            <SubnetDialogHost
-                open={gm.groupManagementOpen}
-                onOpenChange={open => { gm.setGroupManagementOpen(open); if (!open) gm.setGroupAction(null) }}
-                action={gm.groupAction}
-                availableAgents={gm.availableAgents}
-                loadingAgents={gm.loadingAgents}
-                agentsError={gm.agentsError}
-                loadAgents={gm.loadAvailableAgents}
-                userId={user?.id || ''}
-                getToken={getToken}
-                onSaved={(group, kind) => { void gm.handleGroupsChange(); if (kind === 'create') gm.handleGroupCreated(group) }}
-                onDeleted={() => { void gm.handleGroupsChange() }}
-            />
+            {/* A group made here replaces a single-agent handoff seed. */}
+            <PickedGroupWindow gm={gm} onCreated={() => setSeedAgents([])} />
         </div>
     )
 }

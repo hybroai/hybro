@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionState } from '@/lib/api/session'
 import {
-  agentStatusRank, agentStatusView, inactiveReasonText, messageStatus, roomStatusView, RULE_ANSWER, SESSION_STATUS, sessionStatus,
+  agentStatusView, inactiveReasonText, messageStatus, roomStatusView, RULE_ANSWER, SESSION_STATUS, sessionStatus,
   STATUS_LOOK, type SessionStatus, type StatusTone,
 } from '@/lib/status'
 
@@ -9,8 +9,6 @@ describe('status mapping (spec 7.2)', () => {
   it('maps agent states', () => {
     expect(agentStatusView('active')).toEqual({ label: 'Online', tone: 'done' })
     expect(agentStatusView('inactive')).toEqual({ label: 'Offline', tone: 'offline' })
-    expect(agentStatusView('unavailable')).toEqual({ label: 'Offline', tone: 'offline' })
-    expect(agentStatusView('unknown')).toEqual({ label: 'Unverified', tone: 'idle' })
     expect(agentStatusView('deleted')).toEqual({ label: 'Removed', tone: 'failed' })
   })
 
@@ -94,11 +92,5 @@ describe('status mapping (spec 7.2)', () => {
       expect(icon).toBeTruthy()
       expect(text).toMatch(/^text-status-/)
     }
-  })
-
-  it('exposes a status sort rank', () => {
-    expect(agentStatusRank('active')).toBeLessThan(agentStatusRank('unknown'))
-    expect(agentStatusRank('unknown')).toBeLessThan(agentStatusRank('inactive'))
-    expect(agentStatusRank('inactive')).toBeLessThan(agentStatusRank('deleted'))
   })
 })

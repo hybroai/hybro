@@ -14,6 +14,7 @@ import {
   ensureUseCaseTeam,
   findUseCaseTeam,
   getUseCaseTeamDescription,
+  groupDescription,
 } from '@/lib/use-case-team'
 
 vi.mock('@/lib/api/agent-group', () => ({
@@ -75,6 +76,21 @@ describe('use case preset teams', () => {
     }
 
     expect(findUseCaseTeam([sameName, preset], template)).toBe(preset)
+  })
+
+  it('takes its marker off what people read', () => {
+    expect(groupDescription(makePresetTeam())).toBe('Preset team for the “Test Template” use case.')
+    expect(groupDescription({ ...makePresetTeam(), description: ' Mine [draft] ' })).toBe('Mine [draft]')
+    expect(groupDescription({ ...makePresetTeam(), description: null })).toBe('')
+  })
+
+  it('finds its team by the preset key when the marker is gone', async () => {
+    const edited = { ...makePresetTeam(), description: 'My words' }
+    mockListAgentGroups.mockResolvedValue({ success: true, groups: [edited] })
+    // The backend makes the id from the key, so this is the group that is there.
+    mockCreateAgentGroup.mockResolvedValue({ success: true, group: edited })
+    await expect(ensureUseCaseTeam({ template, ownerId: 'user-1', catalog })).resolves.toBe(edited)
+    expect(mockCreateAgentGroup.mock.calls[0][0].preset_key).toBe('hybro-use-case:test-template')
   })
 
   it('reuses an existing team without creating a duplicate', async () => {

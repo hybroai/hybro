@@ -1,12 +1,13 @@
 'use client'
 
 import { useRef, type KeyboardEvent } from 'react'
+import type { LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 export function SegmentedControl<T extends string>({ label, value, options, onValueChange, className }: {
   label: string
   value: T
-  options: { value: T; label: string }[]
+  options: readonly { value: T; label: string; icon?: LucideIcon }[]
   onValueChange: (value: T) => void
   className?: string
 }) {
@@ -24,7 +25,7 @@ export function SegmentedControl<T extends string>({ label, value, options, onVa
 
   return (
     <div role="radiogroup" aria-label={label} className={cn('inline-flex rounded-lg bg-muted p-0.5', className)}>
-      {options.map((option, index) => {
+      {options.map(({ icon: Icon, ...option }, index) => {
         const checked = option.value === value
         return (
           <button
@@ -37,11 +38,11 @@ export function SegmentedControl<T extends string>({ label, value, options, onVa
             onClick={() => onValueChange(option.value)}
             onKeyDown={event => onKeyDown(event, index)}
             className={cn(
-              'h-8 rounded-md px-3 text-sm',
+              'inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md px-3 text-[13px] max-md:h-11 [&_svg]:size-[15px]',
               checked ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
             )}
           >
-            {option.label}
+            {Icon ? <Icon aria-hidden="true" /> : null}{option.label}
           </button>
         )
       })}

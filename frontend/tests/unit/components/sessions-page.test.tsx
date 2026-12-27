@@ -53,7 +53,7 @@ const THREE = [
 
 function setList(more: Record<string, unknown> = {}) {
   data.list = {
-    sessions: THREE, total: 3, hasNextPage: false, isPending: false, isError: false, isFetchingNextPage: false, isFetchNextPageError: false,
+    sessions: THREE, total: 3, hasNextPage: false, isPending: false, isError: false, isShowingMore: false, isFetchNextPageError: false,
     dataUpdatedAt: NOW, data: {}, refetch: vi.fn(), showMore: vi.fn(), ...more,
   }
 }
@@ -305,7 +305,7 @@ describe('SessionsPage with older sessions', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Show 67 more' }))
     expect(data.list.showMore).toHaveBeenCalledTimes(1)
 
-    setList({ hasNextPage: true, total: 70, isFetchingNextPage: true })
+    setList({ hasNextPage: true, total: 70, isShowingMore: true })
     rerender(<SessionsPage />)
     const button = screen.getByRole('button', { name: 'Show 67 more' })
     expect(button).toHaveAttribute('aria-disabled', 'true')

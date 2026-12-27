@@ -6,7 +6,7 @@
 
 ## 1. Overview
 
-Hybro Frontend is a Next.js App Router application for the Hybro multi-agent platform. A single unified portal provides an Overview, the Network workspace (agents, subnets, and their relationships), the list and pages of the agents, Rooms (chat, room timelines, HITL replies, file attachments), the Sessions of all clients, the Clients that send work and how to Connect one over MCP or the HTTP API, pricing, and public information pages.
+Hybro Frontend is a Next.js App Router application for the Hybro multi-agent platform. A single unified portal provides an Overview, the list and pages of the agents, their Groups as a list and a map, Rooms (chat, room timelines, HITL replies, file attachments), the Sessions of all clients, the Clients that send work and how to Connect one over MCP or the HTTP API, pricing, and public information pages.
 
 The app talks to the backend through REST APIs and room-scoped Server-Sent Events (SSE). The room UI uses normalized message state, transient streaming buffers, selector-driven view models, and a conversation renderer built around turns rather than raw message rows.
 
@@ -41,7 +41,7 @@ The app talks to the backend through REST APIs and room-scoped Server-Sent Event
 | Real-time transport | SSE over `fetch()` streaming |
 | Markdown/rendering | Streamdown + rehype-highlight |
 | Agent protocol | `@a2a-js/sdk` |
-| Network visualization | `d3-force` with one two-dimensional SVG graph simulation |
+| Map of the groups | `d3-force` with one two-dimensional SVG graph simulation |
 | Testing | Vitest, Testing Library, MSW, Playwright |
 
 ## 4. Root Config And Tooling
@@ -157,10 +157,12 @@ src/app/
     |-- layout.tsx
     |-- page.tsx                 # Overview
     |-- about/page.tsx
-    |-- network/page.tsx         # Network workspace (topology and structure views)
     |-- agents/page.tsx          # Agents: the list, a side pane, the window "Add agent"
     |-- agents/[id]/page.tsx     # one agent
     |-- agents/new/page.tsx      # deprecated redirect -> /agents?add=1
+    |-- groups/page.tsx          # Groups: the list and the map, with side panes
+    |-- groups/[id]/page.tsx     # one group
+    |-- network/page.tsx         # deprecated redirect -> /groups?view=map, or the group or agent it chose
     |-- network/agents/[id]/page.tsx  # deprecated redirect -> /agents/[id]
     |-- network/agents/new/page.tsx   # deprecated redirect -> /agents?add=1
     |-- rules/page.tsx           # Rules: the owner's check rules
@@ -192,14 +194,11 @@ src/app/
 The application exposes one unprefixed route tree with these destinations:
 
 - `/`: Overview.
-- `/network`: the Network workspace. View state lives in the URL: `view`
-  (`topology` default, `structure`), `q` (search text), `scope` (`all` default,
-  `unassigned`, `subnet:<id>`), `layout` (`list` default, `subnet`), and
-  `select` (`agent:<id>` or `subnet:<id>`). Defaults are omitted, the params are
-  independent, and unknown or stale values fall back to defaults without an
-  error page. Search updates replace the history entry; other params push one.
 - `/agents` and `/agents/[id]`: the agents list and the page of one agent.
   `/agents?add=1` opens the window "Add agent".
+- `/groups` and `/groups/[id]`: the groups and the page of one group. The URL
+  holds the search (`q`) and the view (`view=map`); `?tab=sessions` opens the
+  sessions of a group.
 - `/chat` and `/room/[id]`: Chat (chat home and room workspace).
 - `/clients` and `/clients/[id]`: the owner's clients, and one of them
   (`?tab=sessions` opens its sessions).
@@ -212,22 +211,15 @@ The application exposes one unprefixed route tree with these destinations:
   from the user menu.
 
 There is no host-based route rewrite. `/manage`, `/manage/agents*`, `/agents/new`,
-`/network/agents/*`, `/connect/clients`, `/connect/mcp` and `/connect/api` are
+`/network`, `/network/agents/*`, `/connect/clients`, `/connect/mcp` and `/connect/api` are
 page-level `redirect()` routes that go to their canonical equivalents in one
 step. They are
 deprecated and will be removed in a later release. `src/lib/routes.ts` is the canonical route vocabulary
-(`overview`, `network`, `networkWith(query)`, `agents`, `agent(id)`,
-`addAgent`, `sessionsWith(filters)`, `clients`, `client(id)`, `connect`,
+(`overview`, `agents`, `agent(id)`, `addAgent`, `groups`, `groupsMap`,
+`group(id)`, `sessionsWith(filters)`, `clients`, `client(id)`, `connect`,
 `connectWith(program)`, `account`, `settings`,
 `settingsModelProvider`, `settingsConfiguration`, `settingsSystem`, `chat`,
 `room(id)`).
-
-The Network workspace merges visible registered agents with locally available
-agents through `useNetworks`. Its **Add agent** menu offers **Add Remote Agent**
-and **Scan Local Agent**; discovery calls the authenticated
-`POST /api/v1/local-agents/discovery` endpoint, waits for the backend discovery
-cycle, and then refreshes the agent inventory. Directly discovered
-`source=local` agents are displayed while active.
 
 ### Provider hierarchy
 
@@ -292,8 +284,7 @@ src/components/
 |-- overview/                 # Overview page and its chart
 |-- sessions/                 # Sessions list (SessionsPage, MessageDots), its side pane (SessionPane) and session page (SessionPage)
 |-- notifications/            # NotificationsBell in the top bar, and its pane
-|-- networks/                 # Network workspace: toolbar, SVG graph, structure view, details panel, add-to-subnet menu, Agent picker
-|-- subnets/                  # one subnet dialog (create/edit), delete confirmation, room/chat dialog host
+|-- groups/                   # groups list, map (`groups-map.tsx`, `map-controller.ts`), side pane, page of one group, windows
 |-- clients/                  # Clients list, its side pane, the page of a client, and their windows
 |-- connect/                  # Connect page, the setup of each program, token requirement switch and notice
 |-- rules/                    # Rules page: one line for each agent, the window "Add rule"
@@ -351,16 +342,15 @@ src/hooks/
 |-- useRoomWebhook.ts          # public re-export/entry hook
 |-- useRoomSSE.ts              # low-level SSE connection hook
 |-- useChatRoomCreation.ts     # room creation and navigation
-|-- useGroupManagement.ts      # saved subnets and room scope selection
-|-- useNetworks.ts             # owner-scoped subnet queries, agent inventory and directory, and confirmed CRUD writes
-|-- useNetworkUrlState.ts      # Network workspace URL state bound to the router
-|-- useGraphDisplayPrefs.ts    # graph label switches persisted in localStorage
+|-- useGroupManagement.ts      # saved groups and room scope selection
+|-- useNetworks.ts             # the owner's groups and every agent, and confirmed writes of groups
 |-- useRoomHistory.ts          # shared room history query (chat history, Notifications)
 |-- useRoomFile.ts             # authenticated room-file blob and preview lifecycle
 |-- useAgentRows.ts            # every agent with its groups and its figures of the last 30 days
+|-- useGroupRows.ts            # every group with its agents and when one of them was last used
 |-- useRecentSessions.ts       # the sessions of the last 30 days that the figures of agents or clients count
 |-- usePageTab.ts              # the open tab of a page with Overview and Sessions, in its URL
-|-- useAgentChat.ts            # opens a new chat with one agent
+|-- useAgentChat.ts            # opens a new chat with one agent or a group
 |-- useSessionUsage.ts         # the figures of the last 30 days, one read for every page
 |-- useUrlState.ts             # the state of a page in its URL
 |-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (Notifications, empty Overview, Logs tab), useSessionList (/sessions, in pages)
@@ -1036,8 +1026,8 @@ Other library modules:
 - `routes.ts`: canonical public and management route vocabulary.
 - `utils.ts`: `cn`, `getApiUrl`, and formatting helpers.
 - `consumer-nav.ts`: the entries of the main menu.
-- `agent-inventory.ts`: shared registered/discovered inventory merge and visibility
-  policy for the Agents pages, the Overview and the Network graph.
+- `agent-inventory.ts`: joins the registered and the discovered agents for `useNetworks`.
+- `group-rows.ts`: joins the groups with the agents, and searches them.
 - `system-agents.ts`: system/supervisor agent classification.
 - `agent-avatar.ts`, `file-icon-utils.ts`: display helpers.
 - `api/files.ts` and `hooks/useRoomFile.ts`: authenticated room-file upload,
@@ -1159,8 +1149,10 @@ segment.
     sessions a page, each from the `next_cursor` of the one before (`before`).
     A poll reads every open page again in order, from the new cursors, so a
     session that moved to the top shows once; it runs every 15 s times the number
-    of open pages, and after "Show more" (`showMore`), whose cursor can be old. The first page also holds older sessions
-    that wait for the owner, so rows are made unique by id. Notifications,
+    of open pages, and after "Show more" (`showMore`), whose cursor can be old. The
+    button is busy until that read has ended too (`isShowingMore`), and not during
+    a poll. The first page also holds older sessions that wait for the owner, so
+    rows are made unique by id. Notifications,
     the empty Overview and the Logs tab read their own unfiltered first page (`useSessions`).
   - *Filters* live in the URL (`src/lib/session-list-state.ts`,
     `useSessionListUrlState`), which builds each change on the last requested
@@ -1250,7 +1242,7 @@ segment.
   unconditionally every 15 s because sessions are created outside the app.
   Chat history excludes session containers because
   the backend history filters them out.
-- `/network`: the Network workspace (see below).
+- `/groups`, `/groups/[id]`: see Groups and the map.
 - `/clients`, `/clients/[id]`, `/connect`: see Clients and Connect.
 - `/about`, `/pricing`: public pages.
 
@@ -1262,28 +1254,29 @@ marks a sample Agent the backend registers at boot; it is labeled **Sample**,
 and message badges treat it as local. While a bundled Agent waits for setup,
 `inactive_reason` is `provider_not_configured` or `image_model_not_configured`:
 `agentStatusView` shows it as **Needs model provider** or **Needs image model**,
-and the agent profile and network details show the sentence from
-`inactiveReasonText`. Directly discovered Local agents are shown only while
-`source === "local"` and status is active. Agent-detail chat actions
+and the agent's page and side pane show the sentence from
+`inactiveReasonText`. Agent-detail chat actions
 write a one-shot `pendingChatHandoff` to `room-ui-store` (optional draft text plus
 `seedAgents`) and navigate to `/chat`. That handoff seeds room membership with
 the selected Agent and uses `room_default` scope on send; it is not an `@mention`.
 The composer consumes any draft text and focuses the input without URL query
-parameters or creating a saved subnet. The group selector shows the seeded Agent
+parameters or creating a saved group. The group selector shows the seeded Agent
 name and sends with `room_default`. After the room is created, membership stays
 on `room_agent_set` and later turns keep `room_default` unless the user switches
-subnets. Selection uses the `room_team` id for room membership (labeled **Room
-agents**) and `all_agents` only for true network broadcast; the menu lists the
+groups. Selection uses the `room_team` id for room membership (labeled **Room
+agents**) and `all_agents` only for every agent; the menu lists the
 room membership row and All agents as separate options.
+**Chat** on a group hands over the group itself (`seedGroup`): the picker shows it
+as the chosen one, and the message goes to that saved group.
 
 Featured use-case cards on `/chat` stay on the page. A card resolves its declared
-Agents against the live catalog, finds the authenticated user's saved preset subnet
-by a stable use-case marker, and creates that subnet through `/agentGroups` only
+Agents against the live catalog, finds the authenticated user's saved preset group
+by a stable use-case marker, and creates that group through `/agentGroups` only
 when it is absent. Creation includes an owner-scoped `preset_key`, so the Backend
 also guarantees idempotency across concurrent tabs. Existing preset membership
 is reconciled to the template's current Agent IDs before selection. The card then
-selects the saved subnet in the group selector and prefills the composer; room creation and
-navigation do not occur until the user sends the message. A failed create re-reads the saved groups once and selects a subnet a concurrent tab created.
+selects the saved group in the group selector and prefills the composer; room creation and
+navigation do not occur until the user sends the message. A failed create re-reads the saved groups once and selects a group a concurrent tab created.
 
 ### Notifications
 
@@ -1328,7 +1321,7 @@ know:
 |---|---|---|
 | Answered here | "You approved this message." or "You refused this message." | "Answer sent." or "You rejected this request." |
 | Answered elsewhere, or its run or session ended | "This message no longer waits for you." with the next read | "This question no longer waits for you." The form stays and is `inert` |
-| 409 | The same at once | A read decides: gone, or it can be sent again |
+| 409, or 404 for a chat question | The same at once | A read decides: gone, or it can be sent again |
 | Lost connection or 5xx | "Hybro couldn't confirm your answer. Try again." and a read | "Hybro couldn't confirm your answers. Send them again." and a read; a 503 keeps its own text |
 | The chat in the same tab sends an answer | | `acquireHitlSubmissionFence` stops the second one |
 
@@ -1341,13 +1334,14 @@ The menu is `PortalSidebar`. It draws the entries of `CONSUMER_NAV`
 - **Overview** opens `/`.
 - Work: **Sessions** opens `/sessions`. **Chat** opens `/chat` and is current on
   Room routes too. The menu has no numbers; the bell has (see Notifications).
-- Manage: **Agents**, **Network**, **Clients** (`/clients`, current on `/connect` too),
+- Manage: **Agents** (`/agents`, current on `/groups` too), **Clients** (`/clients`,
+  current on `/connect` too),
   **Rules**, and **Settings**.
 
-Three entries open more of the menu:
+Four entries open more of the menu:
 
-- **Clients** and **Settings** (`pages`) show their pages below them while one of
-  them is open: Clients and Connect; Model provider, General and System.
+- **Agents**, **Clients** and **Settings** (`pages`) show their pages below them while
+  one of them is open: Agents and Groups; Clients and Connect; Model provider, General and System.
 - **Chat** (`ownMenu`) replaces the main menu on `/chat` and Room routes with a
   back arrow, **New chat**, and the chat history. The arrow shows the main menu
   without leaving the chat. The focus moves to the arrow, or to **Chat** on the
@@ -1387,93 +1381,65 @@ acknowledgement. These paths share the user-scoped `ROOM_HISTORY_QUERY_KEY`
 prefix. `src/lib/routes.ts` is
 the canonical route vocabulary for application links.
 
-### Network workspace
+### Groups and the map
 
-`src/app/(portal)/network/page.tsx` renders `NetworkWorkspace`
-(`src/components/networks/network-workspace.tsx`) under a `Suspense` boundary
-because the workspace reads `useSearchParams`. The workspace composes a
-`PageHeader`, `NetworkToolbar` (Topology / Structure `SegmentedControl`, search
-input, **Add agent** menu with **Add Remote Agent** and **Scan Local
-Agent**, and the single primary **Create subnet** button), and either the
-topology stage (`NetworkCanvas` plus canvas controls and `GraphDisplayMenu`) or
-`StructureView`. The shared `NetworkDetailsPanel` renders in both views while
-`select` is set. `useNetworks` is the only data source.
+A group is a saved `AgentGroup`. The UI says **Group** everywhere; MCP says
+subnet. `useGroupRows` joins the groups with `useAgentRows` in the browser, for
+the list, the map, the side pane and the page:
 
-URL state (`src/lib/network-url-state.ts`, bound by `useNetworkUrlState`) is
-parsed, serialized with defaults omitted, and resolved against the loaded
-subnet and agent IDs so a deleted subnet scope falls back to **All agents** and a
-missing selection closes the panel. Search matching (`src/lib/network-search.ts`)
-is a trimmed, case-insensitive substring match over name, description,
-provider, skills, tags, and subnet names; regex characters are literal.
+- A group shows every member it stores, in the stored order. A member whose agent
+  was deleted is a "Removed agent" with its id. "Last used" is the
+  newest session of its agents in the last 30 days.
+- The note `[hybro-use-case:<id>]` in the description of a preset group is not
+  shown. It goes when the owner changes the description; the Backend's
+  `preset_key` still finds the group for its use case.
+- The hidden `all_agents` and `room_team` are not groups of the owner.
 
-`NetworkAgent` (`src/components/networks/types.ts`) is projected from the
-backend `Agent` by `projectAgent` in `src/lib/network-agent.ts` and carries
-name, description, skills, tags, status, inactive reason, icon, provider,
-version, source, and room call counters. Saved member IDs missing from the catalog become
-`placeholderAgent` entries marked unavailable or unverified rather than being
-pruned.
+`GroupsPage` (`/groups`) has the list and the map, chosen in a
+`SegmentedControl` and kept in the URL. The search is for the list only: the
+map shows everything. Quickview opens `GroupPane` beside the list; a ball on the
+map opens `GroupPane` or `AgentPane`. A closing pane gives the focus to
+its row or ball. When that is gone the search box gets it, or the switch when
+nothing else has it. When another pane opened, that one keeps it.
 
-Topology: React owns SVG identity; `network-canvas-controller.ts` owns one
-two-dimensional `d3-force` simulation (link, many-body charge, collide, `forceX`
-and `forceY`) and its renderer. There is exactly one node per Agent ID and one
-per subnet ID, both drawn at the same radius; type is shown by color from the
-`--graph-*` tokens, so the graph follows light and dark themes. Offline and
-unverified agents are hollow with a dashed outline. Each unique membership is
-one edge. Label rules live in `src/lib/graph-labels.ts`: subnet labels are
-visible by default, agent labels appear on hover or focus of the agent, of a
-subnet it belongs to, or when selected or related to the selection. The
-**Display options** menu toggles "Always show subnet labels" and "Always show
-agent labels", persisted under `hybro.network.graph-display` in `localStorage`
-(`useGraphDisplayPrefs`). Emphasis dims everything outside the hovered node's
-neighborhood; a search highlights matching nodes and their edges without hiding
-others; hover takes precedence over search over selection. Motion is physics
-only; reduced motion computes the layout before paint. Keyboard: Tab through
-nodes, Enter for details, arrows pan, plus and minus zoom, Escape clears, zero
-fits all. Controls: zoom out, zoom readout, zoom in, **Fit all**, **Reset node
-layout**, Display options.
+`GroupPage` (`/groups/[id]`) has two tabs: "Overview" with its agents, and "Sessions", the
+sessions its members had in the last 30 days (`GET /sessions` with an `agent_id`
+for each of the first 100 members). Without members it sends no such request,
+because one without `agent_id` lists every session. Its menu has Edit and
+Delete.
 
-Structure view (`structure-view.tsx`, `src/lib/structure-groups.ts`): a scope
-list (**All agents**, **Unassigned**, then each subnet with a match count and an
-info button that selects the subnet) and an agent table with Agent, Status,
-Subnets, Origin, and **Room calls** columns (tooltip: direct MCP and API sends
-are not counted). Default sort is room calls descending; name and status sort
-too. **List** shows one row per agent in scope; **By subnet** groups rows under
-each subnet and an Unassigned group, so an agent in several subnets appears
-under each with a group-qualified key, every instance tinted when selected, and
-only the first instance in the Tab order. Rows are buttons that set `select`
-without changing `scope`. Below 900px the scope list becomes a select, rows
-stack, and the details panel becomes a bottom sheet.
+The windows (`group-windows.tsx`) create, edit and delete a group, on these
+pages and from the group picker of Chat and Room. They write through
+`useNetworks`. An edit sends only what changed, so a change of the name keeps a
+member that was added elsewhere meanwhile. After a failed write the groups are
+read again: an edit counts as saved when the group then is as asked, and a
+delete when it is gone. A failed create shows its error. Removed members stay in the window until the owner takes them out.
 
-Details panel: a subnet shows name, description, copyable ID (monospace),
-members with status indicators, and **Manage members**, **Connect** (opens
-`/connect`), and **Delete subnet** (red,
-confirmed in `SubnetDeleteDialog`). An agent shows avatar, name, version and
-provider, description, status, origin, room calls, skills, subnet chips, **Open
-details**, and the **Add to subnet** menu (`add-to-subnet-menu.tsx`): each
-subnet is a checkbox item that adds or removes the agent with a membership-only
-`setMembers` write computed from the latest cached members, disabled while a
-write is pending, with a toast on success and a Retry item on failure; the last
-item **Create subnet…** opens the shared dialog with the agent preselected.
+The map: React draws the balls and the lines (`groups-map.tsx`), and
+`map-controller.ts` moves them with one two-dimensional `d3-force` simulation.
+There is one ball for each agent and each group and one line for each
+membership; a removed agent has none. Every name shows, cut at 30 letters.
+Type is shown by color from the `--graph-*` tokens; an offline agent is hollow
+with a dashed outline. The balls get their places before the first paint: a few
+starts are tried, and the one with the fewest crossing lines is kept. The view
+fits all balls and names, at most at 141%, until the reader zooms. The ball
+under the pointer or the keyboard, else the chosen one, stays bright with its
+neighbors. Beside the side pane the view moves as far as the chosen ball and its
+neighbors need, and goes back when the pane closes; where the pane leaves less
+than 240px, as on a phone, it stays. Keyboard: Tab through the balls, Enter or Space opens,
+arrows pan, plus and minus zoom, zero shows all. Buttons: zoom out, zoom in,
+**Show all**, **Reset layout**.
 
-Subnet dialog: `src/components/subnets/subnet-dialog.tsx` is the one create and
-edit dialog. It is a two-column form on desktop: **Details** (name, optional
-description) and **Members**, where `AgentPicker` offers a search box, a chip
-row of the selected agents with remove buttons, and a bordered list of
-clickable rows (bear avatar or icon, name, status indicator, one-line
-description, checkbox). Unavailable members stay listed and keep their
-membership. The footer holds Delete subnet (edit only), Cancel, and the primary
-action. The workspace
-uses it with `useNetworks` writes; `/chat` and `/room/[id]` use it through
-`SubnetDialogHost`, which calls the `agent-group` API directly, invalidates the
-`['networks']` query prefix, and reports saves and deletions back to
-`useGroupManagement`. Metadata-only edits omit `agents` to preserve concurrent
-membership changes. The saved `AgentGroup` is called a **Subnet** everywhere in
-the UI; the room membership snapshot (`room_team`) is **Room agents**.
+`NetworkAgent` (`src/lib/network-agent.ts`) is what the lists search and show of
+an agent. `agentMatches` (`src/lib/network-search.ts`) is a trimmed,
+case-insensitive substring match over name, description, provider, skills, tags
+and group names.
 
-Loading, failed reads, and successful empty lists are distinct states; a failed
-catalog read with saved data shows an inline alert with Retry. Writes apply the
-server's canonical result and cancel in-flight reads. Dragging a node fixes only
-that node's `fx/fy` until release. Node positions are transient and not persisted.
+Loading, failed reads, and successful empty lists are distinct states. The error
+with Retry shows only when there is nothing to show: a read that fails later
+keeps what is there. Writes apply the
+server's canonical result and cancel in-flight reads. A dragged ball follows the
+pointer until release. The places of the balls are not stored.
 
 ### Clients and Connect
 
@@ -1551,10 +1517,11 @@ one into the other:
   which answer applies in its place. "Every other agent" is there without a
   stored rule too, as Allow.
 - A rule that is off gets a line that can only be deleted when another one
-  stands for the same agent, or when it is for any agent. A rule that is on but never applies, because one above it always
-  decides, locks the page: a note offers to remove these rules, which changes no
-  answer. The API, older versions, and two tabs that change rules at the same
-  moment can make such rules.
+  stands for the same agent, or when it is for any agent. A rule that is on but
+  never applies, because one above it always decides, locks the page: a note
+  offers to remove these rules, which changes no answer. The API, older
+  versions, and two tabs that change rules at the same moment can make such
+  rules.
 - `changeRules` makes every change: a fresh read, the requests, and a fresh
   read. If the first read differs from the list the owner decided on (another
   tab or a program), nothing is sent. Whether it worked comes from the last read
@@ -1576,8 +1543,8 @@ does not retry. `useRuleChange` allows one change at a time, also after the page
 was left and opened again. The two reads of a change go past the query cache,
 which could answer with the list on screen. The last one then becomes the list
 of every page, and a read still on its way is dropped; if it failed, every page
-reads again, and without a page the old list is dropped. When the owner has left the page, a message says what came
-of the change.
+reads again, and without a page the old list is dropped. When the owner has
+left the page, a message says what came of the change.
 Meanwhile the controls carry `aria-disabled` and keep the keyboard focus. When
 the control with the focus goes away, the focus goes to the title.
 
@@ -1728,7 +1695,7 @@ when a fetch fails, because the backend is down during the restart.
 #### Service checks
 
 `useServiceChecks` asks when the page opens, when the window gets the focus and
-when a restart ends, each with a limit of 6 s:
+when a restart ends, each with a limit of 6 s. Closing the page stops them:
 
 - Backend: `GET /health` answers with JSON, whatever its status. The proxy
   answers for a backend that is gone, but not with JSON.
@@ -1738,7 +1705,7 @@ when a restart ends, each with a limit of 6 s:
   the line "Everything is working" does not count it.
 
 During a restart the backend and MCP show "Restarting", and the restart note says
-the rest. The services also show when the settings themselves cannot load.
+the rest. After it they show "Checking" until they answer. The services also show when the settings themselves cannot load.
 
 #### Logs
 
@@ -1825,7 +1792,7 @@ and the primary button is the text color itself. Color is only for state
 (`--color-status-online`, `-running`, `-warning`, `-client`, `-error`,
 `-offline`), links (`--color-link`), the focus outline (`--color-ring`), the
 fill of a button that removes or refuses (`--color-destructive`), and the
-network map (`--graph-subnet`, `-agent`, `-edge`, `-label`). Red text uses
+map of the groups (`--graph-subnet`, `-agent`, `-edge`, `-label`). Red text uses
 `status-error`, not `destructive`. A component holds no color of its own;
 `tests/unit/lib/theme.test.ts` checks this and the text contrast in both themes.
 
@@ -1841,8 +1808,8 @@ color. `Button` variants are `default` (primary), `secondary` (gray fill),
 (36px) and `iconSm` (32px). Buttons have 7px corners, cards and windows 12px.
 Keyboard focus is one rule in `globals.css`, a 2px outline. Components
 do not add their own, except where the focused element is invisible (a
-questionnaire choice) or is the network map; menu rows show a fill and the
-Chat box a stronger border instead. `SegmentedControl` is a `radiogroup` with roving focus, and
+questionnaire choice) or is the map or a ball on it; menu rows show a fill and the
+Chat box a stronger border instead. `SegmentedControl` is a `radiogroup` with roving focus and optional icons, and
 `PageHeader` renders the page title and one-line description.
 `/about` and `/pricing` keep a look of their own, with the two brand colors.
 
@@ -1868,7 +1835,7 @@ tests/
 |   |-- functional-hitl-workflow.spec.ts
 |   |-- mcp-connection.spec.ts
 |   |-- keyboard-focus.spec.ts
-|   |-- networks.spec.ts
+|   |-- groups.spec.ts
 |   |-- portal-routing.spec.ts
 |   |-- room.spec.ts
 |   |-- room-internal-dispatch-privacy.spec.ts
@@ -1892,7 +1859,7 @@ component test that lets MSW answer real API-client requests calls
 `stubFetchWithoutSignal()` in `beforeEach` and `vi.unstubAllGlobals()` in
 `afterEach`.
 
-Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including the Network URL state, search, graph label rules, structure grouping, status mapping, the agents list, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Network workspace, the Rules page (`rules.spec.ts`), and the Clients and Connect pages.
+Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), the Rules page (`rules.spec.ts`), and the Clients and Connect pages.
 
 ## 15. Current Directory Inventory
 

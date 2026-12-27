@@ -16,12 +16,21 @@ async function askBackend(signal: AbortSignal): Promise<void> {
 }
 
 /** Asked when the page opens, when the window gets the focus, and when `enabled` comes back. */
-function useCheck(name: string, ask: (signal: AbortSignal) => Promise<unknown>, enabled: boolean): ServiceState {
+function useCheck(key: unknown[], ask: (signal: AbortSignal) => Promise<unknown>, enabled: boolean): ServiceState {
   const { status } = useQuery({
-    queryKey: ['service-checks', name],
-    queryFn: async () => {
-      await ask(AbortSignal.timeout(CHECK_LIMIT_MS))
-      return true
+    queryKey: ['service-checks', ...key],
+    queryFn: async ({ signal }) => {
+      // Ends at the limit or when the page closes. Not `AbortSignal.any`: Safari 16.4 and Chrome 111 do not have it.
+      const controller = new AbortController()
+      const stop = () => controller.abort()
+      const limit = setTimeout(stop, CHECK_LIMIT_MS)
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        await ask(controller.signal)
+        return true
+      } finally {
+        clearTimeout(limit)
+      }
     },
     enabled,
     retry: false,
@@ -34,9 +43,10 @@ function useCheck(name: string, ask: (signal: AbortSignal) => Promise<unknown>, 
 
 /** Whether each part of Hybro answers. After a restart all are asked again. */
 export function useServiceChecks(restarting: boolean): { backend: ServiceState; mcp: ServiceState; database: ServiceState } {
-  const backend = useCheck('backend', askBackend, !restarting)
+  // With `restarting`, so the answer from before a restart is forgotten. The database does not restart and keeps its own.
+  const backend = useCheck(['backend', restarting], askBackend, !restarting)
   // It reads the owner from the database, and needs no sign-in, which would read the database first.
-  const database = useCheck('database', getAuthStatus, !restarting)
+  const database = useCheck(['database'], getAuthStatus, !restarting)
   const mcp = useMcpStatus(!restarting)
 
   return {

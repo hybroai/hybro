@@ -196,18 +196,21 @@ function RuleRow({ line: { kind, agentId, rule }, agent, who, applies, figures, 
       </td>
       <td className={CELL.delete}>
         {rule && (kind === 'agent' || kind === 'spare') ? (
-          <Button
-            {...locked}
-            variant="ghost"
-            size="iconSm"
-            title="Delete"
-            aria-label={`Delete the rule for ${who}`}
-            aria-disabled={busy || undefined}
-            onClick={event => { if (!busy) onDelete(rule, event.currentTarget) }}
-            className={cn('opacity-0 transition-opacity group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 disabled:opacity-0 max-md:size-11 max-md:opacity-100 [@media(hover:none)]:opacity-100 [&_svg]:size-4', WAIT)}
-          >
-            <Trash2 aria-hidden="true" />
-          </Button>
+          // Around the button, which has a look of its own while it is locked.
+          <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
+            <Button
+              {...locked}
+              variant="ghost"
+              size="iconSm"
+              title="Delete"
+              aria-label={`Delete the rule for ${who}`}
+              aria-disabled={busy || undefined}
+              onClick={event => { if (!busy) onDelete(rule, event.currentTarget) }}
+              className="max-md:size-11 [&_svg]:size-4"
+            >
+              <Trash2 aria-hidden="true" />
+            </Button>
+          </span>
         ) : null}
       </td>
     </tr>
@@ -299,7 +302,7 @@ export function RulesPage() {
         titleRef={title}
         description="What Hybro does when a client sends a message to an agent."
         action={list ? (
-          <Button ref={addButton} size="console" disabled={lock.disabled} aria-describedby={lock['aria-describedby']} aria-disabled={busy || undefined} className={WAIT} onClick={openAdd}>
+          <Button ref={addButton} size="console" disabled={lock.disabled} aria-describedby={lock['aria-describedby']} aria-disabled={busy || undefined} onClick={openAdd}>
             <Plus aria-hidden="true" />Add rule
           </Button>
         ) : null}
@@ -310,7 +313,7 @@ export function RulesPage() {
           <p id={noteId} className="min-w-0 flex-1 max-md:basis-3/4">
             {never.length === 1 ? '1 rule never applies. Remove it' : `${never.length} rules never apply. Remove them`} to change your rules. What Hybro answers stays the same.
           </p>
-          <Button variant="secondary" size="console" aria-disabled={busy || undefined} className={WAIT} onClick={event => {
+          <Button variant="secondary" size="console" aria-disabled={busy || undefined} onClick={event => {
             if (busy) return
             reset()
             setAsking({ shown: list, rule: null, from: event.currentTarget })

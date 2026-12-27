@@ -161,7 +161,7 @@ A new install requires the token.
 Open **Agents** and select **Add agent** to add an A2A agent you already run.
 
 <p align="center">
-  <img src="assets/screenshots/network.png" alt="The Network page with two agent teams" width="800">
+  <img src="assets/screenshots/network.png" alt="The map of two groups of agents" width="800">
 </p>
 
 Then open **Chat**, select **New chat**, and ask once. Type `@` to mention an

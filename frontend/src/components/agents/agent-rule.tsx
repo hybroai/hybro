@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { LoadError } from '@/components/load-error'
+import { PageSection } from '@/components/page-shell'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useRules } from '@/hooks/useRules'
 import type { RuleAnswer } from '@/lib/api/rules'
@@ -16,8 +17,7 @@ export function AgentRule({ agentId }: { agentId: string }) {
   const { data, isError, retry } = useRules()
   const rule = data && agentRuleText(data.rules, agentId)
   return (
-    <section aria-labelledby="rule" className="max-w-[820px]">
-      <h2 id="rule" className="mb-2 text-[15px] font-medium">Rule</h2>
+    <PageSection title="Rule">
       {isError ? <LoadError onRetry={retry}>The rule couldn&apos;t load.</LoadError>
         : !rule ? <Skeleton role="status" aria-label="Loading the rule" className="h-10 max-w-md" />
           : (
@@ -26,7 +26,7 @@ export function AgentRule({ agentId }: { agentId: string }) {
               <Link href={rule.own ? routes.rules : routes.addRule(agentId)} className={`text-[13px] max-md:inline-flex max-md:min-h-11 max-md:items-center ${LINK}`}>{rule.own ? 'Change in Rules' : 'Add a rule'}</Link>
             </>
           )}
-    </section>
+    </PageSection>
   )
 }
 

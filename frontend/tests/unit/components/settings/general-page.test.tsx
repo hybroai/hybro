@@ -165,6 +165,17 @@ describe('GeneralPage', () => {
     } }])
   })
 
+  it.each(['Save', 'Save and restart'])('shows on "%s" that its save runs', async name => {
+    // The save never ends.
+    server.use(http.put(getApiUrl('settings'), () => new Promise<never>(() => {})))
+    renderWith(<GeneralPage />)
+    await screen.findByLabelText('Log level')
+    type('Time between checks (seconds)', '600')
+    fireEvent.click(barButton(name))
+    const busy = () => within(saveBar()).getAllByRole('button').filter(button => button.querySelector('.animate-spin')).map(button => button.textContent)
+    await waitFor(() => expect(busy()).toEqual([name]))
+  })
+
   it('saves without a restart when asked, and the note then offers it', async () => {
     renderWith(<GeneralPage />)
     await screen.findByLabelText('Log level')

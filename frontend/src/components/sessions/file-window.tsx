@@ -65,7 +65,6 @@ export function FileWindow({ entry: { file, by, at }, children }: { entry: FileE
             size="console"
             // Not `disabled`, which drops the keyboard focus.
             aria-disabled={downloading}
-            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
             onClick={() => {
               if (downloading) return
               setDownloading(true)

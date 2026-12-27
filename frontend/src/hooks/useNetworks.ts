@@ -1,10 +1,10 @@
 'use client'
 
 import { useCallback, useMemo } from 'react'
-import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '@/lib/auth'
 import { getAgentsByProviderId, getAllAgents } from '@/lib/api/agent'
-import { mergeAgentDirectory, mergeAgents } from '@/lib/agent-inventory'
+import { mergeAgentDirectory } from '@/lib/agent-inventory'
 import { createAgentGroup, deleteAgentGroup, listAgentGroups, updateAgentGroup } from '@/lib/api/agent-group'
 import { isBuiltinGroup } from '@/lib/types/agent-group'
 import type {
@@ -14,8 +14,13 @@ import type {
   AgentGroupUpdateRequest
 } from '@/lib/types/agent-group'
 import type { Agent } from '@/lib/types/response'
-import { placeholderAgent, projectAgent } from '@/lib/network-agent'
-import type { NetworkFormValues } from '@/components/networks/types'
+import { projectAgent } from '@/lib/network-agent'
+
+interface NetworkFormValues {
+  name: string
+  description: string
+  agentIds: string[]
+}
 
 const EMPTY_NETWORKS: AgentGroup[] = []
 const EMPTY_AGENTS: Agent[] = []
@@ -40,7 +45,7 @@ function isAgentGroup(value: unknown): value is AgentGroup {
 
 function confirmedGroup(response: AgentGroupResponse): AgentGroup {
   if (!response.success || !isAgentGroup(response.group)) {
-    throw new Error(response.error || 'The server did not confirm the network changes.')
+    throw new Error(response.error || 'The server did not confirm the change of the group.')
   }
   return response.group
 }
@@ -51,31 +56,42 @@ type SaveRequest =
 
 type SaveVariables = SaveRequest & { ownerId: string }
 
+/** What a group holds, whatever the order of its agents. */
+function holds(group: AgentGroup, { group_id: _id, agents, ...fields }: AgentGroupUpdateRequest): boolean {
+  const ids = new Set(group.agents)
+  return Object.entries(fields).every(([name, value]) => group[name as keyof typeof fields] === value)
+    && (!agents || (new Set(agents).size === ids.size && agents.every((id) => ids.has(id))))
+}
+
+// Hybro often runs on this computer, so it answers when the browser reports no network.
+const ALWAYS = { networkMode: 'always' } as const
+
 export function useNetworks() {
   const { userId, getToken, isLoaded, isSignedIn } = useAuth()
   const queryClient = useQueryClient()
   const enabled = isLoaded && isSignedIn && Boolean(userId)
-  const mutationKey = ['networks', userId, 'mutation'] as const
-  const pending = useIsMutating({ mutationKey }) > 0
 
-  const groupsQuery = useQuery({
-    queryKey: networksKey(userId),
-    enabled,
+  const groupsRead = (ownerId: string | undefined) => queryOptions({
+    ...ALWAYS,
+    queryKey: networksKey(ownerId),
     retry: false,
     queryFn: async ({ signal }) => {
       // This client has no signal parameter. Consuming the query signal still
       // discards cancelled results on unmount, owner changes, and confirmed writes.
       signal.throwIfAborted()
-      const response = await listAgentGroups(userId, getToken)
+      const response = await listAgentGroups(ownerId, getToken)
       signal.throwIfAborted()
       if (!response.success || !Array.isArray(response.groups) || !response.groups.every(isAgentGroup)) {
-        throw new Error(response.error || 'Unable to load networks.')
+        throw new Error(response.error || 'Unable to load the groups.')
       }
       return response.groups.filter(isNetwork)
     }
   })
+  // Also a group that was made in another tab.
+  const groupsQuery = useQuery({ ...groupsRead(userId), enabled, refetchOnMount: 'always' })
 
   const discoveredQuery = useQuery({
+    ...ALWAYS,
     queryKey: ['networks', userId, 'agents', 'discovered'],
     enabled,
     retry: false,
@@ -91,6 +107,7 @@ export function useNetworks() {
   })
 
   const registeredQuery = useQuery({
+    ...ALWAYS,
     queryKey: ['networks', userId, 'agents', 'registered'],
     enabled,
     retry: false,
@@ -107,76 +124,72 @@ export function useNetworks() {
     }
   })
 
+  const stopReading = (ownerId: string) => queryClient.cancelQueries({ queryKey: networksKey(ownerId), exact: true })
+  // A write that failed may have been done, with its answer lost.
+  const readAgain = async (ownerId: string) => {
+    await stopReading(ownerId)
+    return queryClient.fetchQuery({ ...groupsRead(ownerId), staleTime: 0 }).catch(() => undefined)
+  }
+  // A read may have started while the write was pending. Without a list none is
+  // made out of one group: it is read.
+  const changeList = async (ownerId: string, change: (groups: AgentGroup[]) => AgentGroup[]) => {
+    await stopReading(ownerId)
+    const groups = queryClient.getQueryData<AgentGroup[]>(networksKey(ownerId))
+    if (groups) queryClient.setQueryData(networksKey(ownerId), change(groups))
+    else void queryClient.invalidateQueries({ queryKey: networksKey(ownerId), exact: true })
+  }
+
   const saveMutation = useMutation({
-    mutationKey,
+    ...ALWAYS,
     scope: { id: `networks:${userId}` },
     retry: false,
-    onMutate: ({ ownerId }: SaveVariables) =>
-      queryClient.cancelQueries({ queryKey: networksKey(ownerId), exact: true }),
-    mutationFn: async (variables: SaveVariables) =>
-      confirmedGroup(
-        variables.kind === 'create'
-          ? await createAgentGroup(variables.request, getToken)
-          : await updateAgentGroup(variables.request, getToken)
-      ),
-    onSuccess: async (group, { ownerId }) => {
-      // A focus/manual refresh may have started while the write was pending.
-      await queryClient.cancelQueries({ queryKey: networksKey(ownerId), exact: true })
-      queryClient.setQueryData<AgentGroup[]>(networksKey(ownerId), (current) => {
-        const groups = current ?? EMPTY_NETWORKS
-        const existing = groups.some((item) => item.group_id === group.group_id)
-        if (!isNetwork(group)) return groups.filter((item) => item.group_id !== group.group_id)
-        return existing ? groups.map((item) => (item.group_id === group.group_id ? group : item)) : [...groups, group]
-      })
-    }
+    onMutate: ({ ownerId }: SaveVariables) => stopReading(ownerId),
+    mutationFn: async (variables: SaveVariables) => {
+      try {
+        return confirmedGroup(
+          variables.kind === 'create'
+            ? await createAgentGroup(variables.request, getToken)
+            : await updateAgentGroup(variables.request, getToken)
+        )
+      } catch (error) {
+        const groups = await readAgain(variables.ownerId)
+        const { kind, request } = variables
+        const saved = kind === 'update' && groups?.find((group) => group.group_id === request.group_id && holds(group, request))
+        if (saved) return saved
+        throw error
+      }
+    },
+    onSuccess: (group, { ownerId }) => changeList(ownerId, (groups) => {
+      if (!isNetwork(group)) return groups.filter((item) => item.group_id !== group.group_id)
+      return groups.some((item) => item.group_id === group.group_id)
+        ? groups.map((item) => (item.group_id === group.group_id ? group : item))
+        : [...groups, group]
+    })
   })
 
   const removeMutation = useMutation({
-    mutationKey,
+    ...ALWAYS,
     scope: { id: `networks:${userId}` },
     retry: false,
-    onMutate: ({ ownerId }: { ownerId: string; id: string }) =>
-      queryClient.cancelQueries({ queryKey: networksKey(ownerId), exact: true }),
-    mutationFn: async ({ id }: { ownerId: string; id: string }) => {
-      const response = await deleteAgentGroup(id, getToken)
-      if (!response.success) {
-        throw new Error(response.error || 'The server did not confirm the network was deleted.')
+    onMutate: ({ ownerId }: { ownerId: string; id: string }) => stopReading(ownerId),
+    mutationFn: async ({ ownerId, id }: { ownerId: string; id: string }) => {
+      try {
+        const response = await deleteAgentGroup(id, getToken)
+        // The route answers 404 in the body. A group that is not there is deleted.
+        if (!response.success && response.status_code !== 404) {
+          throw new Error(response.error || 'The server did not confirm the group was deleted.')
+        }
+      } catch (error) {
+        const groups = await readAgain(ownerId)
+        if (!groups || groups.some((group) => group.group_id === id)) throw error
       }
     },
-    onSuccess: async (_, { ownerId, id }) => {
-      await queryClient.cancelQueries({ queryKey: networksKey(ownerId), exact: true })
-      queryClient.setQueryData<AgentGroup[]>(networksKey(ownerId), (current) =>
-        current?.filter((group) => group.group_id !== id)
-      )
-    }
+    onSuccess: (_, { ownerId, id }) => changeList(ownerId, (groups) => groups.filter((group) => group.group_id !== id))
   })
 
   const networks = groupsQuery.data ?? EMPTY_NETWORKS
-  const catalogConfirmed = discoveredQuery.isSuccess && registeredQuery.isSuccess
-  const agents = useMemo(() => {
-    const projected = mergeAgents(discoveredQuery.data ?? EMPTY_AGENTS, registeredQuery.data ?? EMPTY_AGENTS).map(
-      projectAgent
-    )
-    const knownIds = new Set(projected.map((agent) => agent.id))
-    for (const network of networks) {
-      for (const id of network.agents) {
-        if (knownIds.has(id)) continue
-        knownIds.add(id)
-        projected.push(
-          placeholderAgent(
-            id,
-            catalogConfirmed
-              ? 'This agent is not in the currently visible directory.'
-              : 'This agent’s details could not be verified.',
-            catalogConfirmed ? 'unavailable' : 'unknown'
-          )
-        )
-      }
-    }
-    return projected
-  }, [discoveredQuery.data, registeredQuery.data, catalogConfirmed, networks])
 
-  // Every agent that is not deleted, running or not; no network placeholders.
+  // Every agent that is not deleted, running or not.
   const directory = useMemo(
     () => mergeAgentDirectory(discoveredQuery.data ?? EMPTY_AGENTS, registeredQuery.data ?? EMPTY_AGENTS).map(projectAgent),
     [discoveredQuery.data, registeredQuery.data]
@@ -188,7 +201,7 @@ export function useNetworks() {
   )
 
   const requireOwner = useCallback(() => {
-    if (!enabled || !userId) throw new Error('Sign in to manage networks.')
+    if (!enabled || !userId) throw new Error('Sign in to change groups.')
     return userId
   }, [enabled, userId])
   const { mutateAsync: save } = saveMutation
@@ -207,21 +220,11 @@ export function useNetworks() {
   )
 
   const update = useCallback(
-    async (id: string, fields: { name: string; description: string; agents?: string[] }): Promise<AgentGroup> =>
+    async (id: string, fields: Omit<AgentGroupUpdateRequest, 'group_id'>): Promise<AgentGroup> =>
       save({
         ownerId: requireOwner(),
         kind: 'update',
         request: { group_id: id, ...fields }
-      }),
-    [requireOwner, save]
-  )
-
-  const setMembers = useCallback(
-    async (id: string, ids: string[]): Promise<AgentGroup> =>
-      save({
-        ownerId: requireOwner(),
-        kind: 'update',
-        request: { group_id: id, agents: ids }
       }),
     [requireOwner, save]
   )
@@ -247,24 +250,20 @@ export function useNetworks() {
 
   return {
     networks,
-    agents,
     groupsLoaded: groupsQuery.data !== undefined,
+    groupsReading: groupsQuery.isFetching,
+    groupsFailed: groupsQuery.isError,
     directory,
     records,
-    loading: !isLoaded || groupsQuery.isLoading,
-    error: groupsQuery.error?.message ?? (isLoaded && !enabled ? 'Sign in to view networks.' : null),
     agentsLoading: !isLoaded || discoveredQuery.isLoading || registeredQuery.isLoading,
     agentsError:
       discoveredQuery.error?.message ??
       registeredQuery.error?.message ??
       (isLoaded && !enabled ? 'Sign in to view agents.' : null),
-    refreshing: groupsQuery.isRefetching || discoveredQuery.isFetching || registeredQuery.isFetching,
-    pending,
     refresh,
     refreshAgents,
     create,
     update,
-    setMembers,
     remove
   }
 }

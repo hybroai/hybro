@@ -7,7 +7,7 @@ import { ChevronDown, ChevronUp, Maximize2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-const ICON = 'max-md:size-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 [&_svg]:size-[17px]'
+const ICON = 'max-md:size-11 aria-disabled:opacity-40 [&_svg]:size-[17px]'
 
 /**
  * A pane over the right side of the page, which can still be used: the details
@@ -64,8 +64,8 @@ export function SidePane({ ref: pane, kind, id, title, badge, openHref, position
           // Neither a click nor a focus beside it closes it.
           onInteractOutside={event => event.preventDefault()}
           onEscapeKeyDown={event => {
-            const target = event.target as HTMLElement
-            if (!pane.current?.contains(target) && target.matches('input, select, textarea')) event.preventDefault()
+            const { target } = event
+            if (target instanceof Element && !pane.current?.contains(target) && target.matches('input, select, textarea, [contenteditable="true"]')) event.preventDefault()
           }}
           className={cn(kind ? 'scroll-pt-[50px]' : 'scroll-pt-[58px]', footer && 'scroll-pb-16', 'animate-side-pane-in fixed top-[calc(var(--topbar-height)+8px)] right-2 bottom-[calc(var(--cookie-banner-height,0px)+8px)] z-30 flex w-[40%] min-w-[430px] flex-col overflow-y-auto overscroll-contain rounded-xl bg-popover shadow-2xl outline-none max-[999px]:w-[56%] max-md:left-2 max-md:w-auto max-md:min-w-0')}
         >

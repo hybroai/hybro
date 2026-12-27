@@ -229,7 +229,7 @@ export function LogsTab() {
         <Button
           variant="secondary"
           size="console"
-          className="w-fit aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          className="w-fit"
           aria-disabled={log.isFetchingNextPage}
           onClick={event => { if (!log.isFetchingNextPage) void loadOlder(event.currentTarget) }}
         >

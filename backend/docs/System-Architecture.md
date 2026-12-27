@@ -3004,7 +3004,7 @@ the `AgentExclusionReader` excludes, after the visibility and group reads; a
 failed exclusion read fails the request. Search also leaves them out; profile,
 group counts and a send's target resolution do not.
 
-- `GET /agents/groups` lists the caller's saved groups (subnets in the UI and
+- `GET /agents/groups` lists the caller's saved groups (groups in the UI, subnets in
   MCP) with `agent_count`, the number of active, visible members.
 - `GET /agents/search?query=&group_id=&limit=` ranks through
   `AgentMatcher.match_agents` with visibility enforced and the selected group's
@@ -3067,7 +3067,7 @@ that cannot be an id (blank, or for any but a `step_id`, which the client
 chooses, `.`, `..`, or with a `/` or a control character; also the `session_id`
 `mine`, the path of the list) is a tool error `INVALID_ID` that says where to
 get the value, and nothing is sent. Tool arguments
-call saved groups subnets (`subnet_id`) and translate to `group_id`;
+call saved groups subnets (`subnet_id`), where the UI says group, and translate to `group_id`;
 `list_subnets` strips the app's `[hybro-use-case:<id>]` preset tag. It runs
 from the backend environment with the `mcp` extra of `backend/pyproject.toml`
 (one lockfile, `backend/uv.lock`), installed in the image's backend
@@ -4187,7 +4187,8 @@ waiting rows and the count, so they always agree.
   `active_since` (a date-time with an offset, from 2000-01-01 to 2100-01-01): last
   activity at or after it. `failed=true`: the Sessions the usage below counts as
   `failed`, by the same function, closed ones too. It is not stored: the states of
-  every Session that fits the rest are read first, so give `active_since` with it.
+  every Session that fits the rest are read first, as the usage reads them, so give
+  `active_since` with it.
   `client_id` reads `core_session_client_activity`.
 - `total` counts every Session that fits, whatever `before` is.
 - Paging. `next_cursor` is the last activity in milliseconds and the id of the last of
@@ -4200,9 +4201,10 @@ waiting rows and the count, so they always agree.
   counts them all.
 
 The owner's usage (`usage_for_owner`). It reads the Sessions last active since the first
-of 30 calendar days in the caller's time zone, on `core_session_activity`, then their
-Steps' summaries 500 Sessions at a time; `session/usage.py` adds them up. Nothing is
-stored, and it is not one snapshot. The time zones come from the `tzdata` package: the
+of 30 calendar days in the caller's time zone, with their Steps' summaries, 500
+Sessions at a time on `core_session_activity`; `session/usage.py` adds them up. The
+oldest activity comes first: it only rises, so a Session that changes meanwhile is met
+again later, and counts once. Nothing is stored, and it is not one snapshot. The time zones come from the `tzdata` package: the
 image's system has none.
 
 - A Session counts on the day of its last activity (one after today on the last day),

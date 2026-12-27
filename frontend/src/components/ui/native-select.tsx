@@ -23,10 +23,19 @@ const isClosed = (select: HTMLSelectElement) => {
 
 /** On Windows and Linux these keys change a closed select at each press, which a select that saves at once must not do. They open the list, as on a Mac. */
 export const openWithKeys = (event: KeyboardEvent<HTMLSelectElement>) => {
-  const changes = /^(Arrow.*|Page.*|Home|End|[^ ])$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey
-  if (!changes || !isClosed(event.currentTarget)) return
-  event.currentTarget.showPicker()
+  // Firefox changes the value with Ctrl or Cmd and an arrow, Home or End too. With another key they are a shortcut.
+  const keys = event.ctrlKey || event.metaKey ? /^(Arrow.*|Home|End)$/ : /^(Arrow.*|Page.*|Home|End|[^ ])$/
+  const changes = keys.test(event.key) && !event.altKey
+  const select = event.currentTarget
+  if (!changes || !isClosed(select)) return
+  // Safari has no showPicker for a select: its arrow keys open the list by themselves, but a letter changes the value.
+  if (!select.showPicker && event.key.length > 1) return
   event.preventDefault()
+  try {
+    select.showPicker()
+  } catch {
+    // Missing, or refused in a frame of another origin. The key then does nothing; Space still opens the list.
+  }
 }
 
 /** A real select, drawn as the console's boxes. `locked` keeps the focus, which `disabled` would drop. */

@@ -1,5 +1,5 @@
 import { createElement, type ReactNode } from 'react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useNetworks } from '@/hooks/useNetworks'
@@ -106,6 +106,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  onlineManager.setOnline(true)
   for (const client of clients) client.clear()
   clients.length = 0
 })
@@ -129,21 +130,21 @@ describe('useNetworks', () => {
     vi.mocked(listAgentGroups).mockResolvedValueOnce({ success: false, error: 'Access denied', groups: [] })
     const { result } = mountNetworks()
 
-    await waitFor(() => expect(result.current.error).toBe('Access denied'))
-    expect(result.current.loading).toBe(false)
+    await waitFor(() => expect(result.current.groupsFailed).toBe(true))
+    expect(result.current.groupsLoaded).toBe(false)
     expect(result.current.agentsError).toBeNull()
 
     await act(async () => {
       await result.current.refresh()
     })
     await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
-    expect(result.current.error).toBeNull()
+    expect(result.current.groupsFailed).toBe(false)
 
     vi.mocked(listAgentGroups).mockResolvedValueOnce({ success: false, error: 'Temporarily unavailable' })
     await act(async () => {
       await expect(result.current.refresh()).resolves.toBeUndefined()
     })
-    await waitFor(() => expect(result.current.error).toBe('Temporarily unavailable'))
+    await waitFor(() => expect(result.current.groupsFailed).toBe(true))
     expect(result.current.networks).toEqual([baseGroup])
   })
 
@@ -153,7 +154,7 @@ describe('useNetworks', () => {
     const { result } = mountNetworks()
 
     await waitFor(() => {
-      expect(result.current.error).not.toBeNull()
+      expect(result.current.groupsFailed).toBe(true)
       expect(result.current.agentsError).not.toBeNull()
     })
     await act(async () => {
@@ -167,125 +168,34 @@ describe('useNetworks', () => {
     expect(result.current.networks).toEqual([baseGroup])
   })
 
-  it('retains registered-only inactive agents when discovery fails and verifies missing members after recovery', async () => {
+  it('keeps what one of the two agent reads gave when the other fails, and reads both again', async () => {
     const inactive = { ...catalog[0], agent_id: 'registered-only', status: 'inactive' as const }
     vi.mocked(getAgentsByProviderId).mockResolvedValue({ success: true, agents: [inactive] })
     vi.mocked(getAllAgents).mockResolvedValueOnce({ success: false, error: 'Catalog unavailable', agents: [] })
     const { result } = mountNetworks()
-    await waitFor(() => {
-      expect(result.current.agentsLoading).toBe(false)
-      expect(result.current.agentsError).not.toBeNull()
-      expect(result.current.networks).toEqual([baseGroup])
-    })
-    expect(result.current.agents.find((agent) => agent.id === inactive.agent_id)?.status).toBe('inactive')
-    expect(result.current.agents.find((agent) => agent.id === 'missing-agent')?.status).toBe('unknown')
-    expect(result.current.error).toBeNull()
+    await waitFor(() => expect(result.current.agentsError).not.toBeNull())
+    await waitFor(() => expect(result.current.directory.map((agent) => agent.id)).toEqual(['registered-only']))
+    expect(result.current.agentsLoading).toBe(false)
+    expect(result.current.groupsFailed).toBe(false)
 
-    await act(async () => {
-      await result.current.refreshAgents()
-    })
-    await waitFor(() => expect(result.current.agentsError).toBeNull())
-    expect(result.current.agents.find((agent) => agent.id === 'missing-agent')?.status).toBe('unavailable')
-    expect(result.current.agents.map((agent) => agent.id)).toEqual(['agent-1', 'registered-only', 'missing-agent'])
-    expect(result.current.networks[0].agents).toEqual(['agent-1', 'missing-agent'])
-  })
-
-  it('preserves discovered inventory when registration fails and refreshes both independent inventories', async () => {
     vi.mocked(getAgentsByProviderId).mockRejectedValueOnce(new Error('Registration unavailable'))
-    const { result } = mountNetworks()
-    await waitFor(() => {
-      expect(result.current.agentsLoading).toBe(false)
-      expect(result.current.agentsError).not.toBeNull()
-      expect(result.current.networks).toEqual([baseGroup])
-    })
-    expect(result.current.agents.find((agent) => agent.id === 'agent-1')?.name).toBe('Researcher')
-    expect(result.current.agents.find((agent) => agent.id === 'missing-agent')?.status).toBe('unknown')
-
-    const discoveredRead = deferred<AgentRouteResponse>()
-    const registeredRead = deferred<AgentRouteResponse>()
-    vi.mocked(getAllAgents).mockReturnValueOnce(discoveredRead.promise)
-    vi.mocked(getAgentsByProviderId).mockReturnValueOnce(registeredRead.promise)
-    let refreshing!: Promise<void>
-    act(() => {
-      refreshing = result.current.refreshAgents()
-    })
-    await waitFor(() => expect(result.current.refreshing).toBe(true))
-    await act(async () => {
-      discoveredRead.resolve({
-        success: true,
-        agents: [...catalog, { ...catalog[0], agent_id: 'new-discovery' }]
-      })
-    })
-    await waitFor(() => expect(result.current.agents.some((agent) => agent.id === 'new-discovery')).toBe(true))
-    expect(result.current.refreshing).toBe(true)
-    expect(result.current.agents.find((agent) => agent.id === 'missing-agent')?.status).toBe('unknown')
-    await act(async () => {
-      registeredRead.resolve({
-        success: true,
-        agents: [{ ...catalog[0], agent_id: 'new-registration', status: 'inactive' }]
-      })
-      await refreshing
-    })
-    await waitFor(() => expect(result.current.refreshing).toBe(false))
-    expect(result.current.agentsError).toBeNull()
-    expect(result.current.agents.find((agent) => agent.id === 'new-registration')?.status).toBe('inactive')
-    expect(result.current.agents.find((agent) => agent.id === 'missing-agent')?.status).toBe('unavailable')
+    await act(async () => { await result.current.refreshAgents() })
+    await waitFor(() => expect(result.current.directory.map((agent) => agent.id)).toEqual(['agent-1', 'registered-only']))
+    expect(result.current.agentsError).not.toBeNull()
+    await act(async () => { await result.current.refreshAgents() })
+    await waitFor(() => expect(result.current.agentsError).toBeNull())
   })
 
-  it('deduplicates agents across memberships and uses the authoritative registered record', async () => {
-    const registered = {
-      ...catalog[0],
-      status: 'inactive' as const,
-      name: 'Authoritative registration'
-    }
-    const orphan = { ...catalog[0], agent_id: 'orphan', status: 'inactive' as const }
+  it('has each agent once, as it was registered, and none for a member that is gone', async () => {
+    const registered = { ...catalog[0], status: 'inactive' as const, name: 'Authoritative registration' }
     vi.mocked(getAllAgents).mockResolvedValue({ success: true, agents: [...catalog, ...catalog] })
-    vi.mocked(getAgentsByProviderId).mockResolvedValue({ success: true, agents: [registered, orphan] })
-    serverGroups.push({ ...baseGroup, group_id: 'network-2' })
-    const { result } = mountNetworks()
-    await waitFor(() => {
-      expect(result.current.agentsLoading).toBe(false)
-      expect(result.current.networks).toHaveLength(2)
-    })
-    expect(result.current.agents.filter((agent) => agent.id === 'agent-1')).toEqual([
-      expect.objectContaining({ name: 'Authoritative registration', status: 'inactive' })
-    ])
-    expect(result.current.agents.find((agent) => agent.id === 'orphan')?.status).toBe('inactive')
-    expect(result.current.networks.every((network) => !network.agents.includes('orphan'))).toBe(true)
-  })
-
-  it('matches Agent inventory visibility and retains unavailable saved references separately', async () => {
-    const deleted = { ...catalog[0], agent_id: 'deleted-member', status: 'deleted' as const }
-    const local = { ...catalog[0], source: 'local' as const }
-    vi.mocked(getAllAgents).mockResolvedValue({
-      success: true,
-      agents: [
-        ...catalog,
-        { ...deleted, status: 'active' as const },
-        { ...local, agent_id: 'local-active' },
-        { ...local, agent_id: 'local-inactive', status: 'inactive' as const },
-      ]
-    })
-    vi.mocked(getAgentsByProviderId).mockResolvedValue({
-      success: true,
-      agents: [deleted, { ...deleted, agent_id: 'unrelated-deleted' }]
-    })
-    serverGroups[0].agents.push('deleted-member', 'deleted-member')
+    vi.mocked(getAgentsByProviderId).mockResolvedValue({ success: true, agents: [registered] })
     serverGroups.push({ ...baseGroup, group_id: 'all_agents', type: 'builtin', owner_id: null })
     const { result } = mountNetworks()
-    await waitFor(() => {
-      expect(result.current.agentsLoading).toBe(false)
-      expect(result.current.networks).toEqual([serverGroups[0]])
-    })
-    expect(result.current.agents.map((agent) => agent.id)).toEqual([
-      'agent-1',
-      'local-active',
-      'missing-agent',
-      'deleted-member'
-    ])
-    expect(result.current.agents.find((agent) => agent.id === 'deleted-member')?.status).toBe('unavailable')
-    expect(result.current.agents.some((agent) => agent.id === 'local-inactive')).toBe(false)
-    expect(result.current.networks[0].agents).toEqual(['agent-1', 'missing-agent', 'deleted-member', 'deleted-member'])
+    await waitFor(() => expect(result.current.agentsLoading).toBe(false))
+    expect(result.current.directory).toEqual([expect.objectContaining({ id: 'agent-1', name: 'Authoritative registration', status: 'inactive' })])
+    // Only the owner's own groups, with every id they store.
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
   })
 
   it('waits for registered inventory and never exposes a previous owner’s late registration', async () => {
@@ -294,10 +204,9 @@ describe('useNetworks', () => {
     const { result, rerender } = mountNetworks()
     await waitFor(() => {
       expect(result.current.networks).toEqual([baseGroup])
-      expect(result.current.agents.find((agent) => agent.id === 'agent-1')?.status).toBe('active')
+      expect(result.current.directory.find((agent) => agent.id === 'agent-1')?.status).toBe('active')
     })
     expect(result.current.agentsLoading).toBe(true)
-    expect(result.current.agents.find((agent) => agent.id === 'missing-agent')?.status).toBe('unknown')
 
     auth.userId = 'owner-2'
     rerender()
@@ -311,7 +220,7 @@ describe('useNetworks', () => {
         agents: [{ ...catalog[0], agent_id: 'owner-one-private' }]
       })
     })
-    expect(result.current.agents.map((agent) => agent.id)).toEqual(['agent-1'])
+    expect(result.current.directory.map((agent) => agent.id)).toEqual(['agent-1'])
     expect(result.current.agentsError).toBeNull()
   })
 
@@ -331,10 +240,9 @@ describe('useNetworks', () => {
       await expect(result.current.update(baseGroup.group_id, { name: 'Changed', description: '' })).rejects.toThrow(
         'Metadata denied'
       )
-      await expect(result.current.setMembers(baseGroup.group_id, [])).rejects.toThrow('Membership denied')
+      await expect(result.current.update(baseGroup.group_id, { agents: [] })).rejects.toThrow('Membership denied')
       await expect(result.current.remove(baseGroup.group_id)).rejects.toThrow('Deletion denied')
     })
-    await waitFor(() => expect(result.current.pending).toBe(false))
     expect(result.current.networks).toEqual([baseGroup])
     expect(serverGroups).toEqual([baseGroup])
   })
@@ -350,14 +258,13 @@ describe('useNetworks', () => {
     await waitFor(() => expect(result.current.networks[0].name).toBe('Renamed'))
     expect(result.current.networks[0].agents).toEqual(['agent-1', 'missing-agent', 'concurrent-member'])
     expect(serverGroups[0].agents).toEqual(['agent-1', 'missing-agent', 'concurrent-member'])
-    expect(result.current.agents.find((agent) => agent.id === 'concurrent-member')?.status).toBe('unavailable')
   })
 
   it('uses canonical membership replies and changes the collection only after confirmed creation and deletion', async () => {
     const { result } = mountNetworks()
     await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
     await act(async () => {
-      await result.current.setMembers(baseGroup.group_id, ['agent-1', 'missing-agent', 'agent-1'])
+      await result.current.update(baseGroup.group_id, { agents: ['agent-1', 'missing-agent', 'agent-1'] })
       await result.current.create({ name: 'Second Network', description: 'Server-created', agentIds: ['agent-1'] })
     })
     await waitFor(() =>
@@ -381,14 +288,14 @@ describe('useNetworks', () => {
     act(() => {
       saving = result.current.update(baseGroup.group_id, { name: 'Confirmed name', description: '' })
     })
-    await waitFor(() => expect(result.current.pending).toBe(true))
+    await waitFor(() => expect(updateAgentGroup).toHaveBeenCalled())
 
     vi.mocked(listAgentGroups).mockReturnValueOnce(staleRead.promise)
     let refreshing!: Promise<void>
     act(() => {
       refreshing = result.current.refresh()
     })
-    await waitFor(() => expect(result.current.refreshing).toBe(true))
+    await waitFor(() => expect(result.current.groupsReading).toBe(true))
     await act(async () => {
       write.resolve({ success: true, group: { ...baseGroup, name: 'Confirmed name' } })
       await saving
@@ -409,7 +316,7 @@ describe('useNetworks', () => {
     act(() => {
       saving = result.current.update(baseGroup.group_id, { name: 'Owner one changed', description: '' })
     })
-    await waitFor(() => expect(result.current.pending).toBe(true))
+    await waitFor(() => expect(updateAgentGroup).toHaveBeenCalled())
 
     auth.userId = 'owner-2'
     const nextGroup = { ...baseGroup, group_id: 'owner-two-network', owner_id: 'owner-2', name: 'Owner two' }
@@ -434,5 +341,94 @@ describe('useNetworks', () => {
     expect(result.current.networks).toEqual([nextGroup])
     unmount()
     expect(catalogAborted).toBe(true)
+  })
+
+  it('reads and writes also when the browser reports no network', async () => {
+    onlineManager.setOnline(false)
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    expect(result.current.records).toHaveLength(1)
+    await act(async () => { await result.current.update(baseGroup.group_id, { name: 'Renamed' }) })
+    await act(async () => { await result.current.remove(baseGroup.group_id) })
+    await waitFor(() => expect(result.current.networks).toEqual([]))
+  })
+
+  it('sends only the fields it is given', async () => {
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    await act(async () => { await result.current.update(baseGroup.group_id, { description: 'New' }) })
+    expect(vi.mocked(updateAgentGroup).mock.lastCall?.[0]).toEqual({ group_id: baseGroup.group_id, description: 'New' })
+  })
+
+  it('says for the groups alone when they are read and when that failed', async () => {
+    const read = deferred<AgentGroupListResponse>()
+    vi.mocked(listAgentGroups).mockReturnValueOnce(read.promise)
+    vi.mocked(getAllAgents).mockRejectedValue(new Error('x'))
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.agentsError).not.toBeNull())
+    expect([result.current.groupsReading, result.current.groupsFailed]).toEqual([true, false])
+    await act(async () => { read.resolve({ success: false }) })
+    await waitFor(() => expect([result.current.groupsReading, result.current.groupsFailed]).toEqual([false, true]))
+    await act(async () => { await result.current.refresh() })
+    await waitFor(() => expect([result.current.groupsReading, result.current.groupsFailed]).toEqual([false, false]))
+  })
+
+  it('reads the groups again on every page', async () => {
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    serverGroups.push({ ...baseGroup, group_id: 'other-tab' })
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: clients[0] }, children)
+    const { result: next } = renderHook(() => useNetworks(), { wrapper })
+    expect(next.current.groupsReading).toBe(true)
+    await waitFor(() => expect(next.current.networks).toHaveLength(2))
+  })
+
+  it('counts a change as saved when only the answer got lost', async () => {
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    vi.mocked(updateAgentGroup).mockImplementationOnce(async () => {
+      serverGroups = [{ ...baseGroup, name: 'Renamed', agents: ['new', 'agent-1'] }]
+      throw new Error('lost')
+    })
+    await act(async () => {
+      await expect(result.current.update(baseGroup.group_id, { name: 'Renamed', agents: ['agent-1', 'new', 'new'] })).resolves.toMatchObject({ name: 'Renamed' })
+    })
+    await waitFor(() => expect(result.current.networks[0].name).toBe('Renamed'))
+    // Another value there is not what was asked.
+    vi.mocked(updateAgentGroup).mockRejectedValueOnce(new Error('lost'))
+    await act(async () => { await expect(result.current.update(baseGroup.group_id, { name: 'Renamed', agents: ['agent-1'] })).rejects.toThrow('lost') })
+  })
+
+  it('shows a new group whose answer got lost, and does not call it saved', async () => {
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    vi.mocked(createAgentGroup).mockImplementationOnce(async (request) => {
+      serverGroups.push({ ...request, group_id: 'made', type: 'user' })
+      throw new Error('lost')
+    })
+    await act(async () => { await expect(result.current.create({ name: 'New', description: '', agentIds: [] })).rejects.toThrow('lost') })
+    await waitFor(() => expect(result.current.networks.map(group => group.group_id)).toEqual(['network-1', 'made']))
+  })
+
+  it('counts a group that is not there as deleted', async () => {
+    const { result } = mountNetworks()
+    await waitFor(() => expect(result.current.networks).toEqual([baseGroup]))
+    vi.mocked(deleteAgentGroup).mockResolvedValueOnce({ success: false, error: 'Agent group not found', status_code: 404 })
+    await act(async () => { await result.current.remove(baseGroup.group_id) })
+    await waitFor(() => expect(result.current.networks).toEqual([]))
+    // Deleted, and only the answer got lost.
+    vi.mocked(deleteAgentGroup).mockImplementationOnce(async () => {
+      serverGroups = []
+      throw new Error('lost')
+    })
+    await act(async () => { await result.current.remove(baseGroup.group_id) })
+  })
+
+  it('makes no list of one group out of a write, but reads it', async () => {
+    const first = deferred<AgentGroupListResponse>()
+    vi.mocked(listAgentGroups).mockReturnValueOnce(first.promise)
+    const { result } = mountNetworks()
+    await act(async () => { await result.current.create({ name: 'New', description: '', agentIds: [] }) })
+    await waitFor(() => expect(result.current.networks.map(group => group.group_id)).toEqual(['network-1', 'created-network']))
   })
 })

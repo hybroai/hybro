@@ -14,6 +14,11 @@ export function getUseCaseTeamDescription(template: UseCaseTemplate): string {
   return `Preset team for the “${template.title}” use case. [${PRESET_MARKER_PREFIX}${template.id}]`
 }
 
+/** The description people read. The marker stays in the database until they change the text. */
+export function groupDescription({ description }: AgentGroup): string {
+  return (description ?? '').replace(/\s*\[hybro-use-case:[^\]]*\]/g, '').trim()
+}
+
 export function findUseCaseTeam(
   groups: AgentGroup[],
   template: UseCaseTemplate,

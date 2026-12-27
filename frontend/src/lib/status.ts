@@ -5,9 +5,8 @@ import type { RoomHistoryStatus } from '@/lib/api/room'
 import type { RuleAnswer } from '@/lib/api/rules'
 import type { ClientView } from '@/lib/api/clients'
 import type { SessionState } from '@/lib/api/session'
-import type { NetworkAgent } from '@/components/networks/types'
 import { HYBRO_CHAT_CLIENT_ID, isCanceled } from '@/lib/session-format'
-import type { AgentInactiveReason } from '@/lib/types/agent'
+import type { Agent, AgentInactiveReason } from '@/lib/types/agent'
 
 /** A message in the row of dots: a ring waits, an arc runs, a cross failed. */
 export type DotShape = 'ring' | 'arc' | 'cross' | 'dot'
@@ -51,19 +50,13 @@ export function inactiveReasonText(reason: AgentInactiveReason | null | undefine
   return reason ? INACTIVE_REASONS[reason].text : null
 }
 
-export function agentStatusView(status: NetworkAgent['status'], inactiveReason?: AgentInactiveReason | null): StatusView {
+export function agentStatusView(status: Agent['status'], inactiveReason?: AgentInactiveReason | null): StatusView {
   if (status === 'inactive' && inactiveReason) return view(INACTIVE_REASONS[inactiveReason].label, 'waiting')
   switch (status) {
     case 'active': return view('Online', 'done')
-    case 'inactive':
-    case 'unavailable': return view('Offline', 'offline')
+    case 'inactive': return view('Offline', 'offline')
     case 'deleted': return view('Removed', 'failed')
-    default: return view('Unverified', 'idle')
   }
-}
-
-export function agentStatusRank(status: NetworkAgent['status']): number {
-  return { active: 0, unknown: 1, inactive: 2, unavailable: 2, deleted: 3 }[status]
 }
 
 export function roomStatusView(status: RoomHistoryStatus): StatusView | null {

@@ -207,6 +207,7 @@ EXPECTED_METHODS = {
             "get",
             "get_opened",
             "newest",
+            "oldest",
             "touch",
         },
         "StepRepository": {

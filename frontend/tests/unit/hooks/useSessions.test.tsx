@@ -113,6 +113,82 @@ describe('useSessionList', () => {
     expect(api.listSessions).toHaveBeenCalledTimes(2)
   })
 
+  /** Each read waits for its answer, in the order they were asked for. */
+  const heldReads = () => {
+    const reads: { resolve: (page: SessionListResponse) => void; reject: (error: Error) => void }[] = []
+    api.listSessions.mockImplementation(() => new Promise((resolve, reject) => { reads.push({ resolve, reject }) }))
+    const settle = async (index: number, answer: SessionListResponse | Error) => {
+      await waitFor(() => expect(reads.length).toBeGreaterThan(index))
+      await act(async () => { if (answer instanceof Error) reads[index].reject(answer); else reads[index].resolve(answer) })
+    }
+    return { reads, settle }
+  }
+
+  it.each([['ends', page(['a'], 'after-a')], ['fails', new Error('down')]])('is showing more until the read after the older page %s', async (_, last) => {
+    const { hook } = setUp()
+    const { reads, settle } = heldReads()
+    const { result } = hook()
+    await settle(0, page(['a'], 'after-a'))
+    await waitFor(() => expect(result.current.sessions).toHaveLength(1))
+    expect(result.current.isShowingMore).toBe(false)
+
+    act(() => { void result.current.showMore() })
+    expect(result.current.isShowingMore).toBe(true)
+    await settle(1, page(['b'], 'after-b'))
+    await waitFor(() => expect(reads).toHaveLength(3))
+    expect(result.current.isFetchingNextPage).toBe(false)
+    expect(result.current.isShowingMore).toBe(true)
+    await settle(2, last)
+    if (!(last instanceof Error)) {
+      expect(result.current.isShowingMore).toBe(true)
+      await settle(3, page(['b'], 'after-b'))
+    }
+    await waitFor(() => expect(result.current.isShowingMore).toBe(false))
+  })
+
+  it('is no longer showing more when the older page fails, and never is for a poll', async () => {
+    const { hook } = setUp()
+    const { settle } = heldReads()
+    const { result } = hook()
+    await settle(0, page(['a'], 'after-a'))
+    await waitFor(() => expect(result.current.sessions).toHaveLength(1))
+    act(() => { void result.current.showMore() })
+    await settle(1, new Error('down'))
+    await waitFor(() => expect(result.current.isFetchNextPageError).toBe(true))
+    expect(result.current.isShowingMore).toBe(false)
+
+    act(() => { void result.current.refetch() })
+    await waitFor(() => expect(result.current.isFetching).toBe(true))
+    expect(result.current.isShowingMore).toBe(false)
+    await settle(2, page(['a'], 'after-a'))
+  })
+
+  it.each([
+    // The rest of `showMore` then reads the new filter's list again.
+    ['the older page', false],
+    // Nothing is left to do: leaving a list ends its reads.
+    ['the read after it', true],
+  ])('is free again after a change of filter during %s', async (_, second) => {
+    const { client, hook } = setUp({ agentIds: ['one'] })
+    const { reads, settle } = heldReads()
+    client.setQueryData(['sessions', 'user-1', 'list', { agentIds: ['two'] }], { pages: [page(['c'], 'after-c')], pageParams: [undefined] })
+    const { result, rerender } = hook()
+    await settle(0, page(['a'], 'after-a'))
+    await waitFor(() => expect(result.current.sessions).toHaveLength(1))
+    act(() => { void result.current.showMore() })
+    if (second) await settle(1, page(['b'], 'after-b'))
+    await waitFor(() => expect(reads).toHaveLength(second ? 3 : 2))
+
+    rerender({ agentIds: ['two'] })
+    expect(ids(result.current.sessions)).toEqual(['c'])
+    if (!second) {
+      await waitFor(() => expect(reads).toHaveLength(3))
+      expect(result.current.isShowingMore).toBe(true)
+      await settle(2, page(['c'], 'after-c'))
+    }
+    await waitFor(() => expect(result.current.isShowingMore).toBe(false))
+  })
+
   it('polls every 15 seconds for each open page', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {

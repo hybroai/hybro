@@ -195,8 +195,16 @@ class SessionRepository(Protocol):
         self,
         where: SessionFilter,
         *,
-        limit: int | None,
+        limit: int,
         before: tuple[datetime, str] | None = None,
+    ) -> list[SessionRecord]: ...
+
+    async def oldest(
+        self,
+        where: SessionFilter,
+        *,
+        limit: int,
+        after: tuple[datetime, str] | None = None,
     ) -> list[SessionRecord]: ...
 
     async def by_ids(
