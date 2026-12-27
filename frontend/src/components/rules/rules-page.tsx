@@ -244,7 +244,7 @@ export function RulesPage() {
   const who = (id: string | null) => {
     if (id === null) return 'every other agent'
     const agent = agents.named(id)
-    return agent?.gone ? 'a removed agent' : agent?.name ?? id
+    return agent?.gone ? `the removed agent ${id}` : agent?.name ?? id
   }
 
   const never = list ? neverApplied(list) : []
@@ -394,7 +394,10 @@ export function RulesPage() {
           >
             {rule ? null : (
               <ul className="flex flex-col gap-1 text-foreground/90 wrap-anywhere">
-                {removed.map(item => <li key={item.rule_id}>{`${agentOf(item.agent_id)?.name ?? item.agent_id}: ${RULE_ANSWER[item.answer].label}`}</li>)}
+                {removed.map(({ rule_id: ruleId, agent_id: id, answer }) => {
+                  const agent = agentOf(id)
+                  return <li key={ruleId}>{`${agent?.name ?? id}${agent?.gone ? ` ${id}` : ''}: ${RULE_ANSWER[answer].label}`}</li>
+                })}
               </ul>
             )}
           </Question>

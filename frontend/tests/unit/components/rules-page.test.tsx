@@ -178,8 +178,8 @@ describe('the list', () => {
     expect(await screen.findByText('Removed agent')).toBeInTheDocument()
     expect(screen.getByText('agent_gone')).toBeInTheDocument()
     expect(refreshAgents).toHaveBeenCalledTimes(1)
-    await userEvent.click(switchOf('a removed agent'))
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Messages to a removed agent now go through without asking you.'))
+    await userEvent.click(switchOf('the removed agent agent_gone'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Messages to the removed agent agent_gone now go through without asking you.'))
     expect(requests()).toEqual(['PUT gone agent_gone:deny:off'])
   })
 
@@ -596,6 +596,14 @@ describe('rules that never apply', () => {
     await waitFor(() => expect(title()).toHaveFocus())
   })
 
+  it('name the removed agent they are for', async () => {
+    open([rule('any', null, 'deny'), rule('g1', 'gone_1', 'ask'), rule('g2', 'gone_2', 'allow')])
+    await loaded()
+    expect(await screen.findAllByText('Removed agent')).toHaveLength(2)
+    await userEvent.click(screen.getByRole('button', { name: 'Remove 2 rules' }))
+    expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(['Removed agent gone_1: Ask me first', 'Removed agent gone_2: Allow'])
+  })
+
   it('cannot be removed twice', async () => {
     const { unmount } = open(NEVER)
     await loaded()
@@ -702,6 +710,7 @@ describe('adding a rule', () => {
     fail(request => request.startsWith('POST'))
     await submit()
     expect(await within(await dialog()).findByRole('alert')).toHaveTextContent(UNFINISHED)
+    expect(screen.getAllByText(UNFINISHED)).toHaveLength(1)
     // An old error is not there when the window opens again.
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -744,6 +753,14 @@ describe('adding a rule', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(screen.getByRole('alert')).toHaveTextContent(UNFINISHED)
     expect(lines()[0]).toBe('Deploy Agent | Ask me first | off Off, so Allow applies')
+  })
+
+  it('opens without any agent, and does not say that each has a rule', async () => {
+    data.networks = { directory: [], agentsLoading: false, agentsError: null, refreshAgents }
+    open([REST], 'add=')
+    expect(await dialog()).toBeInTheDocument()
+    expect(within(agentBox()).getAllByRole('option')).toHaveLength(1)
+    expect(toast).not.toHaveBeenCalled()
   })
 
   it('says that the list is full', async () => {

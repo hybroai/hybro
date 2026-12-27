@@ -18,7 +18,7 @@ vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'owner' }, isLoaded
 vi.mock('@/lib/api/agent', () => api)
 vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
-vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: { rules: [] }, isError: false, refetch: vi.fn() }) }))
+vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: { rules: [] }, isError: false, retry: vi.fn() }) }))
 vi.mock('@/hooks/useSessions', () => ({
   useSessionList: ({ filters }: { filters: unknown }) => {
     data.filters.push(filters)

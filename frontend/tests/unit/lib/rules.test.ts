@@ -202,6 +202,7 @@ describe('a change', () => {
 
   it.each<[string, string, RuleChange, string, string]>([
     ['the same agent', '', { kind: 'add', agentId: 'a', answer: 'ask' }, 'theirs:a:deny:on', 'theirs:a:deny:on new_1:a:ask:on'],
+    ['the same agent and answer', '', { kind: 'add', agentId: 'a', answer: 'ask' }, 'theirs:a:ask:on', 'theirs:a:ask:on new_1:a:ask:on'],
     ['every other agent', '', { kind: 'add', agentId: 'a', answer: 'ask' }, 'theirs:*:deny:on', 'theirs:*:deny:on new_1:a:ask:on'],
     ['every other agent, twice', '', { kind: 'rest', answer: 'ask' }, 'theirs:*:deny:on', 'theirs:*:deny:on new_1:*:ask:on'],
   ])('is no success when a rule of another tab for %s got in between', async (_what, list, change, theirs, after) => {

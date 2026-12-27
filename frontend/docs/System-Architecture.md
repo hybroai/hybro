@@ -1545,8 +1545,8 @@ which could answer with the list on screen. The last one then becomes the list
 of every page, and a read still on its way is dropped; if it failed, every page
 reads again, and without a page the old list is dropped. When the owner has
 left the page, a message says what came of the change.
-Meanwhile the controls carry `aria-disabled` and keep the keyboard focus. When
-the control with the focus goes away, the focus goes to the title.
+While a change runs, the controls carry `aria-disabled` and keep the keyboard
+focus. When the control with the focus goes away, the focus goes to the title.
 
 - *Add rule* (`AddRuleDialog`) is in the URL: `?add=` or `?add=<agent id>`, which
   the page of an agent links to. It offers the agents without a rule. A failure
