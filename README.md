@@ -179,7 +179,8 @@ agents yet.
   <img src="assets/screenshots/chat-input-request.png" alt="A chat waiting for the user's answer" width="800">
 </p>
 
-**Rules:** Allow, Deny, or Ask. Ask waits in **Notifications**.
+**Rules:** for each agent, Ask me first, Deny or Allow. A message that waits for
+you is in **Notifications**.
 
 Bundled agents: Echo, Weather, Story, Travel Planner, Image Generator. All but
 Echo need a model provider; Image Generator also needs an image model.

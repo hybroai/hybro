@@ -18,6 +18,7 @@ vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'owner' }, isLoaded
 vi.mock('@/lib/api/agent', () => api)
 vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
+vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: { rules: [] }, isError: false, retry: vi.fn() }) }))
 vi.mock('@/hooks/useSessions', () => ({
   useSessionList: ({ filters }: { filters: unknown }) => {
     data.filters.push(filters)
@@ -91,6 +92,9 @@ describe('AgentPage', () => {
     expect(screen.getByText('Pick an example to try it in a chat.')).toBeInTheDocument()
     expect(screen.getByText('Clicks through the app.')).toBeInTheDocument()
     expect(screen.queryByText('Second example')).toBeNull()
+    const headings = screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)
+    expect(headings.slice(headings.indexOf('What it can do'))).toEqual(['What it can do', 'Rule', 'Technical details'])
+    expect(screen.getByRole('link', { name: 'Add a rule' })).toHaveAttribute('href', '/rules?add=t')
     expect(screen.getByText('Agent ID').nextElementSibling).toHaveTextContent('t')
     expect(screen.getByText('Version').nextElementSibling).toHaveTextContent('1.0.0')
     expect(screen.getByRole('button', { name: 'Show address' })).toBeInTheDocument()

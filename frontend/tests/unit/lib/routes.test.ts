@@ -23,6 +23,7 @@ describe('canonical portal routes', () => {
     const link = new URL(routes.sessionsWith({ agent: 'a&b', client: 'c', updated: '30d', failed: false }), 'http://localhost')
     expect([...link.searchParams]).toEqual([['agent', 'a&b'], ['client', 'c'], ['updated', '30d']])
     expect(parseSessionListState(link.searchParams)).toMatchObject({ agent: 'a&b', client: ['c'], updated: '30d' })
+    expect(parseSessionListState(new URL(routes.sessionsWith({ rule: 'r&1' }), 'http://localhost').searchParams).rule).toBe('r&1')
   })
 
   it('exposes the new information architecture', () => {
@@ -37,5 +38,6 @@ describe('canonical portal routes', () => {
     expect(routes.connect).toBe('/connect')
     expect(routes.connectWith('http')).toBe('/connect?with=http')
     expect(routes.rules).toBe('/rules')
+    expect(routes.addRule('a&b')).toBe('/rules?add=a%26b')
   })
 })

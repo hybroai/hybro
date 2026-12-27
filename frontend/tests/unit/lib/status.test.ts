@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionState } from '@/lib/api/session'
 import {
-  agentStatusView, inactiveReasonText, messageStatus, roomStatusView, SESSION_STATUS, sessionStatus,
+  agentStatusView, inactiveReasonText, messageStatus, roomStatusView, RULE_ANSWER, SESSION_STATUS, sessionStatus,
   STATUS_LOOK, type SessionStatus, type StatusTone,
 } from '@/lib/status'
 
@@ -35,6 +35,15 @@ describe('status mapping (spec 7.2)', () => {
     expect(shape('working')).toBe('arc')
     expect(shape('failed')).toBe('cross')
     for (const status of ['completed', 'denied', 'rejected', 'canceled', 'open'] as const) expect(shape(status)).toBe('dot')
+  })
+
+  it('gives each answer of a rule a colour and an icon of its own', () => {
+    expect(Object.entries(RULE_ANSWER)).toEqual([
+      ['ask', { label: 'Ask me first', tone: 'waiting' }], ['deny', { label: 'Deny', tone: 'denied' }], ['allow', { label: 'Allow', tone: 'done' }],
+    ])
+    const looks = Object.values(RULE_ANSWER).map(({ tone }) => STATUS_LOOK[tone])
+    expect(new Set(looks.map(look => look.text)).size).toBe(3)
+    expect(new Set(looks.map(look => look.icon)).size).toBe(3)
   })
 
   it('maps room states', () => {
@@ -78,7 +87,7 @@ describe('status mapping (spec 7.2)', () => {
   })
 
   it('gives every tone an icon and a text color', () => {
-    expect(Object.keys(STATUS_LOOK)).toHaveLength(9)
+    expect(Object.keys(STATUS_LOOK)).toHaveLength(10)
     for (const { icon, text } of Object.values(STATUS_LOOK)) {
       expect(icon).toBeTruthy()
       expect(text).toMatch(/^text-status-/)

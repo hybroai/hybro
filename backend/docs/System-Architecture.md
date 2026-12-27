@@ -1761,10 +1761,16 @@ Reorders: each `set_positions` claims the next value of a counter document in
 `rules` (`rule_id` and `kind` `order_revision`, never read as a rule), and a
 rule takes a position only from a revision newer than the `order_revision` it
 holds. Two reorders at the same moment so leave the later claim's whole
-order, never a mix. Update and delete match `kind: check`, so no route
-reaches the counter. The limit of 100 rules stays a non-atomic check: two
-creates at once can pass it by a few, which the unbounded read and the
-order's own bound (twice the limit) allow for.
+order, never a mix. The rules are written one by one, and a call can be
+decided between two of these writes. So each order takes the places from
+`-revision * MAX_ORDER` up, below every place stored before, and is written
+first to last: between any two writes each agent has its old or its new
+answer, also when the writing stops halfway. Update and delete match
+`kind: check`, so no route reaches the counter. The limit of 100 rules stays a
+non-atomic check: two creates at once can pass it by a few, which the
+unbounded read and the order's own bound (twice the limit) allow for. The
+console shows no order: before it turns on a rule that stands below the rule for
+any agent, it puts that one last, so that it decides for every other agent only.
 
 - Writes: `rules`, one document per rule: `rule_id` (`rule_` and 24 hex
   characters), `kind` (`check`), `agent_id` (null for any agent), `answer`,
@@ -1772,7 +1778,8 @@ order's own bound (twice the limit) allow for.
   `order_revision` (after a reorder), `created_at`, `updated_at`; and the one
   reorder counter. Indexes: `rule_id_unique`, and
   `rule_kind_position` on `kind` and `position`. The list is ordered by
-  `position`, then `created_at`; positions may have gaps after a delete.
+  `position`, then `created_at`; positions may have gaps after a delete, and are
+  negative after a reorder.
 - Exposes: `RuleRegistry` to `api_gateway`; declares `RuleStore`.
 
 Owner routes under `{api_prefix}/rules` (`rule_routes.py`), signed in as the

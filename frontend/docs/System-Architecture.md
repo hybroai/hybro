@@ -287,7 +287,7 @@ src/components/
 |-- groups/                   # groups list, map (`groups-map.tsx`, `map-controller.ts`), side pane, page of one group, windows
 |-- clients/                  # Clients list, its side pane, the page of a client, and their windows
 |-- connect/                  # Connect page, the setup of each program, token requirement switch and notice
-|-- rules/                    # Rules page: ordered check rules, add/edit/delete/reorder
+|-- rules/                    # Rules page: one line for each agent, the window "Add rule"
 |-- providers/                # React Query provider
 |-- settings/                 # Settings page sections and form rows, restart banner
 |-- setup/                    # model provider banners
@@ -356,7 +356,7 @@ src/hooks/
 |-- useSessions.ts             # owner sessions, polled every 15 s: useSessions (Notifications, empty Overview, Logs tab), useSessionList (/sessions, in pages)
 |-- useNotifications.ts        # what waits for the owner in both lists, and its number
 |-- useSessionListUrlState.ts  # Sessions list view state bound to the URL
-|-- useRules.ts               # the owner's check rules in order (/rules)
+|-- useRules.ts               # the owner's check rules, and one change to them at a time (/rules)
 |-- useHitlInteractionController.ts # HITL questionnaire state reducer (lib/hitl/interaction-controller)
 |-- useDetailPaneScroll.ts     # Agent detail pane scroll restore and tail follow
 |-- useMcpStatus.ts            # /hybro-mcp gateway status query (System page)
@@ -1121,7 +1121,8 @@ segment.
   the list, from the Overview too; it shows the list's own agent.
 - `/agents/[id]`: one agent (`AgentPage`): state, Chat, Remove for a remote
   agent, its groups, and two tabs. "Overview" has its figures, its skills, whose
-  examples start a chat, and technical details; "Sessions" (`?tab=sessions`)
+  examples start a chat, its rule (see Rules page), and technical details;
+  "Sessions" (`?tab=sessions`)
   lists the sessions its figure counts, with the shared `SessionsTable`. The
   page reads the agent itself every 30 s (`GET /agent/getAgent/{id}`), which
   asks the agent whether it is there; the list's copy shows meanwhile.
@@ -1504,67 +1505,64 @@ another machine, Connect, the create window and the rotate question show
 
 ### Rules page
 
-`/rules` renders `RulesPage` (`src/components/rules/rules-page.tsx`), titled
-"Rules". A **How rules work** card says, in plain words, which calls the rules
-cover and how they are read: the first rule that is on and matches the agent
-decides; no match allows the call; rules are checked when a step is sent to an
-agent, in Room chat and through the Client API alike; a rule changed later does
-not touch a step that was already sent; Allow sends, Deny refuses (Room chat
-tells the model; a Client API step ends as denied), and Ask holds the call until
-the owner approves or rejects it in Sessions (a link to the sessions that
-wait), and if the work stops first the call is not sent.
+`/rules` renders `RulesPage` (`src/components/rules/rules-page.tsx`): one line
+for each agent with a rule, by name, and "Every other agent" last. A line has
+the answer (Ask me first, Deny, Allow), what the rule did in 30 days with a link
+to its sessions (`rules` of `GET /sessions/usage`), a switch and Delete. The
+page names no order. The backend keeps an ordered list, in which the first rule
+that is on and has the agent, or any agent, decides; `src/lib/rules.ts` turns
+one into the other:
 
-The list comes from `useRules` (`GET {api_prefix}/rules`, key `['rules']`)
-through `src/lib/api/rules.ts`. Each row shows its position, an agent select
-(**Any agent** sends `agent_id: null`; the other choices are `useNetworks`'s
-`directory`: every agent that is not deleted, including local and bundled
-agents that are not running, with an inactive agent labelled "(inactive)"), an answer select
-(Allow, Deny, Ask), an on/off switch, move up and move down buttons, and a
-delete button. **Add rule** opens a dialog that sends `POST /rules` (the rule
-goes to the bottom, on). A change to the agent, answer or switch shows at once
-and sends the whole rule with `PUT /rules/{rule_id}`. Delete asks for
-confirmation, then sends `DELETE /rules/{rule_id}`; a 404 there counts as done,
-the row leaves the list at once, and the focus moves to the list heading. The dialogs have no Radix trigger, so
-each puts the focus back itself: Cancel returns it to the row's Delete button,
-and the Add dialog returns it to **Add rule**. A move sends every id once in the new
-order with `PUT /rules/order`; the move buttons stay focusable (they use
-`aria-disabled`, never `disabled`), the moved rule's button keeps the keyboard
-focus (unless the owner moved the focus elsewhere before the move landed), and a polite status line announces the new position and names the
-rule. Opening **Add rule** clears an earlier error. The same line announces an added rule and a deleted one; a repeat of
-the same text gets a trailing non-breaking space so it is read again.
+- `ruleLines` shows what applies, not what is stored: a rule that is off says
+  which answer applies in its place. "Every other agent" is there without a
+  stored rule too, as Allow.
+- A rule that is off gets a line that can only be deleted when another one
+  stands for the same agent, or when it is for any agent. A rule that is on but
+  never applies, because one above it always decides, locks the page: a note
+  offers to remove these rules, which changes no answer. The API, older
+  versions, and two tabs that change rules at the same moment can make such
+  rules.
+- `changeRules` makes every change: a fresh read, the requests, and a fresh
+  read. If the first read differs from the list the owner decided on (another
+  tab or a program), nothing is sent. Whether it worked comes from the last read
+  only, so a lost answer is no failure and a refused step no success. The
+  page shows no change before it is stored.
+- A new rule is stored off, the rule for any agent is put last
+  (`PUT /rules/order`), and then the new one is turned on. An add that stops
+  halfway leaves a rule that is off and changes no answer; its switch does the
+  rest.
 
-Every rule write shares the mutation key `['rules']` and the scope `rules`, so
-the writes run one at a time in the order sent. The list is reloaded when the
-last queued write settles (a reload between two queued writes would show the
-list without the later, unsaved change), and `useRules` turns off its
-window-focus and reconnect refetches while a write runs. When a reload removes
-the row that holds the keyboard focus, the focus moves to the list heading;
-once the focus has left the list, a later reload leaves it alone. A move is computed from the list on screen, so it is ignored while
-any rule write runs; edits and deletes are ignored while a move runs.
+`tests/fixtures/rule-changes.json` holds the lists, the requests of every change
+and the list after each one. The frontend tests write it, and
+`backend/tests/test_rule_changes.py` replays it on the real service, so the two
+sides cannot drift apart. After a change on purpose, write it again with
+`npx vitest run tests/unit/lib/rules.test.ts -u`.
 
-A rule whose `agent_id` is not in the directory is shown as
-"Missing agent (id)" with a line that says so and how to fix it; while the
-agents are loading or failed to load, the page shows the id without calling it
-missing. After a failed agent load the page notes that the agent list may be
-incomplete, because an earlier load may still be shown. With no rules, the page says that every agent call is allowed.
+`useRules` reads on every opening and focus, and on this page every 15 s. It
+does not retry. `useRuleChange` allows one change at a time, also after the page
+was left and opened again. The two reads of a change go past the query cache,
+which could answer with the list on screen. The last one then becomes the list
+of every page, and a read still on its way is dropped; if it failed, every page
+reads again, and without a page the old list is dropped. When the owner has
+left the page, a message says what came of the change.
+While a change runs, the controls carry `aria-disabled` and keep the keyboard
+focus. When the control with the focus goes away, the focus goes to the title.
 
-Errors show fixed text from `ruleErrorMessage`, never the backend's message:
-404 (the rule is gone), 409 `rule_order_mismatch` (the list changed), 409
-`rule_limit_reached` (the rule limit), 422 with the field names the backend
-lists (only its known names), and 503. Because the list reloads once the
-writes settle, the owner never edits or orders a stale list after a 404 or
-409: after any refused write (a 404 on delete included), edits and moves are
-ignored until the reload after the last queued write settles; then the lock
-lifts, so a later write is not blocked by an old refusal. Locked selects,
-switches and buttons carry `aria-disabled`, look dimmed, and keep the keyboard
-focus; a locked select ignores the mouse and the keys that open or
-change it, and drops any change that still reaches it. A
-refused edit's text clears once a later
-edit of the same rule, which carries the refused change too, is saved.
-`useRules` does not retry. If a reload fails while a list is shown, the list
-stays with a **Reload** button and a note that it may be out of date, and its
-rows cannot be edited or moved until a reload succeeds; with no list, the
-page shows "Rules couldn't load." and **Retry**.
+- *Add rule* (`AddRuleDialog`) is in the URL: `?add=` or `?add=<agent id>`, which
+  the page of an agent links to. It offers the agents without a rule. A failure
+  before anything was stored keeps it open.
+- A question ("Delete the rule for ...?") keeps the list it was asked about, so
+  a change behind it sends nothing.
+- *Names.* An agent that is not in the directory reads as "Removed agent" with
+  its id, after the agents were read once more. If the agents cannot load, the
+  ids stand there.
+- *Errors* are fixed texts from `ruleErrorMessage`, never the backend's. If the
+  last read failed, the list stays with "These rules may be out of date." and
+  **Retry**; what came of a change is said once the list can be read again.
+
+An agent's page (`AgentRule`) and its side pane (`AgentRuleValue`) say what
+applies to that agent and lead here. After a failed read they show no older
+rule, because that could read as "through".
 
 ### Model provider setup
 
@@ -1861,7 +1859,7 @@ component test that lets MSW answer real API-client requests calls
 `stubFetchWithoutSignal()` in `beforeEach` and `vi.unstubAllGlobals()` in
 `afterEach`.
 
-Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), and the Clients and Connect pages.
+Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), the Rules page (`rules.spec.ts`), and the Clients and Connect pages.
 
 ## 15. Current Directory Inventory
 

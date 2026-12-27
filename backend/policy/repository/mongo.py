@@ -8,7 +8,7 @@ from typing import Any
 from pymongo import ReturnDocument, UpdateOne
 
 from common.protocols import MongoDAL
-from policy.models import CheckRule
+from policy.models import MAX_ORDER, CheckRule
 
 _PROJECTION = {"_id": 0}
 _CHECK = {"kind": "check"}
@@ -63,6 +63,13 @@ class MongoRuleRepository:
         leave the later claim's order, never a mix. Two first claims at once
         are safe: MongoDB retries an upsert that loses on the unique
         ``rule_id`` it matched by equality.
+
+        The rules are written one by one, and a call can be decided between
+        two writes, or the writing can stop halfway. So each order gets places
+        wholly below every place stored before it, and is written first to
+        last: once the rule that decides for an agent is written, it is above
+        every rule not yet written, and until then nothing changed for that
+        agent. So between any two writes each agent has its old or its new answer.
         """
         if not rule_ids:
             return
@@ -76,6 +83,7 @@ class MongoRuleRepository:
         if claimed is None:
             raise RuntimeError("the rule order revision was not claimed")
         revision = int(claimed["revision"])
+        first = -revision * MAX_ORDER
         await self._rules.bulk_write(
             [
                 UpdateOne(
@@ -92,7 +100,7 @@ class MongoRuleRepository:
                         }
                     },
                 )
-                for position, rule_id in enumerate(rule_ids)
+                for position, rule_id in enumerate(rule_ids, start=first)
             ],
             ordered=True,
         )

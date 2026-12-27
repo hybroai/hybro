@@ -28,6 +28,7 @@ import { applySessionListState, DEFAULT_SESSION_LIST_STATE, sessionName } from '
 import type { Agent } from '@/lib/types/agent'
 import { SetupNote, TechnicalDetails } from './agent-details'
 import { AgentAvatar } from './agent-avatar'
+import { AgentRule } from './agent-rule'
 import { NOT_USED } from './agent-pane'
 
 const ORIGIN: Record<Agent['source'], string> = { ...AGENT_ORIGIN, cloud: 'Remote agent', local: 'Local agent' }
@@ -207,6 +208,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
               </ul>
             </section>
           ) : null}
+          <AgentRule agentId={agentId} />
           <section aria-labelledby="technical">
             <h2 id="technical" className="mb-2 text-[15px] font-medium">Technical details</h2>
             <TechnicalDetails agent={agent} className={TABLE} />
