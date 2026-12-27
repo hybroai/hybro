@@ -1,9 +1,10 @@
 'use client'
 
-import { useRef, useState, type Ref } from 'react'
+import { useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Component, Ellipsis, Pencil, Trash2 } from 'lucide-react'
+import { Component, Pencil, Trash2 } from 'lucide-react'
+import { ActionsMenu } from '@/components/actions-menu'
 import { WIDE_DETAILS } from '@/components/clients/client-details'
 import { DetailList } from '@/components/detail-list'
 import { LineTabs } from '@/components/line-tabs'
@@ -11,7 +12,7 @@ import { LoadError } from '@/components/load-error'
 import { PageSection, PageShell } from '@/components/page-shell'
 import { SessionsTable } from '@/components/sessions/sessions-table'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useGroupChat } from '@/hooks/useAgentChat'
 import { useGroupRows } from '@/hooks/useGroupRows'
@@ -25,20 +26,6 @@ import { GroupId, SESSION_AGENTS, useGroupSessions } from './group-pane'
 import { DeleteGroupWindow, GroupWindow } from './group-windows'
 
 const PARENT = { name: 'Groups', href: routes.groups }
-
-function GroupMenu({ button, name, onEdit, onDelete }: { button: Ref<HTMLButtonElement>; name: string; onEdit: () => void; onDelete: () => void }) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button ref={button} variant="ghost" size="iconSm" aria-label={`Actions for ${name}`} className="max-md:size-11 [&_svg]:size-[18px]"><Ellipsis aria-hidden="true" /></Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-[150px]">
-        <DropdownMenuItem onSelect={onEdit}><Pencil aria-hidden="true" />Edit</DropdownMenuItem>
-        <DropdownMenuItem variant="destructive" onSelect={onDelete}><Trash2 aria-hidden="true" />Delete</DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
 
 function Overview({ row }: { row: GroupRow }) {
   return (
@@ -111,7 +98,10 @@ export function GroupPage({ groupId }: { groupId: string }) {
             {description ? <p className="wrap-anywhere">{description}</p> : null}
           </div>
         </div>
-        <GroupMenu button={menu} name={group.name} onEdit={() => setOpen({ action: 'edit', row })} onDelete={() => setOpen({ action: 'delete', row })} />
+        <ActionsMenu button={menu} name={group.name}>
+          <DropdownMenuItem onSelect={() => setOpen({ action: 'edit', row })}><Pencil aria-hidden="true" />Edit</DropdownMenuItem>
+          <DropdownMenuItem variant="destructive" onSelect={() => setOpen({ action: 'delete', row })}><Trash2 aria-hidden="true" />Delete</DropdownMenuItem>
+        </ActionsMenu>
       </header>
       <LineTabs
         label="Sections"

@@ -159,7 +159,7 @@ test('adding an agent checks it first, and Back does not open the window again',
   await expect(page).toHaveURL('/')
 })
 
-test('removing an agent asks first and goes back to the list', async ({ page }) => {
+test('deleting an agent asks first and goes back to the list', async ({ page }) => {
   let there = true
   await open(page, '/agents/agent%3A1', {
     'agent/getAllAgents': () => ({ success: true, agents: there ? AGENTS : AGENTS.slice(1) }),
@@ -169,13 +169,17 @@ test('removing an agent asks first and goes back to the list', async ({ page }) 
       return { success: true }
     },
   })
-  await page.getByRole('button', { name: 'Remove' }).click()
-  const question = page.getByRole('alertdialog', { name: 'Remove Test Agent?' })
+  const menu = page.getByRole('button', { name: 'Actions for Test Agent' })
+  await menu.click()
+  await page.getByRole('menuitem', { name: 'Delete' }).click()
+  const question = page.getByRole('alertdialog', { name: 'Delete Test Agent?' })
   await question.getByRole('button', { name: 'Cancel' }).click()
-  await page.getByRole('button', { name: 'Remove' }).click()
-  await question.getByRole('button', { name: 'Remove' }).click()
+  await expect(menu).toBeFocused()
+  await menu.click()
+  await page.getByRole('menuitem', { name: 'Delete' }).click()
+  await question.getByRole('button', { name: 'Delete' }).click()
   await expect(page).toHaveURL('/agents')
-  await expect(page.getByText('Test Agent removed.')).toBeVisible()
+  await expect(page.getByText('Test Agent deleted.')).toBeVisible()
   await expect(row(page, 'Docs Agent')).toBeVisible()
   await expect(row(page, 'Test Agent')).toHaveCount(0)
   await page.goto('/agents/agent%3A1')

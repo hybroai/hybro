@@ -47,6 +47,12 @@ const session = (id: string, title: string, at: string) => ({
 
 let client: QueryClient
 const page = () => <QueryClientProvider client={client}><AgentPage agentId="t" /></QueryClientProvider>
+const menu = () => screen.queryByRole('button', { name: 'Actions for Test Agent' })
+/** Opens the menu of the page and gives back what it offers. */
+async function openMenu() {
+  await userEvent.click(await screen.findByRole('button', { name: 'Actions for Test Agent' }))
+  return screen.getAllByRole('menuitem').map(item => item.textContent)
+}
 const card = (name: string) => screen.getByRole('region', { name })
 
 function setUsage(more: Record<string, unknown> = {}) {
@@ -109,7 +115,8 @@ describe('AgentPage', () => {
 
   it('starts a chat, plain or with an example', async () => {
     render(page())
-    await userEvent.click(await screen.findByRole('button', { name: 'Chat' }))
+    expect(await openMenu()).toEqual(['Chat', 'Delete'])
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Chat' }))
     expect(useRoomUiStore.getState().pendingChatHandoff).toEqual({ draft: '', seedAgents: [AGENT] })
     await userEvent.click(screen.getByRole('button', { name: 'Test the login page.' }))
     expect(useRoomUiStore.getState().pendingChatHandoff).toEqual({ draft: 'Test the login page.', seedAgents: [AGENT] })
@@ -163,7 +170,8 @@ describe('AgentPage', () => {
     api.getAgent.mockResolvedValue({ success: true, agent: { ...AGENT, status, inactive_reason: reason } })
     render(page())
     expect(await screen.findByText(label)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Chat' })).toBeNull()
+    expect(await openMenu()).toEqual(['Delete'])
+    await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('button', { name: 'Test the login page.' })).toBeNull()
     expect(screen.queryByText('Pick an example to try it in a chat.')).toBeNull()
     expect(screen.queryAllByRole('link', { name: 'Settings, Model provider' })).toHaveLength(reason ? 1 : 0)
@@ -171,7 +179,7 @@ describe('AgentPage', () => {
 
   it.each([
     ['an answer without it', () => api.getAgent.mockResolvedValue({ success: false, status_code: 404 })],
-    ['the copy of a removed one', () => api.getAgent.mockResolvedValue({ success: true, agent: { ...AGENT, status: 'deleted' } })],
+    ['the copy of a deleted one', () => api.getAgent.mockResolvedValue({ success: true, agent: { ...AGENT, status: 'deleted' } })],
     ['a 404', () => api.getAgent.mockRejectedValue(new ApiError(404, 'x'))],
   ])('says that it is gone after %s', async (_, set) => {
     set()
@@ -193,13 +201,32 @@ describe('AgentPage', () => {
 
   it.each([
     ['another owner', { provider_id: 'other' }], ['a local agent', { source: 'local' }], ['a bundled agent', { source: 'bundled' }],
-  ] as const)('cannot remove %s', async (_, more) => {
+  ] as const)('cannot delete %s', async (_, more) => {
     api.getAgent.mockResolvedValue({ success: true, agent: { ...AGENT, ...more } })
     render(page())
     await screen.findByRole('heading', { level: 1 })
-    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
-    expect(screen.queryAllByText('Hybro removes a local agent by itself after it has been stopped for a while.'))
+    expect(await openMenu()).toEqual(['Chat'])
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryAllByText('Hybro deletes a local agent by itself after it has been stopped for a while.'))
       .toHaveLength('source' in more && more.source === 'local' ? 1 : 0)
+  })
+
+  it('has no menu when there is nothing in it', async () => {
+    api.getAgent.mockResolvedValue({ success: true, agent: { ...AGENT, source: 'local', status: 'inactive' } })
+    render(page())
+    await screen.findByRole('heading', { level: 1 })
+    expect(menu()).toBeNull()
+  })
+
+  it('gives the focus back to the menu when nothing is deleted', async () => {
+    render(page())
+    await openMenu()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(menu()).toHaveFocus())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(api.deleteAgent).not.toHaveBeenCalled()
   })
 
   it('takes no link that is not http', async () => {
@@ -209,22 +236,23 @@ describe('AgentPage', () => {
     expect(screen.queryByRole('link', { name: 'Documentation' })).toBeNull()
   })
 
-  const remove = async () => {
-    await userEvent.click(await screen.findByRole('button', { name: 'Remove' }))
-    const dialog = screen.getByRole('alertdialog', { name: 'Remove Test Agent?' })
+  const confirmDelete = async () => {
+    await openMenu()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    const dialog = screen.getByRole('alertdialog', { name: 'Delete Test Agent?' })
     expect(dialog).toHaveTextContent('Clients can no longer send messages to it. Past sessions stay.')
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
   }
 
-  it('removes it after a question, and does not read it again', async () => {
+  it('deletes it after a question, and does not read it again', async () => {
     api.deleteAgent.mockResolvedValue({ success: true })
     const invalidate = vi.spyOn(client, 'invalidateQueries')
     const { unmount } = render(page())
-    await remove()
+    await confirmDelete()
     await waitFor(() => expect(nav.replace).toHaveBeenCalledWith('/agents'))
     expect(api.deleteAgent).toHaveBeenCalledWith({ agent_id: 't' })
     expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey?.[0]).sort()).toEqual(['agents', 'directory'])
-    expect(toast.success).toHaveBeenCalledWith('Test Agent removed.')
+    expect(toast.success).toHaveBeenCalledWith('Test Agent deleted.')
     expect(screen.getByRole('heading', { level: 1, name: 'Test Agent' })).toBeInTheDocument()
     expect(api.getAgent).toHaveBeenCalledTimes(1)
     unmount()
@@ -236,21 +264,22 @@ describe('AgentPage', () => {
     api.deleteAgent.mockImplementation(() => new Promise(resolve => { done = resolve }))
     const invalidate = vi.spyOn(client, 'invalidateQueries')
     const { unmount } = render(page())
-    await remove()
+    await confirmDelete()
     unmount()
     done({ success: true })
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Test Agent removed.'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Test Agent deleted.'))
     expect(invalidate).toHaveBeenCalledTimes(2)
     expect(nav.replace).not.toHaveBeenCalled()
     await waitFor(() => expect(client.getQueryData(['agent', 't'])).toBeUndefined())
   })
 
-  it('stays when it cannot be removed', async () => {
+  it('stays when it cannot be deleted', async () => {
     api.deleteAgent.mockResolvedValue({ success: false, error: 'secret' })
     render(page())
-    await remove()
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The agent couldn't be removed. Try again."))
+    await confirmDelete()
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The agent couldn't be deleted. Try again."))
     expect(nav.replace).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Remove' })).toBeEnabled()
+    expect(await openMenu()).toEqual(['Chat', 'Delete'])
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).not.toHaveAttribute('aria-disabled')
   })
 })

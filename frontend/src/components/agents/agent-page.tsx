@@ -1,11 +1,13 @@
 'use client'
 
+import { useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { MessageCircle } from 'lucide-react'
+import { MessageCircle, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ActionWindow, Question } from '@/components/action-window'
+import { ActionsMenu } from '@/components/actions-menu'
 import { errorRate, FigureCard, finishedNote } from '@/components/figure-card'
 import { LineTabs } from '@/components/line-tabs'
 import { LoadError } from '@/components/load-error'
@@ -13,6 +15,7 @@ import { PageShell } from '@/components/page-shell'
 import { SessionsTable } from '@/components/sessions/sessions-table'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAgentChat } from '@/hooks/useAgentChat'
 import { useAgentRows } from '@/hooks/useAgentRows'
@@ -54,21 +57,23 @@ export function AgentPage({ agentId }: { agentId: string }) {
   const queryClient = useQueryClient()
   const chat = useAgentChat()
   const [tab, setTab] = usePageTab()
+  const menu = useRef<HTMLButtonElement>(null)
+  const [asking, setAsking] = useState(false)
   const { rows, groups, usage } = useAgentRows()
   const sessions = useRecentSessions({ agentIds: [agentId] })
 
   const remove = useMutation({
     mutationFn: async () => {
-      if (!(await deleteAgent({ agent_id: agentId })).success) throw new Error('Not removed')
+      if (!(await deleteAgent({ agent_id: agentId })).success) throw new Error('Not deleted')
     },
-    onError: () => toast.error("The agent couldn't be removed. Try again."),
+    onError: () => toast.error("The agent couldn't be deleted. Try again."),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['directory'] })
       void queryClient.invalidateQueries({ queryKey: ['agents'] })
-      toast.success(`${agent ? agentName(agent) : 'The agent'} removed.`)
+      toast.success(`${agent ? agentName(agent) : 'The agent'} deleted.`)
     },
   })
-  // From the start of a removal until it fails the agent is not read again: it
+  // From the start of a deletion until it fails the agent is not read again: it
   // would read as gone before the page leaves.
   const removing = remove.isPending || remove.isSuccess
   const read = useQuery({
@@ -78,7 +83,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
     retry: false,
     refetchInterval: 30_000,
     refetchOnWindowFocus: true,
-    // The list has a copy for the next visit; a removed agent must not have one.
+    // The list has a copy for the next visit; a deleted agent must not have one.
     gcTime: 0,
   })
 
@@ -110,6 +115,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
 
   const name = agentName(agent)
   const online = agent.status === 'active'
+  const mayDelete = agent.source === 'cloud' && Boolean(agent.provider_id) && agent.provider_id === user?.id
   const memberOf = groups?.filter(group => group.agents.includes(agentId)) ?? []
   const docs = agent.documentation_url
   const figures = usage.data ? usage.data.agents.find(({ agent_id: id }) => id === agentId) ?? { sessions: 0, finished: 0, failed: 0, last_session_at: null } : null
@@ -118,14 +124,13 @@ export function AgentPage({ agentId }: { agentId: string }) {
 
   return (
     <PageShell parent={PARENT} title={name}>
-      <header className="flex flex-wrap items-start justify-between gap-4">
+      <header className="flex items-start justify-between gap-4">
         <div className="flex min-w-0 flex-1 gap-3.5">
           <AgentAvatar agentId={agentId} icon={agent.icon_url} size="large" />
           <div className="flex min-w-0 flex-col gap-1 text-[13px] text-muted-foreground">
             <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 text-foreground">
               <h1 className="min-w-0 font-title text-[29px] leading-tight wrap-anywhere">{name}</h1>
               <StatusIndicator view={AGENT_STATUS[agentStatusKey(agent)]} className="gap-[7px] text-[13px]" />
-              {online ? <Button size="console" onClick={() => chat(agent)}>Chat</Button> : null}
             </div>
             {agent.description ? <p className="wrap-anywhere">{agent.description}</p> : null}
             <p className="flex flex-wrap gap-x-3 gap-y-0.5">
@@ -139,17 +144,11 @@ export function AgentPage({ agentId }: { agentId: string }) {
             <SetupNote agent={agent} />
           </div>
         </div>
-        {agent.source === 'cloud' && agent.provider_id && agent.provider_id === user?.id ? (
-          <ConfirmDialog
-            trigger={<Button variant="destructive" size="console">Remove</Button>}
-            title={`Remove ${name}?`}
-            text="Clients can no longer send messages to it. Past sessions stay."
-            action="Remove"
-            destructive
-            disabled={removing}
-            // Only while this page is open: nobody is taken away from another one.
-            onConfirm={() => remove.mutate(undefined, { onSuccess: () => router.replace(routes.agents) })}
-          />
+        {online || mayDelete ? (
+          <ActionsMenu button={menu} name={name}>
+            {online ? <DropdownMenuItem onSelect={() => chat(agent)}><MessageCircle aria-hidden="true" />Chat</DropdownMenuItem> : null}
+            {mayDelete ? <DropdownMenuItem variant="destructive" disabled={removing} onSelect={() => setAsking(true)}><Trash2 aria-hidden="true" />Delete</DropdownMenuItem> : null}
+          </ActionsMenu>
         ) : null}
       </header>
 
@@ -207,7 +206,7 @@ export function AgentPage({ agentId }: { agentId: string }) {
             <section aria-labelledby="technical">
               <h2 id="technical" className="mb-2 text-[15px] font-medium">Technical details</h2>
               <TechnicalDetails agent={agent} className={TABLE} />
-              {agent.source === 'local' ? <p className="mt-3 text-[13px] text-muted-foreground">Hybro removes a local agent by itself after it has been stopped for a while.</p> : null}
+              {agent.source === 'local' ? <p className="mt-3 text-[13px] text-muted-foreground">Hybro deletes a local agent by itself after it has been stopped for a while.</p> : null}
             </section>
           </>
         ) : (
@@ -217,6 +216,23 @@ export function AgentPage({ agentId }: { agentId: string }) {
           </>
         )}
       </LineTabs>
+      {asking ? (
+        <ActionWindow title={`Delete ${name}?`} question busy={false} onClose={() => setAsking(false)} returnFocus={() => menu.current?.focus()}>
+          <Question
+            text="Clients can no longer send messages to it. Past sessions stay."
+            action="Delete"
+            destructive
+            busy={false}
+            problem={null}
+            onConfirm={() => {
+              setAsking(false)
+              // Only while this page is open: nobody is taken away from another one.
+              remove.mutate(undefined, { onSuccess: () => router.replace(routes.agents) })
+            }}
+            onCancel={() => setAsking(false)}
+          />
+        </ActionWindow>
+      ) : null}
     </PageShell>
   )
 }
