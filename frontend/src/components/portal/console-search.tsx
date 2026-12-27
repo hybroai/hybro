@@ -135,7 +135,7 @@ function SearchWindow({ onClose }: { onClose: (reason: Reason) => void }) {
     { name: 'groups', there: agents && allGroups, failed: agentsFailed || (!allGroups && directory.groupsFailed), retry: readDirectory },
     { name: 'clients', there: clients.data, failed: clients.isError, retry: () => { void clients.refetch() } },
     { name: 'sessions', there: sessions.data, failed: sessions.isError, retry: () => { void sessions.refetch() } },
-    { name: 'permissions', there: agents && rules.data, failed: agentsFailed || (!rules.data && rules.isError), retry: () => { if (!rules.data) rules.retry() } },
+    { name: 'permissions', there: agents && rules.data, failed: agentsFailed || (!rules.data && rules.isError), retry: () => { if (!rules.data && rules.isError) rules.retry() } },
   ].filter(({ there }) => !there)
   const failed = missing.filter(list => list.failed)
   const loading = missing.filter(list => !list.failed)
