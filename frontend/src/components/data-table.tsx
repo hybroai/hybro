@@ -102,7 +102,7 @@ export function DataRow({ id, href, name, icon, note, selected, onQuickview, chi
                 type="button"
                 aria-label={`Quickview of ${name}`}
                 onClick={onQuickview}
-                className="inline-flex h-[30px] cursor-pointer items-center gap-[7px] rounded-[7px] bg-secondary px-2.5 text-[13px] whitespace-nowrap text-foreground group-hover:pointer-events-auto group-has-[:focus-visible]:pointer-events-auto"
+                className="inline-flex h-[30px] cursor-pointer items-center gap-[7px] rounded-[7px] bg-secondary px-2.5 text-[13px] whitespace-nowrap text-brand group-hover:pointer-events-auto group-has-[:focus-visible]:pointer-events-auto"
               >
                 Quickview<PanelRight aria-hidden="true" className="size-3.5" />
               </button>

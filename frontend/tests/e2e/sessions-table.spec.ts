@@ -18,7 +18,8 @@ async function openSessions(page: Page) {
     step_id: `${id}/${index + 1}`, number: index + 1, agent_id: 'agent-1', state: index === 11 ? 'waiting_on_client' : 'completed', reason: null,
   }))
   const sessions = NAMES.map((title, index) => ({
-    session_id: `session-${index}`, state: 'waiting_on_client', reason: null, title, status: 'open', conversation_id: null,
+    // Denied has the longest status.
+    session_id: `session-${index}`, state: index ? 'denied' : 'waiting_on_client', reason: null, title, status: 'open', conversation_id: null,
     agents: [{ agent_id: 'agent-1', name: 'Travel Planner Agent' }], client_label: 'A label of the client',
     client: { client_id: 'client-1', name: 'Claude Code on the laptop', has_token: true },
     opened_at: '2026-12-23T22:48:00Z', last_activity_at: '2026-12-23T22:58:00Z', closed_at: null,
@@ -47,6 +48,11 @@ function measure(page: Page) {
       columns: [...table.querySelectorAll('thead th')].filter(shown).map(cell => cell.textContent),
       overflow: panel.scrollWidth - panel.clientWidth,
       pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      // Two lines at most: the link and Quickview cover 48px.
+      statusFits: rows.every(row => {
+        const cell = row.querySelector('td:nth-child(3)')!
+        return cell.clientHeight <= 48 && cell.firstElementChild!.getBoundingClientRect().right <= cell.getBoundingClientRect().right - parseFloat(getComputedStyle(cell).paddingRight) + 1
+      }),
       // A column that is not shown gives its value to the line below the name.
       clientShown: rows.every(row => [row.querySelector('td:nth-child(2)')!, row.querySelector('a + span')!].filter(shown).length === 1),
       timeShown: rows.every(row => [...row.querySelectorAll('time')].filter(shown).length === 1),
@@ -69,7 +75,7 @@ test('the sessions table shows every name', async ({ page }, testInfo) => {
   }
   await testInfo.attach('widths', { body: JSON.stringify(measured, null, 1), contentType: 'application/json' })
 
-  const broken = measured.filter(at => at.name < MIN_NAME_WIDTH || at.overflow > 0 || at.pageOverflow > 0 || !at.clientShown || !at.timeShown || !at.messagesShown)
+  const broken = measured.filter(at => at.name < MIN_NAME_WIDTH || at.overflow > 0 || at.pageOverflow > 0 || !at.statusFits || !at.clientShown || !at.timeShown || !at.messagesShown)
   expect(broken).toEqual([])
   // A wide window shows every column.
   expect(measured.at(-1)!.columns).toEqual(['Session', 'Client', 'Status', 'Messages sent', 'Last activity'])

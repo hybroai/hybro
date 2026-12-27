@@ -22,7 +22,7 @@ import { ModeSelector } from './mode-selector'
 import type { ChatMode } from '@/lib/types/chat-mode'
 import { DEFAULT_CHAT_MODE } from '@/lib/types/chat-mode'
 import { AttachmentPreview } from './attachment-preview'
-import { AgentIcon } from './agent-icon'
+import { AgentAvatar } from '@/components/agents/agent-avatar'
 import { AGENT_ICON_ATTRIBUTES, agentIconAddress, getAgentAvatarUri } from '@/lib/agent-avatar'
 import { resolveTypedMentions } from '@/lib/typed-mentions'
 import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
@@ -896,7 +896,9 @@ export function RoomChatInput({
   }
 
   // Extract mentioned agents from the message
-  const mentionedAgents = useMemo(() => mentionsIn(message), [message])
+  const mentionedAgents = useMemo(() => mentionsIn(message).map(mention => (
+    { ...mention, iconUrl: agents.find(agent => agent.id === mention.id)?.iconUrl }
+  )), [message, agents])
 
   // Put a failed send's draft back, unless the user has started a new one.
   const restoreDraft = (draftMessage: string, draftAttachments: PendingAttachment[]) => {
@@ -1004,16 +1006,14 @@ export function RoomChatInput({
                   className={cn(
                     "w-full text-left px-3 py-2.5 transition-all duration-100 flex items-center gap-3 mx-1 rounded-lg",
                     index === selectedAgentIndex
-                      ? 'bg-secondary text-foreground'
+                      ? 'bg-secondary text-brand'
                       : 'text-foreground hover:bg-accent'
                   )}
                   onMouseEnter={() => setSelectedAgentIndex(index)}
                   style={{ width: 'calc(100% - 8px)' }}
                 >
                   {/* Agent avatar */}
-                  <div className="w-8 h-8 rounded-full shrink-0 overflow-hidden bg-muted flex items-center justify-center">
-                    <AgentIcon agentId={agent.id} icon={agent.iconUrl} className="object-cover" />
-                  </div>
+                  <AgentAvatar agentId={agent.id} icon={agent.iconUrl} size="small" />
 
                   <span className="font-medium truncate text-sm flex-1">
                     {agent.name}
@@ -1249,7 +1249,7 @@ export function RoomChatInput({
                               data-testid="sending-button"
                               className={actionButtonClass}
                             >
-                              <div className="h-4 w-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin" />
+                              <div className="h-4 w-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                             </Button>
                           </span>
                         </TooltipTrigger>
@@ -1258,7 +1258,7 @@ export function RoomChatInput({
                         </TooltipContent>
                       </Tooltip>
                     </TooltipProvider>
-                    <span className="absolute inset-0 rounded-[var(--chat-input-radius)] bg-primary/20 animate-ping" />
+                    <span className="absolute inset-0 rounded-[var(--chat-input-radius)] bg-brand/20 animate-ping" />
                   </div>
                 ) : cancelling && processing ? (
                   <TooltipProvider delayDuration={200}>
@@ -1312,14 +1312,7 @@ export function RoomChatInput({
                           size="icon"
                           aria-label="Send message"
                           data-testid="send-button"
-                          className={cn(
-                            actionButtonClass,
-                            "transition-all duration-300",
-                            "disabled:shadow-none disabled:cursor-default",
-                            isReadyToSend
-                              ? "bg-primary text-primary-foreground hover:bg-primary/90"
-                              : "bg-primary/40 text-primary-foreground/70"
-                          )}
+                          className={actionButtonClass}
                         >
                           <ArrowUp className="h-4 w-4" />
                         </Button>

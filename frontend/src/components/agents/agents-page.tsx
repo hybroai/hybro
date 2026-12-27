@@ -50,7 +50,7 @@ function Row({ row, now, showUsed, selected, onQuickview }: { row: AgentRow; now
       onQuickview={onQuickview}
       href={routes.agent(agent.agent_id)}
       name={agentName(agent)}
-      icon={<AgentAvatar agentId={agent.agent_id} />}
+      icon={<AgentAvatar agentId={agent.agent_id} icon={agent.icon_url} />}
       note={(
         <span className={cn('block truncate text-xs', names ? GROUPS.note : ORIGIN.note)}>
           {names}

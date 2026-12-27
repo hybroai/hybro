@@ -195,6 +195,21 @@ describe('useRoomActions HITL cancellation convergence', () => {
     })
   })
 
+  it('cancels a question without an id of its own, also without crypto.randomUUID', async () => {
+    // A page over plain http from another computer has no `randomUUID`.
+    const { crypto } = globalThis
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    const { 'hitl-1': question } = useMessageStore.getState().entities
+    useMessageStore.setState({ entities: { 'hitl-1': { ...question, clientRequestId: undefined } } })
+    mocks.cancel.mockResolvedValue({ status: 'canceled', interaction_id: 'interaction-1', interaction_version: 2 })
+    try {
+      await renderActions().hook.result.current.cancelHitlRequest('request-1', 'interaction-1')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(mocks.cancel).toHaveBeenCalledWith('room-1', 'interaction-1', 1, expect.stringMatching(/^[0-9a-f]{32}$/), expect.any(Function))
+  })
+
   it('clears cancelling after a failed request and conflict reconciliation', async () => {
     mocks.cancel.mockRejectedValue(new ApiError(409, 'Conflict'))
     const { hook, setCancelling, reconcile, requestSnapshot } = renderActions()

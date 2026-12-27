@@ -6,7 +6,7 @@ import { Bot, ChevronDown, Plus, ShieldAlert, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ActionWindow, Question } from '@/components/action-window'
 import { AgentAvatar } from '@/components/agents/agent-avatar'
-import { useAgentNames } from '@/components/clients/client-details'
+import { useAgentNames, type NamedAgent } from '@/components/clients/client-details'
 import { ColumnHeader } from '@/components/data-table'
 import { LoadError } from '@/components/load-error'
 import { PageHeader } from '@/components/page-header'
@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button'
 import { lockKeys, openWithKeys } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { useNetworks } from '@/hooks/useNetworks'
+import { useDirectory } from '@/hooks/useDirectory'
 import { useRuleChange, useRules } from '@/hooks/useRules'
 import { useSessionUsage } from '@/hooks/useSessionUsage'
 import { useUrlState } from '@/hooks/useUrlState'
@@ -27,7 +27,7 @@ import { RULE_ANSWER } from '@/lib/status'
 import { cn } from '@/lib/utils'
 import { AddRuleDialog, AnswerOptions } from './add-rule-dialog'
 
-/** `add`: the window "Add rule" is open, for this agent or none yet. */
+/** `add`: the window "Add permission" is open, for this agent or none yet. */
 interface PageState { add: string | null }
 const parse = (params: URLSearchParams): PageState => ({ add: params.get('add') })
 const serialize = ({ add }: PageState) => (add === null ? '' : new URLSearchParams({ add }).toString())
@@ -54,9 +54,9 @@ const CELL = {
   delete: cn(PHONE_CELL, 'text-right @max-[479px]:order-2 @max-[479px]:w-[60px] @max-[479px]:justify-end'),
 }
 
-/** The names of the agents in the rules. The rules are read again and again, the agents are not: so before one reads as removed, the agents are read once more. */
+/** The names of the agents in the rules. The rules are read again and again, the agents are not: so before one reads as deleted, the agents are read once more. */
 function useRuleAgents(rules: RuleView[] | undefined) {
-  const { directory, agentsLoading, agentsError, refreshAgents } = useNetworks()
+  const { directory, agentsLoading, agentsError, refreshAgents } = useDirectory()
   const nameOf = useAgentNames()
   const [asked, setAsked] = useState<string[]>([])
   const missing = (rules ?? []).flatMap(({ agent_id: id }) => (id !== null && nameOf(id)?.gone && !asked.includes(id) ? id : [])).join('\n')
@@ -94,7 +94,7 @@ function useKeptFocus(title: RefObject<HTMLElement | null>) {
 }
 
 function figuresText({ asked, waiting, refused, denied }: UsageRule): string {
-  return Object.entries({ asked, waiting, refused, denied }).filter(([, count]) => count).map(([what, count]) => `${count} ${what}`).join(', ')
+  return Object.entries({ asked, waiting, rejected: refused, denied }).filter(([, count]) => count).map(([what, count]) => `${count} ${what}`).join(', ')
 }
 
 /** Locked while a change runs, with the focus kept, or switched off (`disabled`) by the note above the table. */
@@ -126,7 +126,7 @@ function AnswerSelect({ label, answer, off = false, lock: { busy, ...rest }, onC
 interface RowProps {
   line: RuleLine
   /** null while it is not known. */
-  agent: { name: string; gone: boolean } | null
+  agent: NamedAgent | null
   /** The agent in a sentence. */
   who: string
   applies: RuleAnswer
@@ -156,7 +156,7 @@ function RuleRow({ line: { kind, agentId, rule }, agent, who, applies, figures, 
         <div className="flex min-w-0 flex-1 items-center gap-[11px] py-1.5">
           {agentId === null
             ? <span className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-secondary/70"><Bot aria-hidden="true" className="size-[15px]" /></span>
-            : <AgentAvatar agentId={agentId} />}
+            : <AgentAvatar agentId={agentId} icon={agent?.icon} />}
           <div className="min-w-0 flex-1">
             {agent ? <span title={agent.name} className="block truncate text-foreground">{agent.name}</span> : <Skeleton role="status" aria-label="Loading the name" className="h-4 w-28" />}
             {agent?.gone ? <span className="block truncate font-mono text-xs">{agentId}</span> : null}
@@ -184,7 +184,7 @@ function RuleRow({ line: { kind, agentId, rule }, agent, who, applies, figures, 
               <Switch
                 {...locked}
                 checked={on}
-                aria-label={`Rule for ${who}`}
+                aria-label={`Permission for ${who}`}
                 aria-disabled={busy || undefined}
                 onCheckedChange={enabled => { if (!busy) onChange({ kind: 'set', rule, answer, enabled }) }}
                 className={cn('max-md:after:-inset-x-1.5 max-md:after:-inset-y-[13px]', WAIT)}
@@ -203,7 +203,7 @@ function RuleRow({ line: { kind, agentId, rule }, agent, who, applies, figures, 
               variant="ghost"
               size="iconSm"
               title="Delete"
-              aria-label={`Delete the rule for ${who}`}
+              aria-label={`Delete the permission for ${who}`}
               aria-disabled={busy || undefined}
               onClick={event => { if (!busy) onDelete(rule, event.currentTarget) }}
               className="max-md:size-11 [&_svg]:size-4"
@@ -222,8 +222,8 @@ function Trouble({ children, onRetry }: { children: ReactNode; onRetry: () => vo
   return <div className="[&>p]:py-0"><LoadError onRetry={onRetry}>{children}</LoadError></div>
 }
 
-const OUT_OF_DATE = 'These rules may be out of date.'
-const rulesText = (count: number) => `${count} ${count === 1 ? 'rule' : 'rules'}`
+const OUT_OF_DATE = 'These permissions may be out of date.'
+const rulesText = (count: number) => `${count} ${count === 1 ? 'permission' : 'permissions'}`
 
 /** What Hybro does with a message to each agent. */
 export function RulesPage() {
@@ -244,7 +244,7 @@ export function RulesPage() {
   const who = (id: string | null) => {
     if (id === null) return 'every other agent'
     const agent = agents.named(id)
-    return agent?.gone ? `the removed agent ${id}` : agent?.name ?? id
+    return agent?.gone ? `the deleted agent ${id}` : agent?.name ?? id
   }
 
   const never = list ? neverApplied(list) : []
@@ -259,7 +259,7 @@ export function RulesPage() {
   const sayNoneFree = noWindow && !taken && !never.length
   useEffect(() => {
     if (!noWindow) return
-    if (sayNoneFree) toast('Every agent has its own rule already.', { id: 'no-agent-left' })
+    if (sayNoneFree) toast('Every agent has its own permission already.', { id: 'no-agent-left' })
     setAddress({ add: null })
   }, [noWindow, sayNoneFree, setAddress])
   const openAdd = () => {
@@ -277,13 +277,13 @@ export function RulesPage() {
   const answerNow = (agentId: string | null) => (after: RuleView[]) => nowText(appliedAnswer(after, agentId), who(agentId))
   const save = (shown: RuleView[], wanted: RuleChange, agentId: string | null) => {
     const staysOff = wanted.kind === 'set' && !wanted.rule.enabled && !wanted.enabled
-    run(shown, wanted, staysOff ? () => 'Rule saved. It is off, so nothing changes.' : answerNow(agentId))
+    run(shown, wanted, staysOff ? () => 'Permission saved. It is off, so nothing changes.' : answerNow(agentId))
   }
   const confirm = () => {
     if (!asking) return
     const { shown, rule } = asking
-    if (rule) run(shown, { kind: 'delete', rule }, () => 'Rule deleted.')
-    else run(shown, { kind: 'remove' }, () => `${rulesText(neverApplied(shown).length)} removed.`)
+    if (rule) run(shown, { kind: 'delete', rule }, () => 'Permission deleted.')
+    else run(shown, { kind: 'remove' }, () => `${rulesText(neverApplied(shown).length)} deleted.`)
   }
 
   // By name; the lines of one agent stay together, and every other agent is last.
@@ -302,12 +302,12 @@ export function RulesPage() {
   return (
     <div {...keptFocus} className="flex flex-col gap-6 px-8 pt-[30px] pb-12 max-md:px-3.5 max-md:pt-5">
       <PageHeader
-        title="Rules"
+        title="Permissions"
         titleRef={title}
         description="What Hybro does when a client sends a message to an agent."
         action={list ? (
           <Button ref={addButton} size="console" disabled={lock.disabled} aria-describedby={lock['aria-describedby']} aria-disabled={busy || undefined} onClick={openAdd}>
-            <Plus aria-hidden="true" />Add rule
+            <Plus aria-hidden="true" />Add permission
           </Button>
         ) : null}
       />
@@ -315,21 +315,21 @@ export function RulesPage() {
         <div className="flex max-w-[880px] items-center gap-3 rounded-[10px] bg-status-warning-soft py-2.5 pr-2.5 pl-4 text-[13.5px] text-status-warning max-md:flex-wrap">
           <ShieldAlert aria-hidden="true" className="size-[17px] shrink-0" />
           <p id={noteId} className="min-w-0 flex-1 max-md:basis-3/4">
-            {never.length === 1 ? '1 rule never applies. Remove it' : `${never.length} rules never apply. Remove them`} to change your rules. What Hybro answers stays the same.
+            {never.length === 1 ? '1 permission never applies. Delete it' : `${never.length} permissions never apply. Delete them`} to change your permissions. What Hybro answers stays the same.
           </p>
           <Button variant="secondary" size="console" aria-disabled={busy || undefined} onClick={event => {
             if (busy) return
             reset()
             setAsking({ shown: list, rule: null, from: event.currentTarget })
-          }}>{`Remove ${rulesText(never.length)}`}</Button>
+          }}>{`Delete ${rulesText(never.length)}`}</Button>
         </div>
       ) : null}
       {problem && add === null ? <p role="alert" className="text-[13.5px] text-status-error">{problem}</p> : null}
       {stale ? <Trouble onRetry={retry}>{OUT_OF_DATE}</Trouble> : null}
-      {isError && !list ? <LoadError onRetry={retry}>Rules couldn&apos;t load.</LoadError> : (
+      {isError && !list ? <LoadError onRetry={retry}>Permissions couldn&apos;t load.</LoadError> : (
         <div className="flex flex-col gap-3">
           <div className="@container -mx-3 max-md:-mx-2">
-            <table aria-label="Rules" className="w-full table-fixed border-separate border-spacing-0 text-[13.5px] @max-[479px]:block">
+            <table aria-label="Permissions" className="w-full table-fixed border-separate border-spacing-0 text-[13.5px] @max-[479px]:block">
               <thead className="@max-[479px]:sr-only">
                 <tr>
                   <ColumnHeader>When a message goes to</ColumnHeader>
@@ -382,14 +382,14 @@ export function RulesPage() {
       {asking ? (
         <ActionWindow
           question
-          title={rule ? `Delete the rule for ${who(rule.agent_id)}?` : `Remove ${rulesText(removed.length)}?`}
+          title={rule ? `Delete the permission for ${who(rule.agent_id)}?` : `Delete ${rulesText(removed.length)}?`}
           busy={busy}
           onClose={() => setAsking(null)}
           returnFocus={() => focusOn(asking.from)}
         >
           <Question
             text={rule ? afterDeleteText(asking.shown, rule, who(rule.agent_id)) : 'What Hybro answers stays the same.'}
-            action={rule ? 'Delete' : 'Remove'}
+            action="Delete"
             destructive
             busy={busy}
             problem={null}

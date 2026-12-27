@@ -188,7 +188,7 @@ function HistoryRow({
           className="flex min-w-0 flex-1 items-center self-stretch pl-2.5 focus-visible:-outline-offset-2"
           title={room.title}
         >
-          <span className="truncate">{room.title}</span>
+          <span className={cn('truncate', active && 'text-brand')}>{room.title}</span>
         </Link>
       )}
 
@@ -375,7 +375,7 @@ export function ChatHistory({ enabled, userId, onClose }: {
           <button
             type="button"
             onClick={() => query.refetch()}
-            className="mx-2 flex w-[calc(100%-1rem)] items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+            className="mx-2 flex w-[calc(100%-1rem)] items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-brand hover:bg-sidebar-accent"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             Couldn&apos;t load history. Retry

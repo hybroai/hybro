@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render as renderPlain } from '@testing-library/react'
+import { iconBeside } from '../../utils/own-icon'
 import userEvent from '@testing-library/user-event'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '../../utils/test-utils'
 import { server } from '../../setup/msw-server'
@@ -11,7 +12,7 @@ import { getApiUrl } from '@/lib/utils'
 import type { ClientView } from '@/lib/api/clients'
 
 const nav = vi.hoisted(() => ({ query: '', replace: vi.fn() }))
-const data = vi.hoisted(() => ({ usage: {} as Record<string, unknown>, list: {} as Record<string, unknown>, networks: {} as Record<string, unknown>, filters: [] as unknown[] }))
+const data = vi.hoisted(() => ({ usage: {} as Record<string, unknown>, list: {} as Record<string, unknown>, directory: {} as Record<string, unknown>, filters: [] as unknown[] }))
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(nav.query),
   usePathname: () => '/clients/client_ci',
@@ -22,7 +23,7 @@ vi.mock('next/link', () => ({
 }))
 vi.mock('@/lib/config', () => ({ publicConfig: () => ({ api_base_url: 'https://hybro.example', api_prefix: '/api/v1' }) }))
 vi.mock('@/lib/auth', async original => ({ ...await original<typeof import('@/lib/auth')>(), useUser: () => ({ user: { id: 'owner' }, isLoaded: true, isSignedIn: true }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => data.directory }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
 vi.mock('@/hooks/useSessions', () => ({
   useSessionList: ({ filters }: { filters: unknown }) => {
@@ -59,7 +60,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW })
   nav.query = ''
   data.filters = []
-  data.networks = { directory: [{ id: 'test/1', name: 'Test Agent' }], agentsLoading: false, agentsError: null }
+  data.directory = { directory: [{ id: 'test/1', name: 'Test Agent', icon: 'https://icons.example/own.png' }], agentsLoading: false, agentsError: null }
   setUsage({})
   setList()
   stubFetchWithoutSignal()
@@ -79,6 +80,12 @@ async function open(client: ClientView, more: ClientView[] = []) {
 const card = (name: string) => screen.getByRole('region', { name })
 
 describe('the page of a client', () => {
+  it('shows the icons of its agents', async () => {
+    await open(CI)
+    expect(iconBeside('Test Agent')).toBe('https://icons.example/own.png')
+    expect(iconBeside('Deleted agent')).toBeUndefined()
+  })
+
   it('shows the client, its figures, its agents and its details', async () => {
     expect(await open(CI)).toHaveTextContent('CI bot')
     expect(within(screen.getByRole('navigation', { name: 'breadcrumb' })).getByRole('link', { name: 'Clients' })).toHaveAttribute('href', '/clients')
@@ -91,7 +98,7 @@ describe('the page of a client', () => {
     expect(card('Last used')).toHaveTextContent('30 min agoThrough HTTP API')
 
     const agents = within(card('Agents it uses')).getAllByRole('listitem')
-    expect(agents.map(item => item.textContent)).toEqual(['Test Agent30 sessions2 min ago', 'Removed agent1 session6 days ago'])
+    expect(agents.map(item => item.textContent)).toEqual(['Test Agent30 sessions2 min ago', 'Deleted agent1 session6 days ago'])
     expect(within(agents[0]).getByRole('link')).toHaveAttribute('href', '/agents/test%2F1')
     expect(within(agents[1]).queryByRole('link')).toBeNull()
 
@@ -125,14 +132,14 @@ describe('the page of a client', () => {
   })
 
   it('shows an agent by its id when the names could not load, and nothing false while they load', async () => {
-    data.networks = { directory: [], agentsLoading: false, agentsError: 'x' }
+    data.directory = { directory: [], agentsLoading: false, agentsError: 'x' }
     await open(CI)
     expect(within(card('Agents it uses')).getAllByRole('listitem').map(item => item.textContent)).toEqual(['test/130 sessions2 min ago', 'gone1 session6 days ago'])
     expect(within(card('Agents it uses')).getAllByRole('link')).toHaveLength(2)
     cleanup()
-    data.networks = { directory: [], agentsLoading: true, agentsError: null }
+    data.directory = { directory: [], agentsLoading: true, agentsError: null }
     await open(CI)
-    expect(card('Agents it uses')).not.toHaveTextContent(/Removed agent|gone/)
+    expect(card('Agents it uses')).not.toHaveTextContent(/Deleted agent|gone/)
     expect(within(card('Agents it uses')).getAllByRole('listitem')).toHaveLength(2)
   })
 

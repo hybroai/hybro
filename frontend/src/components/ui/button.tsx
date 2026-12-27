@@ -10,15 +10,15 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          "bg-primary text-primary-foreground hover:bg-primary/90",
+          "bg-brand-soft text-brand hover:bg-brand-soft/80",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-secondary/80",
+          "bg-secondary text-brand hover:bg-secondary/80",
         outline:
-          "border border-input text-foreground hover:bg-accent",
+          "border border-input text-brand hover:bg-accent",
         ghost:
           "text-muted-foreground hover:bg-accent hover:text-foreground",
         destructive:
-          "bg-destructive text-destructive-foreground hover:brightness-90",
+          "bg-destructive-soft text-status-error hover:bg-destructive-soft/80",
         link: "text-link underline-offset-4 hover:underline",
       },
       size: {
@@ -58,4 +58,9 @@ function Button({
   )
 }
 
-export { Button, buttonVariants }
+/** Text buttons beside each other, at the right. Without room for all they go below each other, just as far apart. */
+function ButtonRow({ className, ...props }: React.ComponentProps<"div">) {
+  return <div className={cn("flex flex-wrap items-center justify-end gap-4", className)} {...props} />
+}
+
+export { Button, ButtonRow, buttonVariants }

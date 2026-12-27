@@ -48,12 +48,13 @@ function contrast(a: Rgb, b: Rgb): number {
 const over = (top: Rgb, bottom: Rgb, alpha: number): Rgb =>
   top.map((value, i) => value * alpha + bottom[i] * (1 - alpha)) as Rgb
 
-const SURFACES = ['sidebar', 'background', 'card', 'popover', 'muted', 'accent', 'secondary']
+const SURFACES = ['sidebar', 'background', 'card', 'popover', 'muted', 'accent', 'secondary', 'search']
 const STATES = ['status-online', 'status-offline', 'status-warning', 'status-error', 'status-running', 'status-client']
-const TEXTS = ['foreground', 'muted-foreground', 'sidebar-foreground', 'link', ...STATES]
+const TEXTS = ['foreground', 'muted-foreground', 'sidebar-foreground', 'brand', 'link', ...STATES]
 const FILLS: [text: string, fill: string][] = [
   ['primary-foreground', 'primary'],
-  ['destructive-foreground', 'destructive'],
+  ['brand', 'brand-soft'],
+  ['status-error', 'destructive-soft'],
   ['secondary-foreground', 'secondary'],
   ['sidebar-accent-foreground', 'sidebar-accent'],
   ['status-warning', 'status-warning-soft'],
@@ -80,6 +81,18 @@ describe.each(Object.entries(themes))('%s theme contrast', (_name, theme) => {
       return [`${state} on its tint over ${surface}`, contrast(text, over(text, rgb(theme, surface), 0.1))]
     }))
     expect(below(4.5, pairs)).toEqual([])
+  })
+
+  it('keeps a button readable under the mouse, when what is behind it shows through a little', () => {
+    const pairs = [['brand', 'brand-soft'], ['brand', 'secondary'], ['status-error', 'destructive-soft']].flatMap(([text, fill]) => ['background', 'card', 'popover'].map((surface): [string, number] =>
+      [`${text} on ${fill}/80 over ${surface}`, contrast(rgb(theme, text), over(rgb(theme, fill), rgb(theme, surface), 0.8))]))
+    expect(below(4.5, pairs)).toEqual([])
+  })
+
+  it('gives the red button the same light as the blue one', () => {
+    const apart = (a: string, b: string) => Math.abs(luminance(rgb(theme, a)) - luminance(rgb(theme, b)))
+    expect(apart('status-error', 'brand')).toBeLessThan(0.02)
+    expect(apart('destructive-soft', 'brand-soft')).toBeLessThan(0.02)
   })
 
   it('keeps the focus outline visible on every surface', () => {
@@ -117,12 +130,12 @@ const FIXED: [what: string, pattern: RegExp, allowed: string[]][] = [
     'hooks/useTextSelectionQuote.ts',
   ]],
   ['a Tailwind palette class', new RegExp(String.raw`-(?:(?:${PALETTE})-\d{2,3}|black|white)(?=[\s'"\`/\]!]|$)`), []],
-  ['red text in the color of a red fill', /\btext-destructive(?!-foreground)/, []],
+  ['a red of its own: the text is status-error, the fill destructive-soft', /\b(?:text|bg|border)-destructive(?!-soft)/, []],
   ['a hidden focus outline', /\boutline-(?:none|hidden)\b|\boutline:\s*none/, [
     // Code moves the focus here, or a parent shows it.
     'components/composer/HitlResponseBar.tsx', 'components/sessions/conversation.tsx',
     'components/ui/questionnaire.tsx', 'components/ui/dropdown-menu.tsx', 'components/room-chat-input.tsx', 'components/groups/groups-map.css',
-    'components/portal/portal-frame.tsx', 'components/data-table.tsx', 'components/side-pane.tsx', 'components/settings/provider-dialog.tsx', 'components/settings/form-rows.tsx',
+    'components/portal/portal-frame.tsx', 'components/portal/console-search.tsx', 'components/data-table.tsx', 'components/side-pane.tsx', 'components/settings/provider-dialog.tsx', 'components/settings/form-rows.tsx',
     'components/page-header.tsx', 'components/settings/logs-tab.tsx',
   ]],
   ['its own focus ring', /\bfocus(?:-visible)?:(?:ring|border)\b/, []],
@@ -131,6 +144,9 @@ const FIXED: [what: string, pattern: RegExp, allowed: string[]][] = [
   ['a removed token', new RegExp(String.raw`\b(?:color-)?(?:${REMOVED.join('|')})|\b(?:color|text|bg|border)-(?:chart-\d|icon-\w+)`), []],
   ['the old brand', /\bhybro-(?:hy|bro)\b/, ['app/globals.css', 'components/logo.tsx']],
 ]
+
+// A new button takes its look from `ui/button.tsx`; this was the look of the main one.
+const OWN_BUTTON = /\bbg-primary(?![\w-]).*\btext-primary-foreground\b|\btext-primary-foreground\b.*\bbg-primary(?![\w-])/
 
 function styleSources(): [file: string, text: string][] {
   const root = join(process.cwd(), 'src')
@@ -151,5 +167,12 @@ describe('components take every color from the tokens', () => {
         return found ? [`${file}:${index + 1}: ${found[0].trim()}`] : []
       }))
     expect(offenders.join('\n')).toBe('')
+  })
+
+  it('finds no button that draws the main look itself', () => {
+    const offenders = styleSources()
+      .filter(([file]) => !file.startsWith('components/ui/'))
+      .flatMap(([file, text]) => text.split('\n').flatMap((line, index) => OWN_BUTTON.test(line) ? [`${file}:${index + 1}`] : []))
+    expect(offenders).toEqual([])
   })
 })

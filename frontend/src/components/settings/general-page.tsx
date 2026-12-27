@@ -10,7 +10,7 @@ import { SettingsPage, SettingsQueryState } from '@/components/settings/settings
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
@@ -247,7 +247,6 @@ export function GeneralPage() {
       size="console"
       variant={main ? 'default' : 'secondary'}
       aria-disabled={readOnly || errorCount > 0 || undefined}
-      className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
       onClick={() => submit(restartToo)}
     >
       {save.isPending && save.variables.restart === restartToo ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
@@ -296,7 +295,7 @@ export function GeneralPage() {
       {changed.length ? (
         <section
           aria-label="Unsaved changes"
-          className="sticky bottom-[calc(var(--cookie-banner-height,0px)+16px)] z-10 flex max-w-[880px] items-center gap-2 rounded-[10px] bg-popover py-2.5 pr-2.5 pl-[18px] text-[13.5px] shadow-2xl max-md:flex-wrap"
+          className="sticky bottom-[calc(var(--cookie-banner-height,0px)+16px)] z-10 flex max-w-[880px] items-center gap-4 rounded-[10px] bg-popover py-2.5 pr-2.5 pl-[18px] text-[13.5px] shadow-2xl max-md:flex-wrap"
         >
           <div className="min-w-0 flex-1 max-md:basis-full" aria-live="polite">
             {errorCount ? <p className="text-status-error">{plural(errorCount, 'setting needs', 'settings need')} fixing before saving.</p> : (
@@ -310,8 +309,10 @@ export function GeneralPage() {
               </>
             )}
           </div>
-          <Button variant="secondary" size="console" disabled={save.isPending} onClick={clearDrafts}>Discard</Button>
-          {withRestart ? <>{saveButton('Save', false, false)}{saveButton('Save and restart', true, true)}</> : saveButton('Save', false, true)}
+          <ButtonRow>
+            <Button variant="secondary" size="console" disabled={save.isPending} onClick={clearDrafts}>Discard</Button>
+            {withRestart ? <>{saveButton('Save', false, false)}{saveButton('Save and restart', true, true)}</> : saveButton('Save', false, true)}
+          </ButtonRow>
         </section>
       ) : null}
       <LeaveQuestion changes={changed.length} title={title} />

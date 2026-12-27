@@ -9,13 +9,13 @@ describe('status mapping (spec 7.2)', () => {
   it('maps agent states', () => {
     expect(agentStatusView('active')).toEqual({ label: 'Online', tone: 'done' })
     expect(agentStatusView('inactive')).toEqual({ label: 'Offline', tone: 'offline' })
-    expect(agentStatusView('deleted')).toEqual({ label: 'Removed', tone: 'failed' })
+    expect(agentStatusView('deleted')).toEqual({ label: 'Deleted', tone: 'failed' })
   })
 
   it('names the setup an inactive agent waits for', () => {
     expect(agentStatusView('inactive', 'provider_not_configured')).toEqual({ label: 'Needs model provider', tone: 'waiting' })
     expect(agentStatusView('inactive', 'image_model_not_configured')).toEqual({ label: 'Needs image model', tone: 'waiting' })
-    // A stale reason never overrides an active or removed status.
+    // A stale reason never overrides an active or deleted status.
     expect(agentStatusView('active', 'provider_not_configured').label).toBe('Online')
     expect(inactiveReasonText('provider_not_configured')).toBe('Needs a model provider. Set one up in Settings, Model provider.')
     expect(inactiveReasonText('image_model_not_configured')).toBe('Needs an image model. Choose one in Settings, Model provider.')
@@ -63,8 +63,8 @@ describe('status mapping (spec 7.2)', () => {
     ['waiting_on_client', null, null, 'Waiting on client', 'client'],
     ['working', null, 'client-1', 'Running', 'running'],
     ['completed', null, 'client-1', 'Completed', 'done'],
-    ['denied', "The owner's check rule rule_abc denied this agent call.", 'client-1', 'Denied by a rule', 'stopped'],
-    ['rejected', null, 'client-1', 'Refused by you', 'stopped'],
+    ['denied', "The owner's check rule rule_abc denied this agent call.", 'client-1', 'Denied by your permissions', 'stopped'],
+    ['rejected', null, 'client-1', 'Rejected by you', 'stopped'],
     ['failed', 'agent_failed', 'client-1', 'Failed', 'failed'],
     ['failed', null, 'client-1', 'Failed', 'failed'],
     ['failed', 'canceled:client_canceled', 'client-1', 'Canceled', 'stopped'],

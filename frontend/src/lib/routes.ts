@@ -15,9 +15,9 @@ export const routes = {
     const query = new URLSearchParams(Object.entries({ agent, client, rule, updated, failed: failed && '1' }).filter((entry): entry is [string, string] => Boolean(entry[1])))
     return query.size ? `/sessions?${query}` : '/sessions'
   },
-  rules: '/rules',
-  /** The rules with the window "Add rule", for this agent. */
-  addRule: (agentId: string) => `/rules?${new URLSearchParams({ add: agentId })}`,
+  rules: '/permissions',
+  /** The rules with the window "Add permission", for this agent. */
+  addRule: (agentId: string) => `/permissions?${new URLSearchParams({ add: agentId })}`,
   agents: '/agents',
   agent: (id: string) => withId('/agents', id),
   groups: '/groups',
@@ -26,6 +26,8 @@ export const routes = {
   /** The agents list with the window "Add agent". */
   addAgent: '/agents?add=1',
   clients: '/clients',
+  /** The clients list with the window "Create client". */
+  addClient: '/clients?add=1',
   client: (id: string) => withId('/clients', id),
   connect: '/connect',
   /** Connect at the tab of one program. */
@@ -35,4 +37,5 @@ export const routes = {
   settingsModelProvider: '/settings/model-provider',
   settingsConfiguration: '/settings/configuration',
   settingsSystem: '/settings/system',
+  logs: '/settings/system?tab=logs',
 } as const

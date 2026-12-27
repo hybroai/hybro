@@ -104,7 +104,7 @@ test('the row, the side pane and the page of a group agree', async ({ page }) =>
   await row(page, 'Engineering').getByRole('link').focus()
   await page.keyboard.press('Space')
   const pane = page.getByRole('dialog', { name: 'Group Engineering' })
-  for (const text of ['For the release.', 'Weather Agent', 'Removed agent', 'Release 0', 'Release 3']) await expect(pane.getByText(text, { exact: true })).toBeVisible()
+  for (const text of ['For the release.', 'Weather Agent', 'Deleted agent', 'Release 0', 'Release 3']) await expect(pane.getByText(text, { exact: true })).toBeVisible()
   await expect(pane.getByText('Release 4')).toHaveCount(0)
   await pane.getByRole('link', { name: 'Open' }).click()
   await expect(page).toHaveURL('/groups/g1')

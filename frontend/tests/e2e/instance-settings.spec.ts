@@ -104,7 +104,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await expect(menu.getByRole('link', { name: 'System' })).toHaveCount(0)
     await expect(question(page)).toHaveCount(0)
 
-    await menu.getByRole('link', { name: 'Rules' }).click()
+    await menu.getByRole('link', { name: 'Permissions' }).click()
     await expect(question(page)).toBeVisible()
     if (phone) await expect(menu).toHaveCount(0)
     await answer(page, 'Stay')

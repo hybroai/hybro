@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import userEvent from '@testing-library/user-event'
+import { arrive, navigate } from '../../utils/navigation'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '../../utils/test-utils'
 import { server } from '../../setup/msw-server'
 import { stubFetchWithoutSignal } from '../../utils/fetch-without-signal'
@@ -8,12 +9,14 @@ import { CHAT, CI, CLAUDE, FRESH, OLD, serveClients } from '../../utils/serve-cl
 import { getApiUrl } from '@/lib/utils'
 import type { ClientView } from '@/lib/api/clients'
 
-const data = vi.hoisted(() => ({ usage: {} as Record<string, unknown>, list: {} as Record<string, unknown>, networks: {} as Record<string, unknown>, filters: [] as unknown[] }))
+const data = vi.hoisted(() => ({ usage: {} as Record<string, unknown>, list: {} as Record<string, unknown>, directory: {} as Record<string, unknown>, filters: [] as unknown[] }))
+const nav = vi.hoisted(() => ({ query: '', replace: vi.fn() }))
+vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(nav.query), usePathname: () => '/clients', useRouter: () => nav }))
 vi.mock('next/link', () => ({
   default: ({ children, href, prefetch: _prefetch, ...props }: React.ComponentProps<'a'> & { prefetch?: boolean }) => <a href={String(href)} {...props}>{children}</a>,
 }))
 vi.mock('@/lib/auth', async original => ({ ...await original<typeof import('@/lib/auth')>(), useUser: () => ({ user: { id: 'owner' }, isLoaded: true, isSignedIn: true }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => data.directory }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
 vi.mock('@/hooks/useSessions', () => ({
   useSessionList: ({ filters }: { filters: unknown }) => {
@@ -52,8 +55,10 @@ const setList = (more: Record<string, unknown> = {}) => {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW })
+  nav.query = ''
+  nav.replace.mockReset().mockImplementation(navigate)
   data.filters = []
-  data.networks = { directory: [{ id: 'test', name: 'Test Agent' }], agentsLoading: false, agentsError: null }
+  data.directory = { directory: [{ id: 'test', name: 'Test Agent' }], agentsLoading: false, agentsError: null }
   setUsage()
   setList()
   stubFetchWithoutSignal()
@@ -76,6 +81,49 @@ const row = (name: string) => within(table()).getByRole('link', { name }).closes
 /** The texts of a row's cells, without what stands below the name. */
 const cells = (name: string) => [...row(name).querySelectorAll('td')].slice(1).map(cell => cell.textContent)
 const box = (name: string) => screen.getByRole<HTMLSelectElement>('combobox', { name })
+
+describe('"Create client" from the search', () => {
+  const panel = () => screen.queryByRole('dialog', { name: 'Create client' })
+  /** Next, once it has gone to this address. */
+  const goTo = async (query: string, rerender: (ui: React.ReactElement) => void) => {
+    nav.query = query
+    rerender(<ClientsPage />)
+    if (!query) await arrive()
+  }
+
+  it('opens the window each time, and takes that out of the address', async () => {
+    const user = userEvent.setup()
+    serveClients(ALL)
+    const { rerender } = render(<ClientsPage />)
+    expect(panel()).toBeNull()
+    for (let time = 1; time <= 2; time += 1) {
+      await goTo('add=1', rerender)
+      expect(panel()).toBeInTheDocument()
+      await waitFor(() => expect(nav.replace).toHaveBeenCalledTimes(time))
+      expect(nav.replace).toHaveBeenLastCalledWith('/clients', { scroll: false })
+      await goTo('', rerender)
+      expect(panel()).toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      expect(panel()).toBeNull()
+      await goTo('', rerender)
+      expect(panel()).toBeNull()
+    }
+  })
+
+  it('opens it on a page that starts there, and keeps the token when the address or the list changes', async () => {
+    const user = userEvent.setup()
+    serveClients(ALL)
+    nav.query = 'add=1'
+    const { rerender } = render(<ClientsPage />)
+    await user.type(within(panel()!).getByLabelText('Name'), 'Nightly{Enter}')
+    const token = await screen.findByRole('dialog', { name: 'Connect Nightly' })
+    server.use(http.get(getApiUrl('clients'), () => HttpResponse.json({}, { status: 500 })))
+    await goTo('', rerender)
+    await goTo('add=1', rerender)
+    await goTo('', rerender)
+    expect(token).toBeInTheDocument()
+  })
+})
 
 describe('the clients list', () => {
   it('reads the clients every 15 seconds, so that a first use shows', async () => {
@@ -204,7 +252,7 @@ describe('the side pane of a client', () => {
     expect(pane).toHaveTextContent('Active')
     const facts = [...pane.querySelectorAll('dt')].map(term => [term.textContent, term.nextElementSibling!.textContent])
     expect(facts.slice(0, 5)).toEqual([
-      ['Agents', 'Test Agent, Removed agent'], ['Sessions', '85 in the last 30 days'], ['Error rate', '5%'], ['Last used', '30 min ago'], ['Last used through', 'HTTP API'],
+      ['Agents', 'Test Agent, Deleted agent'], ['Sessions', '85 in the last 30 days'], ['Error rate', '5%'], ['Last used', '30 min ago'], ['Last used through', 'HTTP API'],
     ])
     expect(within(pane).getByRole('link', { name: /Release checkout/ })).toHaveAttribute('href', '/sessions/s1')
     expect(data.filters.at(-1)).toMatchObject({ clientIds: ['client_ci'] })

@@ -28,7 +28,7 @@ export function NotificationsBell() {
         aria-label={count ? `Notifications, ${count} waiting` : 'Notifications'}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="ml-auto inline-flex h-11 min-w-11 cursor-pointer items-center justify-center gap-[7px] rounded-[7px] px-2.5 text-[13px] whitespace-nowrap text-muted-foreground hover:bg-accent hover:text-foreground md:h-8"
+        className="inline-flex h-11 min-w-11 cursor-pointer items-center justify-center gap-[7px] rounded-[7px] px-2.5 text-[13px] whitespace-nowrap text-muted-foreground hover:bg-accent hover:text-foreground md:h-8"
       >
         <Bell className="size-4" strokeWidth={1.6} aria-hidden="true" />
         <span className="max-md:hidden">Notifications</span>

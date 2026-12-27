@@ -54,7 +54,7 @@ export function OverviewPage() {
                 <FigureCard title="Sessions" info="Sessions that had activity in the last 30 days." value={figures.sessions} note="Last 30 days" />
                 <FigureCard
                   title="Error rate"
-                  info="The share of finished sessions that failed. Sessions that still run, wait, or were refused or denied do not count."
+                  info="The share of finished sessions that failed. Sessions that still run, wait, or were rejected or denied do not count."
                   value={errorRate(figures.finished, figures.failed) ?? '—'}
                   note={finishedNote(figures.finished, figures.failed)}
                   href={figures.failed ? routes.sessionsWith({ updated: '30d', failed: true }) : undefined}
@@ -164,7 +164,7 @@ function Agents({ rows, now, showFigures, failed, onRetry }: { rows?: AgentRow[]
                   id={agentRowId(agent.agent_id)}
                   href={routes.agent(agent.agent_id)}
                   name={agentName(agent)}
-                  icon={<AgentAvatar agentId={agent.agent_id} />}
+                  icon={<AgentAvatar agentId={agent.agent_id} icon={agent.icon_url} />}
                   note={newest ? <span className={cn('block truncate text-xs', NEWEST.note)}>{newest}</span> : null}
                   selected={agent.agent_id === open}
                   onQuickview={() => {

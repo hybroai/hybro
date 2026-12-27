@@ -1,7 +1,7 @@
 'use client'
 import { useState, useRef, type MouseEvent } from 'react'
 import { ChevronDown, Globe, Users, Loader2, Pencil, Trash2, Plus, Waypoints } from 'lucide-react'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
+import { AgentAvatar } from '@/components/agents/agent-avatar'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -26,6 +26,7 @@ import {
 interface MentionedAgent {
   id: string
   name: string
+  iconUrl: string | null | undefined
 }
 
 interface GroupSelectorProps {
@@ -179,15 +180,12 @@ export function GroupSelector({
     return (
       <div className={cn("flex min-w-0 items-center", className)}>
         <div className="flex h-8 min-w-0 items-center gap-2 whitespace-nowrap px-3">
-          <div className="flex items-center -space-x-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {visibleAvatars.map((agent) => (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                key={agent.id}
-                src={getAgentAvatarUri(agent.id)}
-                alt={agent.name}
-                className="h-4 w-4 rounded-full border-[1.5px] border-background object-cover"
-              />
+              <span key={agent.id} className="inline-flex">
+                <AgentAvatar agentId={agent.id} icon={agent.iconUrl} size="small" />
+                <span className="sr-only">{agent.name}</span>
+              </span>
             ))}
           </div>
           <span className="text-sm text-muted-foreground font-medium">
@@ -249,13 +247,13 @@ export function GroupSelector({
                   <TooltipTrigger asChild>
                     <DropdownMenuItem
                       onClick={readOnly ? undefined : () => handleGroupSelect(BUILTIN_GROUP_ROOM_TEAM)}
+                      aria-current={selectedGroup === BUILTIN_GROUP_ROOM_TEAM || undefined}
                       className={cn(
                         "flex items-start gap-3 py-2.5",
-                        selectedGroup === BUILTIN_GROUP_ROOM_TEAM && "bg-accent",
                         readOnly && 'cursor-default',
                       )}
                     >
-                      <Users className="h-4 w-4 mt-0.5 text-muted-foreground" />
+                      <Users className="h-4 w-4 mt-0.5" />
                       <div className="flex-1 min-w-0">
                         <div className="font-medium truncate">{roomMembershipLabel}</div>
                         <div className="text-xs text-muted-foreground">Agents in this room</div>
@@ -281,13 +279,13 @@ export function GroupSelector({
                 <TooltipTrigger asChild>
                   <DropdownMenuItem
                     onClick={readOnly ? undefined : () => handleGroupSelect(BUILTIN_GROUP_ALL_AGENTS)}
+                    aria-current={selectedGroup === BUILTIN_GROUP_ALL_AGENTS || undefined}
                     className={cn(
                       "flex items-start gap-3 py-2.5",
-                      selectedGroup === BUILTIN_GROUP_ALL_AGENTS && "bg-accent",
                       readOnly && 'cursor-default',
                     )}
                   >
-                    <Globe className="h-4 w-4 mt-0.5 text-muted-foreground" />
+                    <Globe className="h-4 w-4 mt-0.5" />
                     <div className="flex-1">
                       <div className="font-medium">All agents</div>
                     </div>
@@ -313,13 +311,13 @@ export function GroupSelector({
                       <TooltipTrigger asChild>
                         <DropdownMenuItem
                           onClick={readOnly ? undefined : () => handleGroupSelect(group.group_id)}
+                          aria-current={selectedGroup === group.group_id || undefined}
                           className={cn(
                             "flex items-start gap-3 py-2.5",
-                            selectedGroup === group.group_id && "bg-accent",
                             readOnly && 'cursor-default',
                           )}
                         >
-                          <Waypoints className="h-4 w-4 mt-0.5 text-muted-foreground" />
+                          <Waypoints className="h-4 w-4 mt-0.5" />
                           <div className="flex-1 min-w-0">
                             <div className="font-medium truncate">{group.name}</div>
                             <div className="text-xs text-muted-foreground truncate">

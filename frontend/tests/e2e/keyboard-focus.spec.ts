@@ -104,7 +104,7 @@ const nextFrames = (page: Page) => page.evaluate(() => new Promise(resolve => re
 
 const messageOf = (page: Page, number: number) => page.getByRole('list', { name: 'Session record' }).locator('> li').nth(number - 1)
 
-for (const button of ['Approve', 'Refuse']) {
+for (const button of ['Approve', 'Reject']) {
   test(`${button} by keyboard gives the focus to the message, and Tab goes on from there`, async ({ page }) => {
     await openSession(page, [1, 2])
     for (const number of [1, 2]) {
@@ -115,7 +115,7 @@ for (const button of ['Approve', 'Refuse']) {
       await expect(messageOf(page, number)).toHaveAccessibleName(`Message ${number}, CI bot to Travel Planner Agent`)
       if (number === 1) {
         await page.keyboard.press('Tab')
-        await expect(messageOf(page, 2).getByRole('button', { name: 'Refuse' })).toBeFocused()
+        await expect(messageOf(page, 2).getByRole('button', { name: 'Reject' })).toBeFocused()
       }
     }
   })
@@ -196,15 +196,15 @@ async function openFrame(page: Page, path: string, size: 'phone' | 'wide') {
   return { menu, button }
 }
 
-test('closing the window "Add rule" returns the focus to its button', async ({ page }) => {
+test('closing the window "Add permission" returns the focus to its button', async ({ page }) => {
   await mockApi(page, {
     rules: { rules: [] },
     'agent/getAllAgents': { success: true, agents: [{ agent_id: 'a', name: 'Test Agent', description: '', version: '1', provider_id: 'owner', status: 'active', source: 'cloud', capabilities: {}, skills: [], default_input_modes: [], default_output_modes: [] }] },
     'agent/getAgent/me': { success: true, agents: [] },
     agentGroups: { success: true, groups: [] },
   })
-  await page.goto('/rules')
-  const add = page.getByRole('button', { name: 'Add rule' })
+  await page.goto('/permissions')
+  const add = page.getByRole('button', { name: 'Add permission' })
   await add.focus()
   await page.keyboard.press('Enter')
   await expect(page.getByLabel('When a message goes to')).toBeFocused()
@@ -214,7 +214,7 @@ test('closing the window "Add rule" returns the focus to its button', async ({ p
 })
 
 test('the phone menu starts at its first entry and gives the focus back', async ({ page }) => {
-  const { menu, button } = await openFrame(page, '/rules', 'phone')
+  const { menu, button } = await openFrame(page, '/permissions', 'phone')
   await expect(page.getByRole('dialog', { name: 'Menu' })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(menu.getByRole('link', { name: 'Overview' })).toBeFocused()
@@ -225,7 +225,7 @@ test('the phone menu starts at its first entry and gives the focus back', async 
 
 for (const size of ['phone', 'wide'] as const) {
   test(`the focus stays in the menu between Chat and the main menu (${size})`, async ({ page }) => {
-    const { menu } = await openFrame(page, '/rules', size)
+    const { menu } = await openFrame(page, '/permissions', size)
     const back = menu.getByRole('button', { name: 'Back to the main menu' })
     const chat = menu.getByRole('link', { name: 'Chat', exact: true })
     await chat.focus()
@@ -243,15 +243,15 @@ test('Tab goes through the bar, then the menu from top to bottom, then the page'
   await openFrame(page, '/settings/system', 'wide')
   await expect(page.getByRole('main').getByRole('button').first()).toBeVisible()
   const order: string[] = []
-  for (let presses = 0; presses < 19; presses++) {
+  for (let presses = 0; presses < 20; presses++) {
     await page.keyboard.press('Tab')
     order.push(await page.evaluate(() => {
       const element = document.activeElement!
-      return element.closest('main') ? 'page' : element.getAttribute('aria-label') ?? element.textContent!
+      return element.closest('main') ? 'page' : element.getAttribute('aria-label') ?? element.textContent!.replace(/(⌘|Ctrl) K$/, '')
     }))
   }
   expect(order).toEqual([
-    'Hybro, go to Overview', 'Notifications', 'Overview', 'Sessions', 'Chat', 'Agents', 'Clients', 'Rules', 'Settings', 'Model provider', 'General', 'System',
+    'Hybro, go to Overview', 'Search Console...', 'Notifications', 'Overview', 'Sessions', 'Chat', 'Agents', 'Clients', 'Permissions', 'Settings', 'Model provider', 'General', 'System',
     ...['Documentation', 'Discord', 'X', 'LinkedIn', 'GitHub'].map(name => `${name}, opens in a new tab`),
     expect.stringMatching(/Owner Account menu$/), 'page',
   ])
@@ -289,7 +289,7 @@ test.describe('with touch', () => {
   test.use({ hasTouch: true })
 
   test('the user menu works inside the phone menu', async ({ page }) => {
-    const { menu } = await openFrame(page, '/rules', 'phone')
+    const { menu } = await openFrame(page, '/permissions', 'phone')
     await menu.getByRole('button', { name: /Account menu/ }).click()
     const theme = page.getByRole('menuitem', { name: 'Theme' })
     await theme.tap()

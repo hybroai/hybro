@@ -59,7 +59,7 @@ function AttachmentItem({ attachment, onRemove }: { attachment: PendingAttachmen
         onClick={onRemove}
         aria-label={`Remove ${attachment.file.name}`}
         // Hidden only where a mouse can uncover it; `after` widens the target to 24 px.
-        className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors after:absolute after:-inset-1 hover:bg-destructive hover:text-destructive-foreground [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+        className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors after:absolute after:-inset-1 hover:bg-destructive-soft hover:text-status-error [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
       >
         <X className="h-2.5 w-2.5" />
       </button>

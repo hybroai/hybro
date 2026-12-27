@@ -529,10 +529,6 @@
 
 /* ---------- V2 live turn: stable primary surface + activity strip ---------- */
 
-.turn-primary-surface {
-  min-height: 6rem;
-}
-
 .turn-activity-strip {
   overflow-anchor: none;
 }
@@ -698,27 +694,6 @@
   padding: calc(var(--conversation-sticky-top) + 12px) 54px 14px 22px;
 }
 
-.conversation-detail-agent-avatar {
-  width: 24px;
-  height: 24px;
-  flex: 0 0 auto;
-  position: relative;
-  border-radius: var(--chat-input-radius);
-}
-
-.conversation-detail-agent-avatar-inner {
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  border-radius: var(--chat-input-radius);
-}
-
-.conversation-detail-agent-avatar-inner img {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
 .conversation-detail-agent-main {
   min-width: 0;
   flex: 1 1 auto;
@@ -729,8 +704,8 @@
 
 .conversation-detail-agent-name {
   color: var(--conversation-text-primary);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 400;
   line-height: 18px;
   display: flex;
   align-items: center;
@@ -789,18 +764,6 @@
   overflow: hidden;
 }
 
-.conversation-detail-status-pill {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  border-radius: 8px;
-  padding: 2px 8px;
-  background: hsl(var(--color-foreground) / 0.07);
-  font-size: 12px;
-  font-weight: var(--conversation-content-ui-weight);
-  line-height: 18px;
-}
-
 .conversation-detail-close-button {
   position: absolute;
   top: calc(var(--conversation-sticky-top) + 10px);
@@ -814,7 +777,6 @@
   justify-content: center;
   border-radius: 6px;
   color: var(--conversation-text-muted);
-  background: hsl(var(--color-foreground) / 0.04);
   transition: color 150ms ease, background-color 150ms ease;
 }
 
@@ -849,10 +811,6 @@
 }
 
 /* ---------- Distilled Marker-based Turn Trace ---------- */
-
-.turn-primary-surface {
-  min-height: 0;
-}
 
 .canonical-turn-trace {
   min-width: 0;

@@ -4,7 +4,7 @@ import * as React from "react"
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog"
 
 import { cn } from "@/lib/utils"
-import { buttonVariants } from "@/components/ui/button"
+import { ButtonRow, buttonVariants } from "@/components/ui/button"
 import type { VariantProps } from "class-variance-authority"
 
 const AlertDialog = AlertDialogPrimitive.Root
@@ -56,19 +56,8 @@ function AlertDialogHeader({
   )
 }
 
-function AlertDialogFooter({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
-  return (
-    <div
-      className={cn(
-        "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
-        className
-      )}
-      {...props}
-    />
-  )
+function AlertDialogFooter(props: React.ComponentProps<typeof ButtonRow>) {
+  return <ButtonRow {...props} />
 }
 
 const AlertDialogTitle = React.forwardRef<

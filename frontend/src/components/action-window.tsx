@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react'
 import { Loader2, X } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 
 /** What each window takes. It gives the focus back when it closes; while `busy` nothing closes it. */
@@ -64,7 +64,7 @@ export function Buttons({ action, busy, off = busy, destructive, onCancel, onAct
   onAction?: () => void
 }) {
   return (
-    <div className="flex justify-end gap-2">
+    <ButtonRow>
       <Button type="button" variant="secondary" size="console" aria-disabled={busy} onClick={() => { if (!busy) onCancel() }}>Cancel</Button>
       <Button
         type={onAction ? 'button' : 'submit'}
@@ -79,7 +79,7 @@ export function Buttons({ action, busy, off = busy, destructive, onCancel, onAct
       >
         {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}{action}
       </Button>
-    </div>
+    </ButtonRow>
   )
 }
 

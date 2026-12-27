@@ -39,7 +39,7 @@ export function SegmentedControl<T extends string>({ label, value, options, onVa
             onKeyDown={event => onKeyDown(event, index)}
             className={cn(
               'inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md px-3 text-[13px] max-md:h-11 [&_svg]:size-[15px]',
-              checked ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
+              checked ? 'bg-secondary font-medium text-brand' : 'text-muted-foreground hover:text-foreground',
             )}
           >
             {Icon ? <Icon aria-hidden="true" /> : null}{option.label}

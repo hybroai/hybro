@@ -687,7 +687,10 @@ conditional write.
 The Panel has one page for each concept. A page's layout is decided when the
 work on it starts. This list fixes which pages exist and what belongs on each.
 Notifications is not a page: it opens over every page, and there the owner
-answers a check rule's asks and the questions from Room chat.
+answers a check rule's asks and the questions from Room chat. The search in the
+top bar finds pages, agents, groups, clients, recent sessions and rules. The
+page of the Rules is called Permissions: that is the word the owner reads in the
+Panel, and Rule stays the name of the concept.
 
 | Page | What it shows | Today |
 |---|---|---|
@@ -696,7 +699,7 @@ answers a check rule's asks and the questions from Room chat.
 | Sessions | Every Session from every client, Room chat included. One Session shows its Steps: the prompt, the agent and how it was chosen, the result, the timing, the Questions and the Scores. | Exists, with each Step; how the agent was chosen and the Scores are new |
 | Agents | Every Agent with its Groups, its state and when it last worked. One Agent shows its figures, its Sessions, its skills and its address. An Agent is added here. | Exists |
 | Groups | Every Group with its Agents, as a list and as a map. One Group shows its Agents and their Sessions. A Group is made, changed and deleted here. | Exists |
-| Rules | What Hybro does with a message to each Agent and to every other one: ask the owner, deny or allow, and what each rule did in the last 30 days. Later the ordered route rules too. | Exists, with the check rules; route rules are new |
+| Permissions | What Hybro does with a message to each Agent and to every other one: ask the owner, deny or allow, and what each rule did in the last 30 days. Later the ordered route rules too. | Exists, with the check rules; route rules are new |
 | Evaluation | Standards, and checking one against a run. | New |
 | Clients | The owner's clients: their tokens, their sessions and the agents they use. | Exists |
 | Connect | How a client connects, over the API or MCP. | Exists |

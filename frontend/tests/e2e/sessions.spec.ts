@@ -89,7 +89,7 @@ async function approveOnTheSessionPage(page: Page, request: APIRequestContext, s
   await expect(page.getByPlaceholder(/message/i)).toHaveCount(0)
 
   const thread = page.getByRole('list', { name: 'Session record' })
-  await expect(thread.getByText('Your rules hold this message.')).toBeVisible({ timeout: 30_000 })
+  await expect(thread.getByText('This message needs your approval.')).toBeVisible({ timeout: 30_000 })
   await expect(thread.getByText(/^Allow this call to Travel Planner Agent/)).toBeVisible()
   await thread.getByRole('button', { name: 'Approve' }).click()
   await expect(thread.getByText('You approved this message')).toBeVisible({ timeout: 30_000 })

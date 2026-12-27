@@ -2,11 +2,6 @@ import type { ComponentProps, KeyboardEvent } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
-export const SELECT_CLASS = cn(
-  'border-input flex h-9 w-full min-w-0 rounded-md border bg-muted px-3 py-1 text-base md:text-sm',
-  'disabled:cursor-not-allowed disabled:opacity-50',
-)
-
 /** Tab and the browser's own shortcuts still work in a locked select. */
 export const lockKeys = (event: KeyboardEvent) => {
   if (event.key !== 'Tab' && !event.metaKey && !event.ctrlKey) event.preventDefault()
@@ -16,8 +11,9 @@ const isClosed = (select: HTMLSelectElement) => {
   try {
     return !select.matches(':open')
   } catch {
-    // A browser that does not know the state keeps its own keys.
-    return false
+    // A browser that does not know the state keeps its own keys. But Safari, the one without
+    // showPicker, would change a closed list at a letter. An open one there takes the keys itself.
+    return !select.showPicker
   }
 }
 

@@ -152,22 +152,22 @@ test('the strip sticks under the top bar, and what is jumped to or focused stays
   expect(reached).toBeLessThan(bottom + 40)
 
   // Backwards through the page: the browser scrolls up to each control.
-  await page.getByRole('button', { name: 'Refuse' }).focus()
+  await page.getByRole('button', { name: 'Reject' }).focus()
   await page.evaluate(() => window.scrollBy(0, 5_000))
   await page.getByRole('tab', { name: 'Session' }).focus()
   await page.keyboard.press('Shift+Tab')
   await expect(page.getByRole('button', { name: 'Approve' })).toBeFocused()
   await page.evaluate(() => window.scrollBy(0, 300))
   await page.keyboard.press('Shift+Tab')
-  await expect(page.getByRole('button', { name: 'Refuse' })).toBeFocused()
-  expect((await page.getByRole('button', { name: 'Refuse' }).boundingBox())!.y).toBeGreaterThanOrEqual(bottom - 1)
+  await expect(page.getByRole('button', { name: 'Reject' })).toBeFocused()
+  expect((await page.getByRole('button', { name: 'Reject' }).boundingBox())!.y).toBeGreaterThanOrEqual(bottom - 1)
 
   // Already inside the window, but under the strip: here the browser does not scroll.
   await page.getByRole('button', { name: 'Approve' }).focus()
-  await page.evaluate(by => window.scrollBy(0, by), (await page.getByRole('button', { name: 'Refuse' }).boundingBox())!.y - bottom + 60)
+  await page.evaluate(by => window.scrollBy(0, by), (await page.getByRole('button', { name: 'Reject' }).boundingBox())!.y - bottom + 60)
   await page.keyboard.press('Shift+Tab')
-  await expect(page.getByRole('button', { name: 'Refuse' })).toBeFocused()
-  expect((await page.getByRole('button', { name: 'Refuse' }).boundingBox())!.y).toBeGreaterThanOrEqual(bottom - 1)
+  await expect(page.getByRole('button', { name: 'Reject' })).toBeFocused()
+  expect((await page.getByRole('button', { name: 'Reject' }).boundingBox())!.y).toBeGreaterThanOrEqual(bottom - 1)
 })
 
 test('wide code and tables that get the focus stay clear of the strip', async ({ page }) => {
@@ -197,7 +197,7 @@ test('wide code and tables that get the focus stay clear of the strip', async ({
 test('coming back to the window does not scroll to the control that has the focus', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await openSession(page, session('Release'), longSession())
-  await page.getByRole('button', { name: 'Refuse' }).focus()
+  await page.getByRole('button', { name: 'Reject' }).focus()
   await page.keyboard.press('Tab')
   const approve = page.getByRole('button', { name: 'Approve' })
   await expect(approve).toBeFocused()

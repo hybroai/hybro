@@ -5,7 +5,7 @@ import { FilterBox, FilterChip, SearchBox } from '@/components/filter-box'
 import { PageHeader } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { useClients } from '@/hooks/useClients'
-import { useNetworks } from '@/hooks/useNetworks'
+import { useDirectory } from '@/hooks/useDirectory'
 import { useRules } from '@/hooks/useRules'
 import { useSessionList } from '@/hooks/useSessions'
 import { useSessionListUrlState } from '@/hooks/useSessionListUrlState'
@@ -58,7 +58,7 @@ export function SessionsPage() {
   const loaded = list.sessions
   const rows = useMemo(() => applySessionListState(loaded, state), [loaded, state])
   const ownerClients = useClients(signedIn).data?.clients
-  const { directory } = useNetworks()
+  const { directory } = useDirectory()
   const rules = useRules().data?.rules
 
   const clients = useMemo(() => {
@@ -78,8 +78,8 @@ export function SessionsPage() {
   if (state.agent && !agents.some(agent => agent.value === state.agent)) agents.push({ value: state.agent, label: agentName(state.agent) })
 
   const rule = rules?.find(({ rule_id: id }) => id === state.rule)
-  const ruleText = !rules ? 'One rule' : !rule ? 'A deleted rule'
-    : rule.agent_id === null ? 'Rule for every other agent' : `Rule for ${agentName(rule.agent_id)}`
+  const ruleText = !rules ? 'One permission' : !rule ? 'A deleted permission'
+    : rule.agent_id === null ? 'Permission for every other agent' : `Permission for ${agentName(rule.agent_id)}`
 
   // A session's back link returns to this exact view.
   useEffect(() => {

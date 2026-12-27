@@ -55,7 +55,7 @@ export function agentStatusView(status: Agent['status'], inactiveReason?: AgentI
   switch (status) {
     case 'active': return view('Online', 'done')
     case 'inactive': return view('Offline', 'offline')
-    case 'deleted': return view('Removed', 'failed')
+    case 'deleted': return view('Deleted', 'failed')
   }
 }
 
@@ -96,8 +96,8 @@ export const SESSION_STATUS = {
   working: view('Running', 'running'),
   waiting_on_client: view('Waiting on client', 'client'),
   completed: view('Completed', 'done'),
-  denied: view('Denied by a rule', 'stopped'),
-  rejected: view('Refused by you', 'stopped'),
+  denied: view('Denied by your permissions', 'stopped'),
+  rejected: view('Rejected by you', 'stopped'),
   canceled: view('Canceled', 'stopped'),
   closed: view('Closed', 'stopped'),
   open: view('Open', 'idle'),

@@ -4,12 +4,15 @@ import { Select } from '@/components/ui/native-select'
 
 afterEach(cleanup)
 
-function press(key: string, { open = false, locked = false, picker = vi.fn(), ...keys }: { open?: boolean; locked?: boolean; ctrlKey?: boolean; metaKey?: boolean; picker?: Mock | null } = {}) {
+function press(key: string, { open = false, locked = false, picker = vi.fn(), knowsOpen = true, ...keys }: { open?: boolean; locked?: boolean; ctrlKey?: boolean; metaKey?: boolean; picker?: Mock | null; knowsOpen?: boolean } = {}) {
   render(<Select aria-label="Model" locked={locked} defaultValue="a"><option>a</option><option>b</option></Select>)
   const select = screen.getByRole<HTMLSelectElement>('combobox')
   // jsdom knows neither the open list nor its state.
   if (picker) Object.assign(select, { showPicker: picker })
-  vi.spyOn(select, 'matches').mockReturnValue(open)
+  vi.spyOn(select, 'matches').mockImplementation(() => {
+    if (!knowsOpen) throw new DOMException('', 'SyntaxError')
+    return open
+  })
   const event = createEvent.keyDown(select, { key, ...keys })
   fireEvent(select, event)
   return { showPicker: picker, stopped: event.defaultPrevented }
@@ -54,6 +57,13 @@ it.each([['ArrowDown', false], ['g', true]])('without showPicker, stops %s: %s',
   const { stopped } = press(key, { picker: null })
   window.removeEventListener('error', failed)
   expect(failed).not.toHaveBeenCalled()
+  expect(stopped).toBe(expected)
+})
+
+// Safari before 26.5 does not know `:open` either. Another browser without it keeps its own keys.
+it.each([['g', null, true], ['ArrowDown', null, false], ['g', vi.fn(), false]])('in a browser without :open, %s with showPicker %o: stopped is %s', (key, picker, expected) => {
+  const { stopped } = press(key, { picker, knowsOpen: false })
+  if (picker) expect(picker).not.toHaveBeenCalled()
   expect(stopped).toBe(expected)
 })
 

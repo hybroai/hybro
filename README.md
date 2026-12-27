@@ -159,9 +159,13 @@ A new install requires the token.
 ### In the app
 
 Open **Agents** and select **Add agent** to add an A2A agent you already run.
+Hybro shows the icon of the agent's card (`iconUrl`); without one it draws a
+robot. The icon's server must send `Access-Control-Allow-Origin: *`.
+
+Press Command K, or Ctrl K, to find a page, an agent or a session.
 
 <p align="center">
-  <img src="assets/screenshots/network.png" alt="The map of two groups of agents" width="800">
+  <img src="assets/screenshots/network.png" alt="The map of three groups of agents" width="800">
 </p>
 
 Then open **Chat**, select **New chat**, and ask once. Type `@` to mention an
@@ -179,7 +183,7 @@ agents yet.
   <img src="assets/screenshots/chat-input-request.png" alt="A chat waiting for the user's answer" width="800">
 </p>
 
-**Rules:** for each agent, Ask me first, Deny or Allow. A message that waits for
+**Permissions:** for each agent, Ask me first, Deny or Allow. A message that waits for
 you is in **Notifications**.
 
 Bundled agents: Echo, Weather, Story, Travel Planner, Image Generator. All but
@@ -203,7 +207,7 @@ token:
 ```
 
 The client can then find agents, send a message, and read the session. If a
-check rule holds a step, approve it in **Notifications**. Setup snippets for common
+message needs your approval, approve it in **Notifications**. Setup snippets for common
 programs are on the **Connect** page, under **Clients**. Tool list:
 [MCP details](backend/README.md#local-mcp-access).
 

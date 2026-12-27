@@ -5,12 +5,12 @@ import { useSearchParams } from 'next/navigation'
 import { CircleCheck, LoaderCircle, RefreshCw, TriangleAlert } from 'lucide-react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DetailList } from '@/components/detail-list'
+import { LineTabs } from '@/components/line-tabs'
 import { FormGroup2 } from '@/components/settings/form-rows'
 import { LogsTab } from '@/components/settings/logs-tab'
 import { SettingsPage, SettingsQueryState } from '@/components/settings/settings-page'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { isRestarting, useInstanceSettings, useRestartServices, useRestartStarting } from '@/hooks/useInstanceSettings'
 import { useServiceChecks, type ServiceState } from '@/hooks/useServiceChecks'
 import type { SettingsView, SystemInfo } from '@/lib/api/settings'
@@ -104,37 +104,23 @@ function StatusTab() {
   )
 }
 
-const TABS = [['status', 'Status'], ['logs', 'Logs']] as const
+const TABS = [{ id: 'status', label: 'Status' }, { id: 'logs', label: 'Logs' }]
 
 /** Whether Hybro works, how it runs, and what happened. The open tab is in the address. */
 export function SystemPage() {
   const tab = useSearchParams().get('tab') === 'logs' ? 'logs' : 'status'
   return (
     <SettingsPage title="System" description="Is Hybro working, and what happened?">
-      <Tabs
+      <LineTabs
+        label="System"
+        tabs={TABS}
         value={tab}
         // Next follows the browser's own history calls, and asks no server for them.
-        onValueChange={next => window.history.pushState(null, '', next === 'logs' ? '?tab=logs' : window.location.pathname)}
-        className="gap-6"
+        onChange={next => window.history.pushState(null, '', next === 'logs' ? '?tab=logs' : window.location.pathname)}
+        className="pt-6"
       >
-        <TabsList
-          variant="line"
-          aria-label="System"
-          className="w-full justify-start gap-[22px] border-b p-0 group-data-[orientation=horizontal]/tabs:h-auto"
-        >
-          {TABS.map(([value, name]) => (
-            <TabsTrigger
-              key={value}
-              value={value}
-              className="h-auto flex-none rounded-none px-0 py-2 pb-2.5 text-[13.5px] font-normal group-data-[orientation=horizontal]/tabs:after:-bottom-px max-md:min-h-11"
-            >
-              {name}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-        <TabsContent value="status"><StatusTab /></TabsContent>
-        <TabsContent value="logs"><LogsTab /></TabsContent>
-      </Tabs>
+        {tab === 'logs' ? <LogsTab /> : <StatusTab />}
+      </LineTabs>
     </SettingsPage>
   )
 }

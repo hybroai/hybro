@@ -12,7 +12,7 @@ interface Part { kind: PartKind; from: number; to: number }
 const PART_COLOR: Record<PartKind, string> = {
   owner: 'bg-status-warning',
   client: 'bg-status-client',
-  working: 'bg-link',
+  working: 'bg-status-running',
   failed: 'bg-status-error',
   stopped: 'bg-status-offline',
 }

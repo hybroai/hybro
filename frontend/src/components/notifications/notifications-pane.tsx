@@ -5,18 +5,18 @@ import Link from 'next/link'
 import { useQueries, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { CircleCheck, MessageCircle } from 'lucide-react'
 import { toast } from 'sonner'
+import { AgentAvatar } from '@/components/agents/agent-avatar'
 import { HitlResponseBar, type HitlBatchAnswer } from '@/components/composer/HitlResponseBar'
 import { ContentPart, FileChip, RuleDecision } from '@/components/sessions/conversation'
 import { MessageDots } from '@/components/sessions/message-dots'
 import { SidePane } from '@/components/side-pane'
-import { Avatar, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { acquireHitlSubmissionFence } from '@/hooks/room/hitl-submission-fence'
+import { useDirectory } from '@/hooks/useDirectory'
 import { waitingChats, waitingSessions } from '@/hooks/useNotifications'
 import { recordKey, refreshSession } from '@/hooks/useSessionConversation'
 import { sessionsQueryKey } from '@/hooks/useSessions'
-import { getAgentAvatarUri } from '@/lib/agent-avatar'
 import { ApiError } from '@/lib/api-client'
 import { cancelHitl, fetchPendingHitlRequests, respondToHitlBatch } from '@/lib/api/hitl'
 import type { RoomHistoryItem } from '@/lib/api/room'
@@ -50,7 +50,7 @@ interface HeldMessage {
 type Result = 'approve' | 'refuse' | 'sent' | 'rejected' | 'gone'
 const RESULT: Record<Exclude<Result, 'gone'>, string> = {
   approve: 'You approved this message.',
-  refuse: 'You refused this message.',
+  refuse: 'You rejected this message.',
   sent: 'Answer sent.',
   rejected: 'You rejected this request.',
 }
@@ -249,18 +249,14 @@ interface CardProps<Row, Item> {
   onRetry: () => void
 }
 
-function ApprovalCard({ row: session, first, latest, now, resultOf, onSending, onEnd, onRetry }: CardProps<SessionSummary, HeldMessage>) {
+function ApprovalCard({ row: session, first, latest, now, resultOf, onSending, onEnd, onRetry, iconOf }: CardProps<SessionSummary, HeldMessage> & { iconOf: (agentId: string) => string | null | undefined }) {
   const queryClient = useQueryClient()
   const id = session.session_id
   const agentId = (first === 'failed' ? null : first[0].step.agent_id) ?? session.agents[0]?.agent_id ?? id
   return (
     <CardFrame
       title={sessionName(session)}
-      picture={(
-        <Avatar className="size-full rounded-lg bg-secondary">
-          <AvatarImage src={getAgentAvatarUri(agentId)} alt="" />
-        </Avatar>
-      )}
+      picture={<AgentAvatar agentId={agentId} icon={iconOf(agentId)} size="medium" />}
       line={`${sessionClientName(session)}, ${formatAgo(session.last_activity_at, now)}`}
       // They show the session as the pane opened with it.
       dots={first !== 'failed' && first.some(message => resultOf(message.id, latest)) ? null : <MessageDots session={session} />}
@@ -519,6 +515,8 @@ export function NotificationsPane({ userId, approvals, questions, readAt, count,
   // Also for one card: what it brings would move the others.
   const retryAll = () => { void build(content?.limit ?? PAGE) }
 
+  const { directory } = useDirectory()
+  const iconOf = (agentId: string) => directory.find(({ id }) => id === agentId)?.icon
   const now = Math.max(content?.from ?? 0, ...[...held.reads, ...asked.reads].map(read => read.dataUpdatedAt))
   const shared = { now, resultOf, onSending, onEnd }
   return (
@@ -553,7 +551,7 @@ export function NotificationsPane({ userId, approvals, questions, readAt, count,
         ) : noCard && !failed && !more ? (
           <p className="flex items-center gap-[9px] text-[13px] text-muted-foreground"><CircleCheck className="size-4 text-status-online" strokeWidth={1.6} aria-hidden="true" />Nothing is waiting for you.</p>
         ) : (
-          <p className="text-[13px] text-muted-foreground">These wait for you: messages your rules hold, and questions from agents in your chats.</p>
+          <p className="text-[13px] text-muted-foreground">These wait for you: messages that need your approval, and questions from agents in your chats.</p>
         )}
         {content ? (
           <div className="flex flex-col gap-11 empty:hidden">
@@ -563,6 +561,7 @@ export function NotificationsPane({ userId, approvals, questions, readAt, count,
                 const id = row.session_id
                 return first.length ? [(
                   <ApprovalCard
+                    iconOf={iconOf}
                     key={id}
                     row={row}
                     first={first}

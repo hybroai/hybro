@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Loader2 } from 'lucide-react'
 import { FIELD_CLASS, Field, WINDOW_CLASS, noteId } from '@/components/settings/form-rows'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonRow } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/native-select'
@@ -44,11 +44,11 @@ function Cards<T extends string>({ label, cards, value, onChange, className }: {
           key={card.value}
           className={cn(
             'relative flex cursor-pointer flex-col gap-0.5 rounded-[9px] bg-muted px-3.5 py-3 text-[13px] outline-offset-2 outline-ring hover:bg-accent has-[:focus-visible]:outline-2',
-            card.value === value && 'inset-ring-[1.5px] inset-ring-foreground',
+            card.value === value && 'inset-ring-[1.5px] inset-ring-brand',
           )}
         >
           <input type="radio" name={label} className="sr-only" checked={card.value === value} onChange={() => onChange(card.value)} />
-          <b className="font-medium">{card.label}</b>{' '}
+          <b className={cn('font-medium', card.value === value && 'text-brand')}>{card.label}</b>{' '}
           <span className="text-[12.5px] text-muted-foreground">{card.note}</span>
         </label>
       ))}
@@ -238,7 +238,7 @@ export function ProviderDialog({ status, keyOnly, onSaved, onClose, returnFocus 
   )
   const mainLabel = view === 'key' ? 'Save key' : view === 'models' ? `Use ${name}` : oauth && !signedIn ? 'Sign in with ChatGPT' : 'Continue'
   const buttons = (
-    <div className="flex flex-wrap items-center justify-end gap-2">
+    <ButtonRow>
       {saving ? <span role="status" className="mr-auto text-[13px] text-muted-foreground">Saving…</span> : null}
       {view === 'models' ? (
         <Button type="button" variant="secondary" size="console" aria-disabled={busy} onClick={() => {
@@ -262,7 +262,7 @@ export function ProviderDialog({ status, keyOnly, onSaved, onClose, returnFocus 
           {mainLabel}
         </Button>
       )}
-    </div>
+    </ButtonRow>
   )
 
   return (

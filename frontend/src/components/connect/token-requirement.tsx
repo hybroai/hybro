@@ -29,7 +29,7 @@ export function RequirementSwitch({ onChange }: { onChange: (required: boolean) 
     <div className="flex max-w-[820px] items-center gap-5 rounded-xl bg-card px-[18px] py-3.5 text-[13.5px]">
       <div className="min-w-0 flex-1">
         <label htmlFor={REQUIREMENT_SWITCH_ID}>Require a client token</label>
-        <p id={`${REQUIREMENT_SWITCH_ID}-about`} className="text-[13px] text-muted-foreground">When this is on, Hybro refuses every program that does not send a valid token.</p>
+        <p id={`${REQUIREMENT_SWITCH_ID}-about`} className="text-[13px] text-muted-foreground">When this is on, Hybro rejects every program that does not send a valid token.</p>
       </div>
       <Switch id={REQUIREMENT_SWITCH_ID} aria-describedby={`${REQUIREMENT_SWITCH_ID}-about`} className="max-md:after:-inset-3.5" checked={requirement.data.required} onCheckedChange={onChange} />
     </div>

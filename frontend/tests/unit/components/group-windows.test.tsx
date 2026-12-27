@@ -127,7 +127,7 @@ describe('creating a group', () => {
     state.agents = state.agents.filter(({ agent_id: id }) => id !== 'b/1')
     act(() => { focusManager.setFocused(false) })
     act(() => { focusManager.setFocused(true) })
-    const removed = await box('Removed agent b/1')
+    const removed = await box('Deleted agent b/1')
     expect(removed).toBeChecked()
     await userEvent.click(removed)
     await userEvent.type(field('Name'), 'Money')
@@ -231,7 +231,7 @@ describe('editing a group', () => {
     const state = serveGroups()
     await edit(FINANCE)
     expect(screen.getAllByRole('checkbox').map(item => [item.closest('label')!.textContent, item.getAttribute('aria-checked')])).toEqual([
-      ['Billing Agent', 'true'], ['Docs Agent Offline', 'false'], ['Weather Agent Needs model provider', 'true'], ['Removed agent gone', 'true'],
+      ['Billing Agent', 'true'], ['Docs Agent Offline', 'false'], ['Weather Agent Needs model provider', 'true'], ['Deleted agent gone', 'true'],
     ])
     await userEvent.click(await box('Docs Agent Offline'))
     await save()
@@ -239,8 +239,8 @@ describe('editing a group', () => {
     cleanup()
     state.sent = []
     await edit(FINANCE)
-    await userEvent.click(await box('Removed agent gone'))
-    expect(await box('Removed agent gone')).not.toBeChecked()
+    await userEvent.click(await box('Deleted agent gone'))
+    expect(await box('Deleted agent gone')).not.toBeChecked()
     await save()
     await waitFor(() => expect(state.sent).toEqual([['PUT', { agents: ['w', 'b/1'] }]]))
   })

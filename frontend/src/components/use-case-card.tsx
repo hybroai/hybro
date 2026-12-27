@@ -3,7 +3,7 @@
 import { useMemo } from "react"
 import type { UseCaseTemplate } from "@/lib/use-case-templates"
 import type { Agent } from "@/lib/types/agent"
-import { AgentIcon } from "@/components/agent-icon"
+import { AgentAvatar } from "@/components/agents/agent-avatar"
 import { cn } from "@/lib/utils"
 
 interface UseCaseCardProps {
@@ -35,21 +35,20 @@ export function UseCaseCard({ template, catalog, onClick, disabled: busy, unavai
       disabled={disabled}
       className={cn(
         // Clip, not hidden: a hidden overflow lets the aspect ratio make the card shorter than its text.
-        "relative overflow-clip rounded-[18px] p-6 text-left cursor-pointer",
+        "relative overflow-clip rounded-[14px] p-6 text-left cursor-pointer",
         "aspect-[5/3] flex flex-col",
-        "border bg-card transition-colors hover:bg-accent",
+        "bg-card transition-colors hover:bg-accent",
         "disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none",
       )}
     >
-      {/* "New" corner tag */}
       {tag === "new" && (
-        <span className="absolute -top-px -right-px z-10 rounded-bl-[10px] rounded-tr-[17px] border-b border-l bg-secondary px-2.5 py-1 text-[9px] font-bold uppercase tracking-wider text-secondary-foreground">
+        <span className="absolute top-3.5 right-3.5 rounded-[5px] bg-secondary px-[7px] py-0.5 text-[11.5px] text-secondary-foreground">
           New
         </span>
       )}
 
       {/* Top: Icon + Title */}
-      <div className="flex items-center gap-3">
+      <div className={cn("flex items-center gap-3", tag === "new" && "pr-6")}>
         <div className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[11px] bg-secondary">
           <Icon className="h-[19px] w-[19px]" />
         </div>
@@ -71,26 +70,12 @@ export function UseCaseCard({ template, catalog, onClick, disabled: busy, unavai
 
       {/* Bottom: Agent avatars */}
       <div className="flex items-center gap-2.5">
-        <div className="flex">
-          {resolvedAvatars.map((agent, i) => (
-            <div
-              key={agent.agentId}
-              className={cn(
-                "flex h-8 w-8 items-center justify-center rounded-full border-[2.5px] border-card",
-                i > 0 && "-ml-2",
-              )}
-            >
-              <AgentIcon
-                agentId={agent.avatarId}
-                icon={agent.iconUrl}
-                alt={agent.agentName}
-                className="rounded-full object-cover"
-              />
-            </div>
-          ))}
+        <div className="flex gap-1.5">
+          {resolvedAvatars.map((agent) => <AgentAvatar key={agent.agentId} agentId={agent.avatarId} icon={agent.iconUrl} />)}
         </div>
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-[13px] text-muted-foreground">
           {agents.length} {agents.length === 1 ? "agent" : "agents"}
+          <span className="sr-only">: {agents.map(({ agentName }) => agentName).join(", ")}</span>
         </span>
       </div>
     </button>

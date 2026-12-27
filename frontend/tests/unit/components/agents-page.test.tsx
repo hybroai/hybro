@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, screen, within } from '@testing-library/react'
+import { iconBeside } from '../../utils/own-icon'
 import userEvent from '@testing-library/user-event'
 import { arrive, navigate } from '../../utils/navigation'
 import { render } from '../../utils/test-utils'
@@ -8,14 +9,14 @@ import type { Agent } from '@/lib/types/agent'
 
 const NOW = Date.parse('2026-10-15T10:00:00Z')
 const nav = vi.hoisted(() => ({ query: '', replace: vi.fn(), push: vi.fn() }))
-const data = vi.hoisted(() => ({ networks: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, filters: [] as unknown[] }))
+const data = vi.hoisted(() => ({ directory: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, filters: [] as unknown[] }))
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(nav.query),
   usePathname: () => '/agents',
   useRouter: () => nav,
 }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'u' }, isLoaded: true, isSignedIn: true }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => data.directory }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
 vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: { rules: [] }, isError: false }) }))
 vi.mock('@/hooks/useSessions', () => ({
@@ -31,14 +32,14 @@ import { useRoomUiStore } from '@/stores/room-ui-store'
 
 const AGENTS: Agent[] = [
   createAgent({ agent_id: 'w', name: 'Weather Agent', description: 'Says the weather.', source: 'bundled', status: 'inactive', inactive_reason: 'provider_not_configured' }),
-  createAgent({ agent_id: 'b', name: 'Billing Agent', description: 'Compares invoices.', source: 'cloud', skills: [{ id: 's', name: 'Compare', tags: [], examples: [] }] }),
+  createAgent({ agent_id: 'b', name: 'Billing Agent', description: 'Compares invoices.', icon_url: 'https://icons.example/own.png', source: 'cloud', skills: [{ id: 's', name: 'Compare', tags: [], examples: [] }] }),
   createAgent({ agent_id: 'd', name: 'Diagnostics Agent', description: 'Checks services.', source: 'local', status: 'inactive' }),
 ]
 const GROUPS = [{ group_id: 'g1', name: 'Finance', type: 'user', owner_id: 'u', agents: ['b', 'w'] }, { group_id: 'g2', name: 'Travel', type: 'user', owner_id: 'u', agents: ['w'] }]
 const USED = { agent_id: 'b', sessions: 46, finished: 44, failed: 1, last_session_at: '2026-10-15T09:54:00Z' }
 
-function setData(networks: Record<string, unknown> = {}, usage: Record<string, unknown> = {}) {
-  data.networks = { records: AGENTS, networks: GROUPS, groupsLoaded: true, agentsError: null, refreshAgents: vi.fn(), ...networks }
+function setData(directory: Record<string, unknown> = {}, usage: Record<string, unknown> = {}) {
+  data.directory = { records: AGENTS, groups: GROUPS, groupsLoaded: true, agentsError: null, refreshAgents: vi.fn(), ...directory }
   data.usage = { data: { agents: [USED] }, dataUpdatedAt: NOW, isError: false, refetch: vi.fn(), ...usage }
 }
 beforeEach(() => {
@@ -73,6 +74,8 @@ describe('AgentsPage', () => {
     expect(cells('Weather Agent')).toEqual(['Says the weather.', 'Finance, Travel', 'Needs model provider', 'Comes with Hybro', 'Not in the last 30 days'])
     expect(screen.getByRole('link', { name: 'Billing Agent' })).toHaveAttribute('href', '/agents/b')
     expect(screen.getByRole('status')).toHaveTextContent('3 agents')
+    expect(iconBeside('Billing Agent')).toBe('https://icons.example/own.png')
+    expect(iconBeside('Weather Agent')).toBeUndefined()
   })
 
   it('writes filters and order to the address', async () => {
@@ -109,7 +112,7 @@ describe('AgentsPage', () => {
 
   it('leaves the groups out, and does not filter by one, until they are there', () => {
     nav.query = 'group=g1'
-    setData({ networks: [], groupsLoaded: false })
+    setData({ groups: [], groupsLoaded: false })
     const { rerender } = render(<AgentsPage />)
     expect(heads()).toEqual(['Agent', 'What it does', 'Status', 'Origin', 'Last used'])
     expect(screen.queryByRole('combobox', { name: 'Group' })).toBeNull()
@@ -140,7 +143,7 @@ describe('AgentsPage', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("Agents couldn't load.")
     expect(document.body.textContent).not.toContain('secret text')
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(data.networks.refreshAgents).toHaveBeenCalled()
+    expect(data.directory.refreshAgents).toHaveBeenCalled()
 
     // A failed refresh keeps what is on screen.
     setData({ agentsError: 'x' })
@@ -187,7 +190,7 @@ describe('the side pane of an agent', () => {
     expect(detail(pane, 'Sessions')).toHaveTextContent('46 in the last 30 days')
     expect(detail(pane, 'Error rate')).toHaveTextContent('2.3%')
     expect(detail(pane, 'Last used')).toHaveTextContent('6 min ago')
-    expect(detail(pane, 'Rule')).toHaveTextContent('Allows every message')
+    expect(detail(pane, 'Permission')).toHaveTextContent('Allows every message')
     expect(within(pane).getByText('Compare')).toBeInTheDocument()
     expect(within(pane).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/agents/b')
     expect(data.filters.at(-1)).toEqual({ agentIds: ['b'], activeSince: expect.any(String) })
@@ -223,7 +226,7 @@ describe('the side pane of an agent', () => {
   })
 
   it('leaves out what could not load', async () => {
-    setData({ networks: [], groupsLoaded: false }, { data: undefined, isError: true })
+    setData({ groups: [], groupsLoaded: false }, { data: undefined, isError: true })
     render(<AgentsPage />)
     const pane = await open()
     for (const term of ['Groups', 'Sessions', 'Error rate', 'Last used']) expect(within(pane).queryByText(term)).toBeNull()

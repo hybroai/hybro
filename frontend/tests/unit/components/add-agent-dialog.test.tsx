@@ -68,7 +68,7 @@ describe('AddAgentDialog', () => {
     await press('Add agent')
     await waitFor(() => expect(nav.replace).toHaveBeenCalledWith('/agents/new%2F1'))
     expect(api.registerAgent).toHaveBeenCalledWith({ agent_url: URL_A })
-    expect(refreshed()).toEqual(['agents', 'networks'])
+    expect(refreshed()).toEqual(['agents', 'directory'])
     expect(toast.success).toHaveBeenCalledWith('Support Agent added.')
     expect(client.getMutationCache().getAll()).toEqual([])
     expect(JSON.stringify(client.getQueryCache().getAll().map(query => query.state)) + window.location.href).not.toContain('secret-path')
@@ -219,7 +219,7 @@ describe('AddAgentDialog', () => {
     open()
     await press('Find local agents')
     // A search also marks agents that stopped.
-    await waitFor(() => expect(refreshed()).toEqual(['agents', 'networks']))
+    await waitFor(() => expect(refreshed()).toEqual(['agents', 'directory']))
     if (closes) {
       expect(toast.success).toHaveBeenCalledWith(text)
       expect(onClose).toHaveBeenCalled()

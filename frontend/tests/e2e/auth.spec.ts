@@ -19,7 +19,7 @@ test.describe('Signed out', () => {
 
     await expect(page).toHaveURL(/\/sign-in\?redirect_url=%2Fchat$/, { timeout: 20000 })
     await expect(page.getByLabel('Email')).toBeVisible()
-    await expect(page.getByLabel('Password')).toBeVisible()
+    await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
   })
 
   test('there is no sign-up page', async ({ page }) => {

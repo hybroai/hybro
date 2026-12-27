@@ -50,7 +50,7 @@ export const CONSUMER_NAV: NavGroup[] = [
           { name: 'Connect', url: routes.connect, icon: Terminal },
         ],
       },
-      { name: 'Rules', url: routes.rules, icon: ShieldCheck },
+      { name: 'Permissions', url: routes.rules, icon: ShieldCheck },
       {
         name: 'Settings',
         url: routes.settingsModelProvider,

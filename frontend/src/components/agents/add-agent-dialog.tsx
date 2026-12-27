@@ -17,7 +17,6 @@ import type { AgentCard } from '@/lib/types/agent'
 
 const ADAPTER = 'https://github.com/hybroai/a2a-adapter'
 const INPUT = 'rounded-[7px] px-2.5 text-[13.5px] max-md:h-11 max-md:text-base md:text-[13.5px]'
-const WAIT = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
 // The text of a request that failed can hold the address, so it is never shown.
 const NO_CHECK = "Hybro couldn't check this address. Try again."
 
@@ -51,7 +50,7 @@ export function AddAgentDialog({ onClose, returnFocus }: { onClose: () => void; 
   }
   // The lists here, and Chat's own.
   const refreshLists = () => {
-    void queryClient.invalidateQueries({ queryKey: ['networks'] })
+    void queryClient.invalidateQueries({ queryKey: ['directory'] })
     void queryClient.invalidateQueries({ queryKey: ['agents'] })
   }
 
@@ -137,9 +136,9 @@ export function AddAgentDialog({ onClose, returnFocus }: { onClose: () => void; 
         {error ? <p role="alert" className="text-[13px] text-status-error">{error}</p> : null}
         {good ? <ConnectionTest url={found.url} card={found.card} /> : null}
 
-        <DialogFooter className="flex-row justify-end">
-          <Button variant="secondary" size="console" className={WAIT} aria-disabled={busy === 'add'} onClick={() => { if (busy !== 'add') onClose() }}>Cancel</Button>
-          <Button type="submit" form={form} size="console" className={WAIT} aria-disabled={busy !== null}>
+        <DialogFooter>
+          <Button variant="secondary" size="console" aria-disabled={busy === 'add'} onClick={() => { if (busy !== 'add') onClose() }}>Cancel</Button>
+          <Button type="submit" form={form} size="console" aria-disabled={busy !== null}>
             {busy === 'check' || busy === 'add' ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
             {good ? 'Add agent' : found ? 'Check again' : 'Check address'}
           </Button>
@@ -200,7 +199,7 @@ function ConnectionTest({ url, card }: { url: string; card: AgentCard }) {
           <label htmlFor={id} className="text-[13px]">Test message</label>
           <div className="flex gap-2">
             <Input id={id} value={message} maxLength={10_000} autoComplete="off" onChange={event => setMessage(event.target.value)} aria-describedby={`${id}-help`} className={INPUT} />
-            <Button type="submit" variant="secondary" size="console" aria-label="Send test message" className={`h-9 ${WAIT}`} aria-disabled={sending || !message.trim()}>
+            <Button type="submit" variant="secondary" size="console" aria-label="Send test message" className="h-9" aria-disabled={sending || !message.trim()}>
               {sending ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}Send
             </Button>
           </div>
@@ -257,7 +256,7 @@ function LocalAgents({ searching, disabled, onSearching, onSearched, onAdded }: 
     <div className="flex flex-col gap-2 border-t pt-4 text-[13px]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-muted-foreground">Does it run on this computer?</span>
-        <Button variant="secondary" size="console" className={WAIT} aria-disabled={disabled} onClick={() => { void search() }}>
+        <Button variant="secondary" size="console" aria-disabled={disabled} onClick={() => { void search() }}>
           {searching ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}Find local agents
         </Button>
       </div>

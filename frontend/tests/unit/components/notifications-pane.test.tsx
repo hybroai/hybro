@@ -18,6 +18,7 @@ vi.mock('next/link', () => ({
 }))
 vi.mock('sonner', () => ({ toast }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'u' } }), useAuth: () => ({ getToken: async () => null }) }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => ({ directory: [{ id: 'deploy', name: 'Deploy Agent', icon: 'https://icons.example/own.png' }] }) }))
 vi.mock('@/lib/api/session', () => ({
   listSessions: api.listSessions, getSessionRecord: api.getSessionRecord, getSessionSteps: api.getSessionSteps, answerSessionQuestion: api.answerSessionQuestion,
 }))
@@ -178,6 +179,7 @@ describe('the bell and the pane', () => {
     expect(cards()).toEqual(['Release checkout', 'Restart staging', 'Draft release notes'])
     expect(within(pane()).getAllByRole('heading', { level: 3 }).map(item => item.textContent)).toEqual(['Approvals', 'Questions from your chats'])
     expect(card('Release checkout')).toHaveTextContent('GitHub Actions, 1 min ago')
+    expect(card('Release checkout').querySelector('img[crossorigin]')).toHaveAttribute('src', 'https://icons.example/own.png')
     expect(card('Release checkout')).toHaveTextContent('Allow s2-0?')
     expect(card('Release checkout')).toHaveTextContent('Prompt of s2')
     expect(within(card('Release checkout')).getByRole('link', { name: 'View session' })).toHaveAttribute('href', '/sessions/s2?message=s2-0')
@@ -237,7 +239,7 @@ describe('the bell and the pane', () => {
 
   it('closes on a new page', async () => {
     const view = await open()
-    nav.pathname = '/rules'
+    nav.pathname = '/permissions'
     view.rerender(app())
     expect(screen.queryByRole('dialog')).toBeNull()
   })
@@ -261,7 +263,7 @@ describe('the bell and the pane', () => {
 describe('a held message', () => {
   it.each([
     ['Approve', 'approve', 'You approved this message.'],
-    ['Refuse', 'refuse', 'You refused this message.'],
+    ['Reject', 'refuse', 'You rejected this message.'],
   ])('is answered with %s, and stays with its result', async (name, answer, result) => {
     sessions = [session('s1', 'Release', 1), session('s2', 'Restart', 2)]
     await open()
@@ -272,7 +274,7 @@ describe('a held message', () => {
     await pass(0)
     expect(api.answerSessionQuestion.mock.calls.map(call => call.slice(0, 3))).toEqual([['s1', 'rule-s1-0', answer]])
     expect(within(card('Release')).getByRole('status')).toHaveTextContent(result)
-    expect(within(card('Release')).queryByRole('button', { name: /Approve|Refuse/ })).toBeNull()
+    expect(within(card('Release')).queryByRole('button', { name: /Approve|Reject/ })).toBeNull()
     expect(pane()).toHaveFocus()
     expect(bell()).toHaveAccessibleName('Notifications, 1 waiting')
     await poll()
@@ -656,7 +658,7 @@ describe('a question from a chat', () => {
 })
 
 describe('what the pane opened with', () => {
-  const buttons = () => within(pane()).getAllByRole('button', { name: /Approve|Refuse|Send|Reject/ })
+  const buttons = () => within(pane()).getAllByRole('button', { name: /Approve|Send|Reject/ })
 
   it('stays in its place over every read: one ends, one comes, the order changes', async () => {
     sessions = [session('s1', 'One', 1), session('s2', 'Two', 2), session('s3', 'Three', 3)]
@@ -913,7 +915,7 @@ describe('Show more', () => {
     })
     fireEvent.click(approve('One'))
     await click()
-    fireEvent.click(within(card('One')).getByRole('button', { name: 'Refuse' }))
+    fireEvent.click(within(card('One')).getByRole('button', { name: 'Reject' }))
     for (const answer of arrive) {
       answer()
       await pass(0)

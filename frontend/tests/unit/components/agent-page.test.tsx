@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { iconBeside } from '../../utils/own-icon'
 import userEvent from '@testing-library/user-event'
 import { ApiError } from '@/lib/api-client'
 import { rangeStart } from '@/lib/session-list-state'
 import { createAgent } from '../../fixtures'
 
 const nav = vi.hoisted(() => ({ query: '', replace: vi.fn(), push: vi.fn() }))
-const data = vi.hoisted(() => ({ networks: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, list: {} as Record<string, unknown>, filters: [] as unknown[] }))
+const data = vi.hoisted(() => ({ directory: {} as Record<string, unknown>, usage: {} as Record<string, unknown>, list: {} as Record<string, unknown>, filters: [] as unknown[] }))
 const api = vi.hoisted(() => ({ getAgent: vi.fn(), deleteAgent: vi.fn() }))
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(nav.query),
@@ -16,7 +17,7 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('@/lib/auth', () => ({ useUser: () => ({ user: { id: 'owner' }, isLoaded: true, isSignedIn: true }) }))
 vi.mock('@/lib/api/agent', () => api)
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => data.networks }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => data.directory }))
 vi.mock('@/hooks/useSessionUsage', () => ({ useSessionUsage: () => data.usage }))
 vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: { rules: [] }, isError: false, retry: vi.fn() }) }))
 vi.mock('@/hooks/useSessions', () => ({
@@ -33,7 +34,7 @@ import { useRoomUiStore } from '@/stores/room-ui-store'
 
 const NOW = Date.parse('2026-10-15T10:00:00Z')
 const AGENT = createAgent({
-  agent_id: 't', name: 'Test Agent', description: 'Runs tests.', provider_id: 'owner', source: 'cloud', documentation_url: 'https://docs.example.com',
+  agent_id: 't', name: 'Test Agent', description: 'Runs tests.', icon_url: 'https://icons.example/own.png', provider_id: 'owner', source: 'cloud', documentation_url: 'https://docs.example.com',
   skills: [
     { id: '1', name: 'Run browser tests', description: 'Clicks through the app.', tags: ['x'], examples: ['Test the login page.', 'Second example'] },
     { id: '2', name: 'Run unit tests', description: '', tags: [], examples: [] },
@@ -46,6 +47,12 @@ const session = (id: string, title: string, at: string) => ({
 
 let client: QueryClient
 const page = () => <QueryClientProvider client={client}><AgentPage agentId="t" /></QueryClientProvider>
+const menu = () => screen.queryByRole('button', { name: 'Actions for Test Agent' })
+/** Opens the menu of the page and gives back what it offers. */
+async function openMenu() {
+  await userEvent.click(await screen.findByRole('button', { name: 'Actions for Test Agent' }))
+  return screen.getAllByRole('menuitem').map(item => item.textContent)
+}
 const card = (name: string) => screen.getByRole('region', { name })
 
 function setUsage(more: Record<string, unknown> = {}) {
@@ -58,7 +65,7 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   nav.query = ''
   data.filters = []
-  data.networks = { records: undefined, networks: [{ group_id: 'g/1', name: 'Engineering', agents: ['t'] }], groupsLoaded: true, agentsError: null, refreshAgents: vi.fn() }
+  data.directory = { records: undefined, groups: [{ group_id: 'g/1', name: 'Engineering', agents: ['t'] }], groupsLoaded: true, agentsError: null, refreshAgents: vi.fn() }
   data.list = {
     sessions: [session('old', 'Older', '2026-10-14T10:00:00Z'), session('new', 'Release checkout', '2026-10-15T09:59:00Z')], total: 46,
     data: {}, dataUpdatedAt: NOW, isPending: false, isError: false, hasNextPage: false, refetch: vi.fn(), showMore: vi.fn(),
@@ -72,6 +79,12 @@ afterEach(() => {
 })
 
 describe('AgentPage', () => {
+  it('shows the icon of the agent', async () => {
+    render(page())
+    await screen.findByRole('heading', { level: 1, name: 'Test Agent' })
+    expect(iconBeside('Test Agent')).toBe('https://icons.example/own.png')
+  })
+
   it('shows the agent, its figures, what it can do and its details', async () => {
     render(page())
     expect(await screen.findByRole('heading', { level: 1, name: 'Test Agent' })).toBeInTheDocument()
@@ -93,8 +106,8 @@ describe('AgentPage', () => {
     expect(screen.getByText('Clicks through the app.')).toBeInTheDocument()
     expect(screen.queryByText('Second example')).toBeNull()
     const headings = screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)
-    expect(headings.slice(headings.indexOf('What it can do'))).toEqual(['What it can do', 'Rule', 'Technical details'])
-    expect(screen.getByRole('link', { name: 'Add a rule' })).toHaveAttribute('href', '/rules?add=t')
+    expect(headings.slice(headings.indexOf('What it can do'))).toEqual(['What it can do', 'Permission', 'Technical details'])
+    expect(screen.getByRole('link', { name: 'Add a permission' })).toHaveAttribute('href', '/permissions?add=t')
     expect(screen.getByText('Agent ID').nextElementSibling).toHaveTextContent('t')
     expect(screen.getByText('Version').nextElementSibling).toHaveTextContent('1.0.0')
     expect(screen.getByRole('button', { name: 'Show address' })).toBeInTheDocument()
@@ -102,7 +115,8 @@ describe('AgentPage', () => {
 
   it('starts a chat, plain or with an example', async () => {
     render(page())
-    await userEvent.click(await screen.findByRole('button', { name: 'Chat' }))
+    expect(await openMenu()).toEqual(['Chat', 'Delete'])
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Chat' }))
     expect(useRoomUiStore.getState().pendingChatHandoff).toEqual({ draft: '', seedAgents: [AGENT] })
     await userEvent.click(screen.getByRole('button', { name: 'Test the login page.' }))
     expect(useRoomUiStore.getState().pendingChatHandoff).toEqual({ draft: 'Test the login page.', seedAgents: [AGENT] })
@@ -145,7 +159,7 @@ describe('AgentPage', () => {
 
   it('shows the copy of the list while the agent is asked', () => {
     api.getAgent.mockImplementation(() => new Promise(() => {}))
-    data.networks.records = [AGENT]
+    data.directory.records = [AGENT]
     render(page())
     expect(screen.getByRole('heading', { level: 1, name: 'Test Agent' })).toBeInTheDocument()
   })
@@ -156,7 +170,8 @@ describe('AgentPage', () => {
     api.getAgent.mockResolvedValue({ success: true, agent: { ...AGENT, status, inactive_reason: reason } })
     render(page())
     expect(await screen.findByText(label)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Chat' })).toBeNull()
+    expect(await openMenu()).toEqual(['Delete'])
+    await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('button', { name: 'Test the login page.' })).toBeNull()
     expect(screen.queryByText('Pick an example to try it in a chat.')).toBeNull()
     expect(screen.queryAllByRole('link', { name: 'Settings, Model provider' })).toHaveLength(reason ? 1 : 0)
@@ -164,11 +179,11 @@ describe('AgentPage', () => {
 
   it.each([
     ['an answer without it', () => api.getAgent.mockResolvedValue({ success: false, status_code: 404 })],
-    ['the copy of a removed one', () => api.getAgent.mockResolvedValue({ success: true, agent: { ...AGENT, status: 'deleted' } })],
+    ['the copy of a deleted one', () => api.getAgent.mockResolvedValue({ success: true, agent: { ...AGENT, status: 'deleted' } })],
     ['a 404', () => api.getAgent.mockRejectedValue(new ApiError(404, 'x'))],
   ])('says that it is gone after %s', async (_, set) => {
     set()
-    data.networks.records = [AGENT]
+    data.directory.records = [AGENT]
     render(page())
     expect(await screen.findByText("This agent isn't here anymore.")).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'All agents' })).toHaveAttribute('href', '/agents')
@@ -186,13 +201,32 @@ describe('AgentPage', () => {
 
   it.each([
     ['another owner', { provider_id: 'other' }], ['a local agent', { source: 'local' }], ['a bundled agent', { source: 'bundled' }],
-  ] as const)('cannot remove %s', async (_, more) => {
+  ] as const)('cannot delete %s', async (_, more) => {
     api.getAgent.mockResolvedValue({ success: true, agent: { ...AGENT, ...more } })
     render(page())
     await screen.findByRole('heading', { level: 1 })
-    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
-    expect(screen.queryAllByText('Hybro removes a local agent by itself after it has been stopped for a while.'))
+    expect(await openMenu()).toEqual(['Chat'])
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryAllByText('Hybro deletes a local agent by itself after it has been stopped for a while.'))
       .toHaveLength('source' in more && more.source === 'local' ? 1 : 0)
+  })
+
+  it('has no menu when there is nothing in it', async () => {
+    api.getAgent.mockResolvedValue({ success: true, agent: { ...AGENT, source: 'local', status: 'inactive' } })
+    render(page())
+    await screen.findByRole('heading', { level: 1 })
+    expect(menu()).toBeNull()
+  })
+
+  it('gives the focus back to the menu when nothing is deleted', async () => {
+    render(page())
+    await openMenu()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(menu()).toHaveFocus())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(api.deleteAgent).not.toHaveBeenCalled()
   })
 
   it('takes no link that is not http', async () => {
@@ -202,22 +236,23 @@ describe('AgentPage', () => {
     expect(screen.queryByRole('link', { name: 'Documentation' })).toBeNull()
   })
 
-  const remove = async () => {
-    await userEvent.click(await screen.findByRole('button', { name: 'Remove' }))
-    const dialog = screen.getByRole('alertdialog', { name: 'Remove Test Agent?' })
+  const confirmDelete = async () => {
+    await openMenu()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    const dialog = screen.getByRole('alertdialog', { name: 'Delete Test Agent?' })
     expect(dialog).toHaveTextContent('Clients can no longer send messages to it. Past sessions stay.')
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
   }
 
-  it('removes it after a question, and does not read it again', async () => {
+  it('deletes it after a question, and does not read it again', async () => {
     api.deleteAgent.mockResolvedValue({ success: true })
     const invalidate = vi.spyOn(client, 'invalidateQueries')
     const { unmount } = render(page())
-    await remove()
+    await confirmDelete()
     await waitFor(() => expect(nav.replace).toHaveBeenCalledWith('/agents'))
     expect(api.deleteAgent).toHaveBeenCalledWith({ agent_id: 't' })
-    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey?.[0]).sort()).toEqual(['agents', 'networks'])
-    expect(toast.success).toHaveBeenCalledWith('Test Agent removed.')
+    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey?.[0]).sort()).toEqual(['agents', 'directory'])
+    expect(toast.success).toHaveBeenCalledWith('Test Agent deleted.')
     expect(screen.getByRole('heading', { level: 1, name: 'Test Agent' })).toBeInTheDocument()
     expect(api.getAgent).toHaveBeenCalledTimes(1)
     unmount()
@@ -229,21 +264,25 @@ describe('AgentPage', () => {
     api.deleteAgent.mockImplementation(() => new Promise(resolve => { done = resolve }))
     const invalidate = vi.spyOn(client, 'invalidateQueries')
     const { unmount } = render(page())
-    await remove()
+    await confirmDelete()
+    // No second one while it runs.
+    await openMenu()
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toHaveAttribute('aria-disabled', 'true')
     unmount()
     done({ success: true })
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Test Agent removed.'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Test Agent deleted.'))
     expect(invalidate).toHaveBeenCalledTimes(2)
     expect(nav.replace).not.toHaveBeenCalled()
     await waitFor(() => expect(client.getQueryData(['agent', 't'])).toBeUndefined())
   })
 
-  it('stays when it cannot be removed', async () => {
+  it('stays when it cannot be deleted', async () => {
     api.deleteAgent.mockResolvedValue({ success: false, error: 'secret' })
     render(page())
-    await remove()
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The agent couldn't be removed. Try again."))
+    await confirmDelete()
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The agent couldn't be deleted. Try again."))
     expect(nav.replace).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Remove' })).toBeEnabled()
+    expect(await openMenu()).toEqual(['Chat', 'Delete'])
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).not.toHaveAttribute('aria-disabled')
   })
 })

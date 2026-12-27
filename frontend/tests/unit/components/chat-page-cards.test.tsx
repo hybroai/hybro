@@ -189,7 +189,7 @@ describe("Chat page — Use Case Cards integration", () => {
     await waitFor(() => {
       expect(screen.getByText("Travel Planner")).toBeDefined()
       expect(screen.getByText("Story & Image Creator")).toBeDefined()
-      expect(screen.getByText("Featured Use Cases")).toBeDefined()
+      expect(screen.getByText("Featured use cases")).toBeDefined()
     })
     expect(screen.queryByText("Creator Discovery & Export")).toBeNull()
   })

@@ -52,7 +52,7 @@ function answer(route: Route, state: Store) {
   return route.fulfill({ status: request.method() === 'POST' ? 201 : 200, json: stored })
 }
 
-async function open(page: Page, state: Store, path = '/rules') {
+async function open(page: Page, state: Store, path = '/permissions') {
   await mockApi(page, {
     'agent/getAllAgents': { success: true, agents: AGENTS },
     'agent/getAgent/me': { success: true, agents: [] },
@@ -66,8 +66,8 @@ async function open(page: Page, state: Store, path = '/rules') {
   await page.goto(path)
 }
 const answerFor = (page: Page, who: string) => page.getByRole('combobox', { name: `Answer for ${who}`, exact: true })
-const switchFor = (page: Page, who: string) => page.getByRole('switch', { name: `Rule for ${who}`, exact: true })
-const names = (page: Page) => page.getByRole('table', { name: 'Rules' }).locator('tbody tr td:first-child [title]').allTextContents()
+const switchFor = (page: Page, who: string) => page.getByRole('switch', { name: `Permission for ${who}`, exact: true })
+const names = (page: Page) => page.getByRole('table', { name: 'Permissions' }).locator('tbody tr td:first-child [title]').allTextContents()
 
 test('an answer, a switch and a delete are stored, and the page says so', async ({ page }) => {
   const state = store(RULES)
@@ -82,10 +82,10 @@ test('an answer, a switch and a delete are stored, and the page says so', async 
   await expect(switchFor(page, 'Deploy Agent')).toBeFocused()
 
   await page.getByRole('row').filter({ hasText: 'Billing Agent' }).hover()
-  await page.getByRole('button', { name: 'Delete the rule for Billing Agent' }).click()
+  await page.getByRole('button', { name: 'Delete the permission for Billing Agent' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
-  await expect(page.getByText('Rule deleted.')).toBeVisible()
-  await expect(page.getByRole('heading', { level: 1, name: 'Rules' })).toBeFocused()
+  await expect(page.getByText('Permission deleted.')).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Permissions' })).toBeFocused()
   expect(state.requests).toEqual(['PUT r1', 'PUT r1', 'DELETE r2'])
   expect(state.rules).toEqual([{ ...RULES[0], answer: 'deny', enabled: false }, RULES[2], RULES[3]])
 })
@@ -93,16 +93,16 @@ test('an answer, a switch and a delete are stored, and the page says so', async 
 test('a rule is added from the page of an agent, above the one for every other agent', async ({ page }) => {
   const state = store(RULES)
   await open(page, state, '/agents/docs')
-  const section = page.getByRole('region', { name: 'Rule' })
-  await expect(section).toContainText('It has no rule of its own. Hybro lets every message through, as for every other agent.')
-  await section.getByRole('link', { name: 'Add a rule' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Add rule' })
+  const section = page.getByRole('region', { name: 'Permission' })
+  await expect(section).toContainText('It has no permission of its own. Hybro lets every message through, as for every other agent.')
+  await section.getByRole('link', { name: 'Add a permission' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add permission' })
   await expect(dialog.getByLabel('When a message goes to')).toHaveValue('docs')
   await dialog.getByLabel('Hybro should').selectOption('Deny')
-  await dialog.getByRole('button', { name: 'Add rule' }).click()
+  await dialog.getByRole('button', { name: 'Add permission' }).click()
   await expect(page.getByText('Hybro now denies every message to Docs Agent.')).toBeVisible()
   await expect(dialog).toHaveCount(0)
-  await expect(page).toHaveURL(/\/rules$/)
+  await expect(page).toHaveURL(/\/permissions$/)
   expect(state.rules.map(item => [item.agent_id, item.answer, item.enabled])).toEqual([
     ['deploy', 'ask', true], ['billing', 'deny', true], ['long', 'ask', false], ['docs', 'deny', true], [null, 'allow', true],
   ])
@@ -113,9 +113,9 @@ test('a rule is added from the page of an agent, above the one for every other a
 test('an add that stops at the order leaves a rule that is off, and its switch does the rest', async ({ page }) => {
   const state = store(RULES)
   state.refuse = request => (request === 'PUT order' ? 409 : undefined)
-  await open(page, state, '/rules?add=docs')
-  await page.getByRole('dialog').getByRole('button', { name: 'Add rule' }).click()
-  await expect(page.getByRole('main').getByRole('alert')).toHaveText('Your rules were changed somewhere else. Look at them again before you change one.')
+  await open(page, state, '/permissions?add=docs')
+  await page.getByRole('dialog').getByRole('button', { name: 'Add permission' }).click()
+  await expect(page.getByRole('main').getByRole('alert')).toHaveText('Your permissions were changed somewhere else. Look at them again before you change one.')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(switchFor(page, 'Docs Agent')).not.toBeChecked()
   state.refuse = undefined
@@ -124,16 +124,16 @@ test('an add that stops at the order leaves a rule that is off, and its switch d
   expect(state.rules.map(item => item.agent_id)).toEqual(['deploy', 'billing', 'long', 'docs', null])
 })
 
-test('rules that never apply lock the page until they are removed', async ({ page }) => {
+test('rules that never apply lock the page until they are deleted', async ({ page }) => {
   const state = store([rule('any', null, 'deny'), rule('late', 'docs', 'allow')])
   await open(page, state)
-  await expect(page.getByText('1 rule never applies. Remove it to change your rules. What Hybro answers stays the same.')).toBeVisible()
+  await expect(page.getByText('1 permission never applies. Delete it to change your permissions. What Hybro answers stays the same.')).toBeVisible()
   await expect(answerFor(page, 'every other agent')).toBeDisabled()
-  await expect(page.getByRole('button', { name: 'Add rule' })).toBeDisabled()
-  await page.getByRole('button', { name: 'Remove 1 rule' }).click()
+  await expect(page.getByRole('button', { name: 'Add permission' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Delete 1 permission' }).click()
   await expect(page.getByRole('alertdialog')).toContainText('Docs Agent: Allow')
-  await page.getByRole('button', { name: 'Remove', exact: true }).click()
-  await expect(page.getByText('1 rule removed.')).toBeVisible()
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.getByText('1 permission deleted.')).toBeVisible()
   await expect(answerFor(page, 'every other agent')).toBeEnabled()
   expect(state.rules.map(item => item.rule_id)).toEqual(['any'])
 })
@@ -148,15 +148,15 @@ test('a change on a page that is behind another one is not sent', async ({ page,
   await expect(page.getByText('Messages to Billing Agent now go through without asking you.')).toBeVisible()
 
   // Set by script, so that the page is not brought to the front, which would read the rules again.
-  await other.getByRole('switch', { name: 'Rule for Billing Agent' }).evaluate((element: HTMLElement) => element.click())
-  await expect(other.getByRole('main').getByRole('alert')).toHaveText('Your rules were changed somewhere else. Look at them again before you change one.')
+  await other.getByRole('switch', { name: 'Permission for Billing Agent' }).evaluate((element: HTMLElement) => element.click())
+  await expect(other.getByRole('main').getByRole('alert')).toHaveText('Your permissions were changed somewhere else. Look at them again before you change one.')
   await expect(answerFor(other, 'Billing Agent')).toHaveValue('allow')
   expect(state.requests).toEqual(['PUT r2'])
 })
 
 test('the figures of a rule open its sessions', async ({ page }) => {
   await open(page, store(RULES))
-  await page.getByRole('link', { name: 'Deploy Agent, 12 asked, 2 waiting, 1 refused. Open the sessions' }).click()
+  await page.getByRole('link', { name: 'Deploy Agent, 12 asked, 2 waiting, 1 rejected. Open the sessions' }).click()
   await expect(page).toHaveURL(/\/sessions\?(?=.*rule=r1)(?=.*updated=30d)/)
 })
 
@@ -166,11 +166,11 @@ for (const theme of ['light', 'dark'] as const) {
       await page.addInitScript(value => localStorage.setItem('theme', value), theme)
       await page.setViewportSize({ width, height: 900 })
       await open(page, store([...RULES.slice(0, 3), rule('r5', 'gone-agent-with-a-long-id-of-its-own', 'ask', false), RULES[3]]))
-      await expect(page.getByText('Removed agent')).toBeVisible()
+      await expect(page.getByText('Deleted agent')).toBeVisible()
       await expect(page.getByRole('link', { name: /^Deploy Agent, 12 asked/ })).toBeVisible()
       await expect(page.locator('html')).toHaveClass(new RegExp(`(^| )${theme}( |$)`))
       await stopAnimations(page)
-      const measured = await page.getByRole('table', { name: 'Rules' }).evaluate(table => {
+      const measured = await page.getByRole('table', { name: 'Permissions' }).evaluate(table => {
         const shown = (element: Element) => element.getClientRects().length > 0
         const rows = [...table.querySelectorAll('tbody tr')]
         return {
@@ -197,7 +197,7 @@ for (const theme of ['light', 'dark'] as const) {
       expect(measured.name).toBeGreaterThan(100)
       expect(measured.outside).toBe(0)
       expect(measured.tight).toBe(0)
-      expect(measured.state).toEqual([1, 0, 0, 1, 0])
+      expect(measured.state).toEqual([1, 0, 1, 0, 0])
       expect(measured.figures).toBe(1)
       await testInfo.attach('page', { body: await page.screenshot(), contentType: 'image/png' })
     })

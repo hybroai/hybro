@@ -2,7 +2,8 @@
 
 import { useRef, useState, type Ref } from 'react'
 import Link from 'next/link'
-import { Ban, Ellipsis, Pencil, RefreshCw } from 'lucide-react'
+import { Ban, Pencil, RefreshCw } from 'lucide-react'
+import { ActionsMenu } from '@/components/actions-menu'
 import { AgentAvatar } from '@/components/agents/agent-avatar'
 import { programOf, ProgramSetup } from '@/components/connect/program-setup'
 import { useCopy } from '@/components/connect/use-copy'
@@ -12,8 +13,7 @@ import { LoadError } from '@/components/load-error'
 import { PageSection, PageShell } from '@/components/page-shell'
 import { SessionsTable } from '@/components/sessions/sessions-table'
 import { StatusIndicator } from '@/components/status-indicator'
-import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useClients } from '@/hooks/useClients'
 import { usePageTab } from '@/hooks/usePageTab'
@@ -32,20 +32,15 @@ const PARENT = { name: 'Clients', href: routes.clients }
 
 function ClientMenu({ button, client, onAction }: { button: Ref<HTMLButtonElement>; client: ClientView; onAction: (action: ClientAction) => void }) {
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button ref={button} variant="ghost" size="iconSm" aria-label={`Actions for ${client.name}`} className="max-md:size-11 [&_svg]:size-[18px]"><Ellipsis aria-hidden="true" /></Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-[150px]">
-        <DropdownMenuItem onSelect={() => onAction('rename')}><Pencil aria-hidden="true" />Rename</DropdownMenuItem>
-        {client.has_token ? (
-          <>
-            <DropdownMenuItem onSelect={() => onAction('rotate')}><RefreshCw aria-hidden="true" />Rotate token</DropdownMenuItem>
-            <DropdownMenuItem variant="destructive" onSelect={() => onAction('revoke')}><Ban aria-hidden="true" />Revoke</DropdownMenuItem>
-          </>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <ActionsMenu button={button} name={client.name}>
+      <DropdownMenuItem onSelect={() => onAction('rename')}><Pencil aria-hidden="true" />Rename</DropdownMenuItem>
+      {client.has_token ? (
+        <>
+          <DropdownMenuItem onSelect={() => onAction('rotate')}><RefreshCw aria-hidden="true" />Rotate token</DropdownMenuItem>
+          <DropdownMenuItem variant="destructive" onSelect={() => onAction('revoke')}><Ban aria-hidden="true" />Revoke</DropdownMenuItem>
+        </>
+      ) : null}
+    </ActionsMenu>
   )
 }
 
@@ -55,7 +50,7 @@ function AgentRow({ usage: { agent_id: id, sessions, last_session_at: last }, ag
   const name = 'min-w-0 flex-1 truncate text-[13px] text-muted-foreground'
   return (
     <li className="group relative flex min-h-[47px] items-center gap-[11px] py-2 text-[13.5px]">
-      <AgentAvatar agentId={id} />
+      <AgentAvatar agentId={id} icon={agent?.icon} />
       {!agent ? <span className="flex-1"><Skeleton className="h-5 w-32" /></span>
         : agent.gone ? <span className={name}>{agent.name}</span>
           // The link covers the whole row.

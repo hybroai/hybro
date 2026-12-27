@@ -57,22 +57,23 @@ describe('PortalSidebar', () => {
     const work = screen.getByRole('list', { name: 'Work' })
     const manage = screen.getByRole('list', { name: 'Manage' })
     expect(names(work)).toEqual(['Sessions', 'Chat'])
-    expect(names(manage)).toEqual(['Agents', 'Clients', 'Rules', 'Settings'])
+    expect(names(manage)).toEqual(['Agents', 'Clients', 'Permissions', 'Settings'])
     expect(within(menu()).getAllByRole('link').slice(0, 7).map(item => item.getAttribute('href'))).toEqual([
-      '/', '/sessions', '/chat', '/agents', '/clients', '/rules', '/settings/model-provider',
+      '/', '/sessions', '/chat', '/agents', '/clients', '/permissions', '/settings/model-provider',
     ])
-    expect(link('Rules')).not.toHaveAttribute('data-keeps-scroll')
+    expect(link('Permissions')).not.toHaveAttribute('data-keeps-scroll')
   })
 
   it.each([
     ['/', 'Overview'],
     ['/sessions/session-1', 'Sessions'],
     ['/chat', 'New chat'],
-    ['/rules', 'Rules'],
+    ['/permissions', 'Permissions'],
     ['/settings/configuration', 'General'],
   ])('at %s marks only %s', (pathname, name) => {
     openAt(pathname)
     expect(current()).toEqual([name])
+    expect(within(menu()).getAllByRole('link').filter(item => item.classList.contains('text-brand')).map(item => item.textContent)).toEqual([name])
   })
 
   it('marks nothing at a page without an entry', () => {
@@ -109,7 +110,7 @@ describe('Clients in the menu', () => {
     openAt(pathname)
     const entries = within(screen.getByRole('list', { name: 'Manage' })).getAllByRole('link')
     expect(entries.map(item => [item.textContent, item.getAttribute('href')])).toEqual([
-      ['Agents', '/agents'], ['Clients', '/clients'], ['Clients', '/clients'], ['Connect', '/connect'], ['Rules', '/rules'], ['Settings', '/settings/model-provider'],
+      ['Agents', '/agents'], ['Clients', '/clients'], ['Clients', '/clients'], ['Connect', '/connect'], ['Permissions', '/permissions'], ['Settings', '/settings/model-provider'],
     ])
     expect(entries.map(item => item.getAttribute('aria-current'))).toEqual(name === 'Clients' ? [null, null, 'page', null, null, null] : [null, null, null, 'page', null, null])
   })
@@ -117,7 +118,7 @@ describe('Clients in the menu', () => {
 
 describe('Settings in the menu', () => {
   it('opens from another page like a link', () => {
-    const goTo = openAt('/rules')
+    const goTo = openAt('/permissions')
     expect(link('Settings')).toHaveAttribute('aria-expanded', 'false')
     expect(click(link('Settings'))).toBe(false)
     goTo('/settings/model-provider')
@@ -142,11 +143,11 @@ describe('Settings in the menu', () => {
   })
 
   it('marks the link that only folds here, so a page with unsaved changes does not ask', () => {
-    const goTo = openAt('/rules')
+    const goTo = openAt('/permissions')
     expect(link('Settings')).not.toHaveAttribute('data-stays')
     goTo('/settings/configuration')
     expect(link('Settings')).toHaveAttribute('data-stays')
-    for (const name of ['General', 'System', 'Rules', 'Chat']) expect(link(name)).not.toHaveAttribute('data-stays')
+    for (const name of ['General', 'System', 'Permissions', 'Chat']) expect(link(name)).not.toHaveAttribute('data-stays')
     click(link('Settings'))
     expect(link('Settings')).toHaveAttribute('data-stays')
   })
@@ -154,7 +155,7 @@ describe('Settings in the menu', () => {
   it('leaves a click with a modifier key to the browser', () => {
     openAt('/settings/system')
     expect(click(link('Settings'), { metaKey: true })).toBe(false)
-    expect(click(link('Rules'), { ctrlKey: true })).toBe(false)
+    expect(click(link('Permissions'), { ctrlKey: true })).toBe(false)
     expect(current()).toEqual(['System'])
     expect(onClose).not.toHaveBeenCalled()
   })
@@ -166,7 +167,7 @@ describe("Chat's own menu", () => {
     expect(screen.getByRole('button', { name: 'Back to the main menu' })).toBeInTheDocument()
     expect(link('New chat')).toHaveAttribute('href', '/chat')
     expect(screen.getByRole('region', { name: 'History' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Rules' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Permissions' })).toBeNull()
     expect(current()).toEqual(marked)
     expect(document.body).toHaveFocus()
   })
@@ -177,14 +178,14 @@ describe("Chat's own menu", () => {
     expect(current()).toEqual(['Chat'])
     expect(link('Chat')).toHaveFocus()
     expect(link('Chat')).not.toHaveAttribute('aria-expanded')
-    expect(link('Rules')).toBeInTheDocument()
+    expect(link('Permissions')).toBeInTheDocument()
 
     expect(click(link('Chat'))).toBe(true)
     expect(screen.getByRole('button', { name: 'Back to the main menu' })).toHaveFocus()
   })
 
   it('takes the focus once the page after a click on Chat is there', () => {
-    const goTo = openAt('/rules')
+    const goTo = openAt('/permissions')
     expect(click(link('Chat'))).toBe(false)
     goTo('/chat')
     expect(screen.getByRole('button', { name: 'Back to the main menu' })).toHaveFocus()
@@ -194,7 +195,7 @@ describe("Chat's own menu", () => {
 describe('closing the phone menu', () => {
   it('closes after a page, New chat and an older chat', () => {
     const goTo = openAt('/')
-    click(link('Rules'))
+    click(link('Permissions'))
     expect(onClose).toHaveBeenCalledTimes(1)
     goTo('/chat')
     click(link('New chat'))

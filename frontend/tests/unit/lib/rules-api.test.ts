@@ -71,12 +71,12 @@ describe('rule API client', () => {
   })
 
   it('shows fixed text for each refusal, never the backend message', () => {
-    const changed = 'Your rules were changed somewhere else. Look at them again before you change one.'
+    const changed = 'Your permissions were changed somewhere else. Look at them again before you change one.'
     const unfinished = 'Hybro could not finish this. The list shows what is stored now.'
     expect(ruleErrorMessage(refusal(404, 'rule_not_found'))).toBe(changed)
     expect(ruleErrorMessage(refusal(409, 'rule_order_mismatch'))).toBe(changed)
-    expect(ruleErrorMessage(refusal(409, 'rule_limit_reached'))).toBe('Hybro holds 100 rules at most. Delete one to add another.')
-    expect(ruleErrorMessage(refusal(503, 'rules_unavailable'))).toBe('Rules are unavailable right now. Try again.')
+    expect(ruleErrorMessage(refusal(409, 'rule_limit_reached'))).toBe('Hybro holds 100 permissions at most. Delete one to add another.')
+    expect(ruleErrorMessage(refusal(503, 'rules_unavailable'))).toBe('Permissions are unavailable right now. Try again.')
     expect(ruleErrorMessage(refusal(422, 'invalid_request', { fields: ['answer'] }))).toBe(unfinished)
     expect(ruleErrorMessage(new ApiError(500, 'boom'))).toBe(unfinished)
     expect(ruleErrorMessage(new Error('network'))).toBe(unfinished)

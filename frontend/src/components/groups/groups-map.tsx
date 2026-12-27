@@ -50,7 +50,7 @@ export function GroupsMap({ groups, agents, selected, onSelect, sidePane }: {
       return { key: keyOf({ kind: 'agent', id: agent.agent_id }), name: agentName(agent), label: `${agentName(agent)}, agent${offline ? ', offline' : ''}`, group: false, offline }
     }),
   ], [groups, agents])
-  // A removed agent has no ball.
+  // A deleted agent has no ball.
   const lines = useMemo(() => groups.flatMap(({ group, members }) => members.filter(({ row }) => row).map(({ id }) => (
     { from: keyOf({ kind: 'group', id: group.group_id }), to: keyOf({ kind: 'agent', id }) }
   ))), [groups])

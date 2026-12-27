@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useCachedAgentCatalog } from '@/hooks/room/useAgentCatalog'
 import type { AgentDisplayProps } from '@/lib/selectors/conversation-types'
-import { AgentIcon } from '@/components/agent-icon'
+import { AgentAvatar } from '@/components/agents/agent-avatar'
 import { AgentSourceBadge } from '@/components/agent-source-badge'
 import { StatusIndicator } from '@/components/status-indicator'
 import { cn } from '@/lib/utils'
@@ -40,28 +40,6 @@ function useAgentFromCatalog(agentId: string | undefined, agentName: string): Ag
   return matchingAgents?.length === 1 ? matchingAgents[0] : undefined
 }
 
-function AgentAvatar({
-  avatarId,
-  iconUrl,
-  isRunning,
-  compact,
-}: {
-  avatarId: string
-  iconUrl?: string
-  isRunning?: boolean
-  compact?: boolean
-}) {
-  return (
-    <div className={cn('shrink-0 relative', compact ? 'w-6 h-6' : 'w-8 h-8', isRunning && 'conversation-avatar-working')}>
-      <div
-        className="w-full h-full overflow-hidden rounded-[var(--chat-input-radius)] bg-secondary"
-      >
-        <AgentIcon agentId={avatarId} icon={iconUrl} className="object-cover" />
-      </div>
-    </div>
-  )
-}
-
 export function AgentCard({
   messageId,
   agentName,
@@ -82,7 +60,6 @@ export function AgentCard({
   const avatarId = agentId ?? catalogAgent?.agent_id ?? agentName
   // Hybro's own parts are no agents with a page.
   const profileAgentId = isSystemAgent(avatarId) ? undefined : agentId ?? catalogAgent?.agent_id
-  const iconUrl = catalogAgent?.icon_url || undefined
 
   const isRunning = display.tone === 'running'
   const canOpen = interactive && !!messageId && !!onOpen
@@ -94,6 +71,11 @@ export function AgentCard({
     canOpen && !selected && 'hover:bg-accent',
     !compact && isRunning && 'conversation-card-shimmer',
   )
+  const avatar = (
+    <span className={cn('relative flex shrink-0', isRunning && 'conversation-avatar-working')}>
+      <AgentAvatar agentId={avatarId} icon={catalogAgent?.icon_url} />
+    </span>
+  )
   const content = (
     <div className={cn('relative z-[1]', canOpen && 'pointer-events-none')}>
       <div className={cn('flex items-center gap-2.5', compact && 'gap-2')}>
@@ -103,11 +85,9 @@ export function AgentCard({
             aria-label={`View ${agentName} profile`}
             className="pointer-events-auto block shrink-0 rounded-[var(--chat-input-radius)]"
           >
-            <AgentAvatar avatarId={avatarId} iconUrl={iconUrl} isRunning={isRunning} compact={compact} />
+            {avatar}
           </Link>
-        ) : (
-          <AgentAvatar avatarId={avatarId} iconUrl={iconUrl} isRunning={isRunning} compact={compact} />
-        )}
+        ) : avatar}
         {profileAgentId ? (
           <Link
             href={routes.agent(profileAgentId)}
@@ -145,7 +125,7 @@ export function AgentCard({
       </div>
       {failureDetail && (
         <p
-          className={cn('conversation-agent-failure-detail truncate text-[12px]', compact ? 'pl-8' : 'pl-[42px]')}
+          className={cn('conversation-agent-failure-detail truncate text-[12px]', compact ? 'pl-[34px]' : 'pl-9')}
           style={{ color: 'var(--conversation-danger)' }}
           title={failureDetail}
         >
@@ -153,7 +133,7 @@ export function AgentCard({
         </p>
       )}
       {!compact && taskDescription && (
-        <div className="conversation-agent-task-row flex items-start gap-1.5 pl-[42px]">
+        <div className="conversation-agent-task-row flex items-start gap-1.5 pl-9">
           <span className="text-sm leading-none mt-px shrink-0" style={{ color: 'var(--conversation-text-muted)' }}>&#x2514;</span>
           <span className="conversation-agent-task-text text-[13px] font-medium truncate" style={{ color: 'var(--conversation-text-primary)' }}>
             {taskDescription}

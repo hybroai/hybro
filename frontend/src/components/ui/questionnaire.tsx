@@ -20,22 +20,6 @@ function Questionnaire({
   )
 }
 
-function QuestionnaireProgress({
-  className,
-  ...props
-}: React.ComponentProps<typeof QuestionnairePrimitive.Progress>) {
-  return (
-    <QuestionnairePrimitive.Progress
-      data-slot="questionnaire-progress"
-      className={cn(
-        'min-h-[1lh] w-fit min-w-[14ch] font-medium text-muted-foreground tabular-nums',
-        className,
-      )}
-      {...props}
-    />
-  )
-}
-
 function QuestionnaireItem({
   className,
   ...props
@@ -60,19 +44,6 @@ function QuestionnaireTitle({
         'block w-full min-w-0 max-w-full text-pretty break-words text-base leading-6 font-medium text-foreground',
         className,
       )}
-      {...props}
-    />
-  )
-}
-
-function QuestionnaireDescription({
-  className,
-  ...props
-}: React.ComponentProps<typeof QuestionnairePrimitive.Description>) {
-  return (
-    <QuestionnairePrimitive.Description
-      data-slot="questionnaire-description"
-      className={cn('text-pretty text-muted-foreground', className)}
       {...props}
     />
   )
@@ -221,22 +192,6 @@ function QuestionnaireError({
   )
 }
 
-function QuestionnaireActions({
-  className,
-  ...props
-}: React.ComponentProps<'div'>) {
-  return (
-    <div
-      data-slot="questionnaire-actions"
-      className={cn(
-        'grid min-h-11 w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2',
-        className,
-      )}
-      {...props}
-    />
-  )
-}
-
 function QuestionnairePrevious({
   children,
   className,
@@ -259,31 +214,6 @@ function QuestionnairePrevious({
     >
       {children ?? 'Previous'}
     </QuestionnairePrimitive.Previous>
-  )
-}
-
-function QuestionnaireSkip({
-  children,
-  className,
-  size = 'default',
-  variant = 'outline',
-  ...props
-}: React.ComponentProps<typeof QuestionnairePrimitive.Skip> &
-  Pick<React.ComponentProps<typeof Button>, 'size' | 'variant'>) {
-  return (
-    <QuestionnairePrimitive.Skip
-      data-slot="questionnaire-skip"
-      data-size={size}
-      data-variant={variant}
-      className={cn(
-        buttonVariants({ size, variant }),
-        'col-start-2 row-start-1 min-h-11 justify-self-end sm:min-h-0',
-        className,
-      )}
-      {...props}
-    >
-      {children ?? 'Skip'}
-    </QuestionnairePrimitive.Skip>
   )
 }
 
@@ -339,19 +269,15 @@ function QuestionnaireSubmit({
 
 export {
   Questionnaire,
-  QuestionnaireActions,
   QuestionnaireChoice,
   QuestionnaireChoiceDescription,
   QuestionnaireChoices,
-  QuestionnaireDescription,
   QuestionnaireError,
   QuestionnaireInput,
   QuestionnaireTextarea,
   QuestionnaireItem,
   QuestionnaireNext,
   QuestionnairePrevious,
-  QuestionnaireProgress,
-  QuestionnaireSkip,
   QuestionnaireSubmit,
   QuestionnaireTitle,
 }

@@ -72,7 +72,7 @@ function Details({ row: { agent, groups, usage }, now }: { row: AgentRow; now: n
       ['Last used', usage ? <time key="used" dateTime={usage.last_session_at}>{formatAgo(usage.last_session_at, now)}</time> : NOT_USED],
     )
   }
-  rows.push(['Rule', <AgentRuleValue key="rule" agentId={agent.agent_id} />])
+  rows.push(['Permission', <AgentRuleValue key="rule" agentId={agent.agent_id} />])
   return (
     <>
       {agent.description ? <p className="wrap-anywhere">{agent.description}</p> : null}

@@ -14,19 +14,19 @@ import type {
   AgentGroupUpdateRequest
 } from '@/lib/types/agent-group'
 import type { Agent } from '@/lib/types/response'
-import { projectAgent } from '@/lib/network-agent'
+import { projectAgent } from '@/lib/agent-search'
 
-interface NetworkFormValues {
+interface GroupValues {
   name: string
   description: string
   agentIds: string[]
 }
 
-const EMPTY_NETWORKS: AgentGroup[] = []
+const EMPTY_GROUPS: AgentGroup[] = []
 const EMPTY_AGENTS: Agent[] = []
-const networksKey = (ownerId: string | undefined) => ['networks', ownerId, 'groups'] as const
+const groupsKey = (ownerId: string | undefined) => ['directory', ownerId, 'groups'] as const
 
-function isNetwork(group: AgentGroup) {
+function isUserGroup(group: AgentGroup) {
   return group.type !== 'builtin' && !isBuiltinGroup(group.group_id)
 }
 
@@ -66,14 +66,14 @@ function holds(group: AgentGroup, { group_id: _id, agents, ...fields }: AgentGro
 // Hybro often runs on this computer, so it answers when the browser reports no network.
 const ALWAYS = { networkMode: 'always' } as const
 
-export function useNetworks() {
+export function useDirectory() {
   const { userId, getToken, isLoaded, isSignedIn } = useAuth()
   const queryClient = useQueryClient()
   const enabled = isLoaded && isSignedIn && Boolean(userId)
 
   const groupsRead = (ownerId: string | undefined) => queryOptions({
     ...ALWAYS,
-    queryKey: networksKey(ownerId),
+    queryKey: groupsKey(ownerId),
     retry: false,
     queryFn: async ({ signal }) => {
       // This client has no signal parameter. Consuming the query signal still
@@ -84,7 +84,7 @@ export function useNetworks() {
       if (!response.success || !Array.isArray(response.groups) || !response.groups.every(isAgentGroup)) {
         throw new Error(response.error || 'Unable to load the groups.')
       }
-      return response.groups.filter(isNetwork)
+      return response.groups.filter(isUserGroup)
     }
   })
   // Also a group that was made in another tab.
@@ -92,7 +92,7 @@ export function useNetworks() {
 
   const discoveredQuery = useQuery({
     ...ALWAYS,
-    queryKey: ['networks', userId, 'agents', 'discovered'],
+    queryKey: ['directory', userId, 'agents', 'discovered'],
     enabled,
     retry: false,
     refetchOnMount: 'always',
@@ -108,7 +108,7 @@ export function useNetworks() {
 
   const registeredQuery = useQuery({
     ...ALWAYS,
-    queryKey: ['networks', userId, 'agents', 'registered'],
+    queryKey: ['directory', userId, 'agents', 'registered'],
     enabled,
     retry: false,
     refetchOnMount: 'always',
@@ -124,7 +124,7 @@ export function useNetworks() {
     }
   })
 
-  const stopReading = (ownerId: string) => queryClient.cancelQueries({ queryKey: networksKey(ownerId), exact: true })
+  const stopReading = (ownerId: string) => queryClient.cancelQueries({ queryKey: groupsKey(ownerId), exact: true })
   // A write that failed may have been done, with its answer lost.
   const readAgain = async (ownerId: string) => {
     await stopReading(ownerId)
@@ -134,14 +134,14 @@ export function useNetworks() {
   // made out of one group: it is read.
   const changeList = async (ownerId: string, change: (groups: AgentGroup[]) => AgentGroup[]) => {
     await stopReading(ownerId)
-    const groups = queryClient.getQueryData<AgentGroup[]>(networksKey(ownerId))
-    if (groups) queryClient.setQueryData(networksKey(ownerId), change(groups))
-    else void queryClient.invalidateQueries({ queryKey: networksKey(ownerId), exact: true })
+    const groups = queryClient.getQueryData<AgentGroup[]>(groupsKey(ownerId))
+    if (groups) queryClient.setQueryData(groupsKey(ownerId), change(groups))
+    else void queryClient.invalidateQueries({ queryKey: groupsKey(ownerId), exact: true })
   }
 
   const saveMutation = useMutation({
     ...ALWAYS,
-    scope: { id: `networks:${userId}` },
+    scope: { id: `groups:${userId}` },
     retry: false,
     onMutate: ({ ownerId }: SaveVariables) => stopReading(ownerId),
     mutationFn: async (variables: SaveVariables) => {
@@ -160,7 +160,7 @@ export function useNetworks() {
       }
     },
     onSuccess: (group, { ownerId }) => changeList(ownerId, (groups) => {
-      if (!isNetwork(group)) return groups.filter((item) => item.group_id !== group.group_id)
+      if (!isUserGroup(group)) return groups.filter((item) => item.group_id !== group.group_id)
       return groups.some((item) => item.group_id === group.group_id)
         ? groups.map((item) => (item.group_id === group.group_id ? group : item))
         : [...groups, group]
@@ -169,7 +169,7 @@ export function useNetworks() {
 
   const removeMutation = useMutation({
     ...ALWAYS,
-    scope: { id: `networks:${userId}` },
+    scope: { id: `groups:${userId}` },
     retry: false,
     onMutate: ({ ownerId }: { ownerId: string; id: string }) => stopReading(ownerId),
     mutationFn: async ({ ownerId, id }: { ownerId: string; id: string }) => {
@@ -187,7 +187,7 @@ export function useNetworks() {
     onSuccess: (_, { ownerId, id }) => changeList(ownerId, (groups) => groups.filter((group) => group.group_id !== id))
   })
 
-  const networks = groupsQuery.data ?? EMPTY_NETWORKS
+  const groups = groupsQuery.data ?? EMPTY_GROUPS
 
   // Every agent that is not deleted, running or not.
   const directory = useMemo(
@@ -205,10 +205,10 @@ export function useNetworks() {
     return userId
   }, [enabled, userId])
   const { mutateAsync: save } = saveMutation
-  const { mutateAsync: deleteNetwork } = removeMutation
+  const { mutateAsync: deleteGroup } = removeMutation
 
   const create = useCallback(
-    async (values: NetworkFormValues): Promise<AgentGroup> => {
+    async (values: GroupValues): Promise<AgentGroup> => {
       const ownerId = requireOwner()
       return save({
         ownerId,
@@ -231,9 +231,9 @@ export function useNetworks() {
 
   const remove = useCallback(
     async (id: string): Promise<void> => {
-      await deleteNetwork({ ownerId: requireOwner(), id })
+      await deleteGroup({ ownerId: requireOwner(), id })
     },
-    [deleteNetwork, requireOwner]
+    [deleteGroup, requireOwner]
   )
 
   const { refetch: refetchGroups } = groupsQuery
@@ -249,7 +249,7 @@ export function useNetworks() {
   }, [enabled, refetchGroups, refreshAgents])
 
   return {
-    networks,
+    groups,
     groupsLoaded: groupsQuery.data !== undefined,
     groupsReading: groupsQuery.isFetching,
     groupsFailed: groupsQuery.isError,

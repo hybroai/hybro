@@ -132,13 +132,13 @@ export function ModeSelector({
                   <TooltipTrigger asChild>
                     <DropdownMenuItem
                       onClick={readOnly ? undefined : () => handleModeSelect(modeKey)}
+                      aria-current={currentMode === modeKey || undefined}
                       className={cn(
                         'flex items-center gap-2.5 py-2',
-                        currentMode === modeKey && 'bg-accent',
                         readOnly && 'cursor-default',
                       )}
                     >
-                      <Icon className="h-4 w-4 text-muted-foreground" />
+                      <Icon className="h-4 w-4" />
                       <span className="font-medium">{config.label}</span>
                     </DropdownMenuItem>
                   </TooltipTrigger>

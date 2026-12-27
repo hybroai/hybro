@@ -30,7 +30,7 @@ vi.mock('@/hooks/useSessions', () => ({
   },
 }))
 vi.mock('@/hooks/useClients', () => ({ useClients: () => ({ data: { clients: data.clients } }) }))
-vi.mock('@/hooks/useNetworks', () => ({ useNetworks: () => ({ directory: data.agents }) }))
+vi.mock('@/hooks/useDirectory', () => ({ useDirectory: () => ({ directory: data.agents }) }))
 vi.mock('@/hooks/useRules', () => ({ useRules: () => ({ data: data.rules && { rules: data.rules } }) }))
 
 import { SessionsPage } from '@/components/sessions/sessions-page'
@@ -216,7 +216,7 @@ describe('SessionsPage', () => {
     data.agents = [{ id: 'travel', name: 'Travel Planner Agent' }]
     nav.query = 'rule=rule_1&updated=30d'
     const { rerender } = render(<SessionsPage />)
-    const rule = screen.getByRole('button', { name: 'Remove filter: Rule for Travel Planner Agent' })
+    const rule = screen.getByRole('button', { name: 'Remove filter: Permission for Travel Planner Agent' })
     await userEvent.click(screen.getByRole('button', { name: 'Remove filter: Active in the last 30 days' }))
     expect(wentTo()).toBe('/sessions?rule=rule_1')
     rule.focus()
@@ -228,15 +228,15 @@ describe('SessionsPage', () => {
     await arrive()
     nav.query = 'rule=rule_any&updated=today'
     rerender(<SessionsPage />)
-    expect(screen.getByRole('button', { name: 'Remove filter: Rule for every other agent' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove filter: Permission for every other agent' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Remove filter: Active today' })).toBeInTheDocument()
     nav.query = 'rule=rule_gone'
     rerender(<SessionsPage />)
-    expect(screen.getByRole('button', { name: 'Remove filter: A deleted rule' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove filter: A deleted permission' })).toBeInTheDocument()
     // Not known yet is not deleted.
     data.rules = undefined
     rerender(<SessionsPage />)
-    expect(screen.getByRole('button', { name: 'Remove filter: One rule' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove filter: One permission' })).toBeInTheDocument()
   })
 })
 
