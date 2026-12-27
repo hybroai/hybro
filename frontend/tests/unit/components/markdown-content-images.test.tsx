@@ -46,4 +46,44 @@ describe('MarkdownContent images', () => {
     expect(sources).toContain('/static/logo.png')
     expect(screen.queryByRole('button', { name: /Load image from/ })).toBeNull()
   })
+
+  it.each([false, true])('draws only the image of a picture element (streaming: %s)', (isStreaming) => {
+    const { container } = render(
+      <MarkdownContent
+        isStreaming={isStreaming}
+        content={'<picture><source srcset="https://images.example.com/wide.png"><img src="/static/logo.png" alt="logo"></picture>\n\n'
+          + '<picture><source srcset="https://images.example.com/wide.png"><img src="https://images.example.com/chart.png" alt="chart"></picture>'}
+      />,
+    )
+
+    expect(container.querySelector('source, [srcset]')).toBeNull()
+    expect(Array.from(container.querySelectorAll('img')).map((img) => img.getAttribute('src'))).toEqual(['/static/logo.png'])
+
+    fireEvent.click(screen.getByRole('button', { name: /Load image from images\.example\.com/ }))
+    expect(container.querySelector('img[alt="chart"]')).toHaveAttribute('src', 'https://images.example.com/chart.png')
+    expect(container.querySelector('source, [srcset]')).toBeNull()
+  })
+
+  it.each([undefined, 'conversation-markdown-body'])('requests no remote address by itself for any other markup (class: %s)', async (className) => {
+    const url = 'https://media.example/x'
+    const attributes = ['src', 'srcset', 'background', 'poster', 'data', 'href', 'xlink:href', 'action', 'icon', 'lowsrc', 'dynsrc']
+      .map((name) => `${name}="${url}"`).join(' ') + ` style="background:url(${url})"`
+    const tags = ['p', 'div', 'span', 'table', 'td', 'section', 'details', 'input type="image"', 'input type="checkbox"', 'video', 'audio',
+      'track', 'embed', 'object', 'iframe', 'frame', 'link rel="stylesheet"', 'link rel="preload" as="image"', 'svg', 'image', 'use',
+      'body', 'meta http-equiv="refresh"', 'form', 'button', 'base', 'style', 'img']
+    const content = tags.map((tag) => `<${tag} ${attributes}>x</${tag.split(' ')[0]}>`).join('\n\n')
+      + `\n\n<style>@import "${url}";</style>\n\n$$\\includegraphics{${url}}$$\n\n`
+      + ['mermaid', 'html', 'svg', 'math', 'css'].map((language) => `\`\`\`${language}\n<img src="${url}">\n\`\`\``).join('\n\n')
+    const { container } = render(<MarkdownContent content={content} className={className} />)
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+
+    const carriers = Array.from(container.querySelectorAll('*')).flatMap((element) =>
+      element.getAttributeNames()
+        .filter((name) => element.getAttribute(name)!.includes('media.example'))
+        .map((name) => `${element.tagName.toLowerCase()}[${name}]`))
+    // These load nothing: a link, the title of the "Load image" button, and an action, as there is no form.
+    expect(carriers.filter((carrier) => carrier !== 'button[title]' && carrier !== 'a[href]' && !carrier.endsWith('[action]'))).toEqual([])
+    expect(container.querySelector('iframe, object, embed, video, audio, svg image, link, style, form')).toBeNull()
+    expect(screen.getAllByRole('button', { name: /Load image from media\.example/ }).length).toBeGreaterThan(0)
+  })
 })
