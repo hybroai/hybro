@@ -71,7 +71,11 @@ export function Buttons({ action, busy, off = busy, destructive, onCancel, onAct
         variant={destructive ? 'destructive' : 'default'}
         size="console"
         aria-disabled={off}
-        onClick={() => { if (!off) onAction?.() }}
+        onClick={event => {
+          // `aria-disabled` alone does not stop the browser, which sends a form with a click, also for Enter.
+          if (off) event.preventDefault()
+          else onAction?.()
+        }}
       >
         {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}{action}
       </Button>

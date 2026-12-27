@@ -152,6 +152,15 @@ describe('the list', () => {
     expect(figure(3)).toHaveTextContent('4 asked')
     unmount()
 
+    data.usage = { data: { rules: [] }, isError: false, refetch: refetchUsage }
+    for (const [answer, text] of [['ask', 'None'], ['deny', 'None'], ['allow', '']] as const) {
+      const every = open([rule('rest', null, answer)])
+      await loaded()
+      expect(figure(0).textContent).toBe(text)
+      every.unmount()
+      client.clear()
+    }
+
     data.usage = { data: undefined, isError: false, refetch: refetchUsage }
     const loading = open()
     await loaded()
@@ -163,6 +172,7 @@ describe('the list', () => {
     await loaded()
     expect(screen.queryByRole('columnheader', { name: 'Last 30 days' })).toBeNull()
     expect(screen.getByText("The figures couldn't load.")).toBeInTheDocument()
+    expect(screen.queryByText(/^None/)).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(refetchUsage).toHaveBeenCalled()
   })
@@ -207,6 +217,16 @@ describe('a change', () => {
     await userEvent.selectOptions(answerOf('every other agent'), 'Deny')
     await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Hybro now denies every message to every other agent.'))
     expect(requests()).toEqual(['PUT echo e:ask:on', 'PUT echo e:ask:off', 'PUT rest *:deny:on'])
+  })
+
+  it('says that nothing changes when the rule is off and stays off', async () => {
+    open([ECHO, BILLING, rule('rest', null, 'deny')])
+    await loaded()
+    await userEvent.selectOptions(answerOf('Billing Agent'), 'Allow')
+    await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Rule saved. It is off, so nothing changes.'))
+    expect(requests()).toEqual(['PUT billing b:allow:off'])
+    await userEvent.click(switchOf('Billing Agent'))
+    await waitFor(() => expect(toast.success).toHaveBeenLastCalledWith('Messages to Billing Agent now go through without asking you.'))
   })
 
   it('shows nothing before it is stored, takes one at a time, and keeps the focus', async () => {
@@ -761,6 +781,26 @@ describe('adding a rule', () => {
     expect(await dialog()).toBeInTheDocument()
     expect(within(agentBox()).getAllByRole('option')).toHaveLength(1)
     expect(toast).not.toHaveBeenCalled()
+  })
+
+  it('waits, and asks for nothing, while a change from before runs', async () => {
+    const { unmount } = open()
+    await loaded()
+    const release = hold(request => request.startsWith('PUT'))
+    await userEvent.click(switchOf('Echo Agent'))
+    unmount()
+    address.query = 'add='
+    render(<QueryClientProvider client={client}><RulesPage /></QueryClientProvider>)
+    const button = within(await dialog()).getByRole('button', { name: 'Add rule' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(button)
+    fireEvent.submit(button.closest('form')!)
+    expect(screen.queryByText('Choose an agent.')).toBeNull()
+    release()
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'))
+    await userEvent.click(button)
+    expect(screen.getByText('Choose an agent.')).toBeInTheDocument()
+    expect(requests()).toEqual(['PUT echo e:deny:off'])
   })
 
   it('says that the list is full', async () => {
