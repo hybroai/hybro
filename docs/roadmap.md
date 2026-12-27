@@ -228,8 +228,8 @@ Nothing depends on an authentication mode or on how the instance was started.
      token is then recorded under the built-in "No token" client.
    - A request with an unknown or revoked token is refused, also while the
      requirement is off. It is never recorded under "No token".
-   - While it is off, the Connect page shows a banner that the owner can
-     dismiss, with a dialog that explains it and holds the switch.
+   - While it is off, a note on the Clients page says so and turns it on again.
+     Before the Hybro Console this was a banner on the Connect page.
    - `hybro` prints a warning, and blocks nothing, when the instance listens on
      another address than this machine's while the requirement is off.
 5. **MCP with tokens.** `/mcp` is served on every install. A client sends its
@@ -286,7 +286,8 @@ Nothing depends on an authentication mode or on how the instance was started.
   once. The new account takes over the one identity that the stored sessions,
   rooms and settings belong to, so nothing is lost and nothing is rewritten.
   The token requirement starts off, so programs that are already connected
-  keep working. A one-time notice and the banner tell the owner.
+  keep working. A one-time notice and the banner tell the owner. Since the Hybro
+  Console, these are the notice on Overview and the note on the Clients page.
 - **From Clerk mode.** No install is known to run in Clerk mode: the Panel
   does not work with it today. There is no separate move path, and a
   configuration with `auth_mode: clerk` gets the same account as every other
@@ -1130,13 +1131,13 @@ In this order, one pull request each unless noted:
 4. Sessions: the list and the session page.
 5. Notifications: what waits for the owner, opened from any page.
 6. Overview and Agents, then Groups and the map.
-7. Clients and Connect, and the Rules page without an order.
+7. Clients and Connect, and the Permissions page without an order.
 8. Settings and Account.
 9. Search, and a last pass over all pages.
 
 Public API routes and MCP tools keep their names. An old page address redirects for at
-least one release. The route rules of phase 6 need an order, which the new Rules page does
-not show; phase 6 adds it back for them.
+least one release. The route rules of phase 6 need an order, which the new Permissions
+page does not show; phase 6 adds it back for them.
 
 ## Phase 6: Build what does not exist yet
 
@@ -1151,7 +1152,7 @@ In this order:
      selection.
    - Steps carry labels, and route rules match on them.
    - Each step records how its agent was chosen.
-   - The Rules page gains the ordered route rules.
+   - The Permissions page gains the ordered route rules.
 2. **Evaluation by hand.**
    - A user writes a Standard and checks it against the current run.
    - The Panel gets the Evaluation page.
