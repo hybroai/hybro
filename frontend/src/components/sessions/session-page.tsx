@@ -10,6 +10,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { DetailList } from '@/components/detail-list'
 import { SearchBox } from '@/components/filter-box'
+import { LoadError } from '@/components/load-error'
 import { PageShell } from '@/components/page-shell'
 import { StatusIndicator } from '@/components/status-indicator'
 import { Button } from '@/components/ui/button'
@@ -218,11 +219,19 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
       </PageShell>
     )
   }
-  // A later read that fails keeps what the page shows, unless the session is gone.
-  if (!record.data || (record.error instanceof ApiError && record.error.status === 404)) {
+  if (record.error instanceof ApiError && record.error.status === 404) {
     return (
       <PageShell parent={parent}>
         <p className="text-sm text-muted-foreground">This session was not found.</p>
+      </PageShell>
+    )
+  }
+
+  // A later read that fails keeps what the page shows.
+  if (!record.data) {
+    return (
+      <PageShell parent={parent}>
+        <LoadError onRetry={() => { void record.refetch() }}>This session couldn&apos;t load.</LoadError>
       </PageShell>
     )
   }
@@ -241,7 +250,9 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
   const busy = close.isPending || removing
 
   // Shown where the older messages will be.
-  const older = needsAll && !allLoaded ? (
+  const older = steps.isError && !steps.data ? (
+    <p className="text-sm text-status-error">The record couldn&apos;t load. It refreshes automatically.</p>
+  ) : needsAll && !allLoaded ? (
     allFailed ? (
       <p className="flex flex-wrap items-center gap-2 text-[13px] text-status-error" role="alert">
         Some older messages couldn&apos;t load.
@@ -310,7 +321,6 @@ export function SessionPage({ sessionId, message = null }: { sessionId: string; 
               </Button>
             ) : null)}
             {steps.isLoading ? <Skeleton className="h-24 w-full" /> : null}
-            {steps.isError && !steps.data ? <p className="text-sm text-status-error">The record couldn&apos;t load. It refreshes automatically.</p> : null}
             {steps.data && total === 0 ? <p className="text-sm text-muted-foreground">No messages yet.</p> : null}
             {total > 0 && shown.length === 0 && (allLoaded || !query) ? <p role="status" className="text-sm text-muted-foreground">No messages match.</p> : null}
             <Conversation

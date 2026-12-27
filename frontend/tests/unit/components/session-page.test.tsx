@@ -261,9 +261,22 @@ describe('the head and the details', () => {
     expect(await screen.findByText('No messages yet.')).toBeInTheDocument()
     expect(within(head()).getByText('Open')).toBeInTheDocument()
     view.unmount()
-    api.getSessionRecord.mockRejectedValueOnce(new Error('404'))
+    api.getSessionRecord.mockRejectedValueOnce(new ApiError(404, 'Session not found'))
     show()
     expect(await screen.findByText('This session was not found.')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a 503', new ApiError(503, 'unavailable')],
+    ['a network error', new Error('Failed to fetch')],
+  ])('offers to try again when the first read fails with %s', async (_name, error) => {
+    api.getSessionRecord.mockRejectedValueOnce(error)
+    show()
+    expect(await screen.findByRole('alert')).toHaveTextContent("This session couldn't load.")
+    expect(screen.queryByText('This session was not found.')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('list', { name: 'Session record' })).toBeInTheDocument()
   })
 
   it.each([
@@ -700,6 +713,19 @@ describe('find, lanes and files', () => {
     expect(await screen.findByRole('tab', { name: 'Files (0)' })).toBeInTheDocument()
     expect(screen.getByText('No files in this session.')).toBeInTheDocument()
     expect(stepCalls()).toEqual([{ limit: 50 }, null])
+  })
+
+  it('says in the Files tab and beside the find box when the first messages cannot be read', async () => {
+    api.getSessionSteps.mockRejectedValue(new ApiError(503, 'unavailable'))
+    show()
+    const failed = "The record couldn't load. It refreshes automatically."
+    expect(await screen.findByText(failed)).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Files' }))
+    find('kyoto')
+    for (const part of [screen.getByRole('tabpanel', { name: 'Files' }), screen.getByRole('region', { name: 'Conversation' })]) {
+      expect(within(part).getByText(failed)).toBeInTheDocument()
+    }
+    expect(screen.queryByText('Loading the older messages')).toBeNull()
   })
 })
 
