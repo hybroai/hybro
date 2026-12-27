@@ -2259,7 +2259,12 @@ only private ranges was not chosen: a proxy on a public address would be
 ignored, and where Docker shows every client under its gateway address it
 would protect nothing. The count is part of the Caddyfile, so changing it
 needs a full restart. These were run against Caddy 2.11 and uvicorn 0.35.
-No proxy block sets any other `header_up`. On a loopback listener it
+No proxy block sets any other `header_up`. Every answer carries
+`Content-Security-Policy: frame-ancestors 'self'`, Caddy's own refusals
+included, so a page of another origin, another port of the same host as well,
+cannot show Hybro in a frame. Caddy adds the header line and keeps a policy
+that a service behind it sets; the browser applies both. The Next dev server
+of a checkout does not send it. On a loopback listener Caddy
 answers any `Host` other than `localhost`, `127.0.0.1`, or `::1` (any port),
 and with `backend.proxy_hops` above 0 the host of `frontend.server_url`
 (written in its punycode form; a name that is not a plain host name or IP

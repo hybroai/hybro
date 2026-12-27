@@ -6,9 +6,11 @@ loopback listener, then:
     uv run --project backend --frozen --extra mcp --no-env-file \
         python scripts/image_smoke.py http://localhost:<port> <container>
 
-Checks: the UI, API, and MCP answer through Caddy; a foreign Host is refused;
-before the owner account exists the owner's routes and the Client API refuse;
-the owner is created with the container's ``hybro owner`` helper and signs in;
+Checks: the UI, API, and MCP answer through Caddy, which lets only Hybro's own
+origin frame them; a foreign Host is refused; before the owner account exists
+the owner's routes and the Client API refuse; the owner is created with the
+container's ``hybro owner`` helper and signs in, and the cookie alone opens
+nothing;
 a fresh install requires a client token, so a request without one is refused
 and a client is created with the container's ``hybro client`` helper; the
 sample agents register, the LLM-backed ones inactive with
@@ -168,10 +170,17 @@ def main() -> None:
             timeout=180,
             what="backend health",
         )
+        # No page of another origin can show Hybro in a frame.
+        policy = "frame-ancestors 'self'"
         for path in ("/", "/hybro-mcp"):
-            assert http.get(path).status_code == 200, path
+            page = http.get(path)
+            assert page.status_code == 200, path
+            assert policy in page.headers["Content-Security-Policy"], path
         foreign = http.get("/health", headers={"Host": "rebound.example"})
         assert foreign.status_code == 421, foreign.status_code
+        # Caddy's own refusal and the backend's answers carry it too.
+        for answer in (foreign, http.get("/health")):
+            assert policy in answer.headers["Content-Security-Policy"], answer.url
 
         # No account yet: the owner's routes and the Client API refuse.
         status = http.get(f"{API}/auth/status")

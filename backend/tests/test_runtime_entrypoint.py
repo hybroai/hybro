@@ -320,6 +320,17 @@ def test_caddyfile_logs_json_without_headers_or_query(listener):
 
 
 @pytest.mark.parametrize("listener", [loopback, public])
+def test_caddy_lets_only_its_own_origin_frame_any_answer(listener):
+    text = entry.caddyfile(listener=listener(), api_prefix="/api/v1")
+    site = text[text.index(":8080 {") :]
+    # On the site, not in a handle block, so refusals carry it too. "+" adds a
+    # line and keeps a policy that a service behind Caddy sets.
+    policy = "\theader +Content-Security-Policy \"frame-ancestors 'self'\"\n"
+    assert site.count(policy) == 1
+    assert text.count("Content-Security-Policy") == 1
+
+
+@pytest.mark.parametrize("listener", [loopback, public])
 def test_caddyfile_filters_the_default_logger(listener):
     # Caddy's error logger (5xx lines) carries the request without the
     # access log's filter; it writes to the default logger. Response headers

@@ -73,6 +73,10 @@ to the address you open Hybro at, host and port:
 program already uses the port on `::1`, `hybro upgrade` stops, says so, and prints the
 command that starts Hybro again. Your data is not affected.
 
+**Hybro in a frame.** A page of another address can no longer show Hybro in a
+frame, also when that page is yours or belongs to an editor's preview. Open Hybro
+in a browser tab instead.
+
 ## Going back to 0.4.10
 
 The sessions you see in Hybro stay. The first start of 0.5.1 or later deletes the old
