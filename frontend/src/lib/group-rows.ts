@@ -29,8 +29,9 @@ export function groupRows(groups: readonly AgentGroup[], agents: readonly AgentR
   const byId = new Map(agents.map(row => [row.agent.agent_id, row]))
   return groups.map(group => {
     const ids = new Set(group.agents)
-    // ISO times in one format, so the newest is the last by its text.
-    const used = figures?.filter(({ agent_id: id }) => ids.has(id)).map(figure => figure.last_session_at).sort().at(-1)
+    // Not by their text: a time on the full second has no fraction.
+    const used = figures?.filter(({ agent_id: id }) => ids.has(id)).map(figure => figure.last_session_at)
+      .sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1)
     return { group, members: [...ids].map(id => ({ id, row: byId.get(id) })), used: figures && (used ?? null) }
   })
 }
