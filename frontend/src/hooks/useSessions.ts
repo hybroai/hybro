@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { listSessions, type SessionListFilters, type SessionListResponse, type SessionSummary } from '@/lib/api/session'
 
@@ -56,13 +56,17 @@ export function useSessionList({ userId, enabled, filters }: {
     }
     return [...byId.values()]
   }, [pages])
+  // `isFetchingNextPage` ends before the second read of `showMore`.
+  const [isShowingMore, setShowingMore] = useState(false)
   const showMore = async () => {
+    setShowingMore(true)
     // The page starts where the last read of the one before ended. A session that
     // moved to the top since is in neither, so all are read again.
     const { isFetchNextPageError } = await query.fetchNextPage()
     if (!isFetchNextPageError) await query.refetch()
+    setShowingMore(false)
   }
-  return { ...query, sessions, total: pages?.at(-1)?.total ?? 0, showMore }
+  return { ...query, sessions, total: pages?.at(-1)?.total ?? 0, showMore, isShowingMore }
 }
 
 export type SessionList = ReturnType<typeof useSessionList>

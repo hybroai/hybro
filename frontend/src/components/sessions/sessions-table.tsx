@@ -152,10 +152,10 @@ export function SessionsTable({ list, rows: given, sort, partial = false, empty,
           variant="secondary"
           size="console"
           className="w-fit aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-          aria-disabled={list.isFetchingNextPage}
-          onClick={() => { if (!list.isFetchingNextPage) void list.showMore() }}
+          aria-disabled={list.isShowingMore}
+          onClick={() => { if (!list.isShowingMore) void list.showMore() }}
         >
-          {list.isFetchingNextPage ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
+          {list.isShowingMore ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
           {partial ? 'Load older sessions' : `Show ${more} more`}
         </Button>
       ) : null}
