@@ -317,6 +317,22 @@ describe('useChatRoomCreation', () => {
       expect(pending?.clientRequestId).toEqual(expect.any(String))
     })
 
+    it('starts a chat without crypto.randomUUID', async () => {
+      // A page over plain http from another computer has no `randomUUID`.
+      const { crypto } = globalThis
+      vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
+      mockCreateNewRoom.mockResolvedValue({ success: true, room: { conversation_id: 'room-http' } })
+      const { result } = renderHook(() => useChatRoomCreation(defaultProps))
+      try {
+        await act(async () => {
+          await result.current.createRoomWithMessage('Hello')
+        })
+      } finally {
+        vi.unstubAllGlobals()
+      }
+      expect(useRoomUiStore.getState().pendingRoomData['room-http']?.clientRequestId).toMatch(/^[0-9a-f]{32}$/)
+    })
+
     it('should prefer selectedAgents over saved group seed', async () => {
       mockCreateNewRoom.mockResolvedValue({
         success: true,

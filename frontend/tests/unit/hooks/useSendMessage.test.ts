@@ -149,6 +149,21 @@ describe('useSendMessage room-history rollback', () => {
     })
   })
 
+  it('sends without crypto.randomUUID, with one id in the request and in the message shown', async () => {
+    // A page over plain http from another computer has no `randomUUID`.
+    const { crypto } = globalThis
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    sendMessageMock.mockResolvedValueOnce({ success: true, message_id: 'message-1' })
+    try {
+      expect(await send()).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    const { clientRequestId } = sendMessageMock.mock.calls[0][0]
+    expect(clientRequestId).toMatch(/^[0-9a-f]{32}$/)
+    expect(Object.values(useMessageStore.getState().entities).map(message => message.clientRequestId)).toContain(clientRequestId)
+  })
+
   it('restores history when sending throws', async () => {
     sendMessageMock.mockRejectedValueOnce(new Error('network failure'))
 

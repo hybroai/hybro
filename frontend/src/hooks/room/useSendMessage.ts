@@ -13,7 +13,7 @@ import { useMessageStore } from '@/stores/message-store'
 import type { PendingAttachment } from '@/lib/types/attachments'
 import type { ProcessingLifecycle } from './processing-lifecycle'
 import { useRoomUiStore } from '@/stores/room-ui-store'
-import { log } from '@/lib/log'
+import { log, newRequestId } from '@/lib/log'
 
 export type SendUserMessageInput = {
   userInput: string
@@ -58,7 +58,7 @@ export function useSendMessage(
       return false
     }
 
-    const clientRequestId = existingClientRequestId ?? crypto.randomUUID()
+    const clientRequestId = existingClientRequestId ?? newRequestId()
     const optimisticUserMessageId = `cr:${clientRequestId}`
     const currentTime = new Date().toISOString()
 

@@ -21,7 +21,7 @@ import {
 import type { MessageDispatchInput, RoomMembershipWriteInput } from '@/lib/types/agent-group'
 import { resolveTemplateAgents } from '@/lib/use-case-templates'
 import type { UseCaseTemplate } from '@/lib/use-case-templates'
-import { log } from '@/lib/log'
+import { log, newRequestId } from '@/lib/log'
 
 interface UseChatRoomCreationProps {
   userId?: string
@@ -189,7 +189,7 @@ export function useChatRoomCreation({ userId, userName, getToken, onRequireAuth 
           initialMessage: userMessage,
           mode: useSupervisor ? 'supervisor' : 'direct',
           agentScope: dispatchToAgentScope(dispatch),
-          clientRequestId: crypto.randomUUID(),
+          clientRequestId: newRequestId(),
           attachments: options.attachments,
         })
         
