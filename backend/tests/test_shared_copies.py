@@ -86,11 +86,3 @@ def test_a_multi_choice_answers_text(module, allow_other, choices, other):
     answer = importlib.import_module(module)._answer_for_question(question, "a, c,, d")
 
     assert (answer.choices, answer.other) == (choices, other)
-
-
-def test_both_redaction_modules_name_each_other():
-    core = importlib.import_module("common.public_text")
-    ours = importlib.import_module("chat.orchestrator.contracts.public_text")
-
-    assert "chat/orchestrator/contracts/public_text.py" in (core.__doc__ or "")
-    assert "common/public_text.py" in (ours.__doc__ or "")

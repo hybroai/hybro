@@ -1,9 +1,4 @@
-"""Redaction of public text.
-
-The bundled orchestrator has its own copy, ``chat/orchestrator/contracts/public_text.py``,
-because it may not import this module. A change to the redaction belongs in both:
-``tests/test_public_text_sanitizer.py`` runs on both.
-"""
+"""Redaction of public text."""
 
 from __future__ import annotations
 

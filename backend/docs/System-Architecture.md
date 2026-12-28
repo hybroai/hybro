@@ -923,8 +923,9 @@ parts so far:
 - `contracts`: the package's types and rules for a turn's transcript, calls and
   frames, one file per subject. `tests/test_shared_copies.py` holds the written-out
   cases of the rules that have more than one copy (the request fingerprint, the
-  request summary, the tool name), and `tests/test_public_text_sanitizer.py` the
-  redaction's.
+  request summary, the tool name). The redaction of public text is not here: the
+  package imports `common/public_text.py`, whose cases are in
+  `tests/test_public_text_sanitizer.py`.
 - `repository.mongo`: the turn store (`chat_turns`) and the room's Session
   link (`chat_room_sessions`). Besides the turn's status, calls and memory
   text, a turn record holds the model loop's state (`loop_state`), the
