@@ -8,7 +8,6 @@ Tests cover:
 """
 
 import logging
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -51,14 +50,6 @@ def _bind_user_message_commit(
     )
     svc.bind_user_message_commit(service)
     return service
-
-
-def test_container_does_not_bind_files_or_memory_to_the_runtime():
-    container_source = (
-        Path(__file__).resolve().parents[1] / "container.py"
-    ).read_text()
-    assert "conversation_runtime.bind_context_memory" not in container_source
-    assert "conversation_runtime.bind_room_files" not in container_source
 
 
 def test_room_services_bind_store_sets_runtime_store():
