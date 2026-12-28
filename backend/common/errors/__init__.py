@@ -9,7 +9,6 @@ from common.errors.base import (
 from common.errors.platform import (
     FileStoragePlatformError,
     PlatformRouteError,
-    RetryableFileStoragePlatformError,
 )
 
 __all__ = [
@@ -19,7 +18,6 @@ __all__ = [
     "FileStoragePlatformError",
     "NotFoundError",
     "PlatformRouteError",
-    "RetryableFileStoragePlatformError",
     "UpstreamError",
     "ValidationError",
 ]

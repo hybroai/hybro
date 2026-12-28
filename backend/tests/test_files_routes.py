@@ -54,16 +54,6 @@ class FilesStub:
             size_bytes=len(kwargs["file_bytes"]),
         )
 
-    async def get_ready_file(self, file_id, *, owner_id=None):
-        if file_id != "a" * 32 or owner_id != "user-1":
-            return None
-        return SimpleNamespace(
-            file_id=file_id,
-            file_name='report "final".txt',
-            mime_type=self.mime_type,
-            size_bytes=5,
-        )
-
     async def stream(self, file_id, chunk_size):
         assert file_id == "a" * 32
         assert chunk_size > 0
@@ -71,10 +61,15 @@ class FilesStub:
         yield b"llo"
 
     async def prepare_download(self, file_id, *, owner_id, chunk_size):
-        metadata = await self.get_ready_file(file_id, owner_id=owner_id)
-        if metadata is None or self.content is None:
+        if file_id != "a" * 32 or owner_id != "user-1" or self.content is None:
             return None
 
+        metadata = SimpleNamespace(
+            file_id=file_id,
+            file_name='report "final".txt',
+            mime_type=self.mime_type,
+            size_bytes=5,
+        )
         self.prepared = PreparedStub(self.content, chunk_size)
         return metadata, self.prepared
 

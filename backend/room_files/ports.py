@@ -14,10 +14,6 @@ from typing import Protocol, runtime_checkable
 
 @runtime_checkable
 class RoomLifecycleStore(Protocol):
-    async def get_active_room_owner(self, conversation_id: str) -> str | None:
-        """Return the owner of an active room, or ``None``."""
-        ...
-
     async def acquire_write_lease(
         self,
         conversation_id: str,

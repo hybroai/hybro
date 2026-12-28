@@ -38,13 +38,8 @@ class AgentRepository(Protocol):
     async def get_by_id(self, agent_id: str) -> dict | None: ...
     async def get_by_provider(self, provider_id: str) -> list[dict]: ...
     async def get_by_source(self, source: str) -> list[dict]: ...
-    async def get_public(self, limit: int = 50) -> list[dict]: ...
-    async def list_active_agents(
-        self, agent_ids: list[str] | None = None
-    ) -> list[dict]: ...
     async def upsert(self, agent_id: str, data: dict) -> None: ...
     async def delete(self, agent_id: str) -> bool: ...
-    async def update_health(self, agent_id: str, healthy: bool) -> None: ...
     async def mark_agents_inactive(
         self, agent_ids: list[str], *, source: str
     ) -> int: ...
@@ -74,7 +69,6 @@ class AgentRepository(Protocol):
         self, agent_id: str, conditions: dict, updates: dict
     ) -> bool: ...
     async def public_url_exists(self, subdomain: str, base_domain: str) -> bool: ...
-    async def activate_agents(self, agent_ids: list[str]) -> int: ...
 
 
 logger = get_logger(__name__)
@@ -122,16 +116,6 @@ _TAKEOVER_CONDITIONS = {
     "agent_status": "inactive",
 }
 
-_ALLOWED_UPDATE_KEYS = frozenset(
-    {
-        "agent_status",
-        "is_public",
-        "rate_limit_per_user_per_hour",
-        "rate_limit_system_per_hour",
-        "agent_card",
-    }
-)
-
 
 class AgentFacade:
     def __init__(
@@ -155,12 +139,6 @@ class AgentFacade:
         self._now = now
         self._tracer = tracer or NoopTracingProvider()
 
-    def bind_exclusion_reader(
-        self,
-        exclusion_reader: AgentExclusionReader | None,
-    ) -> None:
-        self._exclusion_reader = exclusion_reader
-
     async def get_agent(self, agent_id: str) -> AgentInfo | None:
         doc = await self._repository.get_by_id(agent_id)
         if doc is None:
@@ -172,26 +150,6 @@ class AgentFacade:
         if doc is None:
             return None
         return agent_card_from_doc(doc)
-
-    async def list_active_agents(
-        self, agent_ids: list[str] | None = None
-    ) -> list[AgentInfo]:
-        docs = await self._repository.list_active_agents(agent_ids)
-        return [agent_info_from_doc(doc) for doc in docs]
-
-    async def is_agent_healthy(self, agent_id: str) -> bool:
-        doc = await self._repository.get_by_id(agent_id)
-        return (
-            doc is not None
-            and _status_value(doc.get("agent_status"), default=None) == "active"
-        )
-
-    async def is_directly_callable(self, agent_id: str) -> bool:
-        doc = await self._repository.get_by_id(agent_id)
-        return (
-            doc is not None
-            and _status_value(doc.get("agent_status"), default=None) == "active"
-        )
 
     async def match_agents(
         self,
@@ -417,29 +375,8 @@ class AgentFacade:
             return False
         return bool(await self._repository.delete(agent_id))
 
-    async def update_agent(self, agent_id: str, updates: dict) -> AgentInfo | None:
-        unknown = set(updates) - _ALLOWED_UPDATE_KEYS
-        if unknown:
-            raise ValueError(f"Unknown agent update keys: {sorted(unknown)}")
-
-        current = await self._repository.get_by_id(agent_id)
-        if current is None:
-            return None
-
-        update_doc = self._build_update_doc(current, updates)
-        self._validate_rate_limits(update_doc)
-        updated = await self._repository.update(agent_id, update_doc)
-        if updated is None:
-            return None
-
-        return agent_info_from_doc(updated)
-
     async def list_agents(self, provider_id: str) -> list[AgentInfo]:
         docs = await self._repository.get_by_provider(provider_id)
-        return [agent_info_from_doc(doc) for doc in docs]
-
-    async def list_public_agents(self, limit: int = 50) -> list[AgentInfo]:
-        docs = await self._repository.get_public(limit=limit)
         return [agent_info_from_doc(doc) for doc in docs]
 
     async def increment_agent_call_count(self, agent_id: str, *, success: bool) -> None:
@@ -463,16 +400,6 @@ class AgentFacade:
             limit=limit,
         )
         return [agent_info_from_doc(doc) for doc in docs]
-
-    async def get_agent_by_url(self, url: str) -> AgentInfo | None:
-        doc = await self._repository.find_by_normalized_url(
-            normalize_agent_url(url),
-            provider_id=None,
-        )
-        return agent_info_from_doc(doc) if doc else None
-
-    async def update_health(self, agent_id: str, healthy: bool) -> None:
-        await self._repository.update_health(agent_id, healthy)
 
     async def _get_excluded_agent_ids(self) -> frozenset[str]:
         if self._exclusion_reader is None:
@@ -563,24 +490,6 @@ class AgentFacade:
         for match in selected:
             match["agent"] = agent_info_from_doc(match["agent"])
         return selected
-
-    def _build_update_doc(self, current: dict, updates: dict) -> dict:
-        update_doc: dict[str, Any] = {}
-        for key in (
-            "agent_status",
-            "is_public",
-            "rate_limit_per_user_per_hour",
-            "rate_limit_system_per_hour",
-        ):
-            if key in updates:
-                update_doc[key] = updates[key]
-
-        if "agent_card" in updates:
-            current_card = dict(current.get("agent_card") or {})
-            for key, value in dict(updates["agent_card"]).items():
-                current_card[key] = value
-            update_doc["agent_card"] = current_card
-        return update_doc
 
     @staticmethod
     def _validate_rate_limits(doc: dict) -> None:
