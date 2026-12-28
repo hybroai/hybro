@@ -6,13 +6,7 @@ import { Logo } from "@/components/logo"
 import { RoomChatInput } from "@/components/room-chat-input"
 import { PickedGroupWindow } from "@/components/groups/group-windows"
 import { toast } from "sonner"
-import {
-    Loader2,
-    AlertCircle,
-    RefreshCw,
-} from "lucide-react"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Loader2 } from "lucide-react"
 import { useChatRoomCreation } from "@/hooks/useChatRoomCreation"
 import { useGroupManagement } from "@/hooks/useGroupManagement"
 import { useAgentCatalog } from "@/hooks/room/useAgentCatalog"
@@ -48,7 +42,6 @@ function ChatPageContent() {
     // The default choice of this chat. It stays when another scope is picked:
     // to pick the default again only clears that choice.
     const [seedGroup, setSeedGroup] = useState<AgentGroup>()
-    const [hasError, setHasError] = useState(false)
     const [settingUpTemplate, setSettingUpTemplate] = useState<string | null>(null)
 
     // Local chat mode selection
@@ -125,55 +118,30 @@ function ChatPageContent() {
         }))
     }, [gm.availableAgents])
 
-    const handleSubmit = async (value: string, dispatch: MessageDispatchInput, _quote?: QuoteData | null, attachments?: PendingAttachment[]) => {
-        if (!value.trim() && (!attachments || attachments.length === 0)) {
-            toast.error("Please enter a message")
-            return
-        }
+    // On `false` the composer puts the draft and its attachments back.
+    const handleSubmit = async (value: string, dispatch: MessageDispatchInput, _quote?: QuoteData | null, attachments?: PendingAttachment[]): Promise<boolean> => {
         if (!user?.id) {
             handleRequireAuth()
-            return
+            return false
         }
 
-        try {
-            setHasError(false)
-
-            // Single-agent handoff seeds room membership and uses room_default,
-            // unless the user explicitly @mentioned agents in this message.
-            const seeded = seedAgents.length > 0
-            const options = {
-                useSupervisor: chatModeToExecutionMode(localChatMode) === 'supervisor',
-                selectedAgents: seeded ? seedAgents : undefined,
-                dispatch: seeded && !isMentionDispatchInput(dispatch)
-                    ? { message_target_mode: 'room_default' as const }
-                    : dispatch,
-                targetGroup: isMentionDispatchInput(dispatch) || seeded
-                    ? undefined
-                    : gm.selectedGroup,
-                attachments,
-            }
-
-            const success = await createAndNavigate(value, options)
-
-            if (!success) {
-                throw new Error('Failed to create room')
-            }
-            setSeedAgents([])
-        } catch (error) {
-            log.error('room_create_failed', { error })
-            setHasError(true)
-            toast.error('Failed to start chat')
-
-            // Revoke orphaned blob URLs — the input component already cleared
-            // its attachment state so these URLs are unreachable by its cleanup.
-            if (attachments) {
-                for (const att of attachments) {
-                    if (att.previewUrl) {
-                        try { URL.revokeObjectURL(att.previewUrl) } catch { /* ignore */ }
-                    }
-                }
-            }
-        }
+        // Single-agent handoff seeds room membership and uses room_default,
+        // unless the user explicitly @mentioned agents in this message.
+        const seeded = seedAgents.length > 0
+        // createAndNavigate logs a failure and shows it.
+        const created = await createAndNavigate(value, {
+            useSupervisor: chatModeToExecutionMode(localChatMode) === 'supervisor',
+            selectedAgents: seeded ? seedAgents : undefined,
+            dispatch: seeded && !isMentionDispatchInput(dispatch)
+                ? { message_target_mode: 'room_default' as const }
+                : dispatch,
+            targetGroup: isMentionDispatchInput(dispatch) || seeded
+                ? undefined
+                : gm.selectedGroup,
+            attachments,
+        })
+        if (created) setSeedAgents([])
+        return created
     }
 
     // Cards disabled only for logged-in users while catalog loads
@@ -217,50 +185,6 @@ function ChatPageContent() {
         return (
             <div className="flex flex-1 items-center justify-center">
                 <Loader2 className="h-8 w-8 animate-spin text-status-running" />
-            </div>
-        )
-    }
-
-    if (hasError) {
-        return (
-            <div className="flex flex-1 items-center justify-center p-4">
-                <Card className="w-full max-w-md">
-                    <CardHeader className="text-center">
-                        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive-soft">
-                            <AlertCircle className="h-6 w-6 text-status-error" />
-                        </div>
-                        <CardTitle className="text-status-error">Something went wrong</CardTitle>
-                        <CardDescription>
-                            Failed to start chat. Please try again.
-                        </CardDescription>
-                    </CardHeader>
-                    <CardContent className="space-y-4">
-                        <Button
-                            onClick={() => setHasError(false)}
-                            className="w-full"
-                            disabled={creating}
-                        >
-                            {creating ? (
-                                <>
-                                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                                    Retrying...
-                                </>
-                            ) : (
-                                <>
-                                    <RefreshCw className="mr-2 h-4 w-4" />
-                                    Retry
-                                </>
-                            )}
-                        </Button>
-                        <Button
-                            variant="outline"
-                            onClick={() => setHasError(false)}
-                            className="w-full"
-                        >
-                            Back to Chat
-                        </Button>
-                    </CardContent>
-                </Card>
             </div>
         )
     }

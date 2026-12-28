@@ -17,6 +17,7 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
+import { toast } from 'sonner'
 import ChatPage from '@/app/(portal)/chat/page'
 import { GROUP_PICKER_ID } from '@/components/group-selector'
 import { useRoomUiStore } from '@/stores/room-ui-store'
@@ -26,8 +27,8 @@ const user = userEvent.setup({ pointerEventsCheck: 0 })
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  // A failed start keeps the page.
   createAndNavigate.mockReset().mockResolvedValue(true)
+  vi.mocked(toast.error).mockClear()
   useRoomUiStore.setState({ pendingChatHandoff: null })
   stubFetchWithoutSignal()
 })
@@ -49,6 +50,40 @@ async function pick(name: string) {
   await user.click(picker())
   await user.click(await screen.findByRole('menuitem', { name: new RegExp(`^${name}`) }))
 }
+
+describe('a chat that could not start', () => {
+  it.each([
+    ['the agent', 'Billing Agent', { selectedAgents: [BILLING], targetGroup: undefined }],
+    ['the group', 'Travel', { selectedAgents: undefined, targetGroup: 'g2' }],
+  ])('keeps the page with the text, the attachment and %s, and sends them again', async (kind, name, target) => {
+    serveGroups()
+    const revoke = vi.fn()
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: () => 'blob:draft', revokeObjectURL: revoke }))
+    createAndNavigate.mockResolvedValueOnce(false)
+    if (kind === 'the agent') useRoomUiStore.getState().setPendingChatHandoff({ draft: '', seedAgents: [BILLING] })
+    const { container } = render(<ChatPage />)
+    if (kind === 'the group') {
+      await waitFor(() => expect(picker()).toBeInTheDocument())
+      await pick(name)
+    }
+    await waitFor(() => expect(picker()).toHaveTextContent(name))
+    const file = new File(['x'], 'plan.png', { type: 'image/png' })
+    await user.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, file)
+
+    const first = await send()
+    expect(first).toMatchObject({ ...target, attachments: [{ file }] })
+    const editor = container.querySelector('[contenteditable="true"]')
+    await waitFor(() => expect(editor).toHaveTextContent('Hello'))
+    expect(revoke).not.toHaveBeenCalled()
+    expect(picker()).toHaveTextContent(name)
+    // createAndNavigate shows the reason; the page adds no second message.
+    expect(toast.error).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByLabelText('Send message'))
+    await waitFor(() => expect(createAndNavigate).toHaveBeenCalledTimes(2))
+    expect(createAndNavigate.mock.lastCall).toEqual(['Hello', first])
+  })
+})
 
 describe('a chat with a group', () => {
   it('starts with the group of its page, also after another choice and back', async () => {
