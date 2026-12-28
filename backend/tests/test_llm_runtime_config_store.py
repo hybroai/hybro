@@ -148,9 +148,7 @@ def test_oauth_never_falls_back_to_api_key() -> None:
     assert resolved.source == "stored"
     assert isinstance(resolved.credential, OAuthCredential)
     assert (
-        resolve_credential(
-            settings, oauth(), {"OPENAI_API_KEY": "independent-embedding-key"}
-        )
+        resolve_credential(settings, oauth(), {"OPENAI_API_KEY": "independent-key"})
         == resolved
     )
     with pytest.raises(RuntimeConfigurationError, match="missing"):

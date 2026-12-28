@@ -20,15 +20,10 @@ from typing import Any
 
 import httpx
 from httpx_sse import EventSource, SSEError
-from jsonschema import Draft202012Validator
 
-from common.dto import LLMResponse, LLMStructuredResponse, LLMUsage
+from common.dto import LLMResponse, LLMUsage
 from llm_gateway.error_classification import ClassifiedGatewayError
-from llm_gateway.errors import LLMModelRoutingError, LLMProviderFailure
-from llm_gateway.structured_generation import (
-    with_json_object_instruction,
-    with_json_schema_instruction,
-)
+from llm_gateway.errors import LLMProviderFailure
 from llm_gateway.turn_types import (
     GatewayFinishReason,
     GatewayTurnEvent,
@@ -98,37 +93,6 @@ class AnthropicProvider:
             else {},
         )
 
-    async def generate_structured(
-        self,
-        messages: list[dict[str, Any]],
-        model: str,
-        schema: dict[str, Any] | None = None,
-        json_mode: bool = False,
-        **kwargs: Any,
-    ) -> LLMStructuredResponse:
-        if schema is None and not json_mode:
-            raise LLMModelRoutingError(
-                "generate_structured requires schema or json_mode=True"
-            )
-        messages = (
-            with_json_schema_instruction(messages, schema)
-            if schema is not None
-            else with_json_object_instruction(messages)
-        )
-        response = await self.generate(messages, model, **kwargs)
-        value = json.loads(response.content)
-        if schema is not None:
-            Draft202012Validator(schema).validate(value)
-        return LLMStructuredResponse(data=value, model=model, usage=response.usage)
-
-    async def generate_stream(
-        self, messages: list[dict[str, Any]], model: str, **kwargs: Any
-    ) -> AsyncIterator[str]:
-        async with aclosing(self._generate_events(messages, model, kwargs)) as events:
-            async for event in events:
-                if event.kind == "text_delta":
-                    yield event.delta or ""
-
     async def _generate_events(
         self, messages: list[dict[str, Any]], model: str, kwargs: dict[str, Any]
     ) -> AsyncIterator[GatewayTurnEvent]:
@@ -168,12 +132,6 @@ class AnthropicProvider:
         async with aclosing(self._stream(payload, state, timeout=None)) as events:
             async for event in events:
                 yield event
-
-    async def embed(self, text: str, model: str) -> list[float]:
-        raise LLMModelRoutingError("Anthropic does not provide an embeddings API")
-
-    async def embed_batch(self, texts: list[str], model: str) -> list[list[float]]:
-        raise LLMModelRoutingError("Anthropic does not provide an embeddings API")
 
     async def stream_turn_once(
         self,

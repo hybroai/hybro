@@ -3,7 +3,6 @@
 import asyncio
 import json
 import traceback
-from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -247,70 +246,30 @@ async def test_over_limit_turn_retains_actual_usage_and_length():
     assert events[-1].finish_reason == "length"
 
 
-@pytest.mark.parametrize("valid", [False, True])
-async def test_structured_truncated_output_is_still_locally_validated(valid):
-    calls = []
-    raw = text_events('{"ok":true}' if valid else '{"ok":')
-    raw[-1] = terminal(
-        status="incomplete", incomplete_details={"reason": "max_output_tokens"}
-    )
-    adapter = provider(raw, calls)
-    if valid:
-        result = await adapter.generate_structured([], "gpt-6-sol", json_mode=True)
-        assert result.data == {"ok": True} and result.usage.completion_tokens == 3
-    else:
-        with pytest.raises(LLMProviderFailure):
-            await adapter.generate_structured([], "gpt-6-sol", json_mode=True)
-    assert len(calls) == 1
-
-
 @pytest.mark.parametrize("timeout", [None, 90.0])
-@pytest.mark.parametrize(
-    "operation",
-    [
-        "generate",
-        "generate_structured",
-        "generate_stream",
-        "generate_with_provider",
-        "generate_structured_with_provider",
-        "generate_stream_with_provider",
-        "_generate_with_provider_hint",
-        "_generate_structured_with_provider_hint",
-        "_generate_stream_with_provider_hint",
-    ],
-)
-async def test_effective_gateway_timeout_reaches_codex_http(
-    monkeypatch, operation, timeout
-):
+async def test_effective_gateway_timeout_reaches_codex_http(monkeypatch, timeout):
     calls = []
-    gateway = gateway_for(monkeypatch, provider(text_events('{"ok":true}'), calls))
-    options = {"timeout_seconds": timeout}
-    if "structured" in operation:
-        options["json_mode"] = True
-    if "with_provider" in operation:
-        options.update(
-            model="stale-model",
-            **{"provider_hint" if "_hint" in operation else "provider": "deepseek"},
-        )
-    result = getattr(gateway, operation)([], **options)
-    if "stream" in operation:
-        assert [chunk async for chunk in result] == ['{"ok":true}']
-    else:
-        await result
+    gateway = gateway_for(monkeypatch, provider(text_events(), calls))
+    await gateway.generate([], timeout_seconds=timeout)
     # An explicit timeout must win; otherwise the gateway's configured default
     # must reach the HTTP client. Read the default from the gateway so this
     # asserts propagation rather than pinning the configured number.
     effective = (
-        timeout
-        if timeout is not None
-        else (
-            gateway.config.stream_timeout_seconds
-            if "stream" in operation
-            else gateway.config.request_timeout_seconds
-        )
+        timeout if timeout is not None else gateway.config.request_timeout_seconds
     )
     assert calls[0].extensions["timeout"] == {
         key: effective for key in ("connect", "read", "write", "pool")
+    }
+    assert len(calls) == 1
+
+
+async def test_turn_timeout_reaches_codex_http(monkeypatch):
+    calls = []
+    gateway = gateway_for(monkeypatch, provider(text_events(), calls))
+    events = [e async for e in gateway.stream_turn_once(turn(timeout_seconds=90))]
+    assert events[-1].finish_reason == "stop"
+    assert calls[0].extensions["timeout"] == {
+        key: 90 for key in ("connect", "read", "write", "pool")
     }
     assert len(calls) == 1
 
@@ -359,7 +318,6 @@ async def test_setup_precedes_legacy_validation_in_original_composition(
             )
         )
     )
-    adapter.embed = AsyncMock(return_value=[1.0])
     gateway = LLMGatewayImpl(
         config=config,
         model_registry=registry,
@@ -371,8 +329,6 @@ async def test_setup_precedes_legacy_validation_in_original_composition(
     events = [event async for event in gateway.stream_turn_once(frozen)]
     assert frozen.model_id == "" and events[-1].finish_reason == "stop"
     assert all(json.loads(call.content)["model"] == "gpt-6-sol" for call in calls)
-    assert await gateway.embed("unchanged") == [1.0]
-    adapter.embed.assert_awaited_once_with("unchanged", model="text-embedding-3-small")
     assert len(calls) == 2
 
 
@@ -411,11 +367,10 @@ def test_api_key_setup_also_overrides_invalid_legacy_provider(
         providers={selected: adapter},
     )
     resolved, actual = gateway._resolve_provider(
-        "lead_ai_model", provider_hint="deepseek", pair=gateway._runtime.current
+        "lead_ai_model", pair=gateway._runtime.current
     )
     assert resolved.model_id == model and resolved.provider == selected
     assert actual is adapter
-    assert registry.get_model("embedding_model").provider == "openai"
 
 
 @pytest.mark.parametrize("kind", ["error", "response.failed"])

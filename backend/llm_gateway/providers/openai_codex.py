@@ -15,21 +15,15 @@ from contextlib import aclosing
 from typing import Any
 
 import httpx
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError, ValidationError
 
 from common.config.runtime_config import OAuthCredential
-from common.dto import LLMResponse, LLMStructuredResponse, LLMUsage
+from common.dto import LLMResponse, LLMUsage
 from common.observability import get_log_context
 from llm_gateway._diagnostics import _Diagnostic, _request_diagnostic
 from llm_gateway.error_classification import ClassifiedGatewayError
 from llm_gateway.errors import LLMModelRoutingError, LLMProviderFailure
 from llm_gateway.providers.anthropic_provider import _bounded_bytes, _classification
 from llm_gateway.providers.openai_codex_stream import CodexStream, sse_events
-from llm_gateway.structured_generation import (
-    with_json_object_instruction,
-    with_json_schema_instruction,
-)
 from llm_gateway.turn_types import GatewayTurnEvent, GatewayTurnRequest
 
 RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses"
@@ -98,63 +92,6 @@ class OpenAICodexProvider:
                 ],
             },
         )
-
-    async def generate_structured(
-        self,
-        messages: list[dict[str, Any]],
-        model: str,
-        schema: dict[str, Any] | None = None,
-        json_mode: bool = False,
-        **kwargs: Any,
-    ) -> LLMStructuredResponse:
-        if schema is None and not json_mode:
-            raise LLMModelRoutingError(
-                "generate_structured requires schema or json_mode=True"
-            )
-        # Verified Codex body does not advertise JSON schema format support. Use
-        # the existing local instruction + validation path, without repair calls.
-        try:
-            if schema is not None:
-                Draft202012Validator.check_schema(schema)
-            instructed = (
-                with_json_schema_instruction(messages, schema)
-                if schema is not None
-                else with_json_object_instruction(messages)
-            )
-            response = await self.generate(instructed, model, **kwargs)
-            value = json.loads(response.content)
-            if not isinstance(value, dict):
-                raise ValueError
-            if schema is not None:
-                Draft202012Validator(schema).validate(value)
-        except (ValueError, ValidationError, SchemaError) as exc:
-            failure = LLMProviderFailure(
-                ClassifiedGatewayError("invalid_request", False),
-                None,
-                diagnostic=_Diagnostic(
-                    "structured",
-                    "bad_json"
-                    if isinstance(exc, json.JSONDecodeError)
-                    else "structured_validation",
-                ),
-            )
-        else:
-            return LLMStructuredResponse(data=value, model=model, usage=response.usage)
-        raise failure
-
-    async def generate_stream(
-        self, messages: list[dict[str, Any]], model: str, **kwargs: Any
-    ) -> AsyncIterator[str]:
-        async with aclosing(self._generate_events(messages, model, kwargs)) as events:
-            async for event in events:
-                if event.kind == "text_delta":
-                    yield event.delta or ""
-
-    async def embed(self, text: str, model: str) -> list[float]:
-        raise LLMModelRoutingError("OAuth does not provide an embeddings API")
-
-    async def embed_batch(self, texts: list[str], model: str) -> list[list[float]]:
-        raise LLMModelRoutingError("OAuth does not provide an embeddings API")
 
     async def _generate_events(
         self, messages: list[dict[str, Any]], model: str, options: dict[str, Any]

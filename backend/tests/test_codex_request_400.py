@@ -14,7 +14,7 @@ from tests.test_openai_codex_provider import text_events, turn, wire
 from tests.test_openai_oauth import Body
 
 
-@pytest.mark.parametrize("operation", ["generate", "structured", "stream", "turn"])
+@pytest.mark.parametrize("operation", ["generate", "turn"])
 async def test_user_input_uses_reference_codex_content_parts(operation):
     calls = []
 
@@ -41,14 +41,6 @@ async def test_user_input_uses_reference_codex_content_parts(operation):
         assert [e async for e in adapter.stream_turn_once(turn())][
             -1
         ].finish_reason == "stop"
-    elif operation == "stream":
-        assert [s async for s in adapter.generate_stream(messages, "gpt-6-sol")] == [
-            '{"ok":true}'
-        ]
-    elif operation == "structured":
-        assert (
-            await adapter.generate_structured(messages, "gpt-6-sol", json_mode=True)
-        ).data == {"ok": True}
     else:
         assert (await adapter.generate(messages, "gpt-6-sol")).content == '{"ok":true}'
     assert len(calls) == 1

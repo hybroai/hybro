@@ -138,11 +138,8 @@ async def test_boot_without_config_json_reports_every_model_call(store):
 
     calls = {
         "generate": text(gateway),
-        "structured": gateway.generate_structured([], json_mode=True),
-        "stream": drain(gateway.generate_stream([])),
         "turn": drain(gateway.stream_turn_once(turn())),
         "image": gateway.generate_image(GatewayImageRequest(prompt="cat")),
-        "embed": gateway.embed("text"),
         "selected": gateway.select_text(),
     }
     for name, call in calls.items():
@@ -297,6 +294,28 @@ async def test_oauth_refresh_survives_restart_only_edits(store):
         await store.resolve_oauth(expected, "fixture-account", {}, refresh)
 
 
+async def test_openai_text_calls_use_the_stored_key_and_custom_base_url(store):
+    store.save(
+        RuntimeConfig(
+            provider=RuntimeProvider(id="openai", auth="api_key"),
+            models=RuntimeModels(text="gpt-6-luna"),
+        ),
+        ApiKeyCredential(provider="openai", api_key=SecretStr("stored-key")),
+        {},
+    )
+    runtime = ProviderRuntime(store)
+    gateway = LLMGatewayImpl(
+        settings_obj=Settings(openai_base_url="https://proxy.example/v1"),
+        provider_runtime=runtime,
+    )
+    client = gateway._adapter(runtime.current)._client
+    try:
+        assert client.base_url.host == "proxy.example"
+        assert client.api_key == "stored-key"
+    finally:
+        await client.close()
+
+
 async def test_failed_oauth_refresh_is_recorded_on_the_holder(store, monkeypatch):
     store.save(oauth_config(), oauth_credential(expires_at=time.time() + 10), {})
 
@@ -306,7 +325,7 @@ async def test_failed_oauth_refresh_is_recorded_on_the_holder(store, monkeypatch
     monkeypatch.setattr("llm_gateway.openai_oauth.refresh", failing)
     runtime = ProviderRuntime(store)
     gateway = gateway_for(runtime)
-    adapter = gateway._adapters(runtime.current).text
+    adapter = gateway._adapter(runtime.current)
     with pytest.raises(RuntimeConfigurationError):
         await adapter._resolve()
     assert runtime.last_error == "oauth_refresh_failed"
@@ -316,7 +335,7 @@ async def test_stale_oauth_call_does_not_mark_the_new_pair_failed(store):
     store.save(oauth_config(), oauth_credential(expires_at=time.time() + 10), {})
     runtime = ProviderRuntime(store)
     gateway = gateway_for(runtime)
-    stale = gateway._adapters(runtime.current).text
+    stale = gateway._adapter(runtime.current)
     store.save(
         oauth_config().model_copy(update={"models": RuntimeModels(text="gpt-6-luna")}),
         oauth_credential(expires_at=time.time() + 10),

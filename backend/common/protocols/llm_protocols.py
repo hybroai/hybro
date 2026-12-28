@@ -1,7 +1,6 @@
-from collections.abc import AsyncIterator
 from typing import Any, Protocol, runtime_checkable
 
-from common.dto import LLMResponse, LLMStructuredResponse
+from common.dto import LLMResponse
 
 
 @runtime_checkable
@@ -14,54 +13,6 @@ class LLMTextGateway(Protocol):
     ) -> LLMResponse: ...
 
 
-@runtime_checkable
-class LLMStructuredGateway(Protocol):
-    async def generate_structured(
-        self,
-        messages: list[dict[str, Any]],
-        schema: dict[str, Any] | None = None,
-        model: str | None = None,
-        json_mode: bool = False,
-        timeout_seconds: float | None = None,
-        **kwargs: Any,
-    ) -> LLMStructuredResponse: ...
-
-
-@runtime_checkable
-class LLMEmbeddingGateway(Protocol):
-    async def embed(self, text: str, model: str | None = None) -> list[float]: ...
-
-    async def embed_batch(
-        self, texts: list[str], model: str | None = None
-    ) -> list[list[float]]: ...
-
-
-@runtime_checkable
-class LLMStreamGateway(Protocol):
-    def generate_stream(
-        self,
-        messages: list[dict[str, Any]],
-        model: str | None = None,
-        timeout_seconds: float | None = None,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]: ...
-
-
-@runtime_checkable
-class LLMGateway(
-    LLMTextGateway,
-    LLMStructuredGateway,
-    LLMEmbeddingGateway,
-    LLMStreamGateway,
-    Protocol,
-):
-    pass
-
-
 __all__ = [
-    "LLMEmbeddingGateway",
-    "LLMGateway",
-    "LLMStreamGateway",
-    "LLMStructuredGateway",
     "LLMTextGateway",
 ]

@@ -430,37 +430,6 @@ async def test_local_bounds_no_unsupported_token_field():
     assert events[-1].finish_reason == "length"
 
 
-@pytest.mark.parametrize(
-    "text,valid",
-    [
-        ('{"ok":true}', True),
-        ('{"ok":false}', False),
-        ("[]", False),
-        ("not json fixture-secret-marker", False),
-    ],
-)
-async def test_structured_local_validation_once(text, valid):
-    calls = []
-    adapter = provider(text_events(text), calls)
-    schema = {
-        "type": "object",
-        "properties": {"ok": {"const": True}},
-        "required": ["ok"],
-    }
-    if valid:
-        assert (
-            await adapter.generate_structured([], "gpt-6-sol", schema=schema)
-        ).data == {"ok": True}
-    else:
-        with pytest.raises(LLMProviderFailure) as error:
-            await adapter.generate_structured([], "gpt-6-sol", schema=schema)
-        assert "fixture-secret-marker" not in "".join(
-            traceback.format_exception(error.value)
-        )
-    assert len(calls) == 1
-    assert "JSON object must conform" in json.loads(calls[0].content)["instructions"]
-
-
 async def test_ordinary_function_calls_results_and_named_choice():
     calls = []
     result = await provider(tool_events(), calls).generate(
@@ -532,8 +501,8 @@ async def test_stream_cancellation_closes_response(mode):
     assert body.closed
 
 
-@pytest.mark.parametrize("api_key", ["", "independent-embedding-key"])
-async def test_original_gateway_all_oauth_entrypoints_refresh_and_embedding_isolation(
+@pytest.mark.parametrize("api_key", ["", "independent-key"])
+async def test_gateway_oauth_entrypoints_refresh_once_and_never_use_an_api_key(
     tmp_path, monkeypatch, api_key
 ):
     from openai import AsyncOpenAI
@@ -595,20 +564,7 @@ async def test_original_gateway_all_oauth_entrypoints_refresh_and_embedding_isol
     gateway = LLMGatewayImpl(settings_obj=settings)
     try:
         assert (await gateway.generate([], model="legacy")).model == "gpt-6-sol"
-        assert (await gateway.generate_structured([], json_mode=True)).data == {
-            "ok": True
-        }
-        assert [x async for x in gateway.generate_stream([])] == ['{"ok":true}']
-        await gateway.generate_with_provider([], model="legacy", provider="deepseek")
-        await gateway.generate_structured_with_provider(
-            [], model="legacy", provider="deepseek", json_mode=True
-        )
-        assert [
-            x
-            async for x in gateway.generate_stream_with_provider(
-                [], model="legacy", provider="deepseek"
-            )
-        ] == ['{"ok":true}']
+        assert (await gateway.generate([])).content == '{"ok":true}'
         request = turn(
             provider="deepseek",
             model_id="frozen",
@@ -620,11 +576,8 @@ async def test_original_gateway_all_oauth_entrypoints_refresh_and_embedding_isol
             events = [e async for e in gateway.stream_turn_once(request)]
         assert request.model_dump() == before and events[-1].finish_reason == "stop"
         assert calls[-1].headers["x-client-request-id"] == "preserved"
-        assert len(calls) == 7
+        assert len(calls) == 3
         refresh.assert_awaited_once()
-        gateway._providers["openai"].embed = AsyncMock(return_value=[1.0])
-        assert await gateway.embed("original") == [1.0]
-        assert len(calls) == 7
         assert store.load({}).authentication.credential == refreshed
     finally:
         for client in clients:
@@ -730,7 +683,7 @@ async def test_oauth_never_selects_api_models_or_images(tmp_path):
     assert GatewayImageRequest is not None
 
 
-async def test_original_gateway_stream_early_close_closes_oauth_client(monkeypatch):
+async def test_gateway_turn_early_close_closes_oauth_client(monkeypatch):
     from common.config.runtime_config import ResolvedCredential
     from common.config.runtime_store import RuntimeState
 
@@ -753,6 +706,6 @@ async def test_original_gateway_stream_early_close_closes_oauth_client(monkeypat
         providers={"openai": adapter},
         settings_obj=Settings(openai_api_key="", deepseek_api_key=""),
     )
-    async with aclosing(gateway.generate_stream([])) as stream:
-        assert await anext(stream) == "ok"
+    async with aclosing(gateway.stream_turn_once(turn())) as stream:
+        assert (await anext(stream)).delta == "ok"
     assert body.closed

@@ -307,15 +307,6 @@ FIELDS: tuple[FieldSpec, ...] = (
     ),
     _spec(
         "backend",
-        "llm_gateway_stream_timeout_seconds",
-        "advanced",
-        "advanced",
-        "number",
-        "Streamed model answer time limit (seconds)",
-        "",
-    ),
-    _spec(
-        "backend",
         "local_agent_discovery_interval_seconds",
         "advanced",
         "advanced",

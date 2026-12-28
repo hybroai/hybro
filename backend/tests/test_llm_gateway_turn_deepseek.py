@@ -95,6 +95,13 @@ async def test_named_deepseek_fixture_emits_locally_validated_tool_call():
     kwargs = create.await_args.kwargs
     assert kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
     assert kwargs["response_format"] == {"type": "json_object"}
+    system, user = kwargs["messages"]
+    assert system["role"] == "system"
+    assert system["content"].startswith("system\n\nReturn only valid JSON")
+    # Once on its own and once inside the action instruction.
+    assert system["content"].count("Return only valid JSON") == 2
+    assert "Return exactly one action matching this schema" in system["content"]
+    assert user == {"role": "user", "content": "hi"}
 
 
 @pytest.mark.asyncio
