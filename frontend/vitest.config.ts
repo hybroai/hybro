@@ -39,10 +39,9 @@ export default defineConfig({
         test: {
           name: 'components',
           environment: 'jsdom',
-          include: [
-            'tests/unit/components/**/*.test.tsx',
-            'tests/unit/hooks/**/*.test.{ts,tsx}',
-          ],
+          // Every test the two node projects do not take, so none is left out.
+          include: ['src/**/*.test.tsx', 'tests/**/*.test.{ts,tsx}'],
+          exclude: ['tests/unit/{lib,stores}/**/*.test.ts'],
           setupFiles: ['./tests/setup/vitest.setup.ts'],
         },
       },

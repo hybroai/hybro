@@ -83,8 +83,19 @@ jobs:
           docker exec rig-mongo mongosh --quiet --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "127.0.0.1:27017"}]})'
           timeout 60 sh -c "until docker exec rig-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true ; do sleep 1; done"
 
-      - name: Run the event log contract tests
-        run: uv run pytest -m integration tests/test_events_commit.py tests/test_approval_records.py tests/test_file_records.py tests/test_answer_races.py tests/test_released_sessions.py tests/test_step_restart.py tests/test_step_follow.py tests/test_step_task_id.py tests/test_owner_session_reads.py -q
+      # An agent of the older A2A protocol, in an environment of its own.
+      - name: Start an A2A 0.3 agent
+        run: |
+          nohup uv run --script tests/fixtures/a2a_v03_agent.py 7901 > "$RUNNER_TEMP/a2a-v03.log" 2>&1 &
+          timeout 60s bash -c 'until curl -sf -o /dev/null http://127.0.0.1:7901/.well-known/agent-card.json; do sleep 1; done' \
+            || { cat "$RUNNER_TEMP/a2a-v03.log"; exit 1; }
+
+      # The whole marker. The chat scenarios have the two steps below: they
+      # change a setting of the whole server.
+      - name: Run the integration tests
+        env:
+          A2A_V03_AGENT_URL: http://127.0.0.1:7901
+        run: uv run pytest -m integration --ignore=tests/chat_scenarios -q
 
       - name: Run the chat scenarios
         run: uv run pytest -m integration tests/chat_scenarios -q
@@ -277,7 +288,7 @@ jobs:
 
       # Stub docker, curl, and npm on PATH; every test runs under each shell.
       - name: Shell CLI and install script tests
-        run: uv run --no-project --with pytest pytest scripts/test_hybro_cli.py -v
+        run: uv run --no-project --with pytest pytest scripts -v
 
   migration-ci:
     name: Migration CI (0.3 volumes to the single image)
@@ -499,7 +510,7 @@ jobs:
         env:
           NEXT_PUBLIC_API_BASE_URL: http://localhost:3100/api/v1
           PLAYWRIGHT_BASE_URL: http://localhost:3100
-        run: npx playwright test tests/e2e/functional-hitl-workflow.spec.ts tests/e2e/sessions.spec.ts tests/e2e/clients-table.spec.ts tests/e2e/sessions-table.spec.ts tests/e2e/agents.spec.ts tests/e2e/groups.spec.ts tests/e2e/session-page.spec.ts tests/e2e/notifications.spec.ts tests/e2e/use-case-cards.spec.ts tests/e2e/keyboard-focus.spec.ts tests/e2e/portal-routing.spec.ts tests/e2e/chat-composer.spec.ts tests/e2e/hidden-chat-tabs.spec.ts tests/e2e/model-provider-settings.spec.ts tests/e2e/account.spec.ts tests/e2e/instance-settings.spec.ts tests/e2e/mcp-connection.spec.ts tests/e2e/rules.spec.ts tests/e2e/search.spec.ts tests/e2e/owner-session.spec.ts
+        run: npx playwright test
 
       - name: Dump Container and Mock LLM Logs on Failure
         if: failure()

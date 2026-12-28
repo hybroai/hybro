@@ -44,8 +44,10 @@ refuses to start if the server refuses the command.
 CI's `chat-scenarios` job runs it twice in a row.
 
 CI runs the core baseline first, then the complete suite without the integration
-lane. The `chat-scenarios` job also runs the integration lane of the files that
-`.github/workflows/ci.yml` names.
+lane. The `chat-scenarios` job also runs the rest of the integration lane, so a
+new integration test needs no change to `.github/workflows/ci.yml`. The job
+starts `tests/fixtures/a2a_v03_agent.py` for `test_a2a_v03_compat_smoke.py`,
+which is skipped without `A2A_V03_AGENT_URL`, except under `CI`, where it fails.
 
 ## Markers
 
@@ -73,7 +75,7 @@ it only when failure means a principal local product journey is broken.
   rules. Preserve scanner self-tests; consolidate duplicate repository scans
   before deleting a gate.
 - `fakes/`: reusable typed fakes shared by multiple test modules.
-- `fixtures/`: static JSON or other data fixtures.
+- `fixtures/`: static JSON or other data fixtures, and the A2A 0.3 agent.
 - `conftest.py`: broadly shared fixtures only. Prefer a local fixture or a narrow
   protocol fake when a fixture is used by one capability.
 

@@ -1,67 +1,69 @@
 import { test, expect } from '@playwright/test'
+import { mockApi } from './fixtures/mock-api'
 
 test.describe('Error Handling', () => {
-  test('should handle 404 pages gracefully', async ({ page }) => {
-    await page.goto('/non-existent-page-12345')
+  test('an unknown address answers 404 and says so', async ({ page }) => {
+    const response = await page.goto('/non-existent-page-12345')
 
-    const is404 = await page.locator('text=404').isVisible().catch(() => false)
-    const isNotFound = await page.locator('text=not found').isVisible().catch(() => false)
-    const isRedirect = page.url().includes('sign-in') || page.url() === 'http://localhost:3000/'
-
-    expect(is404 || isNotFound || isRedirect).toBeTruthy()
+    expect(response?.status()).toBe(404)
+    await expect(page.getByText('This page could not be found.')).toBeVisible()
   })
 
-  test('should handle network errors gracefully', async ({ page }) => {
+  test('says that Hybro is not reachable when no request gets through', async ({ page }) => {
     await page.route('**/api/**', route => route.abort())
 
     await page.goto('/')
 
-    await expect(page.locator('body')).toBeVisible()
+    await expect(page.getByText('Hybro is not reachable.')).toBeVisible()
   })
 })
 
 test.describe('Loading States', () => {
-  test('should show loading indicators during navigation', async ({ page }) => {
+  test('shows a loading sign until the sign-in is known', async ({ page }) => {
+    await mockApi(page, {})
+    let release!: () => void
+    const released = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/v1/auth/status', async route => {
+      await released
+      await route.fallback()
+    })
+
     await page.goto('/')
 
-    await expect(page.locator('body')).toBeVisible()
+    const loading = page.getByLabel('Loading', { exact: true })
+    const overview = page.getByRole('heading', { level: 1, name: 'Overview' })
+    await expect(loading).toBeVisible()
+    await expect(overview).toHaveCount(0)
+    release()
+    await expect(overview).toBeVisible()
+    await expect(loading).toHaveCount(0)
   })
 })
 
 test.describe('Accessibility', () => {
-  test('should have at least one h1 heading on about page', async ({ page }) => {
+  test('should have an h1 heading on about page', async ({ page }) => {
     await page.goto('/about')
 
-    const h1 = page.locator('h1')
-    const h1Count = await h1.count()
-
-    expect(h1Count).toBeGreaterThanOrEqual(1)
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
   })
 
   test('should have alt text on images', async ({ page }) => {
-    await page.goto('/about')
+    await page.goto('/chat')
 
-    const images = page.locator('img')
-    const imageCount = await images.count()
-
-    for (let i = 0; i < imageCount; i++) {
-      const img = images.nth(i)
-      const alt = await img.getAttribute('alt')
-      const ariaLabel = await img.getAttribute('aria-label')
-      const role = await img.getAttribute('role')
-
-      const hasAccessibility = alt !== null || ariaLabel !== null || role === 'presentation'
-      expect(hasAccessibility).toBeTruthy()
-    }
+    // The avatars of the quick-start cards.
+    await expect(page.locator('img').first()).toBeVisible({ timeout: 15000 })
+    await expect(page.locator('img:not([alt]):not([aria-label]):not([role="presentation"])')).toHaveCount(0)
   })
 
   test('should be keyboard navigable', async ({ page }) => {
     await page.goto('/')
+    await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()
 
     await page.keyboard.press('Tab')
 
+    // Without a focused element the browser reports the body.
     const focusedElement = await page.evaluate(() => document.activeElement?.tagName)
-    expect(focusedElement).toBeTruthy()
+    expect(['A', 'BUTTON', 'INPUT']).toContain(focusedElement)
   })
 })
 

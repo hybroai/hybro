@@ -1,115 +1,109 @@
+// The owner chats in a room of the live stack, whose model is the mock LLM
+// (scripts/mock_llm_server.py). Each test makes its own room and deletes it.
+import type { APIRequestContext, Page } from '@playwright/test'
 import { test, expect } from './fixtures/auth'
+import { API_BASE_URL } from './owner-sign-in'
+
+/** Makes a room with one agent and opens it. */
+async function openRoom(page: Page, request: APIRequestContext, agentName: string): Promise<void> {
+  const list = await request.get(`${API_BASE_URL}/agent/getAllAgents?active_only=true`)
+  expect(list.ok()).toBeTruthy()
+  const agents = (await list.json()).agents as { agent_id: string; name: string }[]
+  const agent = agents.find(({ name }) => name === agentName)
+  if (!agent) throw new Error(`${agentName} is not registered`)
+  const created = await request.post(`${API_BASE_URL}/rooms`, {
+    data: {
+      room_name: 'E2E chat',
+      room_owner_name: 'Owner',
+      membership_seed_input: 'manual',
+      room_agent_ids: [agent.agent_id],
+      extend_info: { use_supervisor: true },
+    },
+  })
+  expect(created.ok()).toBeTruthy()
+  rooms.push((await created.json()).conversation_id)
+  await page.goto(`/room/${rooms.at(-1)}`)
+  await expect(page.getByTestId('chat-input')).toBeVisible({ timeout: 15_000 })
+}
+
+const rooms: string[] = []
+
+async function send(page: Page, text: string) {
+  await page.getByTestId('chat-input').fill(text)
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.conversation-turn')).toHaveCount(1, { timeout: 30_000 })
+}
+
+async function expectAnswer(page: Page) {
+  const turn = page.locator('.conversation-turn')
+  await expect(turn.getByText('Finished')).toBeVisible({ timeout: 60_000 })
+  // "Finished" also labels failed turns, so require the answer of the mock LLM.
+  await expect(turn.locator('[data-turn-slot="final"]')).toContainText('Final Synthesized Trip Plan')
+}
 
 test.describe('Authenticated flows', () => {
-  test('send message and see agent response', async ({ roomPath, page }) => {
-    await page.goto(roomPath)
+  test.setTimeout(120_000)
 
-    const input = page.locator('[data-testid="chat-input"]')
-    await input.waitFor({ timeout: 15_000 })
-
-    test.setTimeout(120_000)
-    const turns = page.locator('.conversation-turn')
-    const turnsBefore = await turns.count()
-
-    await input.fill('Hello, test message')
-    await input.press('Enter')
-
-    await expect(turns).toHaveCount(turnsBefore + 1, { timeout: 30_000 })
-    const newTurn = turns.last()
-    await expect(newTurn.getByText('Finished')).toBeVisible({ timeout: 90_000 })
-    // "Finished" also labels failed turns, so require a real answer.
-    const finalSlot = newTurn.locator('[data-turn-slot="final"]')
-    await expect(finalSlot).not.toBeEmpty()
-    await expect(finalSlot).not.toContainText('Request failed')
+  test.afterEach(async ({ request }) => {
+    for (const room of rooms.splice(0)) {
+      expect((await request.delete(`${API_BASE_URL}/rooms/${room}`)).ok()).toBeTruthy()
+    }
   })
 
-  test('cancel in-flight message', async ({ roomPath, page }) => {
-    await page.goto(roomPath)
-
-    const input = page.locator('[data-testid="chat-input"]')
-    await input.waitFor({ timeout: 15_000 })
-
-    const canceledBefore = await page.getByText('Stopped', { exact: true }).count()
-
-    await input.fill('Write a long essay about quantum computing')
-    await input.press('Enter')
-
-    const stopButton = page.locator('[data-testid="stop-processing"]')
-    await stopButton.waitFor({ state: 'visible', timeout: 10_000 })
-    await stopButton.click()
-
-    await expect(stopButton).toBeHidden({ timeout: 10_000 })
-    await expect(page.getByText('Stopped', { exact: true })).toHaveCount(canceledBefore + 1, {
-      timeout: 10_000,
-    })
+  test('send message and see agent response', async ({ page, request }) => {
+    await openRoom(page, request, 'Echo Agent')
+    await send(page, 'Hello, test message')
+    await expectAnswer(page)
   })
 
-  test('HITL reply flow', async ({ roomPath, page }) => {
-    test.skip(true, 'Requires backend agent that triggers input_required — run manually')
-    await page.goto(roomPath)
+  test('cancel in-flight message', async ({ page, request }) => {
+    await openRoom(page, request, 'Echo Agent')
+    await send(page, 'Write a long essay [mock: answer slowly]')
+    // Only a run that started ends as "Stopped"; the page shows Stop before that.
+    await expect(page.locator('[data-turn-kind="canonical"]')).toBeVisible({ timeout: 15_000 })
 
-    const input = page.locator('[data-testid="chat-input"]')
-    await input.waitFor({ timeout: 15_000 })
-    await input.fill('trigger input_required state')
-    await input.press('Enter')
+    const stop = page.getByTestId('stop-processing')
+    await stop.click({ timeout: 10_000 })
 
-    const hitlInput = page.locator('[data-testid="hitl-reply-input"]')
-    await hitlInput.waitFor({ timeout: 30_000 })
-    await hitlInput.fill('HITL reply content')
-    await hitlInput.press('Enter')
-
-    await expect(page.locator('[data-testid="hitl-reply-input"]')).toHaveCount(0, {
-      timeout: 15_000,
-    })
+    await expect(stop).toBeHidden({ timeout: 10_000 })
+    await expect(page.getByText('Stopped', { exact: true })).toHaveCount(1, { timeout: 10_000 })
   })
 
-  test('file attachment upload and send', async ({ roomPath, page, request }) => {
-    // Earlier tests in this room (e.g. cancel) can leave a run settling; the
-    // composer refuses to send while one is active, so wait for an idle room.
-    const conversationId = roomPath.split('/').pop()
-    const backendUrl = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000/api/v1'
-    await expect.poll(async () => {
-      const resp = await request.get(`${backendUrl}/rooms/${conversationId}/active-runs`)
-      return resp.ok() ? ((await resp.json()).active_runs ?? []).length : -1
-    }, { timeout: 60_000 }).toBe(0)
+  test("answer an agent's question in the room", async ({ page, request }) => {
+    await openRoom(page, request, 'Travel Planner Agent')
+    await send(page, 'Generate a travel plan')
 
-    await page.goto(roomPath)
+    const question = page.getByTestId('hitl-response-bar')
+    await question.getByRole('textbox').fill('Kyoto, 3 days, $1500 budget', { timeout: 30_000 })
+    await page.keyboard.press('Enter')
 
-    const fileName = `test-upload-${Date.now()}.txt`
-    const attachmentButton = new RegExp(fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    await expect(question).toHaveCount(0, { timeout: 30_000 })
+    await expectAnswer(page)
+  })
 
-    const input = page.locator('[data-testid="chat-input"]')
-    await input.waitFor({ timeout: 15_000 })
+  test('file attachment upload and send', async ({ page, request }) => {
+    await openRoom(page, request, 'Echo Agent')
 
     // The attach button opens a hidden file input directly.
-    const fileInput = page.locator('input[type="file"]').first()
-    await fileInput.setInputFiles({
-      name: fileName,
+    await page.locator('input[type="file"]').first().setInputFiles({
+      name: 'test-upload.txt',
       mimeType: 'text/plain',
       buffer: Buffer.from('Test file content for upload'),
     })
+    const preview = page.getByTestId('attachment-preview')
+    await expect(preview.getByText('test-upload.txt')).toBeVisible({ timeout: 10_000 })
 
-    const preview = page.locator('[data-testid="attachment-preview"]')
-    await expect(preview).toBeVisible({ timeout: 10_000 })
-    await expect(page.locator(`text=${fileName}`)).toBeVisible()
-
-    await input.fill('See attached file')
-    await input.press('Enter')
-
+    await send(page, 'See attached file')
     await expect(preview).toBeHidden({ timeout: 10_000 })
 
     // Sent attachments render as a download button on the user message.
-    const sentAttachment = page
-      .locator('.conversation-turn')
-      .last()
-      .getByRole('button', { name: attachmentButton })
-    await expect(sentAttachment).toBeVisible({ timeout: 15_000 })
+    const sent = page.locator('.conversation-turn').getByRole('button', { name: /test-upload\.txt/ })
+    await expect(sent).toBeVisible({ timeout: 15_000 })
+    await expectAnswer(page)
 
     // After a reload the attachment comes from the persisted message, not the
     // optimistic local copy.
     await page.reload()
-    await expect(
-      page.locator('.conversation-turn').getByRole('button', { name: attachmentButton }),
-    ).toBeVisible({ timeout: 15_000 })
+    await expect(sent).toBeVisible({ timeout: 15_000 })
   })
 })
