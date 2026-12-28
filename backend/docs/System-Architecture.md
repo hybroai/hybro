@@ -127,6 +127,12 @@ marked inactive takes that record over in place (same `agent_id`, now owned by
 the requester with `source=cloud`). Any other existing record returns HTTP 409
 with `detail: {"code", "message"}`, where `code` is `already_registered` (the
 requester owns it), `owned_by_another_provider`, or `active_local_discovery`.
+Failure texts are fixed in `agent.catalog`, and for `POST /local-agents/discovery`
+in its route; none is built from an exception. A failed registration emits
+`agent_registration_failed`: at WARNING for a conflict (with its `error_code`) or an
+address without a readable card, at ERROR otherwise. A manual discovery that
+answers 503 emits `local_agent_discovery_refused` when the setting is off, else
+`local_agent_discovery_cycle_failed`.
 
 #### Bundled agents
 

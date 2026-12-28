@@ -418,7 +418,7 @@ class TestErrorHandlingFlow:
         result = await catalog.list_visible(user_id=None, active_only=True)
         assert result.success is False
         assert result.status_code == 500
-        assert "failed" in result.error.lower()
+        assert result.error == "The agents couldn't load. Try again."
 
     @pytest.mark.asyncio
     async def test_ownership_blocks_unauthorized_user(self):

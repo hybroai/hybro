@@ -91,8 +91,8 @@ class AgentRegistrationConflict(ValueError):
     record whose agent local discovery currently sees running).
     """
 
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
         self.code = code
 
 
@@ -107,24 +107,11 @@ def _registration_conflict(
 
     owner = existing.get("provider_id")
     if owner == provider_id:
-        return AgentRegistrationConflict(
-            "already_registered", "You have already registered an agent at this URL"
-        )
-    if owner:
-        return AgentRegistrationConflict(
-            "owned_by_another_provider",
-            "Another provider has already registered an agent at this URL",
-        )
-    if existing.get("source", "cloud") != "local":
-        return AgentRegistrationConflict(
-            "owned_by_another_provider",
-            "Another agent record already holds this URL",
-        )
+        return AgentRegistrationConflict("already_registered")
+    if owner or existing.get("source", "cloud") != "local":
+        return AgentRegistrationConflict("owned_by_another_provider")
     if _status_value(existing.get("agent_status"), default=None) != "inactive":
-        return AgentRegistrationConflict(
-            "active_local_discovery",
-            "Local discovery already lists a running agent at this URL",
-        )
+        return AgentRegistrationConflict("active_local_discovery")
     return None
 
 
@@ -315,12 +302,8 @@ class AgentFacade:
                 normalized_url, provider_id=None
             )
             raise (
-                (current and _registration_conflict(current, provider_id))
-                or AgentRegistrationConflict(
-                    "active_local_discovery",
-                    "The local discovery record at this URL changed; try again",
-                )
-            )
+                current and _registration_conflict(current, provider_id)
+            ) or AgentRegistrationConflict("active_local_discovery")
         logger.emit(E.AGENT_REGISTERED, agent_id=agent_id, source="manual")
         return agent_info_from_doc(doc)
 

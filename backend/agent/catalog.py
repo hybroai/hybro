@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 
@@ -13,7 +14,24 @@ from common.observability import get_logger
 
 logger = get_logger(__name__)
 
+# Clients get these texts, never an exception's: it can hold an address.
 _NOT_FOUND = "Agent not found"
+_CARD_UNREADABLE = (
+    "Hybro couldn't read an Agent Card at this address. Check the address and "
+    "that the agent is running, then try again."
+)
+_NOT_ADDED = "The agent couldn't be added. Try again."
+_LIST_FAILED = "The agents couldn't load. Try again."
+_CONFLICTS = {
+    "already_registered": (
+        "You already added an agent at this address. Look for it in Agents."
+    ),
+    "owned_by_another_provider": "Hybro already has an agent at this address.",
+    "active_local_discovery": (
+        "Hybro already found an agent at this address. Look for it in Agents. "
+        "If it isn't there, try again."
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,17 +69,33 @@ class AgentCatalogService:
         try:
             info = await self._facade.register_agent(agent_url, provider_id)
         except AgentRegistrationConflict as exc:
+            logger.emit(
+                E.AGENT_REGISTRATION_FAILED,
+                level=logging.WARNING,
+                exc=exc,
+                provider_id=provider_id,
+                error_code=exc.code,
+            )
             return AgentRouteResponse(
                 success=False,
-                error=str(exc),
+                error=_CONFLICTS[exc.code],
                 error_code=exc.code,
                 status_code=409,
             )
         except ValueError as exc:
-            return AgentRouteResponse(success=False, error=str(exc), status_code=500)
+            # The address is not valid, or no usable card is there.
+            logger.emit(
+                E.AGENT_REGISTRATION_FAILED,
+                level=logging.WARNING,
+                exc=exc,
+                provider_id=provider_id,
+            )
+            return AgentRouteResponse(
+                success=False, error=_CARD_UNREADABLE, status_code=500
+            )
         except Exception as exc:
             logger.emit(E.AGENT_REGISTRATION_FAILED, exc=exc, provider_id=provider_id)
-            return AgentRouteResponse(success=False, error=str(exc), status_code=500)
+            return AgentRouteResponse(success=False, error=_NOT_ADDED, status_code=500)
         return AgentRouteResponse(success=True, agent=(await self._views([info]))[0])
 
     async def list_for_provider(self, *, provider_id: str) -> AgentRouteResponse:
@@ -87,7 +121,7 @@ class AgentCatalogService:
         if card is None:
             return AgentRouteResponse(
                 success=False,
-                error="Agent card could not resolve",
+                error=_CARD_UNREADABLE,
                 status_code=404,
             )
         return AgentRouteResponse(
@@ -136,7 +170,9 @@ class AgentCatalogService:
                 user_id=user_id,
                 active_only=active_only,
             )
-            return AgentRouteResponse(success=False, error=str(exc), status_code=500)
+            return AgentRouteResponse(
+                success=False, error=_LIST_FAILED, status_code=500
+            )
         return AgentRouteResponse(success=True, agents=await self._views(infos))
 
 
