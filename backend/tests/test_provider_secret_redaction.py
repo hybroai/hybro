@@ -270,7 +270,7 @@ async def test_gateway_oauth_resolve_promotes_current_pair_and_guards_stale_pair
     )
 
     pair_1 = provider_runtime.current
-    resolve_1 = gateway._adapters(pair_1).text._resolve
+    resolve_1 = gateway._adapter(pair_1)._resolve
     assert resolve_1 is not None
     returned = await resolve_1()
     assert returned == cred_2
@@ -301,7 +301,7 @@ async def test_gateway_oauth_resolve_promotes_current_pair_and_guards_stale_pair
         return cred_stale
 
     pair_2 = await provider_runtime.reload()
-    resolve_2 = gateway._adapters(pair_2).text._resolve
+    resolve_2 = gateway._adapter(pair_2)._resolve
     assert resolve_2 is not None
     monkeypatch.setattr(store, "resolve_oauth", slow_resolve_oauth)
 

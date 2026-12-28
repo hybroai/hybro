@@ -5,11 +5,17 @@ from typing import Any
 
 import pytest
 
-from common.dto import LLMResponse, LLMStructuredResponse
+from common.dto import LLMResponse
 from llm_gateway.config import LLMGatewayConfig
-from llm_gateway.errors import LLMModelRoutingError, LLMStreamingUnsupportedError
+from llm_gateway.error_classification import ClassifiedGatewayError
+from llm_gateway.errors import (
+    LLMModelRoutingError,
+    LLMProviderFailure,
+    LLMStreamingUnsupportedError,
+)
 from llm_gateway.gateway import LLMGatewayImpl
 from llm_gateway.model_registry import ModelInfo
+from llm_gateway.turn_types import GatewayTurnEvent, GatewayTurnRequest
 
 
 @pytest.fixture(autouse=True)
@@ -26,21 +32,12 @@ class FakeRegistry:
                 logical_name="lead_ai_model",
                 model_id="gpt-test",
                 provider="openai",
-                capabilities=["json_schema"],
                 max_context_tokens=128000,
-            ),
-            "embedding_model": ModelInfo(
-                logical_name="embedding_model",
-                model_id="embed-test",
-                provider="openai",
-                capabilities=["embedding"],
-                max_context_tokens=8192,
             ),
             "supervisor_model": ModelInfo(
                 logical_name="supervisor_model",
                 model_id="supervisor-test",
                 provider="openai",
-                capabilities=["json_schema"],
                 max_context_tokens=128000,
             ),
         }
@@ -54,38 +51,12 @@ class FakeRegistry:
 class FakeProvider:
     def __init__(self) -> None:
         self.generate_calls: list[dict[str, Any]] = []
-        self.structured_calls: list[dict[str, Any]] = []
 
     async def generate(
         self, messages: list[dict[str, Any]], model: str, **kwargs: Any
     ) -> LLMResponse:
         self.generate_calls.append({"messages": messages, "model": model, **kwargs})
         return LLMResponse(content="ok", model=model)
-
-    async def generate_structured(
-        self,
-        messages: list[dict[str, Any]],
-        model: str,
-        schema: dict[str, Any] | None = None,
-        json_mode: bool = False,
-        **kwargs: Any,
-    ) -> LLMStructuredResponse:
-        self.structured_calls.append(
-            {
-                "messages": messages,
-                "model": model,
-                "schema": schema,
-                "json_mode": json_mode,
-                **kwargs,
-            }
-        )
-        return LLMStructuredResponse(data={"ok": True}, model=model)
-
-    async def embed(self, text: str, model: str) -> list[float]:
-        return [float(len(text))]
-
-    async def embed_batch(self, texts: list[str], model: str) -> list[list[float]]:
-        return [[float(len(text))] for text in texts]
 
 
 class FlakyProvider(FakeProvider):
@@ -102,39 +73,76 @@ class FlakyProvider(FakeProvider):
         return await super().generate(messages, model, **kwargs)
 
 
-class StreamingProvider(FakeProvider):
-    async def generate_stream(
+class FailingProvider(FakeProvider):
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.attempts = 0
+        self.error = error
+
+    async def generate(
         self, messages: list[dict[str, Any]], model: str, **kwargs: Any
-    ) -> AsyncIterator[str]:
-        for chunk in ["a", "b", "c"]:
-            yield chunk
+    ) -> LLMResponse:
+        self.attempts += 1
+        raise self.error
 
 
-class FailBeforeStreamProvider(FakeProvider):
+class SlowProvider(FakeProvider):
     def __init__(self) -> None:
         super().__init__()
         self.attempts = 0
+        self.started = asyncio.Event()
 
-    async def generate_stream(
+    async def generate(
         self, messages: list[dict[str, Any]], model: str, **kwargs: Any
-    ) -> AsyncIterator[str]:
+    ) -> LLMResponse:
         self.attempts += 1
-        if self.attempts == 1:
-            raise RuntimeError("before")
-        yield "ok"
+        self.started.set()
+        await asyncio.sleep(5)
+        return await super().generate(messages, model, **kwargs)
 
 
-class FailAfterStreamProvider(FakeProvider):
-    def __init__(self) -> None:
+class TurnProvider(FakeProvider):
+    def __init__(self, deltas: list[str], error: Exception | None = None) -> None:
         super().__init__()
         self.attempts = 0
+        self.deltas = deltas
+        self.error = error
 
-    async def generate_stream(
-        self, messages: list[dict[str, Any]], model: str, **kwargs: Any
-    ) -> AsyncIterator[str]:
+    async def stream_turn_once(
+        self,
+        request: GatewayTurnRequest,
+        *,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[GatewayTurnEvent]:
         self.attempts += 1
-        yield "first"
-        raise RuntimeError("PRIVATE_LLM_EXCEPTION_SENTINEL")
+        for delta in self.deltas:
+            yield GatewayTurnEvent(kind="text_delta", delta=delta)
+        if self.error is not None:
+            raise self.error
+
+
+def _turn() -> GatewayTurnRequest:
+    return GatewayTurnRequest(
+        provider="openai",
+        model_id="gpt-test",
+        api="chat_completions",
+        system_prompt="",
+        messages=[],
+        tools=[],
+        tool_strategy="native",
+        max_output_tokens=16,
+        timeout_seconds=5,
+        turn_id="turn-1",
+    )
+
+
+def _completed(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
+    [record] = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "llm_call_completed"
+    ]
+    return record
 
 
 def _gateway(provider: Any, *, max_attempts: int = 2) -> LLMGatewayImpl:
@@ -145,7 +153,6 @@ def _gateway(provider: Any, *, max_attempts: int = 2) -> LLMGatewayImpl:
             max_attempts=max_attempts,
             retry_backoff_seconds=0,
             request_timeout_seconds=0.2,
-            stream_timeout_seconds=0.2,
         ),
     )
 
@@ -169,23 +176,6 @@ async def test_registered_concrete_model_alias_routes_through_registry_metadata(
     await gateway.generate([{"role": "user", "content": "hi"}], model="gpt-test")
 
     assert provider.generate_calls[0]["model"] == "gpt-test"
-
-
-@pytest.mark.asyncio
-async def test_unregistered_concrete_model_uses_public_provider_override():
-    provider = FakeProvider()
-    gateway = _gateway(provider)
-
-    with pytest.raises(LLMModelRoutingError):
-        await gateway.generate([{"role": "user", "content": "hi"}], model="custom")
-
-    hinted = await gateway.generate_with_provider(
-        [{"role": "user", "content": "hi"}],
-        model="custom",
-        provider="openai",
-    )
-    assert hinted.model == "custom"
-    assert provider.generate_calls[0]["model"] == "custom"
 
 
 @pytest.mark.asyncio
@@ -235,35 +225,6 @@ async def test_invalid_timeout_logs_terminal_validation_failure(caplog):
 
 
 @pytest.mark.asyncio
-async def test_unregistered_provider_override_is_rejected():
-    openai_provider = FakeProvider()
-    unregistered_provider = FakeProvider()
-    gateway = LLMGatewayImpl(
-        model_registry=FakeRegistry(),
-        providers={"openai": openai_provider, "unregistered": unregistered_provider},
-        config=LLMGatewayConfig(max_attempts=1, request_timeout_seconds=0.2),
-    )
-
-    with pytest.raises(LLMModelRoutingError):
-        await gateway.generate_structured(
-            [{"role": "user", "content": "hi"}],
-            model="custom-unregistered-model",
-            json_mode=True,
-        )
-
-    with pytest.raises(LLMModelRoutingError, match="Unsupported provider hint"):
-        await gateway.generate_structured_with_provider(
-            [{"role": "user", "content": "hi"}],
-            model="custom-unregistered-model",
-            provider="unregistered",
-            json_mode=True,
-        )
-
-    assert unregistered_provider.structured_calls == []
-    assert openai_provider.structured_calls == []
-
-
-@pytest.mark.asyncio
 async def test_generate_retries_transient_failure_once():
     provider = FlakyProvider()
     gateway = _gateway(provider, max_attempts=2)
@@ -272,58 +233,6 @@ async def test_generate_retries_transient_failure_once():
 
     assert response.content == "ok"
     assert provider.attempts == 2
-
-
-@pytest.mark.asyncio
-async def test_generate_structured_supports_schema_less_json_object_mode():
-    provider = FakeProvider()
-    gateway = _gateway(provider)
-
-    response = await gateway.generate_structured(
-        [{"role": "user", "content": "json"}],
-        schema=None,
-        json_mode=True,
-        model="supervisor_model",
-    )
-
-    assert response.data == {"ok": True}
-    assert provider.structured_calls[0]["json_mode"] is True
-    assert provider.structured_calls[0]["schema"] is None
-
-
-@pytest.mark.asyncio
-async def test_generate_structured_rejects_missing_schema_without_json_mode():
-    gateway = _gateway(FakeProvider())
-
-    with pytest.raises(LLMModelRoutingError):
-        await gateway.generate_structured(
-            [{"role": "user", "content": "json"}],
-            schema=None,
-            json_mode=False,
-        )
-
-
-@pytest.mark.asyncio
-async def test_invalid_structured_request_logs_terminal_validation_failure(caplog):
-    gateway = _gateway(FakeProvider())
-    caplog.set_level(logging.ERROR, logger="llm_gateway.gateway")
-
-    with pytest.raises(LLMModelRoutingError):
-        await gateway.generate_structured(
-            [{"role": "user", "content": "PRIVATE_PROMPT_SENTINEL"}],
-            schema=None,
-            json_mode=False,
-        )
-
-    records = [
-        record
-        for record in caplog.records
-        if record.getMessage() == "llm_call_completed"
-    ]
-    assert len(records) == 1
-    assert records[0].operation == "generate_structured"
-    assert records[0].outcome == "error"
-    assert records[0].error_type == "LLMModelRoutingError"
 
 
 @pytest.mark.asyncio
@@ -375,147 +284,139 @@ async def test_cancellation_during_retry_backoff_logs_terminal_completion(caplog
 
 
 @pytest.mark.asyncio
-async def test_generate_stream_rejects_non_streaming_provider(caplog):
-    gateway = _gateway(FakeProvider())
+async def test_model_of_an_unsupported_provider_is_rejected_before_any_call():
+    openai_provider, other_provider = FakeProvider(), FakeProvider()
+    registry = FakeRegistry()
+    registry.models["other-model"] = registry.models["lead_ai_model"].model_copy(
+        update={"provider": "unregistered"}
+    )
+    gateway = LLMGatewayImpl(
+        model_registry=registry,
+        providers={"openai": openai_provider, "unregistered": other_provider},
+        config=LLMGatewayConfig(max_attempts=1, request_timeout_seconds=0.2),
+    )
+
+    with pytest.raises(LLMModelRoutingError, match="Unsupported model provider"):
+        await gateway.generate([{"role": "user", "content": "hi"}], model="other-model")
+
+    assert openai_provider.generate_calls == other_provider.generate_calls == []
+
+
+@pytest.mark.asyncio
+async def test_generate_logs_the_last_failure_without_its_text(caplog):
+    provider = FailingProvider(RuntimeError("PRIVATE_LLM_EXCEPTION_SENTINEL"))
+    gateway = _gateway(provider, max_attempts=2)
+    caplog.set_level(logging.INFO, logger="llm_gateway.gateway")
+
+    with pytest.raises(RuntimeError, match="PRIVATE_LLM_EXCEPTION_SENTINEL"):
+        await gateway.generate([{"role": "user", "content": "hi"}])
+
+    assert provider.attempts == 2
+    record = _completed(caplog)
+    assert (record.outcome, record.attempt) == ("error", 2)
+    assert (record.provider, record.model) == ("openai", "gpt-test")
+    assert record.error_type == "RuntimeError"
+    assert len(record.error_fingerprint) == 16
+    assert "llm_gateway/gateway.py:" in record.error_stack
+    assert "PRIVATE_LLM_EXCEPTION_SENTINEL" not in str(record.__dict__)
+
+
+@pytest.mark.asyncio
+async def test_generate_reraises_a_provider_failure_and_logs_its_code(caplog):
+    failure = LLMProviderFailure(ClassifiedGatewayError("rate_limit", True), None)
+    gateway = _gateway(FailingProvider(failure), max_attempts=1)
     caplog.set_level(logging.ERROR, logger="llm_gateway.gateway")
 
-    with pytest.raises(LLMStreamingUnsupportedError):
-        async for _ in gateway.generate_stream([{"role": "user", "content": "hi"}]):
-            pass
+    with pytest.raises(LLMProviderFailure) as caught:
+        await gateway.generate([{"role": "user", "content": "hi"}])
 
-    record = next(
-        record
-        for record in caplog.records
-        if record.getMessage() == "llm_call_completed"
+    assert caught.value is failure
+    assert _completed(caplog).error_code == "rate_limit"
+
+
+@pytest.mark.asyncio
+async def test_generate_does_not_retry_a_routing_error_from_the_provider(caplog):
+    provider = FailingProvider(LLMModelRoutingError("unsupported option"))
+    gateway = _gateway(provider, max_attempts=3)
+    caplog.set_level(logging.ERROR, logger="llm_gateway.gateway")
+
+    with pytest.raises(LLMModelRoutingError):
+        await gateway.generate([{"role": "user", "content": "hi"}])
+
+    assert provider.attempts == 1
+    assert _completed(caplog).attempt == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, {"timeout_seconds": 0.01}])
+async def test_generate_ends_each_slow_attempt_at_its_timeout(options, caplog):
+    provider = SlowProvider()
+    gateway = LLMGatewayImpl(
+        model_registry=FakeRegistry(),
+        providers={"openai": provider},
+        config=LLMGatewayConfig(
+            max_attempts=2,
+            retry_backoff_seconds=0,
+            # The call's own time limit must win over a configured one.
+            request_timeout_seconds=60 if options else 0.01,
+        ),
     )
-    assert record.outcome == "error"
-    assert record.error_type == "LLMStreamingUnsupportedError"
+    caplog.set_level(logging.ERROR, logger="llm_gateway.gateway")
+
+    async with asyncio.timeout(2):
+        with pytest.raises(TimeoutError):
+            await gateway.generate([{"role": "user", "content": "hi"}], **options)
+
+    assert provider.attempts == 2
+    assert _completed(caplog).error_type == "TimeoutError"
 
 
 @pytest.mark.asyncio
-async def test_generate_stream_yields_chunks_in_order():
-    gateway = _gateway(StreamingProvider())
-
-    chunks = [
-        chunk
-        async for chunk in gateway.generate_stream([{"role": "user", "content": "hi"}])
-    ]
-
-    assert chunks == ["a", "b", "c"]
-
-
-@pytest.mark.asyncio
-async def test_stream_early_close_logs_cancelled_completion(caplog):
-    gateway = _gateway(StreamingProvider())
-    caplog.set_level(logging.INFO, logger="llm_gateway.gateway")
-    stream = gateway.generate_stream([{"role": "user", "content": "hi"}])
-
-    assert await anext(stream) == "a"
-    await stream.aclose()
-
-    records = [
-        record
-        for record in caplog.records
-        if record.getMessage() == "llm_call_completed"
-    ]
-    assert len(records) == 1
-    assert records[0].outcome == "cancelled"
-    assert records[0].error_type == "GeneratorExit"
-
-
-@pytest.mark.asyncio
-async def test_stream_task_cancellation_logs_cancelled_completion(caplog):
-    class BlockingProvider(FakeProvider):
-        def __init__(self) -> None:
-            super().__init__()
-            self.started = asyncio.Event()
-
-        async def generate_stream(
-            self,
-            messages: list[dict[str, Any]],
-            model: str,
-            **kwargs: Any,
-        ) -> AsyncIterator[str]:
-            self.started.set()
-            await asyncio.Event().wait()
-            yield "unreachable"
-
-    provider = BlockingProvider()
+async def test_cancelling_a_running_generate_logs_cancelled_completion(caplog):
+    provider = SlowProvider()
     gateway = _gateway(provider)
     caplog.set_level(logging.INFO, logger="llm_gateway.gateway")
 
-    async def consume() -> None:
-        async for _ in gateway.generate_stream([{"role": "user", "content": "hi"}]):
-            pass
-
-    task = asyncio.create_task(consume())
+    task = asyncio.create_task(gateway.generate([{"role": "user", "content": "hi"}]))
     await provider.started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    records = [
-        record
-        for record in caplog.records
-        if record.getMessage() == "llm_call_completed"
-    ]
-    assert len(records) == 1
-    assert records[0].outcome == "cancelled"
-    assert records[0].error_type == "CancelledError"
-
-
-@pytest.mark.asyncio
-async def test_stream_failure_before_first_chunk_is_retried():
-    provider = FailBeforeStreamProvider()
-    gateway = _gateway(provider)
-
-    chunks = [
-        chunk
-        async for chunk in gateway.generate_stream([{"role": "user", "content": "hi"}])
-    ]
-
-    assert chunks == ["ok"]
-    assert provider.attempts == 2
-
-
-@pytest.mark.asyncio
-async def test_stream_failure_after_first_chunk_is_not_retried(caplog):
-    provider = FailAfterStreamProvider()
-    gateway = _gateway(provider)
-    chunks = []
-    caplog.set_level(logging.ERROR, logger="llm_gateway.gateway")
-
-    with pytest.raises(RuntimeError, match="PRIVATE_LLM_EXCEPTION_SENTINEL"):
-        async for chunk in gateway.generate_stream([{"role": "user", "content": "hi"}]):
-            chunks.append(chunk)
-
-    record = next(
-        record
-        for record in caplog.records
-        if record.getMessage() == "llm_call_completed"
-    )
-    assert record.error_type == "RuntimeError"
-    assert len(record.error_fingerprint) == 16
-    assert "llm_gateway/gateway.py:" in record.error_stack
-    assert "PRIVATE_LLM_EXCEPTION_SENTINEL" not in record.error_stack
-    assert chunks == ["first"]
     assert provider.attempts == 1
+    record = _completed(caplog)
+    assert record.outcome == "cancelled"
+    assert record.error_type == "CancelledError"
 
 
 @pytest.mark.asyncio
-async def test_stream_timeout_wraps_async_generator_iteration():
-    class SlowStreamProvider(FakeProvider):
-        async def generate_stream(
-            self, messages: list[dict[str, Any]], model: str, **kwargs: Any
-        ) -> AsyncIterator[str]:
-            await asyncio.sleep(0.5)
-            yield "late"
+async def test_turn_stream_rejects_a_provider_without_turn_streaming():
+    gateway = _gateway(FakeProvider())
 
-    gateway = _gateway(SlowStreamProvider(), max_attempts=1)
-
-    with pytest.raises(TimeoutError):
-        async for _ in gateway.generate_stream(
-            [{"role": "user", "content": "hi"}],
-            timeout_seconds=0.01,
-        ):
+    with pytest.raises(LLMStreamingUnsupportedError):
+        async for _ in gateway.stream_turn_once(_turn()):
             pass
+
+
+@pytest.mark.asyncio
+async def test_turn_stream_yields_events_in_order():
+    gateway = _gateway(TurnProvider(["a", "b", "c"]))
+
+    events = [event async for event in gateway.stream_turn_once(_turn())]
+
+    assert [event.delta for event in events] == ["a", "b", "c"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deltas", [[], ["first"]])
+async def test_failed_turn_stream_is_not_retried(deltas):
+    provider = TurnProvider(deltas, RuntimeError("provider failed"))
+    gateway = _gateway(provider, max_attempts=2)
+    received = []
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        async for event in gateway.stream_turn_once(_turn()):
+            received.append(event.delta)
+
+    assert received == deltas
+    assert provider.attempts == 1

@@ -343,12 +343,7 @@ CONSUMER_PORT_METHODS = {
         "disconnect",
         "set_draining",
     },
-    ("llm_gateway.gateway", "LLMProviderAdapter"): {
-        "embed",
-        "embed_batch",
-        "generate",
-        "generate_structured",
-    },
+    ("llm_gateway.gateway", "LLMProviderAdapter"): {"generate"},
     ("room_files.ports", "RoomLifecycleStore"): {
         "acquire_write_lease",
         "begin_deletion",

@@ -49,7 +49,6 @@ from common.dto.hitl import (
 )
 from common.dto.llm import (
     LLMResponse,
-    LLMStructuredResponse,
     LLMUsage,
 )
 from common.dto.llm_workflows import (
@@ -128,7 +127,6 @@ __all__ = [
     "HITLSingleChoiceAnswer",
     "HITLTextAnswer",
     "LLMResponse",
-    "LLMStructuredResponse",
     "LLMUsage",
     "MembershipSeed",
     "MessageEndPayload",

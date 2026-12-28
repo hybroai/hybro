@@ -24,7 +24,7 @@ async def test_oauth_load_resolve_refresh_ignore_api_key(tmp_path):
         oauth_credential(expires_at=1),
         oauth_credential(refresh="rotation"),
     )
-    env = {"OPENAI_API_KEY": "embedding-independent"}
+    env = {"OPENAI_API_KEY": "independent-key"}
     store.save(oauth_config(), initial, env)
     assert store.load(env).authentication.credential == initial
     refresh = AsyncMock(return_value=updated)
@@ -34,7 +34,7 @@ async def test_oauth_load_resolve_refresh_ignore_api_key(tmp_path):
     )
     refresh.assert_awaited_once_with(initial)
     assert store.load(env).authentication.credential == updated
-    assert env == {"OPENAI_API_KEY": "embedding-independent"}
+    assert env == {"OPENAI_API_KEY": "independent-key"}
 
 
 OAUTH_MODELS = [m for m in TEXT_MODELS if m.auth == "oauth"]
@@ -205,26 +205,6 @@ def test_authenticated_verification_failures_redacted_no_save(
     assert caught.value.__context__ is None and caught.value.__cause__ is None
     assert len(calls) == 1
     assert before == {n: (tmp_path / n).read_bytes() for n in before}
-
-
-@pytest.mark.parametrize(
-    "text,category",
-    [("private-credential", "bad_json"), ('{"ok":false}', "structured_validation")],
-)
-async def test_local_structured_validation_diagnostics_stay_private(text, category):
-    with pytest.raises(LLMProviderFailure) as caught:
-        await provider(text_events(text), []).generate_structured(
-            [],
-            "gpt-6-sol",
-            schema={
-                "type": "object",
-                "properties": {"ok": {"const": True}},
-                "required": ["ok"],
-            },
-        )
-    assert caught.value._diagnostic.category == category
-    assert "private-credential" not in repr(vars(caught.value))
-    assert caught.value.__context__ is None and caught.value.__cause__ is None
 
 
 async def test_incomplete_event_cannot_claim_completed_status():

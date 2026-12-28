@@ -52,7 +52,6 @@ class Settings(BaseModel):
     openai_base_url: str = ""
     lead_ai_model: str = "gpt-6.1-terra"
     classifier_ai_model: str = "gpt-6-luna"
-    embedding_model: str = "text-embedding-3-small"
     supervisor_model: str | None = None
 
     deepseek_api_key: str = ""
@@ -70,15 +69,10 @@ class Settings(BaseModel):
     llm_gateway_max_attempts: int = 2
     llm_gateway_retry_backoff_seconds: float = 0.2
     llm_gateway_request_timeout_seconds: float = Field(default=300.0, gt=0)
-    llm_gateway_stream_timeout_seconds: float = Field(default=300.0, gt=0)
     # Per-route timeout used by the orchestrator kernel. Orchestrator model
-    # calls pass this explicitly, so it overrides the gateway defaults above.
+    # calls pass this explicitly, so it overrides the gateway default above.
     llm_gateway_route_timeout_seconds: float = 300.0
-    llm_gateway_supervisor_json_timeout_seconds: float = 30.0
-    llm_gateway_supervisor_text_timeout_seconds: float = 90.0
-    llm_gateway_supervisor_stream_timeout_seconds: float = 90.0
     llm_gateway_default_generation_model: str = "lead_ai_model"
-    llm_gateway_default_embedding_model: str = "embedding_model"
     llm_gateway_default_supervisor_model: str = "supervisor_model"
 
     # Profile parameters of a chat turn (Fast/Ultimate). Both run on the bundled
@@ -476,6 +470,12 @@ REMOVED_FIELDS = frozenset(
         "eventing_enqueue_timeout_seconds",
         "eventing_shutdown_timeout_seconds",
         "eventing_dead_letter_memory_maxlen",
+        "embedding_model",
+        "llm_gateway_default_embedding_model",
+        "llm_gateway_stream_timeout_seconds",
+        "llm_gateway_supervisor_json_timeout_seconds",
+        "llm_gateway_supervisor_text_timeout_seconds",
+        "llm_gateway_supervisor_stream_timeout_seconds",
     }
 )
 ROUTE_FIELDS = frozenset(
@@ -483,11 +483,9 @@ ROUTE_FIELDS = frozenset(
         "lead_ai_model",
         "classifier_ai_model",
         "supervisor_model",
-        "embedding_model",
         "deepseek_model_name",
         "llm_gateway_generation_provider",
         "llm_gateway_default_generation_model",
-        "llm_gateway_default_embedding_model",
         "llm_gateway_default_supervisor_model",
     }
 )

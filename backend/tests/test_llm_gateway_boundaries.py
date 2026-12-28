@@ -19,7 +19,6 @@ PROVIDER_NAMED_REMOVED_RUNTIME_LEAF_MODULES = {
 LLM_SETTINGS_FIELDS = {
     "lead_ai_model",
     "classifier_ai_model",
-    "embedding_model",
     "gemini_model_name",
     "gemini_embedding_model_name",
     "supervisor_model",
@@ -79,19 +78,6 @@ def test_llm_gateway_services_import_boundary():
             if isinstance(node, ast.Name):
                 assert node.id not in forbidden_provider_names, (
                     f"{path} references raw provider type {node.id}"
-                )
-
-
-def test_provider_hint_is_not_public_protocol_or_service_api():
-    paths = [Path("common/protocols/llm_protocols.py")]
-    paths.extend(Path("llm_gateway/services").rglob("*.py"))
-    for path in paths:
-        tree = ast.parse(path.read_text(), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                arg_names = [arg.arg for arg in node.args.args + node.args.kwonlyargs]
-                assert "provider_hint" not in arg_names, (
-                    f"{path}:{node.name} exposes provider_hint publicly"
                 )
 
 

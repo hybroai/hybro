@@ -40,7 +40,6 @@ _HINTS = {
     "context_overflow": "Reduce request context before trying again.",
     "content_filter": "Provider rejected the content; review the request.",
     "bad_json": "Provider returned invalid JSON; check adapter compatibility.",
-    "structured_validation": "Output did not satisfy local structured validation.",
     "stream_validation": "Provider stream was incomplete or invalid; check adapter compatibility.",
     "empty_response": "Provider returned no text; check the selected model and adapter.",
     "local_validation": "Check local model and runtime capability configuration.",
@@ -111,9 +110,7 @@ _PARAMETERS = frozenset(
     }
 )
 
-_STAGES = frozenset(
-    {"verification", "token_exchange", "refresh", "http", "stream", "structured"}
-)
+_STAGES = frozenset({"verification", "token_exchange", "refresh", "http", "stream"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,7 +271,6 @@ def _message_facts(
 def _exception_diagnostic(exc: Exception) -> _Diagnostic:
     import json
 
-    from jsonschema.exceptions import SchemaError, ValidationError
     from pydantic import ValidationError as ModelValidationError
 
     from llm_gateway.errors import LLMModelRoutingError, LLMProviderFailure
@@ -291,8 +287,6 @@ def _exception_diagnostic(exc: Exception) -> _Diagnostic:
         return _Diagnostic("verification", "network")
     if isinstance(exc, json.JSONDecodeError):
         return _Diagnostic("verification", "bad_json")
-    if isinstance(exc, (ValidationError, SchemaError)):
-        return _Diagnostic("verification", "structured_validation")
     if isinstance(exc, (ModelValidationError, LLMModelRoutingError)):
         return _Diagnostic("verification", "local_validation")
     status = getattr(exc, "status_code", None)

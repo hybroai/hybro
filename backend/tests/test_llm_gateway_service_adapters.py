@@ -3,7 +3,7 @@ import pytest
 from common.dto import (
     AgentRoutingCandidate,
 )
-from common.dto.llm import LLMResponse, LLMStructuredResponse
+from common.dto.llm import LLMResponse
 from llm_gateway.errors import LLMModelRoutingError
 from llm_gateway.services import (
     AgentSelectionLLMService,
@@ -11,18 +11,8 @@ from llm_gateway.services import (
 
 
 class FakeWorkflowGateway:
-    def __init__(self, structured_data=None) -> None:
+    def __init__(self) -> None:
         self.generate_calls = []
-        self.structured_calls = []
-        self.stream_calls = []
-        self.embed_calls = []
-        self.embed_batch_calls = []
-        self.structured_data = structured_data or {
-            "message_type": "AUTO_ASSIGNED",
-            "original_text": "hello",
-            "needs_decomposition": False,
-            "task_steps": [],
-        }
 
     async def generate(self, messages, **kwargs):
         self.generate_calls.append((messages, kwargs))
@@ -30,22 +20,6 @@ class FakeWorkflowGateway:
         if "agent-b" in content:
             return LLMResponse(content="agent-b", model=kwargs["model"])
         return LLMResponse(content="generated", model=kwargs["model"])
-
-    async def generate_structured(self, messages, **kwargs):
-        self.structured_calls.append((messages, kwargs))
-        return LLMStructuredResponse(data=self.structured_data, model=kwargs["model"])
-
-    async def generate_stream(self, messages, **kwargs):
-        self.stream_calls.append((messages, kwargs))
-        yield "summary"
-
-    async def embed(self, text, **kwargs):
-        self.embed_calls.append((text, kwargs))
-        return [1.0, 2.0, 3.0, 4.0]
-
-    async def embed_batch(self, texts, **kwargs):
-        self.embed_batch_calls.append((texts, kwargs))
-        return [[float(index), float(index + 1)] for index, _text in enumerate(texts)]
 
 
 @pytest.mark.asyncio

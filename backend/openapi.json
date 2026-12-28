@@ -13131,7 +13131,7 @@
               ]
             },
             "type": "object",
-            "maxProperties": 92,
+            "maxProperties": 97,
             "minProperties": 1,
             "title": "Values"
           }

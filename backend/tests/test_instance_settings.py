@@ -57,7 +57,6 @@ EXPECTED_KEYS = {
     "backend.session_run_start_grace_seconds",
     "backend.llm_gateway_max_attempts",
     "backend.llm_gateway_request_timeout_seconds",
-    "backend.llm_gateway_stream_timeout_seconds",
     "backend.local_agent_discovery_interval_seconds",
     "frontend.inspection_timeout_ms",
     "backend.proxy_hops",

@@ -24,10 +24,6 @@ from common.protocols.delivery_protocols import (
 )
 from common.protocols.json_types import JsonMap, JsonScalar, JsonValue
 from common.protocols.llm_protocols import (
-    LLMEmbeddingGateway,
-    LLMGateway,
-    LLMStreamGateway,
-    LLMStructuredGateway,
     LLMTextGateway,
 )
 from common.protocols.platform_protocols import (
@@ -56,10 +52,6 @@ __all__ = [
     "JsonMap",
     "JsonScalar",
     "JsonValue",
-    "LLMEmbeddingGateway",
-    "LLMGateway",
-    "LLMStreamGateway",
-    "LLMStructuredGateway",
     "LLMTextGateway",
     "MongoChangeStream",
     "MongoCollection",
