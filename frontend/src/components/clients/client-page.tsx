@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { Ban, Pencil, RefreshCw } from 'lucide-react'
 import { ActionsMenu } from '@/components/actions-menu'
 import { AgentAvatar } from '@/components/agents/agent-avatar'
-import { programOf, ProgramSetup } from '@/components/connect/program-setup'
+import { ClientSetup, setupOf } from '@/components/connect/client-setup'
 import { useCopy } from '@/components/connect/use-copy'
 import { errorRate, FigureCard, finishedNote } from '@/components/figure-card'
 import { LineTabs } from '@/components/line-tabs'
@@ -69,7 +69,7 @@ function Overview({ client, now }: { client: ClientView; now: number }) {
   const failed = usage.isError && !figures
   const { last_used_at: used } = client
   const via = clientVia(client)
-  const [program, setProgram] = useState(() => programOf(client))
+  const [setup, setSetup] = useState(() => setupOf(client))
   const copy = useCopy()
   return (
     <>
@@ -109,9 +109,9 @@ function Overview({ client, now }: { client: ClientView; now: number }) {
       )}
       {client.has_token && !client.managed ? (
         <PageSection title="Connect this client">
-          <ProgramSetup copy={copy} program={program} onProgram={setProgram} />
+          <ClientSetup copy={copy} setup={setup} onSetup={setSetup} />
           <p className="mt-2.5 text-[13px] text-muted-foreground">Replace &lt;client token&gt; with its token. A token is shown only once. If you lost it, rotate it.</p>
-          <Link href={routes.connectWith(program)} className={`mt-2.5 inline-block text-[13px] ${LINK}`}>More on Connect</Link>
+          <Link href={routes.connectWith(setup)} className={`mt-2.5 inline-block text-[13px] ${LINK}`}>More on Connect</Link>
         </PageSection>
       ) : null}
       <PageSection title="Technical details"><TechnicalDetails client={client} now={now} className={WIDE_DETAILS} /></PageSection>

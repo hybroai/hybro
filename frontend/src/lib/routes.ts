@@ -30,8 +30,8 @@ export const routes = {
   addClient: '/clients?add=1',
   client: (id: string) => withId('/clients', id),
   connect: '/connect',
-  /** Connect at the tab of one program. */
-  connectWith: (program: string) => `/connect?${new URLSearchParams({ with: program })}`,
+  /** Connect at the tab of one client. */
+  connectWith: (client: string) => `/connect?${new URLSearchParams({ with: client })}`,
   account: '/account',
   settings: '/settings',
   settingsModelProvider: '/settings/model-provider',

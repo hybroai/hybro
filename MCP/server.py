@@ -1238,7 +1238,7 @@ def create_server(
 
         Use it to find a session_id that you no longer have. A title is the start
         of the session's first message, unless the session was opened with a
-        title. The sessions are those of your client token, so other programs
+        title. The sessions are those of your client token, so other callers
         that use the same token share them. Needs a client token.
         """
         body = await request("GET", "sessions/mine", hints=LIST_NEXT_ACTIONS)

@@ -135,7 +135,7 @@ describe('the clients list', () => {
   it('shows each client with its state, way, sessions and times, the last used first', async () => {
     await open()
     expect(screen.getByRole('heading', { level: 1, name: 'Clients' })).toBeInTheDocument()
-    expect(screen.getByText('The programs that send work to your agents. Each has its own token.')).toBeInTheDocument()
+    expect(screen.getByText('Each client has its own token to send work to your agents.')).toBeInTheDocument()
     expect(within(table()).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Client', 'Status', 'Last used through', 'Sessions', 'Last used', 'Created'])
     expect(names()).toEqual(['Claude Code', 'Hybro Chat', 'CI bot', 'Old laptop', 'Support desk'])
     expect(cells('CI bot')).toEqual(['Active', 'HTTP API', '85', '30 min ago', 'Nov 18'])
@@ -208,10 +208,10 @@ describe('the clients list', () => {
   it('says what to do while there is only Hybro Chat', async () => {
     await open([CHAT])
     expect(names()).toEqual(['Hybro Chat'])
-    expect(screen.getByText('Create a client for each program that sends work to your agents.')).toBeInTheDocument()
+    expect(screen.getByText('Create a client for each app, assistant, or script that sends work to your agents.')).toBeInTheDocument()
     cleanup()
     await open()
-    expect(screen.queryByText(/Create a client for each program/)).toBeNull()
+    expect(screen.queryByText(/Create a client for each app/)).toBeNull()
   })
 
   it('says so when the clients could not load, and keeps what it has when a later read fails', async () => {

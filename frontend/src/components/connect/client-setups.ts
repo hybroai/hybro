@@ -12,7 +12,7 @@ export interface ClientSetup {
   hint: string
 }
 
-/** Each program's MCP setup, sending the client token as `Authorization: Bearer`. */
+/** Each client's MCP setup, sending the client token as `Authorization: Bearer`. */
 export function clientSetups(url: string, token: string = TOKEN_PLACEHOLDER): ClientSetup[] {
   const authorization = `Bearer ${token}`
   const headers = { Authorization: authorization }
@@ -21,6 +21,6 @@ export function clientSetups(url: string, token: string = TOKEN_PLACEHOLDER): Cl
     { id: 'cursor', label: 'Cursor', snippet: JSON.stringify({ mcpServers: { hybro: { url, headers } } }, null, 2), hint: 'Add this to .cursor/mcp.json' },
     { id: 'codex', label: 'Codex', snippet: `[mcp_servers.hybro]\nurl = "${url}"\nhttp_headers = { Authorization = "${authorization}" }`, hint: 'Add this to ~/.codex/config.toml' },
     { id: 'vscode', label: 'VS Code', snippet: JSON.stringify({ servers: { hybro: { type: 'http', url, headers } } }, null, 2), hint: 'Add this to .vscode/mcp.json' },
-    { id: 'other', label: 'Other', snippet: buildMcpConfig(url, token), hint: 'The usual mcpServers entry. Where it goes depends on your program.' },
+    { id: 'other', label: 'Other', snippet: buildMcpConfig(url, token), hint: 'The usual mcpServers entry. Where it goes depends on your client.' },
   ]
 }

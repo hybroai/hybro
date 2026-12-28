@@ -162,7 +162,7 @@ on it. It builds on the `/sessions` routes that exist today, and later features
 build on it.
 
 **The model.** One install and one rule, on a laptop and on a server alike:
-the Panel needs the owner's sign-in, and a program needs a client token.
+the Panel needs the owner's sign-in, and a client needs a client token.
 Nothing depends on an authentication mode or on how the instance was started.
 [Who may use it](design.md#who-may-use-it) in the design has the details.
 
@@ -285,7 +285,7 @@ Nothing depends on an authentication mode or on how the instance was started.
 - **From mock mode.** The first visit after the upgrade shows the setup page
   once. The new account takes over the one identity that the stored sessions,
   rooms and settings belong to, so nothing is lost and nothing is rewritten.
-  The token requirement starts off, so programs that are already connected
+  The token requirement starts off, so clients that are already connected
   keep working. A one-time notice and the banner tell the owner. Since the Hybro
   Console, these are the notice on Overview and the note on the Clients page.
 - **From Clerk mode.** No install is known to run in Clerk mode: the Panel
@@ -296,7 +296,7 @@ Nothing depends on an authentication mode or on how the instance was started.
     `backend.admin_user_ids`. If several are listed, the owner chooses one;
     if none is, it takes the same identity as on every other install.
   - The token requirement is on, because the install required a credential
-    before. A program that sent a Clerk token needs a client token.
+    before. A client that sent a Clerk token needs a client token.
   - What other users stored stays in the database, unchanged and not shown.
     Nothing is deleted or rewritten.
 - No upgrade from a released version leaves an install more open than it was.
@@ -316,7 +316,7 @@ Nothing depends on an authentication mode or on how the instance was started.
 - The owner account can be created only through the setup link or
   `hybro owner create`, and only while none exists.
 - An install upgraded from mock mode keeps its data, and its connected
-  programs keep working. A configuration with `auth_mode: clerk` gets an
+  clients keep working. A configuration with `auth_mode: clerk` gets an
   owner account that takes over the listed admin's data, and it requires a
   client token.
 - The functional tests create the owner with `hybro owner create`.
@@ -338,7 +338,7 @@ Nothing depends on an authentication mode or on how the instance was started.
 
 **What stays the same.** The `/sessions` routes and the MCP tools, with their
 request and response shapes. What changes for a user: the Panel asks for
-sign-in on every install, and a fresh install asks a program for a token. A
+sign-in on every install, and a fresh install asks a client for a token. A
 change to how a client connects follows the deprecation rule above.
 
 **Carried forward.** Marked as deprecated in this phase and removed in a

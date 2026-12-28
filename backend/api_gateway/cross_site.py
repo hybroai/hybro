@@ -3,7 +3,8 @@
 A request that changes something and carries the owner's sign-in cookie must
 come from Hybro's own address, and so must sign-in and setup: its ``Origin``
 has to name the host and port the browser used. A request without the cookie
-is not checked here, so programs, which send no ``Origin``, are not affected.
+is not checked here, so non-browser clients, which send no ``Origin``, are not
+affected.
 
 "Hybro's own address" is ``X-Forwarded-Host`` when present, else ``Host``.
 Caddy in the image and the Next rewrite proxy in development both put the

@@ -92,7 +92,7 @@ describe('SessionsPage', () => {
     expect(screen.getByRole('status')).toHaveTextContent('3 sessions')
   })
 
-  it('shows the name a program gave itself only without a token', () => {
+  it('shows the name a caller gave itself only without a token', () => {
     render(<SessionsPage />)
     expect(screen.queryByText(/Laptop/)).toBeNull()
     expect(screen.getByRole('cell', { name: 'No token “Blossom”' })).toBeInTheDocument()
