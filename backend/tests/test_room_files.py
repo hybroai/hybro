@@ -9,13 +9,9 @@ from uuid import uuid4
 
 import pytest
 
-from common.errors import (
-    FileStoragePlatformError,
-    RetryableFileStoragePlatformError,
-)
-from conversation.repository import RoomMongoRepository
+from common.errors import FileStoragePlatformError
 from room_files import RoomFiles
-from room_files.errors import FileOperationError
+from room_files.errors import FileConflictError, FileOperationError
 from tests.fakes.room_files import MemoryFileContentStore
 
 
@@ -56,20 +52,6 @@ class InMemoryCollection:
 
     def find(self, query):
         return AsyncCursor([deepcopy(doc) for doc in self.docs if _matches(doc, query)])
-
-
-def room_lifecycle(rooms):
-    """Conversation's room lifecycle store over an in-memory ``rooms``."""
-    return RoomMongoRepository(SimpleNamespace(collection=lambda _name: rooms))
-
-
-class AlwaysValidLeases:
-    @asynccontextmanager
-    async def hold(self, _conversation_id, _owner):
-        yield "test-lease"
-
-    async def assert_valid(self, _conversation_id, _lease_id):
-        return None
 
 
 class UncertainFinalizeCollection(InMemoryCollection):
@@ -265,118 +247,68 @@ async def test_user_upload_survives_lost_finalize_acknowledgement():
     assert await files.get_bytes(file_id, max_bytes=5) == b"hello"
 
 
-async def test_agent_artifact_rejects_configured_room_without_write_leases():
-    collection = InMemoryCollection()
-    rooms = InMemoryCollection()
-    rooms.docs.append({"room_id": "room-1", "room_owner_id": "user-1"})
-    content_store = MemoryFileContentStore()
-    files = RoomFiles(
-        metadata=collection,
-        content=content_store,
-        room_lifecycle=room_lifecycle(rooms),
-        lease_writes=False,
-    )
-
+async def _failed_upload(files) -> FileStoragePlatformError:
     with pytest.raises(FileStoragePlatformError) as exc_info:
-        await files.store_agent_artifact(
+        await files.upload(
+            file_bytes=b"hello",
+            filename="report.txt",
+            owner_id="user-1",
             conversation_id="room-1",
-            source_message_id="message-1",
-            origin_key="origin-1",
-            content=b"result",
-            file_name="result.txt",
-            mime_type="text/plain",
+            content_type="text/plain",
         )
-
-    assert exc_info.value.status_code == 409
-    assert collection.docs == []
-    assert content_store._contents == {}
+    return exc_info.value
 
 
-async def test_agent_artifact_translates_transient_content_backend_failure():
+async def test_upload_that_cannot_store_its_content_leaves_nothing():
     class FailingContentStore(MemoryFileContentStore):
         async def write(self, file_id, content, content_type):
             raise FileOperationError("temporary filesystem failure")
 
     collection = InMemoryCollection()
-    rooms = InMemoryCollection()
-    rooms.docs.append({"room_id": "room-1", "room_owner_id": "user-1"})
-    files = RoomFiles(
-        metadata=collection,
-        content=FailingContentStore(),
-        room_lifecycle=room_lifecycle(rooms),
-    )
-    files._leases = AlwaysValidLeases()
+    files = RoomFiles(metadata=collection, content=FailingContentStore())
 
-    with pytest.raises(RetryableFileStoragePlatformError) as exc_info:
-        await files.store_agent_artifact(
-            conversation_id="room-1",
-            source_message_id="message-1",
-            origin_key="origin-1",
-            content=b"result",
-            file_name="result.txt",
-            mime_type="text/plain",
-        )
+    error = await _failed_upload(files)
 
-    assert exc_info.value.status_code == 503
+    assert error.status_code == 500
+    assert collection.docs == []
 
 
-async def test_agent_artifact_survives_lost_finalize_acknowledgement():
-    file_id = uuid4().hex
-    collection = UncertainFinalizeCollection()
-    rooms = InMemoryCollection()
-    rooms.docs.append({"room_id": "room-1", "room_owner_id": "user-1"})
+async def test_upload_that_loses_its_write_lease_leaves_nothing():
+    class LostLeases:
+        @asynccontextmanager
+        async def hold(self, _conversation_id, _owner):
+            yield "lost-lease"
+
+        async def assert_valid(self, _conversation_id, _lease_id):
+            raise FileConflictError("room write lease was lost")
+
+    collection = InMemoryCollection()
     content_store = MemoryFileContentStore()
-    files = RoomFiles(
-        metadata=collection,
-        content=content_store,
-        room_lifecycle=room_lifecycle(rooms),
-        file_id_factory=lambda: file_id,
-    )
-    files._leases = AlwaysValidLeases()
+    files = RoomFiles(metadata=collection, content=content_store)
+    files._leases = LostLeases()
 
-    stored = await files.store_agent_artifact(
-        conversation_id="room-1",
-        source_message_id="message-1",
-        origin_key="origin-1",
-        content=b"result",
-        file_name="result.txt",
-        mime_type="text/plain",
-    )
+    await _failed_upload(files)
 
-    assert stored["file_id"] == file_id
-    assert stored["status"] == "ready"
-    assert await files.get_bytes(file_id, max_bytes=6) == b"result"
+    assert collection.docs == []
+    assert content_store._contents == {}
 
 
 async def test_room_files_normalizes_mime_types_before_persistence():
     collection = InMemoryCollection()
-    rooms = InMemoryCollection()
-    rooms.docs.append({"room_id": "room-1", "room_owner_id": "user-1"})
-    files = RoomFiles(
-        metadata=collection,
-        content=MemoryFileContentStore(),
-        room_lifecycle=room_lifecycle(rooms),
-    )
-    files._leases = AlwaysValidLeases()
+    files = RoomFiles(metadata=collection, content=MemoryFileContentStore())
 
-    uploaded = await files.upload(
-        file_bytes=b"user",
-        filename="user.txt",
-        owner_id="user-1",
-        conversation_id="room-1",
-        content_type="Text/Plain; charset=UTF-8",
-    )
-    agent = await files.store_agent_artifact(
-        conversation_id="room-1",
-        source_message_id="message-1",
-        origin_key="origin-unsafe-mime",
-        content=b"agent",
-        file_name="agent.txt",
-        mime_type="text/plain\r\nX-Injected: yes",
-    )
+    async def upload(content_type):
+        uploaded = await files.upload(
+            file_bytes=b"user",
+            filename="user.txt",
+            owner_id="user-1",
+            conversation_id="room-1",
+            content_type=content_type,
+        )
+        return uploaded.mime_type
 
-    assert uploaded.mime_type == "text/plain"
-    assert agent["mime_type"] == "application/octet-stream"
+    assert await upload("Text/Plain; charset=UTF-8") == "text/plain"
+    assert await upload("text/plain\r\nX-Injected: yes") == "application/octet-stream"
     assert [doc["mime_type"] for doc in collection.docs] == [
         "text/plain",
         "application/octet-stream",
@@ -432,7 +364,6 @@ async def test_missing_local_content_does_not_tombstone_shared_metadata():
         now=lambda: now,
     )
 
-    assert await files.get_ready_file(file_id, owner_id="user-1") is None
     assert (
         await files.prepare_download(
             file_id,
@@ -447,127 +378,25 @@ async def test_missing_local_content_does_not_tombstone_shared_metadata():
     assert "delete_reason" not in collection.docs[0]
 
 
-async def test_room_files_materializes_agent_artifact_idempotently():
-    collection = InMemoryCollection()
-    rooms = InMemoryCollection()
-    rooms.docs.append({"room_id": "room-1", "room_owner_id": "user-1"})
-    content_store = MemoryFileContentStore()
-    files = RoomFiles(
-        metadata=collection,
-        content=content_store,
-        room_lifecycle=room_lifecycle(rooms),
-    )
-    files._leases = AlwaysValidLeases()
-
-    first = await files.store_agent_artifact(
-        conversation_id="room-1",
-        source_message_id="message-1",
-        origin_key="origin-1",
-        content=b"result",
-        file_name="result.txt",
-        mime_type="text/plain",
-    )
-    second = await files.store_agent_artifact(
-        conversation_id="room-1",
-        source_message_id="message-1",
-        origin_key="origin-1",
-        content=b"result",
-        file_name="result.txt",
-        mime_type="text/plain",
-    )
-
-    assert first["file_id"] == second["file_id"]
-    assert first["source"] == "agent_artifact"
-    assert first["owner_id"] == "user-1"
-    assert len(collection.docs) == 1
-
-
-async def test_room_files_resumes_pending_agent_artifact_without_duplicate_origin():
-    collection = InMemoryCollection()
-    rooms = InMemoryCollection()
-    rooms.docs.append({"room_id": "room-1", "room_owner_id": "user-1"})
-    content_store = MemoryFileContentStore()
-    file_id = "a" * 32
-    digest = "f6a214f7a5fcda0c2cee9660b7fc29f5649e3c68aad48e20e950137c98913a68"
-    collection.docs.append(
-        {
-            "file_id": file_id,
-            "room_id": "room-1",
-            "owner_id": "user-1",
-            "source": "agent_artifact",
-            "source_message_id": "message-1",
-            "origin_key": "origin-1",
-            "file_name": "result.txt",
-            "mime_type": "text/plain",
-            "size_bytes": 6,
-            "sha256": digest,
-            "status": "pending",
-            "version": 1,
-        }
-    )
-    await content_store.write(file_id, b"result", "text/plain")
-    files = RoomFiles(
-        metadata=collection,
-        content=content_store,
-        room_lifecycle=room_lifecycle(rooms),
-    )
-    files._leases = AlwaysValidLeases()
-
-    stored = await files.store_agent_artifact(
-        conversation_id="room-1",
-        source_message_id="message-1",
-        origin_key="origin-1",
-        content=b"result",
-        content_sha256=digest,
-        file_name="result.txt",
-        mime_type="text/plain",
-    )
-
-    assert stored["file_id"] == file_id
-    assert stored["status"] == "ready"
-    assert len(collection.docs) == 1
-    assert collection.docs[0]["status"] == "ready"
-
-
 async def test_room_files_deletes_only_superseded_agent_artifacts():
-    ids = iter(["a" * 32, "b" * 32])
+    now = datetime(2026, 7, 23, tzinfo=UTC)
+    old_id, new_id = "a" * 32, "b" * 32
     collection = InMemoryCollection()
-    rooms = InMemoryCollection()
-    rooms.docs.append({"room_id": "room-1", "room_owner_id": "user-1"})
     content_store = MemoryFileContentStore()
-    files = RoomFiles(
-        metadata=collection,
-        content=content_store,
-        room_lifecycle=room_lifecycle(rooms),
-        file_id_factory=lambda: next(ids),
-    )
-    files._leases = AlwaysValidLeases()
-    old = await files.store_agent_artifact(
-        conversation_id="room-1",
-        source_message_id="message-1",
-        origin_key="origin-old",
-        content=b"old",
-        file_name="old.txt",
-        mime_type="text/plain",
-    )
-    new = await files.store_agent_artifact(
-        conversation_id="room-1",
-        source_message_id="message-1",
-        origin_key="origin-new",
-        content=b"new",
-        file_name="new.txt",
-        mime_type="text/plain",
-    )
+    for file_id, content in ((old_id, b"old"), (new_id, b"new")):
+        collection.docs.append(_agent_artifact_doc(file_id, now=now))
+        await content_store.write(file_id, content, "text/csv")
+    files = RoomFiles(metadata=collection, content=content_store)
 
     deleted = await files.delete_superseded_agent_artifacts(
         conversation_id="room-1",
-        source_message_id="message-1",
-        file_ids={old["file_id"]},
+        source_message_id="command-1",
+        file_ids={old_id},
     )
 
     assert deleted == 1
-    assert await files.get_bytes(old["file_id"], max_bytes=3) is None
-    assert await files.get_bytes(new["file_id"], max_bytes=3) == b"new"
+    assert await files.get_bytes(old_id, max_bytes=3) is None
+    assert await files.get_bytes(new_id, max_bytes=3) == b"new"
 
 
 async def test_reference_recovery_commits_stale_naive_claim_when_message_exists():

@@ -135,19 +135,5 @@ class AgentCardResolverImpl:
 
         return None, last_error
 
-    async def supports_push_notifications(self, agent_url: str) -> bool:
-        card = await self.resolve_card(agent_url)
-        if card is None:
-            return False
-        accepted = {"push_notifications", "push-notifications", "pushNotifications"}
-        return bool(accepted & set(card.capabilities))
-
-    async def supports_streaming(self, agent_url: str) -> bool:
-        card = await self.resolve_card(agent_url)
-        if card is None:
-            return False
-        accepted = {"streaming", "stream", "message/stream"}
-        return bool(accepted & set(card.capabilities))
-
 
 __all__ = ["AgentCardResolverImpl"]

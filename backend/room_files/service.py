@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import inspect
 from collections.abc import AsyncIterator, Callable, Iterable
@@ -9,18 +8,13 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 from uuid import uuid4
 
-from pymongo.errors import ConnectionFailure, ExecutionTimeout, WTimeoutError
-
 from common.dto import FileInfo
-from common.errors import (
-    FileStoragePlatformError,
-    RetryableFileStoragePlatformError,
-)
+from common.errors import FileStoragePlatformError
 from common.protocols import PreparedFileStream
 from common.utils.file_names import normalize_mime_type, sanitize_filename
 from common.utils.time import ensure_utc, utcnow
 from room_files.content_store import FileContentStore
-from room_files.errors import FileConflictError, FileOperationError, FileStorageError
+from room_files.errors import FileConflictError, FileStorageError
 from room_files.leases import RoomWriteLeases
 from room_files.ports import RoomLifecycleStore
 
@@ -80,243 +74,6 @@ class RoomFiles:
         self._now = now
         self._max_upload_bytes = max(1, int(max_upload_bytes))
         self._content_url_prefix = content_url_prefix.rstrip("/")
-
-    async def store_agent_artifact(
-        self,
-        *,
-        conversation_id: str,
-        source_message_id: str,
-        origin_key: str,
-        content: bytes,
-        file_name: str,
-        mime_type: str,
-        max_bytes: int = 50 * 1024 * 1024,
-        content_sha256: str | None = None,
-    ) -> dict[str, Any]:
-        if self._room_lifecycle is not None and self._leases is None:
-            raise FileStoragePlatformError(
-                409, {"message": "Artifact write lease is unavailable"}
-            )
-        try:
-            async with self.write_lease(conversation_id, "agent-artifact") as lease_id:
-                return await self._store_agent_artifact(
-                    conversation_id=conversation_id,
-                    source_message_id=source_message_id,
-                    origin_key=origin_key,
-                    content=content,
-                    file_name=file_name,
-                    mime_type=mime_type,
-                    max_bytes=max_bytes,
-                    content_sha256=content_sha256,
-                    lease_id=lease_id,
-                )
-        except FileConflictError as conflict_exc:
-            conflict = str(conflict_exc).lower()
-            if "lease" in conflict:
-                message = "Artifact write lease conflict"
-            elif "deleting" in conflict or "unavailable" in conflict:
-                message = "Room unavailable for artifact write"
-            else:
-                message = "Artifact content conflict"
-            raise FileStoragePlatformError(409, {"message": message}) from conflict_exc
-        except (
-            FileOperationError,
-            ConnectionFailure,
-            ExecutionTimeout,
-            WTimeoutError,
-        ) as transient_exc:
-            raise RetryableFileStoragePlatformError(
-                503, {"message": "Artifact storage backend is temporarily unavailable"}
-            ) from transient_exc
-
-    async def _assert_artifact_write_fence(
-        self, conversation_id: str, lease_id: str | None
-    ) -> None:
-        if self._leases is None:
-            if self._room_lifecycle is not None:
-                raise FileConflictError("artifact write lease is unavailable")
-            return
-        if lease_id is None:
-            raise FileConflictError("artifact write lease is unavailable")
-        await self._leases.assert_valid(conversation_id, lease_id)
-
-    async def _store_agent_artifact(
-        self,
-        *,
-        conversation_id: str,
-        source_message_id: str,
-        origin_key: str,
-        content: bytes,
-        file_name: str,
-        mime_type: str,
-        max_bytes: int,
-        content_sha256: str | None,
-        lease_id: str | None,
-    ) -> dict[str, Any]:
-        if len(content) > max_bytes:
-            raise FileStoragePlatformError(413, "Agent artifact exceeds size limit")
-        mime_type = normalize_mime_type(mime_type)
-        digest = content_sha256 or await asyncio.to_thread(
-            lambda: hashlib.sha256(content).hexdigest()
-        )
-        resumed = await self._recover_agent_artifact_origin(
-            origin_key=origin_key,
-            digest=digest,
-            conversation_id=conversation_id,
-            lease_id=lease_id,
-        )
-        if resumed is not None:
-            return resumed
-
-        owner_id = await self._room_owner(conversation_id)
-        if owner_id is None:
-            raise FileStoragePlatformError(404, {"message": "Room not found"})
-        file_id = self._file_id_factory()
-        now = self._now()
-        pending = {
-            "file_id": file_id,
-            "room_id": conversation_id,
-            "owner_id": owner_id,
-            "source": "agent_artifact",
-            "source_message_id": source_message_id,
-            "origin_key": origin_key,
-            "file_name": sanitize_filename(file_name),
-            "mime_type": mime_type,
-            "size_bytes": len(content),
-            "sha256": digest,
-            "status": "pending",
-            "version": 1,
-            "reference_claims": [],
-            "created_at": now,
-            "updated_at": now,
-        }
-        try:
-            await self._metadata.insert_one(pending)
-            await self._content.write(file_id, content, pending["mime_type"])
-            await self._assert_artifact_write_fence(conversation_id, lease_id)
-            result = await self._metadata.update_one(
-                {"file_id": file_id, "status": "pending", "version": 1},
-                {
-                    "$set": {"status": "ready", "updated_at": self._now()},
-                    "$inc": {"version": 1},
-                },
-            )
-            if not _changed(result):
-                raise FileStoragePlatformError(
-                    409,
-                    {"message": "Artifact could not be finalized"},
-                )
-        except Exception:
-            finalized = await self._resolve_or_compensate_upload(file_id, digest)
-            if finalized is not None:
-                return finalized
-            existing = await self._wait_for_ready_origin(origin_key, digest)
-            if existing is not None:
-                return dict(existing)
-            raise
-        return pending | {"status": "ready", "version": 2}
-
-    async def _recover_agent_artifact_origin(
-        self,
-        *,
-        origin_key: str,
-        digest: str,
-        conversation_id: str,
-        lease_id: str | None,
-    ) -> dict[str, Any] | None:
-        existing = await self._metadata.find_one(
-            {"origin_key": origin_key, "source": "agent_artifact"}
-        )
-        if existing is None:
-            return None
-        if existing.get("sha256") != digest:
-            raise FileStoragePlatformError(
-                409, {"message": "Artifact origin conflicts with existing content"}
-            )
-        resumed = await self._resume_agent_artifact_origin(
-            existing,
-            digest=digest,
-            conversation_id=conversation_id,
-            lease_id=lease_id,
-        )
-        if resumed is not None:
-            return resumed
-        remaining = await self._metadata.find_one(
-            {"origin_key": origin_key, "source": "agent_artifact"}
-        )
-        if remaining is not None:
-            raise FileStoragePlatformError(
-                409, {"message": "Artifact origin finalization is still in progress"}
-            )
-        return None
-
-    async def _resume_agent_artifact_origin(
-        self,
-        existing: dict[str, Any],
-        *,
-        digest: str,
-        conversation_id: str,
-        lease_id: str | None,
-    ) -> dict[str, Any] | None:
-        status = existing.get("status")
-        if status == "ready":
-            return dict(existing)
-        file_id = str(existing["file_id"])
-        if status == "pending":
-            if await self._content.exists(
-                file_id,
-                expected_size=int(existing.get("size_bytes") or 0),
-                expected_sha256=digest,
-            ):
-                await self._assert_artifact_write_fence(conversation_id, lease_id)
-                version = int(existing.get("version", 1))
-                result = await self._metadata.update_one(
-                    {"file_id": file_id, "status": "pending", "version": version},
-                    {
-                        "$set": {"status": "ready", "updated_at": self._now()},
-                        "$inc": {"version": 1},
-                    },
-                )
-                if _changed(result):
-                    return dict(existing) | {
-                        "status": "ready",
-                        "version": version + 1,
-                    }
-                ready = await self._metadata.find_one(
-                    {"file_id": file_id, "status": "ready", "sha256": digest}
-                )
-                if ready is not None:
-                    return dict(ready)
-            await self._resolve_or_compensate_upload(file_id, digest)
-            return None
-        if status == "delete_pending":
-            await self._delete_claimed(file_id, int(existing.get("version", 1)))
-            return None
-        raise FileStoragePlatformError(
-            409, {"message": "Artifact origin has an invalid storage state"}
-        )
-
-    async def _wait_for_ready_origin(
-        self, origin_key: str, digest: str
-    ) -> dict[str, Any] | None:
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + 60
-        while loop.time() < deadline:
-            existing = await self._metadata.find_one(
-                {
-                    "origin_key": origin_key,
-                    "source": "agent_artifact",
-                    "sha256": digest,
-                }
-            )
-            if existing is None:
-                return None
-            if existing.get("status") == "ready":
-                return dict(existing)
-            if existing.get("status") != "pending":
-                return None
-            await asyncio.sleep(0.05)
-        return None
 
     async def upload(
         self,
@@ -415,11 +172,6 @@ class RoomFiles:
 
         return self._file_info(pending | {"status": "ready"})
 
-    async def get_url(self, file_id: str, ttl: int = 3600) -> str | None:
-        del ttl
-        doc = await self._metadata.find_one({"file_id": file_id, "status": "ready"})
-        return self.content_url(file_id) if doc is not None else None
-
     def content_url(self, file_id: str) -> str:
         return f"{self._content_url_prefix}/{file_id}/content"
 
@@ -434,61 +186,6 @@ class RoomFiles:
         if doc is None:
             return None
         return dict(doc) | {"content_url": self.content_url(file_id)}
-
-    async def validate_agent_reference(
-        self,
-        *,
-        conversation_id: str,
-        source_message_id: str,
-        file_id: str,
-        sha256: str | None,
-    ) -> dict[str, Any] | None:
-        if not sha256:
-            return None
-        doc = await self._metadata.find_one(
-            {
-                "file_id": file_id,
-                "room_id": conversation_id,
-                "source_message_id": source_message_id,
-                "source": "agent_artifact",
-                "origin_key": {"$type": "string"},
-                "sha256": sha256,
-                "status": "ready",
-            }
-        )
-        if doc is None:
-            return None
-        exists = getattr(self._content, "exists", None)
-        if exists is not None and not await exists(
-            file_id, int(doc.get("size_bytes") or 0)
-        ):
-            return None
-        return dict(doc)
-
-    async def get_ready_file(
-        self,
-        file_id: str,
-        *,
-        owner_id: str | None = None,
-    ) -> FileInfo | None:
-        query: dict[str, Any] = {"file_id": file_id, "status": "ready"}
-        if owner_id is not None:
-            query["owner_id"] = owner_id
-        doc = await self._metadata.find_one(query)
-        if doc is None:
-            return None
-        exists = getattr(self._content, "exists", None)
-        if exists is not None and not await exists(
-            file_id, int(doc.get("size_bytes") or 0)
-        ):
-            return None
-        return FileInfo(
-            file_id=str(doc["file_id"]),
-            file_name=str(doc.get("file_name") or "download"),
-            mime_type=str(doc.get("mime_type") or "application/octet-stream"),
-            size_bytes=int(doc.get("size_bytes") or 0),
-            url=self.content_url(str(doc["file_id"])),
-        )
 
     async def prepare_download(
         self,
@@ -741,12 +438,6 @@ class RoomFiles:
             result = await self._metadata.delete_one({"file_id": file_id})
             deleted += int(_changed(result, attribute="deleted_count"))
         return deleted
-
-    async def list_for_room(self, conversation_id: str) -> list[FileInfo]:
-        cursor = self._metadata.find({"room_id": conversation_id, "status": "ready"})
-        if inspect.isawaitable(cursor):
-            cursor = await cursor
-        return [self._file_info(doc) async for doc in _aiter_documents(cursor)]
 
     @asynccontextmanager
     async def write_lease(
@@ -1094,11 +785,6 @@ class RoomFiles:
                 if await self._content.delete(file_id):
                     recovered += 1
         return recovered
-
-    async def _room_owner(self, conversation_id: str) -> str | None:
-        if self._room_lifecycle is None:
-            return None
-        return await self._room_lifecycle.get_active_room_owner(conversation_id)
 
     async def _assert_lease(self, conversation_id: str, lease_id: str | None) -> None:
         if self._leases is not None and lease_id is not None:

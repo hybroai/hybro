@@ -634,8 +634,6 @@ async def test_card_resolver_fetches_translates_and_caches_agent_card():
     assert client.requested_urls == [
         "https://agent.example/.well-known/agent-card.json"
     ]
-    assert await resolver.supports_streaming("https://agent.example")
-    assert await resolver.supports_push_notifications("https://agent.example")
 
 
 @pytest.mark.asyncio
@@ -840,7 +838,7 @@ async def test_card_resolver_accepts_v03_and_mixed_cards(card_json, versions):
     assert snapshot is not None
     assert snapshot.url == "https://agent.example"
     assert [item.protocol_version for item in snapshot.interfaces] == versions
-    assert await resolver.supports_streaming("https://agent.example") is True
+    assert "streaming" in snapshot.capabilities
 
 
 @pytest.mark.asyncio

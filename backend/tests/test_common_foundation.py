@@ -477,11 +477,7 @@ def test_protocol_methods_match_design_doc():
         protocols.AgentRegistry: {
             "get_agent",
             "get_agent_card",
-            "get_agent_by_url",
-            "list_active_agents",
             "list_visible_agents",
-            "is_agent_healthy",
-            "is_directly_callable",
         },
         protocols.AgentMatcher: {"match_agents"},
         protocols.AgentNetworkTargetResolver: {"resolve_target"},
@@ -502,18 +498,13 @@ def test_protocol_methods_match_design_doc():
         protocols.LLMStreamGateway: {"generate_stream"},
         protocols.FileStorage: {
             "upload",
-            "get_url",
             "delete",
-            "list_for_room",
-            "get_ready_file",
             "prepare_download",
             "stream",
         },
         protocols.PreparedFileStream: {"aclose"},
         protocols.AgentCardResolver: {
             "resolve_card",
-            "supports_push_notifications",
-            "supports_streaming",
         },
         protocols.MongoDAL: {
             "collection",

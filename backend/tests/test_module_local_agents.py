@@ -433,7 +433,7 @@ async def test_local_agent_id_is_stable_and_reactivation_preserves_record():
     assert second.reactivated is True
     assert repository.docs[first.agent_id]["source"] == "local"
     assert repository.docs[first.agent_id]["is_public"] is True
-    assert await facade.is_directly_callable(first.agent_id) is True
+    assert repository.docs[first.agent_id]["agent_status"] == "active"
 
 
 @pytest.mark.asyncio

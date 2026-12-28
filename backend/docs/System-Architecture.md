@@ -1557,8 +1557,8 @@ the `room_files` deletion lifecycle through a narrow port.
 
 - Writes: `room_files` (metadata; indexes from `room_files.ensure_room_file_indexes`)
   and file bytes under `hybro_file_dir`. It has no `rooms` handle: write leases
-  (`room_files.leases.RoomWriteLeases`), deletion fencing and phases, the active
-  room owner, and stale-deletion recovery go through `RoomLifecycleStore`.
+  (`room_files.leases.RoomWriteLeases`), deletion fencing and phases,
+  and stale-deletion recovery go through `RoomLifecycleStore`.
 - Exposes: implements `FileStorage`, `PreparedFileStream` and the chat
   orchestrator's `ChatFileReader`; its `LocalFileContentStore` also keeps the bytes of [`files`](#files), under a
   folder of their own; declares `RoomStateOwner`,
@@ -3081,8 +3081,6 @@ agent_network_routes
 
 | Protocol / method | Owner and implementation | Contract |
 | --- | --- | --- |
-| `AgentRegistry.list_active_agents(agent_ids=None)` | `common.protocols.agent_protocols`; `agent.AgentFacade` | Returns `list[AgentInfo]` for the full active inventory or the active intersection with explicit IDs, without owner/visibility filtering. |
-| `AgentRepository.list_active_agents(agent_ids=None)` | `agent.facade`; `agent.repository.mongo.AgentMongoRepository` | Queries `agent_status="active"` with an optional `agent_id` membership filter and exhausts the cursor. `[]` selects no agents; `None` selects all active agents. |
 | `AgentRegistry.list_visible_agents(user_id=None, active_only=False, query=None, limit=0)` | `common.protocols.agent_protocols`; `agent.AgentFacade` | Uses the public-or-owner visibility query. Without a positive limit it returns every matching agent. Network access always supplies its authenticated user ID. |
 | `AgentRepository.list_visible(..., limit=0)` | `agent.facade`; `agent.repository.mongo.AgentMongoRepository` | Applies visibility and scope before reading. A positive limit bounds the read; otherwise every matching agent is returned. |
 | `AgentNetworkTargetResolver.resolve_target(agent_id, group_id=None)` | `common.protocols.agent_protocols`; `agent.network.AgentNetworkService` | Fresh caller-visible target and owned-group validation returning `AgentInfo`; the narrow dependency used by Session. |
@@ -4322,8 +4320,8 @@ keeps a file it points at until its room is deleted. The sweep's delete is a
 version compare-and-set that also requires no committed claim, so a claim that
 lands before it leaves the file in place, and one that lands after it finds the
 file already being deleted. What an agent returns in Room chat is a File of the
-turn's Session, kept in [`files`](#files) and not here, so nothing calls
-`RoomFiles.store_agent_artifact`: the agent artifacts are those of older builds.
+turn's Session, kept in [`files`](#files) and not here: the agent artifacts are
+those of older builds.
 
 ## Background Jobs
 
