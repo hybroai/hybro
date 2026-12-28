@@ -11,8 +11,13 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any
 
+from common.public_text import (
+    SecretValuesSource,
+    bind_secret_values,
+    sanitize_public_text,
+)
+
 from .models import FrozenToolCatalogSnapshot
-from .public_text import SecretValuesSource, bind_secret_values, sanitize_public_text
 
 type SafeScalar = str | int | float | bool | None
 

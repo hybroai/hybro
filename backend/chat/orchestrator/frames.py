@@ -26,10 +26,6 @@ from chat.orchestrator.contracts.public_projection import (
     canonical_settlement_payload,
 )
 from chat.orchestrator.contracts.public_summaries import PublicSummaryRegistry
-from chat.orchestrator.contracts.public_text import (
-    SecretValuesSource,
-    sanitize_public_text,
-)
 from chat.orchestrator.turns import ChatTurn
 from common.dto import (
     AgentMessageFinal,
@@ -44,6 +40,7 @@ from common.dto import (
 )
 from common.observability import events as E
 from common.observability import log_id
+from common.public_text import SecretValuesSource, sanitize_public_text
 from common.run_status import TERMINAL_RUN_STATUSES
 from common.utils.logger import get_logger
 from common.utils.time import utcnow

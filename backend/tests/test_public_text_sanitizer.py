@@ -1,35 +1,23 @@
 from __future__ import annotations
 
-import importlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from chat.orchestrator.contracts.public_text import PublicTextCoalescer
-from common.public_text import REDACTION
+from common.public_text import REDACTION, PublicTextSanitizer, sanitize_public_text
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
 
 
-@pytest.fixture(
-    params=[
-        "common.public_text",
-        "chat.orchestrator.contracts.public_text",
-    ]
-)
-def public_text(request):
-    """Every copy of the sanitizer; each must redact the same."""
-    return importlib.import_module(request.param)
-
-
 @pytest.mark.parametrize("split", range(1, len("prefix top-secret suffix")))
-def test_configured_secret_is_redacted_at_every_provider_split(public_text, split: int):
+def test_configured_secret_is_redacted_at_every_provider_split(split: int):
     raw = "prefix top-secret suffix"
-    sanitizer = public_text.PublicTextSanitizer(secret_values=["top-secret"])
+    sanitizer = PublicTextSanitizer(secret_values=["top-secret"])
     sanitizer.feed(raw[:split])
     sanitizer.feed(raw[split:])
     public = sanitizer.finish()
-    assert public == f"prefix {public_text.REDACTION} suffix"
+    assert public == f"prefix {REDACTION} suffix"
     assert "top-secret" not in public
 
 
@@ -42,14 +30,12 @@ def test_configured_secret_is_redacted_at_every_provider_split(public_text, spli
         "rediss://redisuser:redispass@example.test/0",
     ],
 )
-def test_configured_dsn_credentials_are_redacted_at_every_stream_split(
-    public_text, dsn: str
-):
-    expected = public_text.sanitize_public_text(f"connect {dsn} now")
+def test_configured_dsn_credentials_are_redacted_at_every_stream_split(dsn: str):
+    expected = sanitize_public_text(f"connect {dsn} now")
     assert "dbpass" not in expected
     assert "redispass" not in expected
     for split in range(1, len(dsn)):
-        sanitizer = public_text.PublicTextSanitizer()
+        sanitizer = PublicTextSanitizer()
         sanitizer.feed(f"connect {dsn}"[:split])
         sanitizer.feed(f"connect {dsn}"[split:] + " now")
         public = sanitizer.finish()
@@ -77,17 +63,17 @@ def test_configured_secret_inventory_extracts_percent_decoded_dsn_credentials():
     }
 
 
-def test_credential_patterns_cover_headers_urls_queries_and_scalar_keys(public_text):
+def test_credential_patterns_cover_headers_urls_queries_and_scalar_keys():
     raw = (
         "Bearer ab12cd34ef56gh78 https://user:pass@example.test/path?api_key=xyz123 "
         "password: hunter2"
     )
-    public = public_text.sanitize_public_text(raw)
+    public = sanitize_public_text(raw)
     assert "ab12cd34ef56gh78" not in public
     assert "user:pass" not in public
     assert "xyz123" not in public
     assert "hunter2" not in public
-    assert public.count(public_text.REDACTION) == 4
+    assert public.count(REDACTION) == 4
 
 
 @pytest.mark.parametrize(
@@ -109,11 +95,8 @@ def test_credential_patterns_cover_headers_urls_queries_and_scalar_keys(public_t
         "Basic YWxhZGRpbjpvcGVuc2VzYW1l",
     ],
 )
-def test_auth_scheme_tokens_are_redacted(public_text, token: str):
-    assert (
-        public_text.sanitize_public_text(f"use {token} here")
-        == f"use {public_text.REDACTION} here"
-    )
+def test_auth_scheme_tokens_are_redacted(token: str):
+    assert sanitize_public_text(f"use {token} here") == f"use {REDACTION} here"
 
 
 @pytest.mark.parametrize(
@@ -149,15 +132,12 @@ def test_auth_scheme_tokens_are_redacted(public_text, token: str):
         "pallbearer ab12cd34ef56gh78 ok",
     ],
 )
-def test_ordinary_words_after_basic_or_bearer_are_kept(public_text, prose: str):
-    assert public_text.sanitize_public_text(prose) == prose
+def test_ordinary_words_after_basic_or_bearer_are_kept(prose: str):
+    assert sanitize_public_text(prose) == prose
 
 
-def test_sentence_punctuation_after_a_token_is_kept(public_text):
-    assert (
-        public_text.sanitize_public_text("Use Bearer ab12cd34ef56gh78.")
-        == f"Use {public_text.REDACTION}."
-    )
+def test_sentence_punctuation_after_a_token_is_kept():
+    assert sanitize_public_text("Use Bearer ab12cd34ef56gh78.") == f"Use {REDACTION}."
 
 
 def test_coalescer_uses_unicode_offsets_and_deterministic_identity():
@@ -180,16 +160,14 @@ def test_coalescer_uses_unicode_offsets_and_deterministic_identity():
 
 
 @pytest.mark.parametrize("start", [1, 7, 31, 63, 127, 255, 510, 511, 512, 513])
-def test_configured_secret_is_never_split_at_release_boundaries(
-    public_text, start: int
-):
+def test_configured_secret_is_never_split_at_release_boundaries(start: int):
     raw = f"{'a' * start}top-secret{'z' * 700}"
-    sanitizer = public_text.PublicTextSanitizer(secret_values=["top-secret"])
+    sanitizer = PublicTextSanitizer(secret_values=["top-secret"])
     chunks = [sanitizer.feed(raw[: start + 2]), sanitizer.feed(raw[start + 2 :])]
     chunks.append(sanitizer.finish())
     public = sanitizer.public_text
     assert "top-secret" not in public
-    assert public == public_text.sanitize_public_text(raw, secret_values=["top-secret"])
+    assert public == sanitize_public_text(raw, secret_values=["top-secret"])
     assert "".join(part for part in chunks[:-1] if part) in public
 
 
@@ -205,13 +183,13 @@ def test_configured_secret_is_never_split_at_release_boundaries(
 )
 @pytest.mark.parametrize("offset", [1, 63, 255, 511, 512, 513])
 def test_credential_forms_are_never_split_at_release_boundaries(
-    public_text, credential: str, offset: int
+    credential: str, offset: int
 ):
     # The padding ends in a space: "xBearer" is not an auth scheme.
     raw = f"{'x' * (offset - 1)} {credential}{' z' * 400}"
-    expected = public_text.sanitize_public_text(raw)
+    expected = sanitize_public_text(raw)
     for split in range(offset, offset + len(credential) + 1):
-        sanitizer = public_text.PublicTextSanitizer()
+        sanitizer = PublicTextSanitizer()
         emitted = sanitizer.feed(raw[:split]) + sanitizer.feed(raw[split:])
         sanitizer.finish()
         assert sanitizer.public_text == expected
@@ -219,8 +197,8 @@ def test_credential_forms_are_never_split_at_release_boundaries(
         assert emitted in expected
 
 
-def test_sanitizer_releases_short_proven_safe_answer_immediately(public_text):
-    sanitizer = public_text.PublicTextSanitizer(secret_values=["top-secret"])
+def test_sanitizer_releases_short_proven_safe_answer_immediately():
+    sanitizer = PublicTextSanitizer(secret_values=["top-secret"])
     released = sanitizer.feed("A short safe answer.")
     assert released == "A short safe answer."
     assert sanitizer.public_text == released
@@ -279,12 +257,10 @@ def test_coalescer_flushes_on_time_size_and_semantic_boundary():
         "bearer\tVQVxG45xssu9V1-token:BASIC",
     ],
 )
-def test_streaming_matches_one_shot_for_auth_schemes_at_every_split(
-    public_text, raw: str
-):
-    expected = public_text.sanitize_public_text(raw)
+def test_streaming_matches_one_shot_for_auth_schemes_at_every_split(raw: str):
+    expected = sanitize_public_text(raw)
     for split in range(len(raw) + 1):
-        sanitizer = public_text.PublicTextSanitizer()
+        sanitizer = PublicTextSanitizer()
         sanitizer.feed(raw[:split])
         sanitizer.feed(raw[split:])
         sanitizer.finish()
@@ -316,8 +292,8 @@ def test_streaming_matches_one_shot_for_auth_schemes_at_every_split(
         ("Basic dXNlcjpwYXNzd29yZA", "Basic dXNlcjpwYXNzd29yZA"),
     ],
 )
-def test_auth_scheme_edge_cases(public_text, raw: str, public: str):
-    assert public_text.sanitize_public_text(raw) == public
+def test_auth_scheme_edge_cases(raw: str, public: str):
+    assert sanitize_public_text(raw) == public
 
 
 @pytest.mark.parametrize(
@@ -332,12 +308,12 @@ def test_auth_scheme_edge_cases(public_text, raw: str, public: str):
         "0123456789abBasic dXNlcjpwYXNz ok",
     ],
 )
-def test_streaming_one_character_at_a_time_matches_one_shot(public_text, raw: str):
-    sanitizer = public_text.PublicTextSanitizer()
+def test_streaming_one_character_at_a_time_matches_one_shot(raw: str):
+    sanitizer = PublicTextSanitizer()
     for character in raw:
         sanitizer.feed(character)
     sanitizer.finish()
-    assert sanitizer.public_text == public_text.sanitize_public_text(raw)
+    assert sanitizer.public_text == sanitize_public_text(raw)
 
 
 @pytest.mark.parametrize(
@@ -350,10 +326,10 @@ def test_streaming_one_character_at_a_time_matches_one_shot(public_text, raw: st
     ],
 )
 def test_streaming_never_splits_a_token_at_an_embedded_scheme_word(
-    public_text, first: str, second: str
+    first: str, second: str
 ):
-    sanitizer = public_text.PublicTextSanitizer()
+    sanitizer = PublicTextSanitizer()
     sanitizer.feed(first)
     sanitizer.feed(second)
     sanitizer.finish()
-    assert sanitizer.public_text == public_text.sanitize_public_text(first + second)
+    assert sanitizer.public_text == sanitize_public_text(first + second)

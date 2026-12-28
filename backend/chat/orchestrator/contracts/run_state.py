@@ -17,6 +17,8 @@ from typing import Literal, Protocol
 
 from jsonschema.exceptions import ValidationError
 
+from common.public_text import enforce_public_label_policy
+
 from .models import (
     ArtifactRefPart,
     AssistantMessage,
@@ -32,7 +34,6 @@ from .models import (
     ToolResult,
     ToolResultMessage,
 )
-from .public_text import enforce_public_label_policy
 
 
 class IDFactory(Protocol):

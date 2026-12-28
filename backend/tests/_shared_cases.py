@@ -1,8 +1,7 @@
 """Cases for the rules that the core and the bundled orchestrator both have.
 
 Each case has its expected value written out, so the same list can run on
-every copy of a rule (``tests/test_shared_copies.py``). The sanitizer's own
-cases are in ``tests/test_public_text_sanitizer.py``.
+every copy of a rule (``tests/test_shared_copies.py``).
 """
 
 from __future__ import annotations
