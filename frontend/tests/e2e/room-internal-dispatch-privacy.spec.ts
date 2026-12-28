@@ -2,11 +2,10 @@ import { expect, test, type Page } from '@playwright/test'
 
 const ROOM_ID = 'privacy-room'
 const USER_MESSAGE_ID = 'user-msg-stream'
-const AGENT_MESSAGE_ID = 'agent-msg-stream'
-const INTERNAL_TEXT = 'INTERNAL DISPATCH TASK: include private planner context'
-const PUBLIC_LABEL = 'Requesting Insurer'
+const RUN_ID = 'turn-privacy'
+const INTERNAL_TEXT = 'INTERNAL CALL INPUT: private planner context'
 const USER_TEXT = 'Get a quote'
-const STREAM_PUBLIC_TEXT = 'Public streaming update applied'
+const PUBLIC_REQUEST = 'Quote a home policy'
 
 type LeakWindow = typeof window & {
   __internalPromptLeakCount?: number
@@ -83,14 +82,13 @@ function agentFixture() {
   }
 }
 
-test('streaming agent turn never displays internal dispatch prompt', async ({ page }) => {
+test('an agent call shows its public request and none of its other input', async ({ page }) => {
   const now = new Date().toISOString()
   let sseRelease!: (clientRequestId: string) => void
   const releaseSse = new Promise<string>(resolve => {
     sseRelease = resolve
   })
   let sseRequestCount = 0
-  let sseTaskUpdateClientRequestId: string | undefined
 
   await installInternalPromptLeakWatcher(page)
 
@@ -206,31 +204,36 @@ test('streaming agent turn never displays internal dispatch prompt', async ({ pa
     }
 
     const clientRequestId = await releaseSse
-    sseTaskUpdateClientRequestId = clientRequestId
-    const frames = [
-      {
-        type: 'connected',
-        conversation_id: ROOM_ID,
-        timestamp: now,
-        data: { status: 'connected' },
+    // The frames of a Run that calls an agent. `request_summary` is the call's
+    // `task`, which a person sees. The backend drops private input such as
+    // `notes`; the page must not draw it even if it arrives.
+    const runEvent = (seq: number, type: string, payload: Record<string, unknown>) => ({
+      type: 'run_event',
+      data: {
+        event_id: `event-${seq}`, run_id: RUN_ID, seq, type, payload,
+        correlation_id: clientRequestId, room_seq: seq,
       },
+    })
+    const frames = [
+      { type: 'connected', data: { connection_id: 'c1', room_seq: 0 } },
       {
-        type: 'task_update',
-        conversation_id: ROOM_ID,
-        timestamp: now,
+        type: 'snapshot',
         data: {
-          message_id: AGENT_MESSAGE_ID,
-          related_message_id: USER_MESSAGE_ID,
-          agent_id: 'agent-1',
-          agent_name: 'Insurer Agent',
-          status: 'working',
-          content: STREAM_PUBLIC_TEXT,
-          task_content: INTERNAL_TEXT,
-          status_message: PUBLIC_LABEL,
-          client_request_id: clientRequestId,
+          room_seq: 0,
+          messages: [],
+          tasks: [], hitl: { requests: [], resolved: [] }, streaming: {}, turn_lifecycle_schema: 1, turns: [],
         },
       },
-    ]
+      runEvent(1, 'run_started', {
+        hybro_turn_id: RUN_ID, user_message_id: USER_MESSAGE_ID, started_at: now, mode: 'ultimate',
+      }),
+      runEvent(2, 'turn_start', { internal_turn_id: 'internal-1', attempt: 1 }),
+      runEvent(3, 'tool_execution_start', {
+        internal_turn_id: 'internal-1', tool_call_id: 'inv_privacy_0001', tool_name: 'Insurer Agent - Quote',
+        input: { task: PUBLIC_REQUEST, notes: INTERNAL_TEXT }, execution_kind: 'agent', target: { name: 'Insurer Agent', source: null },
+        request_summary: PUBLIC_REQUEST,
+      }),
+    ].map(frame => ({ ...frame, conversation_id: ROOM_ID, timestamp: now }))
 
     await route.fulfill({
       status: 200,
@@ -270,7 +273,9 @@ test('streaming agent turn never displays internal dispatch prompt', async ({ pa
 
   sseRelease(clientRequestId as string)
 
-  await expect(page.getByText(STREAM_PUBLIC_TEXT)).toBeVisible()
-  expect(sseTaskUpdateClientRequestId).toBe(clientRequestId)
+  // The agent's card, then its details, which show the public request.
+  const card = page.locator('[data-turn-slot="agents"] .conversation-agent-card')
+  await card.getByRole('button').click()
+  await expect(page.getByText(PUBLIC_REQUEST)).toBeVisible()
   await expectInternalPromptNeverRendered(page)
 })

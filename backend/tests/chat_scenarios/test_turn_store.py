@@ -8,22 +8,19 @@ and fresh ids per run, since the CI job runs the suite twice.
 
 from __future__ import annotations
 
-import os
 import secrets
 
 import pytest
 import pytest_asyncio
+
+from tests._core_mongo import replica_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def mongo():
-    url = os.environ.get("HYBRO_TEST_MONGO_URL")
-    if not url:
-        if os.environ.get("CI"):
-            pytest.fail("HYBRO_TEST_MONGO_URL must name a replica-set MongoDB in CI")
-        pytest.skip("set HYBRO_TEST_MONGO_URL to a throwaway replica-set MongoDB")
+    url = replica_url()
 
     from dal.mongo.client import MongoDALImpl
 

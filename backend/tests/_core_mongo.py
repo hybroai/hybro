@@ -25,7 +25,8 @@ from tests.fakes.mongo_collection import FakeMongo
 MONGO_KINDS = ["fake", pytest.param("replica_set", marks=pytest.mark.integration)]
 
 
-def _replica_url() -> str:
+def replica_url() -> str:
+    """The throwaway replica set; without one the test skips, or fails in CI."""
     url = os.environ.get("HYBRO_TEST_MONGO_URL")
     if not url:
         if os.environ.get("CI"):
@@ -43,7 +44,7 @@ async def core_mongo(kind: str) -> AsyncIterator[Any]:
     from dal.mongo.client import MongoDALImpl
 
     name = f"hybro_core_test_{uuid.uuid4().hex[:12]}"
-    dal = MongoDALImpl(url=_replica_url(), db_name=name)
+    dal = MongoDALImpl(url=replica_url(), db_name=name)
     await dal.connect()
     try:
         yield dal
@@ -52,4 +53,4 @@ async def core_mongo(kind: str) -> AsyncIterator[Any]:
         await dal.close()
 
 
-__all__ = ["MONGO_KINDS", "core_mongo"]
+__all__ = ["MONGO_KINDS", "core_mongo", "replica_url"]

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import uuid
@@ -15,6 +14,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from conversation.timeline import normalize_timeline_document
 from scripts.migrate_room_timeline_sort_keys import audit_collection, run_migration
+from tests._core_mongo import replica_url
 
 
 class Cursor:
@@ -213,11 +213,7 @@ async def test_migration_mixed_bson_ids_cross_batches_are_all_scanned():
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_migration_real_mongo_mixed_bson_ids_cannot_write_marker():
-    mongo_url = os.getenv("HYBRO_TIMELINE_TEST_MONGODB_URL")
-    if not mongo_url:
-        pytest.skip("set HYBRO_TIMELINE_TEST_MONGODB_URL for real Mongo regression")
-
-    client = AsyncIOMotorClient(mongo_url)
+    client = AsyncIOMotorClient(replica_url())
     database_name = f"hybro_timeline_mixed_ids_{uuid.uuid4().hex}"
     database = client[database_name]
     try:

@@ -1,7 +1,6 @@
 """DiagnosticsMongoRepository: capped collections, inserts and queries."""
 
 import logging
-import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -16,6 +15,7 @@ from diagnostics.repository.mongo import (
     DiagnosticsMongoRepository,
     RecordFilter,
 )
+from tests._core_mongo import replica_url
 
 
 class _Cursor:
@@ -256,18 +256,12 @@ async def test_find_returns_naive_timestamps_as_utc():
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    os.environ.get("HYBRO_TEST_LIVE_MONGO") != "1",
-    reason="set HYBRO_TEST_LIVE_MONGO=1 to run against a live MongoDB",
-)
 async def test_live_mongo_round_trip():
     from motor.motor_asyncio import AsyncIOMotorClient
 
     from dal.mongo.client import MongoCollectionAdapter
 
-    client = AsyncIOMotorClient(
-        os.environ.get("HYBRO_TEST_MONGO_URL", "mongodb://127.0.0.1:27017")
-    )
+    client = AsyncIOMotorClient(replica_url())
     database = client[f"hybro_diag_test_{ObjectId()}"]
 
     class _LiveMongo:
