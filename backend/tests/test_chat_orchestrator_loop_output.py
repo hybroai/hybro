@@ -14,7 +14,6 @@ from chat.orchestrator.contracts.models import (
     SessionNotice,
     UsageRecord,
 )
-from chat.orchestrator.contracts.public_text import REDACTION
 from chat.orchestrator.contracts.run_state import (
     AGENT_CALL_DENIED,
     REQUEST_USER_INPUT_TOOL_DEFINITION,
@@ -22,6 +21,7 @@ from chat.orchestrator.contracts.run_state import (
 from chat.orchestrator.host import ChatTurnHost
 from common.config.loader import Settings
 from common.config.runtime_store import RuntimeConfigStore
+from common.public_text import REDACTION
 from container import public_secret_values_getter
 from llm_gateway.provider_runtime import ProviderRuntime
 from tests._chat_model_helpers import final_events, tool_events

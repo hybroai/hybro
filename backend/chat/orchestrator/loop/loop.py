@@ -28,7 +28,6 @@ from chat.orchestrator.contracts.ports import (
 from chat.orchestrator.contracts.public_text import (
     DEFAULT_COALESCE_INTERVAL_MS,
     PublicTextCoalescer,
-    PublicTextSanitizer,
 )
 from chat.orchestrator.contracts.run_state import (
     REQUEST_USER_INPUT_TOOL_DEFINITION,
@@ -43,6 +42,7 @@ from chat.orchestrator.contracts.run_state import (
     _surface_agent_questions_tool_definition,
     _tool_error,
 )
+from common.public_text import PublicTextSanitizer
 
 from .context import UnresolvedToolBatchError
 from .streaming import ModelStreamAssembler, ModelStreamAssemblyError

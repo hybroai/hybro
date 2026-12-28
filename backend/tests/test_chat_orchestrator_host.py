@@ -18,7 +18,6 @@ from chat.orchestrator.contracts.models import (
     ModelStreamEvent,
     TextPart,
 )
-from chat.orchestrator.contracts.public_text import REDACTION
 from chat.orchestrator.contracts.run_state import KernelRunEnded
 from chat.orchestrator.task import TurnWriteConflict
 from common.config.loader import Settings
@@ -29,6 +28,7 @@ from common.config.runtime_config import (
     RuntimeProvider,
 )
 from common.config.runtime_store import RuntimeConfigStore
+from common.public_text import REDACTION
 from container import public_secret_values_getter
 from llm_gateway.provider_runtime import ProviderRuntime
 from tests._chat_model_helpers import final_events, make_run, tool_events
