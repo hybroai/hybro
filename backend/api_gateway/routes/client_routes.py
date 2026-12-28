@@ -16,7 +16,6 @@ from api_gateway.client_token import (
     refuse_unset_requirement,
 )
 from api_gateway.errors import QuietValidationRoute
-from api_gateway.registry import mark_declared_owner
 from client.protocols import (
     ClientCreate,
     ClientList,
@@ -155,6 +154,3 @@ async def revoke_client(client_id: str, clients: OwnerClientsDependency) -> Clie
         _managed()
     except ClientNotFound as exc:
         _missing(exc)
-
-
-mark_declared_owner(router, "api_gateway.routes.client_routes")

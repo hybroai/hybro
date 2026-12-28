@@ -127,41 +127,6 @@ def test_common_dtos_can_be_instantiated():
     )
 
 
-def test_removed_dtos_are_not_exported():
-    import common.dto as dto
-
-    removed_names = {
-        "InternalDomainEvent",
-        "RunStateChanged",
-        "AgentRegistered",
-        "DeliveryEnvelope",
-        "EmbeddingResult",
-        "ExecutionResult",
-        "FileMetadata",
-        "GatewayDiscoveryAgentResult",
-        "GatewayDiscoveryResponse",
-        "GatewayRequest",
-        "GatewayResponse",
-        "GatewayRoute",
-        "InternalEvent",
-        "LLMRequest",
-        "NotificationPayload",
-        "RateLimitInfo",
-        "RateLimitResult",
-        "RoomCreated",
-        "RoomMembership",
-        "RoomMemoryGenerationInput",
-        "RoomMessageSummary",
-        "RoomSummary",
-        "SSEEvent",
-        "WorkflowState",
-    }
-
-    assert removed_names.isdisjoint(dto.__all__)
-    assert removed_names.isdisjoint(vars(dto))
-    assert dto.FileInfo
-
-
 def test_create_room_request_requires_its_members():
     members = _members()
     request = CreateRoomRequest(

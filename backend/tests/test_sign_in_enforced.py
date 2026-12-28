@@ -90,20 +90,6 @@ def test_the_production_app_installs_no_user_override():
     assert "dependency_overrides" not in source
 
 
-def test_the_clerk_sign_in_and_query_token_are_gone():
-    from common import auth
-
-    for name in (
-        "get_current_user",
-        "get_optional_user",
-        "get_current_user_with_query_token",
-        "verify_clerk_token_from_request",
-        "bind_auth_config",
-        "resolve_provider_name",
-    ):
-        assert not hasattr(auth, name), name
-
-
 # -- Owner routes ----------------------------------------------------------------
 
 

@@ -70,10 +70,9 @@ BODY = {
 }
 
 
-def test_the_send_route_has_no_engine_dependency():
+def test_the_send_route_depends_on_the_chat_orchestrator():
     parameters = inspect.signature(send_message).parameters
 
-    assert "engine" not in parameters
     assert parameters["orchestrator"].default.dependency is get_chat_orchestrator
 
 

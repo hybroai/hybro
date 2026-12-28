@@ -15,6 +15,7 @@ from conversation.message_reads import RoomMessageReader
 from conversation.timeline_projection import (
     HITLProjectionReader,
     RoomTimelineProjector,
+    _public_user_message_extend_info,
 )
 from models.room import (
     MessageContent,
@@ -352,3 +353,12 @@ async def test_hitl_reader_error_fails_closed(caplog):
         None,
     )
     assert "hitl_projection_verification_failed" in caplog.text
+
+
+def test_public_user_extend_info_never_exposes_completion_kind():
+    # Messages stored by an older version still have the field.
+    projected = _public_user_message_extend_info(
+        {"turn_completion_kind": "synthesis", "quote_id": "q-1"}
+    )
+
+    assert projected == {"quote_id": "q-1"}

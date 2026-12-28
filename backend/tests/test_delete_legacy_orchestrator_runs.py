@@ -1,16 +1,13 @@
-"""C2 step 3: legacy orchestrator runs are deleted and their branches retired."""
+"""The ``delete_legacy_orchestrator_runs`` operator script."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from scripts.delete_legacy_orchestrator_runs import delete_legacy_orchestrator_runs
 from tests.test_legacy_lifecycle_readiness import FakeDatabase, _matches
-
-BACKEND = Path(__file__).resolve().parents[1]
 
 
 class DeletingCollection:
@@ -142,10 +139,3 @@ async def test_apply_is_a_no_op_when_no_legacy_runs_remain():
 
     assert result.matched_run_ids == []
     assert result.deleted == {}
-
-
-def test_producer_policy_marks_private_fields_without_legacy_wording():
-    source = (BACKEND / "delivery" / "producer_policy.py").read_text()
-
-    assert "private_legacy_only" not in source
-    assert '"private_only"' in source

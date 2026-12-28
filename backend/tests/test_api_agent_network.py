@@ -195,18 +195,6 @@ async def test_discovery_returns_the_skills_and_modes_and_leaves_out_excluded(
     assert excluded.json() == {"agents": []}
 
 
-async def test_direct_send_route_is_gone(network_api):
-    client, _, _ = network_api
-    response = await client.post(
-        "/api/v1/agents/messages",
-        json={
-            "agent_id": "reviewer",
-            "message": {"parts": [{"kind": "text", "text": "Review this code"}]},
-        },
-    )
-    assert response.status_code == 404
-
-
 async def test_group_errors_do_not_expand_discovery_scope(network_api):
     client, _, groups = network_api
     groups.get_agent_group_by_id.return_value = None

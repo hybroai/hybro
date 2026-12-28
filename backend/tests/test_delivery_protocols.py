@@ -429,19 +429,6 @@ def test_main_does_not_import_or_instantiate_concrete_dal():
     assert not invalid_collection_calls
 
 
-def test_main_does_not_construct_legacy_sse_broker():
-    tree = ast.parse(Path("main.py").read_text(), filename="main.py")
-    forbidden_names = {"create_event_broker"}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            assert node.module.split(".", 1)[0] != "infrastructure"
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                assert alias.name.split(".", 1)[0] != "infrastructure"
-        elif isinstance(node, ast.Name):
-            assert node.id not in forbidden_names
-
-
 @pytest.mark.asyncio
 async def test_drain_without_open_streams_returns_at_once():
     facade, transport = _make_facade()

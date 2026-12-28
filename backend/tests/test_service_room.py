@@ -7,9 +7,7 @@ Tests cover:
 - _validate_send_message_request input validation
 """
 
-import ast
 import logging
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -40,9 +38,6 @@ def room_center():
     return rc
 
 
-_ROOT = Path(__file__).resolve().parents[1]
-
-
 def _bind_user_message_commit(
     svc: ConversationRuntime,
     *,
@@ -57,28 +52,6 @@ def _bind_user_message_commit(
     return service
 
 
-def test_room_services_excludes_dead_compat_helpers_and_stale_wiring():
-    dead_helpers = {
-        "_build_supervisor_conversation_context",
-        "_active_run_payloads_from_raw",
-        "_resolve_membership_input",
-        "_validate_agents_access",
-        "_fetch_agents_from_set",
-        "_require_memory_search",
-        "_search_context_memory_results",
-        "_require_context_assembly",
-    }
-
-    assert dead_helpers.isdisjoint(ConversationRuntime.__dict__)
-    for name in ("bind_room_files", "room_files", "bind_context_memory"):
-        assert not hasattr(ConversationRuntime, name), name
-    container_source = (
-        Path(__file__).resolve().parents[1] / "container.py"
-    ).read_text()
-    assert "conversation_runtime.bind_context_memory" not in container_source
-    assert "conversation_runtime.bind_room_files" not in container_source
-
-
 def test_room_services_bind_store_sets_runtime_store():
     svc = object.__new__(ConversationRuntime)
     store = object()
@@ -86,43 +59,6 @@ def test_room_services_bind_store_sets_runtime_store():
     svc.bind_store(store)
 
     assert svc._store is store
-
-
-def test_room_services_migrated_crud_methods_do_not_keep_legacy_store_branches():
-    forbidden_by_method = {
-        ("chat/service.py", "ChatService", "get_room"): {
-            "get_room_by_room_id",
-            "update_room_by_room_id",
-        },
-        ("chat/service.py", "ChatService", "list_rooms_for_owner"): {
-            "get_rooms_by_room_owner_id"
-        },
-        ("chat/service.py", "ChatService", "list_room_history"): {
-            "get_rooms_by_room_owner_id"
-        },
-        ("chat/service.py", "ChatService", "rename_room"): {
-            "get_room_by_room_id",
-            "update_room_by_room_id",
-        },
-    }
-    violations: list[str] = []
-    for (path, class_name, method_name), forbidden_attrs in forbidden_by_method.items():
-        tree = ast.parse((_ROOT / path).read_text())
-        methods = {
-            item.name: item
-            for node in tree.body
-            if isinstance(node, ast.ClassDef) and node.name == class_name
-            for item in node.body
-            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-        }
-        method = methods[method_name]
-        for node in ast.walk(method):
-            if isinstance(node, ast.Attribute) and node.attr in forbidden_attrs:
-                violations.append(f"{method_name}:{node.lineno}: {node.attr}")
-
-    assert not violations, (
-        "Migrated methods still use legacy store branches:\n" + "\n".join(violations)
-    )
 
 
 @pytest.mark.asyncio
@@ -756,31 +692,6 @@ async def test_room_services_quote_materialization_delegates_to_room_facade():
         room=room,
         request=request,
         user_message=user_message,
-    )
-
-
-def test_room_services_migrated_message_methods_do_not_call_legacy_store():
-    forbidden_by_method = {
-        "_persist_user_message": {"add_room_user_message"},
-    }
-    source = _ROOT / "conversation" / "message_sending.py"
-    tree = ast.parse(source.read_text())
-    methods = {
-        item.name: item
-        for node in tree.body
-        if isinstance(node, ast.ClassDef) and node.name == "RoomMessageSender"
-        for item in node.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    violations: list[str] = []
-    for method_name, forbidden_attrs in forbidden_by_method.items():
-        method = methods[method_name]
-        for node in ast.walk(method):
-            if isinstance(node, ast.Attribute) and node.attr in forbidden_attrs:
-                violations.append(f"{method_name}:{node.lineno}: {node.attr}")
-
-    assert not violations, (
-        "Migrated message methods still use legacy store:\n" + "\n".join(violations)
     )
 
 

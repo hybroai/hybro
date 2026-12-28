@@ -132,3 +132,14 @@ def test_registrar_token_is_retired_and_pruned(tmp_path):
     assert "default_agent_registrar_token" not in services
     assert "default_agent_registrar_token" not in _services_on_disk(runtime)
     assert set(services) == {"default_agent_llm_token"}
+
+
+def test_webhook_signing_key_is_retired_and_pruned(tmp_path):
+    runtime = configured(tmp_path)
+    runtime.ensure_service_credentials()
+    _add_services(runtime, webhook_signing_key="x" * 64)
+
+    services = runtime.ensure_service_credentials()
+
+    assert "webhook_signing_key" not in services
+    assert "webhook_signing_key" not in _services_on_disk(runtime)

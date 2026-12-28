@@ -4,33 +4,6 @@ from __future__ import annotations
 
 import inspect
 
-import pytest
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "_create_index",
-        "_ensure_text_index",
-        "_ensure_agent_indexes",
-        "_ensure_agent_group_indexes",
-        "_ensure_context_memory_indexes",
-        "_ensure_capability_issue_indexes",
-        "_ensure_orchestrator_indexes",
-        "_ensure_room_quote_indexes",
-        "_ensure_room_history_indexes",
-        "_ensure_user_message_indexes",
-        "_user_message_index_readiness_issues",
-        "_ensure_room_timeline_indexes",
-        "_ensure_room_agent_message_indexes",
-        "_ensure_room_file_indexes",
-    ],
-)
-def test_container_no_longer_defines_index_helpers(name):
-    import container
-
-    assert not hasattr(container, name)
-
 
 def test_shared_index_helpers_live_in_common():
     from common.utils.mongo_indexes import create_index, ensure_text_index

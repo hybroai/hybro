@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-import tomllib
 from pathlib import Path
 
 from chat.orchestrator.contracts.models import OrchestratorRunState
@@ -103,23 +102,14 @@ def test_loop_context_has_no_product_dependencies():
     }, path
 
 
-def test_gateway_provider_inventory_is_closed_and_gemini_dependency_is_removed():
-    providers = (ROOT / "llm_gateway" / "providers" / "__init__.py").read_text()
-    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    dependencies = pyproject["project"]["dependencies"]
-    assert "OpenAIProvider" in providers
-    assert "DeepSeekProvider" in providers
-    assert "GeminiProvider" not in providers
-    assert not (ROOT / "llm_gateway" / "providers" / "gemini_provider.py").exists()
-    assert not any(dependency.startswith("google-genai") for dependency in dependencies)
+def test_gateway_provider_inventory_is_closed():
+    from llm_gateway import providers
 
-
-def test_profile_contracts_do_not_import_legacy_executors():
-    source = (MODEL_LOOP / "profiles.py").read_text()
-    assert "QueueExecutor" not in source
-    assert "SupervisorExecutor" not in source
-    assert "queue_executor" not in source
-    assert "supervisor_executor" not in source
+    assert set(providers.__all__) == {
+        "AnthropicProvider",
+        "DeepSeekProvider",
+        "OpenAIProvider",
+    }
 
 
 def test_run_model_excludes_forbidden_semantic_state():

@@ -28,7 +28,6 @@ from api_gateway.owner_session import (
     get_owner_account,
     refuse_account_error,
 )
-from api_gateway.registry import mark_declared_owner
 from client.protocols import (
     ClientCreate,
     ClientRegistry,
@@ -124,6 +123,3 @@ async def machine_get_token_requirement(
         return await clients.token_requirement()
     except TokenRequirementUnset:
         refuse_unset_requirement()
-
-
-mark_declared_owner(router, "api_gateway.routes.machine_routes")

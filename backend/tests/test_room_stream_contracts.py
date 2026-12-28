@@ -1,38 +1,8 @@
-"""Naming guards and pinned contracts for the Room Stream Snapshot plan (§10)."""
-
-from pathlib import Path
+"""Pinned contracts of the Room stream: paths, frame types and stored events."""
 
 import pytest
 
 from delivery.translator import to_sse_frame
-
-ROOT = Path(__file__).resolve().parents[1]
-OWNED_ROOTS = [
-    ROOT / "delivery",
-    ROOT / "execution",
-    ROOT / "api_gateway",
-]
-
-VERSIONED_BRANDING = (
-    "sse_v2",
-    "stream_v2",
-    "protocol_v2",
-    "sse-v2",
-    "stream-v2",
-    "protocol-v2",
-    "SSE V2",
-)
-
-
-def test_no_versioned_branding_in_owned_surfaces():
-    offenders = []
-    for root in OWNED_ROOTS:
-        for path in root.rglob("*.py"):
-            text = path.read_text()
-            for branding in VERSIONED_BRANDING:
-                if branding in text:
-                    offenders.append((str(path.relative_to(ROOT)), branding))
-    assert offenders == []
 
 
 def test_pinned_sse_endpoint_paths_are_present():

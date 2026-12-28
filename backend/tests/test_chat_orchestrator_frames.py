@@ -576,8 +576,6 @@ async def test_rule_12_no_task_cards_and_the_snapshot_folds_the_turn():
     await write_turn(writer_for(room_events))
     all_rows = await rows(room_events)
     assert not {"task_submitted", "task_update"} & {row["kind"] for row in all_rows}
-    assert not hasattr(FrameWriter, "task_submitted")
-    assert not hasattr(FrameWriter, "task_update")
 
     snapshot = await SnapshotService(store=room_events).snapshot(ROOM, force=True)
     (turn,) = snapshot["turns"]

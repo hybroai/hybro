@@ -174,8 +174,6 @@ async def test_a_push_body_is_not_read():
 def test_the_push_route_is_deprecated():
     from fastapi.routing import APIRoute
 
-    from api_gateway.registry import resolve_declared_owner, route_group_for_path
-
     route = next(
         route
         for route in app.routes
@@ -183,6 +181,4 @@ def test_the_push_route_is_deprecated():
     )
     assert (route.path, route.methods, route.status_code) == (ROUTE, {"POST"}, 401)
     assert route.dependant.dependencies == []
-    assert route_group_for_path(route.path) == "a2a_push"
-    assert resolve_declared_owner(route) == "api_gateway.routes.a2a_push_routes"
     assert app.openapi()["paths"][ROUTE]["post"]["deprecated"] is True

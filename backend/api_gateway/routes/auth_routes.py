@@ -28,7 +28,6 @@ from api_gateway.owner_session import (
     refuse_account_error,
     signed_in,
 )
-from api_gateway.registry import mark_declared_owner
 
 router = APIRouter(prefix="/auth", route_class=QuietValidationRoute)
 
@@ -133,6 +132,3 @@ async def auth_revoke_browser(
     except ACCOUNT_ERRORS as exc:
         refuse_account_error(exc)
     return Response(status_code=204)
-
-
-mark_declared_owner(router, "api_gateway.routes.auth_routes")

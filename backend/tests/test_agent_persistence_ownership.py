@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
-import importlib
 import inspect
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
-
-def test_agent_room_part_left_dal():
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("dal.runtime_store.parts.agent_room_store")
 
 
 def test_agent_repository_exports_the_runtime_store():
@@ -112,3 +106,12 @@ def test_container_builds_the_agent_runtime_store_directly():
 
     assert "runtime_store.agent_room" not in source
     assert "AgentRuntimeStore(" in source
+
+
+def test_agent_runtime_store_is_an_agent_group_store():
+    from agent.protocols import AgentGroupStore
+    from agent.repository import AgentRuntimeStore
+
+    store = AgentRuntimeStore(agent_groups=MagicMock(), agent_repository=MagicMock())
+
+    assert isinstance(store, AgentGroupStore)

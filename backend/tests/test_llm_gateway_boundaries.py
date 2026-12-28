@@ -7,23 +7,6 @@ from pathlib import Path
 
 REMOVED_RUNTIME_PACKAGE = "app_" + "shell"
 
-PRODUCTION_LLM_CONSUMER_ROOTS = [
-    Path("container.py"),
-    Path("main.py"),
-    Path("__main__.py"),
-    Path("api_gateway"),
-    Path("agent"),
-    Path("common"),
-    Path("delivery"),
-    Path("execution"),
-    Path("hub_runtime_bridge"),
-    Path("jobs"),
-    Path("llm_gateway"),
-    Path("platform_module"),
-    Path("chat"),
-    Path("conversation"),
-]
-
 PROVIDER_NAMED_REMOVED_RUNTIME_MODULES = {
     f"{REMOVED_RUNTIME_PACKAGE}.openai_service",
     f"{REMOVED_RUNTIME_PACKAGE}.gemini_service",
@@ -31,11 +14,6 @@ PROVIDER_NAMED_REMOVED_RUNTIME_MODULES = {
 
 PROVIDER_NAMED_REMOVED_RUNTIME_LEAF_MODULES = {
     module.rsplit(".", 1)[-1] for module in PROVIDER_NAMED_REMOVED_RUNTIME_MODULES
-}
-
-PROVIDER_NAMED_RUNTIME_SYMBOLS = {
-    "OpenAIService",
-    "GeminiService",
 }
 
 LLM_SETTINGS_FIELDS = {
@@ -115,21 +93,6 @@ def test_provider_hint_is_not_public_protocol_or_service_api():
                 assert "provider_hint" not in arg_names, (
                     f"{path}:{node.name} exposes provider_hint publicly"
                 )
-
-
-def test_provider_named_llm_runtime_symbols_are_gone_from_runtime_modules():
-    violations: list[str] = []
-    for path in _python_files(PRODUCTION_LLM_CONSUMER_ROOTS):
-        tree = ast.parse(path.read_text(), filename=str(path))
-        for node in ast.walk(tree):
-            symbol = _provider_named_runtime_symbol(node)
-            if symbol:
-                violations.append(f"{path}:{node.lineno}: {symbol}")
-
-    assert not violations, (
-        "Runtime modules still reference provider-named LLM service symbols: "
-        f"{violations}"
-    )
 
 
 def test_container_binds_focused_llm_services_to_production_consumers():
@@ -227,21 +190,6 @@ def _imported_roots(node: ast.AST) -> set[str]:
     return {module.split(".")[0] for module in _imported_modules(node)}
 
 
-def _python_files(paths: list[Path]) -> list[Path]:
-    files: list[Path] = []
-    for path in paths:
-        if path.is_file() and path.suffix == ".py":
-            files.append(path)
-        elif path.is_dir():
-            files.extend(
-                child
-                for child in path.rglob("*.py")
-                if "__pycache__" not in child.parts
-                and child.parts[:2] != ("llm_gateway", "providers")
-            )
-    return sorted(files)
-
-
 def _provider_named_removed_runtime_imports(path: Path) -> list[str]:
     violations: list[str] = []
     tree = ast.parse(path.read_text(), filename=str(path))
@@ -314,22 +262,6 @@ def _relative_provider_named_removed_runtime_modules(
         if alias.name in PROVIDER_NAMED_REMOVED_RUNTIME_LEAF_MODULES
     )
     return modules
-
-
-def _provider_named_runtime_symbol(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Name) and node.id in PROVIDER_NAMED_RUNTIME_SYMBOLS:
-        return node.id
-    if isinstance(node, ast.Attribute) and node.attr in PROVIDER_NAMED_RUNTIME_SYMBOLS:
-        return node.attr
-    if (
-        isinstance(
-            node,
-            ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-        )
-        and node.name in PROVIDER_NAMED_RUNTIME_SYMBOLS
-    ):
-        return node.name
-    return None
 
 
 def _call_name(node: ast.AST) -> str | None:

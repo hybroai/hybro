@@ -733,3 +733,67 @@ async def test_mongo_collection_adapter_delegates_distinct():
 
     assert result == ["room-1"]
     collection.distinct.assert_awaited_once_with("room_id", {"state": "running"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("hello", "expected"),
+    [
+        ({"setName": "rs0"}, True),
+        ({"msg": "isdbgrid"}, True),
+        ({"isWritablePrimary": True}, False),
+    ],
+)
+async def test_mongo_dal_reports_transaction_support(hello, expected):
+    from dal.mongo import MongoDALImpl
+
+    client = MagicMock()
+    client.admin.command = AsyncMock(return_value=hello)
+    dal = MongoDALImpl(client=client)
+
+    assert await dal.supports_transactions() is expected
+    client.admin.command.assert_awaited_once_with("hello")
+
+
+@pytest.mark.asyncio
+async def test_a_server_without_hello_is_asked_is_master():
+    """MongoDB before 4.2.10 has no ``hello``."""
+    from pymongo.errors import OperationFailure
+
+    from dal.mongo import MongoDALImpl
+
+    client = MagicMock()
+    client.admin.command = AsyncMock(
+        side_effect=[
+            OperationFailure("no such command: 'hello'", code=59),
+            {"setName": "rs0"},
+        ]
+    )
+
+    assert await MongoDALImpl(client=client).supports_transactions() is True
+    assert [c.args for c in client.admin.command.await_args_list] == [
+        ("hello",),
+        ("isMaster",),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [13, 18, None])
+async def test_a_probe_that_fails_says_why(code):
+    """Not False: the start would then blame the replica set."""
+    from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
+
+    from dal.mongo import MongoDALImpl
+
+    error = (
+        ServerSelectionTimeoutError("down")
+        if code is None
+        else OperationFailure("not authorized", code=code)
+    )
+    client = MagicMock()
+    client.admin.command = AsyncMock(side_effect=error)
+
+    with pytest.raises(type(error)):
+        await MongoDALImpl(client=client).supports_transactions()
+    client.admin.command.assert_awaited_once_with("hello")
+    assert await MongoDALImpl().supports_transactions() is False
