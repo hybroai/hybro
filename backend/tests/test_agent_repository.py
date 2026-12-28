@@ -143,20 +143,6 @@ async def test_get_by_provider_keeps_dict_outputs():
 
 
 @pytest.mark.asyncio
-async def test_get_public_requires_explicit_is_public_with_limit():
-    repo, collection = _repo(
-        [
-            {"agent_id": "missing"},
-            {"agent_id": "public", "is_public": True},
-            {"agent_id": "private", "is_public": False},
-        ]
-    )
-
-    assert await repo.get_public(limit=1) == [{"agent_id": "public", "is_public": True}]
-    assert collection.find_calls[-1] == ({"is_public": True}, {"limit": 1})
-
-
-@pytest.mark.asyncio
 async def test_list_visible_filters_public_owned_and_active_agents():
     repo, _ = _repo(
         [
@@ -255,7 +241,7 @@ async def test_find_by_normalized_url_reads_only_the_indexed_field():
 
 
 @pytest.mark.asyncio
-async def test_public_url_exists_update_delete_and_health():
+async def test_public_url_exists_update_and_delete():
     repo, collection = _repo(
         [{"agent_id": "a1", "public_url": "https://story.hybro.ai"}]
     )
@@ -280,8 +266,6 @@ async def test_public_url_exists_update_delete_and_health():
     }
     assert await repo.update("missing", {"agent_status": "inactive"}) is None
 
-    await repo.update_health("a1", healthy=True)
-    assert (await repo.get_by_id("a1"))["agent_status"] == "active"
     assert await repo.delete("a1") is True
     assert await repo.delete("a1") is False
 

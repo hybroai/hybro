@@ -34,9 +34,6 @@ class GoldenRepository(Repository):
     async def upsert(self, agent_id, doc):
         self.docs[agent_id] = doc
 
-    async def get_public(self, limit=50):
-        return [doc for doc in self.docs.values() if doc["is_public"]][:limit]
-
     async def get_by_provider(self, provider_id):
         return [
             doc for doc in self.docs.values() if doc.get("provider_id") == provider_id
@@ -57,7 +54,7 @@ def _golden_facade(repo, card):
 
 
 @pytest.mark.asyncio
-async def test_agent_golden_register_list_match_and_direct_callability():
+async def test_agent_golden_register_list_and_match():
     card = AgentCardSnapshot(
         agent_id="snapshot",
         name="Writer",
@@ -74,19 +71,18 @@ async def test_agent_golden_register_list_match_and_direct_callability():
     facade = _golden_facade(repo, card)
 
     registered = await facade.register_agent("https://writer.example", "u1")
-    public = await facade.list_public_agents()
+    public = await facade.list_visible_agents()
     owned = await facade.list_agents("u1")
     matched = await facade.match_agents("write stories", requesting_user_id=None)
 
     assert registered.agent_id == "new-agent"
     assert repo.docs["new-agent"]["normalized_url"] == "https://writer.example"
+    assert repo.docs["new-agent"]["agent_status"] == "active"
     assert public[0].agent_id == "new-agent"
     assert owned[0].agent_id == "new-agent"
     assert matched[0].agent_id == "new-agent"
     assert matched[0].agent.url == "https://writer.example"
     assert matched[0].score > 0
-    assert await facade.is_agent_healthy("new-agent") is True
-    assert await facade.is_directly_callable("new-agent") is True
 
 
 @pytest.mark.asyncio

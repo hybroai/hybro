@@ -50,20 +50,6 @@ class AgentMongoRepository:
     async def get_by_source(self, source: str) -> list[dict]:
         return await self._agents.find({"source": source})
 
-    async def get_public(self, limit: int = 50) -> list[dict]:
-        return await self._agents.find(
-            {"is_public": True},
-            limit=limit,
-        )
-
-    async def list_active_agents(
-        self, agent_ids: list[str] | None = None
-    ) -> list[dict]:
-        query: dict = {"agent_status": "active"}
-        if agent_ids is not None:
-            query["agent_id"] = {"$in": agent_ids}
-        return await self._agents.find(query)
-
     async def find_by_normalized_url(
         self, normalized_url: str, provider_id: str | None = None
     ) -> dict | None:
@@ -149,13 +135,6 @@ class AgentMongoRepository:
         )
         return count > 0
 
-    async def update_health(self, agent_id: str, healthy: bool) -> None:
-        status = "active" if healthy else "inactive"
-        await self._agents.update_one(
-            {"agent_id": agent_id},
-            {"$set": {"agent_status": status}},
-        )
-
     async def mark_agents_inactive(
         self,
         agent_ids: list[str],
@@ -201,11 +180,3 @@ class AgentMongoRepository:
         if success:
             update["$inc"]["call_success_count"] = 1
         await self._agents.update_one({"agent_id": agent_id}, update)
-
-    async def activate_agents(self, agent_ids: list[str]) -> int:
-        if not agent_ids:
-            return 0
-        return await self._agents.update_many(
-            {"agent_id": {"$in": agent_ids}},
-            {"$set": {"agent_status": "active"}},
-        )
