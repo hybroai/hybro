@@ -9,7 +9,7 @@ import pytest
 from a2a_adapter.card_data import build_agent_card
 from a2a_adapter.translators import a2a_card_to_snapshot
 from agent.catalog import AgentCatalogService, OwnerName
-from agent.facade import AgentRegistrationConflict
+from agent.facade import AgentFacade, AgentRegistrationConflict
 from agent.liveness import AgentLivenessService
 from common.dto import AgentCardSnapshot, AgentInfo
 from models.agent import AgentStatus
@@ -53,22 +53,57 @@ async def test_register_returns_view_without_transport_url():
     facade.register_agent.assert_awaited_once_with("https://private.example", "owner")
 
 
+CARD_UNREADABLE = (
+    "Hybro couldn't read an Agent Card at this address. Check the address and "
+    "that the agent is running, then try again."
+)
+ADDRESS_TAKEN = "Hybro already has an agent at this address."
+# Exception text can hold an address, a host name or a library's message.
+OUTSIDE_TEXT = "https://private.example/a2a?token=abc refused"
+
+
 @pytest.mark.parametrize(
-    ("error", "status"),
+    ("error", "status", "message"),
     [
-        (AgentRegistrationConflict("owned_by_another_provider", "taken"), 409),
-        (ValueError("agent card could not resolve"), 500),
-        (RuntimeError("database down"), 500),
+        (
+            AgentRegistrationConflict("already_registered"),
+            409,
+            "You already added an agent at this address. Look for it in Agents.",
+        ),
+        (AgentRegistrationConflict("owned_by_another_provider"), 409, ADDRESS_TAKEN),
+        (
+            AgentRegistrationConflict("active_local_discovery"),
+            409,
+            "Hybro already found an agent at this address. Look for it in Agents. "
+            "If it isn't there, try again.",
+        ),
+        (ValueError(OUTSIDE_TEXT), 500, CARD_UNREADABLE),
+        (RuntimeError(OUTSIDE_TEXT), 500, "The agent couldn't be added. Try again."),
     ],
 )
-async def test_register_maps_failures_to_status(error, status):
+async def test_register_maps_failures_to_fixed_text(error, status, message):
     facade = MagicMock(register_agent=AsyncMock(side_effect=error))
 
     response = await _catalog(facade).register(agent_url="u", provider_id="owner")
 
     assert (response.success, response.status_code) == (False, status)
-    assert response.error == str(error)
+    assert response.error == message
     assert response.error_code == getattr(error, "code", None)
+
+
+@pytest.mark.parametrize("url", ["https://dead.example", "http://localhost:abc"])
+async def test_register_says_what_to_check_when_the_address_has_no_card(url):
+    """Through the real facade: no card there, or a port that is not a number."""
+    facade = AgentFacade(
+        repository=MagicMock(),
+        card_resolver=MagicMock(resolve_card=AsyncMock(return_value=None)),
+        id_factory=MagicMock(),
+        now=MagicMock(),
+    )
+
+    response = await _catalog(facade).register(agent_url=url, provider_id="owner")
+
+    assert (response.error, response.status_code) == (CARD_UNREADABLE, 500)
 
 
 async def test_provider_name_is_the_owner_records_name_without_an_organization():
@@ -180,9 +215,10 @@ async def test_list_visible_passes_scope_and_reports_errors():
         user_id="owner", active_only=True
     )
 
-    facade.list_visible_agents.side_effect = RuntimeError("down")
+    facade.list_visible_agents.side_effect = RuntimeError(OUTSIDE_TEXT)
     failed = await _catalog(facade).list_visible(user_id=None)
     assert (failed.success, failed.status_code) == (False, 500)
+    assert failed.error == "The agents couldn't load. Try again."
 
 
 @pytest.mark.parametrize(
@@ -219,6 +255,7 @@ async def test_resolve_card_returns_card_view_or_404():
     assert found.card.name == "Weather"
     assert "private.example" not in found.model_dump_json()
     assert (missing.success, missing.status_code) == (False, 404)
+    assert missing.error == CARD_UNREADABLE
 
 
 def _health(is_healthy: bool, card=None) -> MagicMock:

@@ -919,7 +919,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                     agent_capability_issue_service
                 ),
                 sessions=_step_path.sessions,
-                local_agent_discovery=_local_agent_service,
+                local_agent_discovery=(
+                    _local_agent_service if local_agent_config.enabled else None
+                ),
             ),
         )
 

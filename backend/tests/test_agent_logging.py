@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from agent.catalog import AgentCatalogService
+from agent.facade import AgentRegistrationConflict
 from agent.health import AgentHealthService
 from agent.inspection import AgentInspectionService
 from agent.liveness import AgentLivenessService
@@ -383,6 +384,29 @@ async def test_catalog_failures_emit_events_without_messages(caplog):
     assert listing.levelno == logging.ERROR
     assert (listing.user_id, listing.active_only) == ("user-1", True)
     assert listing.error_type == "_Failed"
+    _assert_no_secret(caplog)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "error_code"),
+    [
+        (ValueError(SECRET), None),
+        (AgentRegistrationConflict("already_registered"), "already_registered"),
+    ],
+)
+async def test_refused_registration_emits_a_warning(caplog, error, error_code):
+    caplog.set_level(logging.DEBUG)
+    facade = MagicMock(register_agent=AsyncMock(side_effect=error))
+    catalog = AgentCatalogService(facade, liveness_checker=AsyncMock())
+
+    await catalog.register(agent_url=f"https://a.test/{SECRET}", provider_id="owner")
+
+    record = _one(caplog, "agent_registration_failed")
+    assert record.levelno == logging.WARNING
+    assert record.provider_id == "owner"
+    assert getattr(record, "error_code", None) == error_code
+    assert record.error_type == type(error).__name__
     _assert_no_secret(caplog)
 
 

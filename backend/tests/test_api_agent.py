@@ -9,6 +9,7 @@ Tests cover:
 - Authorization checks
 """
 
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -34,11 +35,19 @@ from models.request import InspectionCenterRequest
 
 
 @pytest.mark.asyncio
-async def test_manual_local_agent_discovery_requires_bound_service(mock_user):
+async def test_manual_local_agent_discovery_is_refused_when_switched_off(
+    mock_user, caplog
+):
+    caplog.set_level(logging.DEBUG)
     with pytest.raises(HTTPException) as exc_info:
         await discover_local_agents(mock_user, discovery=None)
 
     assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == (
+        "Finding local agents is switched off. Turn it on in Settings, Local agents, "
+        "then restart Hybro."
+    )
+    assert "local_agent_discovery_refused" in caplog.messages
 
 
 @pytest.mark.asyncio
@@ -53,6 +62,32 @@ async def test_manual_local_agent_discovery_waits_for_result(mock_user):
 
     assert result.agents_found == 2
     discovery.request_discovery.assert_awaited_once_with(DiscoveryTrigger.MANUAL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [OSError("secret-host: name not known"), RuntimeError("secret-host")]
+)
+async def test_failed_local_agent_discovery_returns_fixed_text_and_logs(
+    mock_user, caplog, error
+):
+    caplog.set_level(logging.DEBUG)
+    discovery = AsyncMock()
+    discovery.request_discovery.side_effect = error
+
+    with pytest.raises(HTTPException) as exc_info:
+        await discover_local_agents(mock_user, discovery=discovery)
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == "Hybro couldn't look for local agents. Try again."
+    [record] = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "local_agent_discovery_cycle_failed"
+    ]
+    assert (record.levelno, record.trigger) == (logging.ERROR, "manual")
+    assert record.error_type == type(error).__name__
+    assert "secret-host" not in repr(record.__dict__)
 
 
 # =============================================================================
@@ -104,7 +139,7 @@ class TestRegisterAgent:
     ):
         patch_agent_deps.register.return_value = AgentRouteResponse(
             success=False,
-            error="Another provider has already registered an agent at this URL",
+            error="Hybro already has an agent at this address.",
             error_code="owned_by_another_provider",
             status_code=409,
         )
@@ -119,7 +154,7 @@ class TestRegisterAgent:
         assert exc_info.value.status_code == 409
         assert exc_info.value.detail == {
             "code": "owned_by_another_provider",
-            "message": "Another provider has already registered an agent at this URL",
+            "message": "Hybro already has an agent at this address.",
         }
 
 

@@ -14,6 +14,8 @@ from api_gateway.owner_session import get_current_user
 from api_gateway.registry import mark_declared_owner as _mark_declared_owner
 from common.auth import ClerkUser
 from common.dto import AgentAddress, AgentRouteResponse
+from common.observability import events as E
+from common.observability import get_logger
 from common.protocols import AgentRegistry
 from local_agents.models import DiscoveryTrigger, LocalAgentDiscoveryResult
 from local_agents.protocols import LocalAgentDiscovery
@@ -21,6 +23,13 @@ from models.agent import IssueStatus
 from models.request import InspectionCenterRequest
 
 router = APIRouter()
+logger = get_logger(__name__)
+
+_DISCOVERY_OFF = (
+    "Finding local agents is switched off. Turn it on in Settings, Local agents, "
+    "then restart Hybro."
+)
+_DISCOVERY_FAILED = "Hybro couldn't look for local agents. Try again."
 
 
 # ============= PROTECTED ENDPOINTS (Auth Required) =============
@@ -34,11 +43,17 @@ async def discover_local_agents(
     """Discover A2A agents running on the Docker host."""
     del user
     if discovery is None:
-        raise HTTPException(status_code=503, detail="Local agent discovery is disabled")
+        logger.emit(E.LOCAL_AGENT_DISCOVERY_REFUSED)
+        raise HTTPException(status_code=503, detail=_DISCOVERY_OFF)
     try:
         return await discovery.request_discovery(DiscoveryTrigger.MANUAL)
     except (OSError, RuntimeError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.emit(
+            E.LOCAL_AGENT_DISCOVERY_CYCLE_FAILED,
+            exc=exc,
+            trigger=DiscoveryTrigger.MANUAL,
+        )
+        raise HTTPException(status_code=503, detail=_DISCOVERY_FAILED) from exc
 
 
 @router.post("/agent/registerAgent")

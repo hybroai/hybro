@@ -30,6 +30,11 @@ MOCK_PNG_BASE64 = (
 )
 
 
+# A user message with this text gets its answer late, so that a test can stop it.
+SLOW_MARKER = "[mock: answer slowly]"
+SLOW_SECONDS = 20
+
+
 def _message_content_text(content) -> str:
     if isinstance(content, list):
         text_parts = []
@@ -378,6 +383,8 @@ class MockLLMHandler(BaseHTTPRequestHandler):
 
     def _decide_response(self, messages: list[dict], tools: list[dict], payload: dict) -> tuple[list[dict] | None, str, str]:
         last_user_text, tool_results, has_tool_results = extract_last_user_and_tool_info(messages)
+        if SLOW_MARKER in last_user_text:
+            time.sleep(SLOW_SECONDS)
         tool_names = [t.get("function", {}).get("name") or t.get("name") for t in tools]
 
         # Case 0: Structured JSON request (response_format provided)

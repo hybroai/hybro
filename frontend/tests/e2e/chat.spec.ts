@@ -9,13 +9,15 @@ test.describe('Chat Flow', () => {
   test('should have responsive layout on mobile', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 667 })
     await page.goto('/')
-    await expect(page.locator('body')).toBeVisible()
+    await expect(page.getByRole('table', { name: 'Agents' }).getByRole('link').first()).toBeVisible({ timeout: 15000 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   })
 
   test('should have responsive layout on desktop', async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 })
     await page.goto('/')
-    await expect(page.locator('body')).toBeVisible()
+    await expect(page.getByRole('table', { name: 'Agents' }).getByRole('link').first()).toBeVisible({ timeout: 15000 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   })
 })
 

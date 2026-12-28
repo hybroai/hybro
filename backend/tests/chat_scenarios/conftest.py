@@ -8,8 +8,6 @@ the fixture's setup: the backend job sets ``CI`` and deselects
 
 from __future__ import annotations
 
-import os
-
 import pytest
 import pytest_asyncio
 
@@ -21,20 +19,12 @@ LIMITS = {
 }
 
 
-def _mongo_url() -> str:
-    mongo_url = os.environ.get("HYBRO_TEST_MONGO_URL")
-    if not mongo_url:
-        if os.environ.get("CI"):
-            pytest.fail("HYBRO_TEST_MONGO_URL must name a replica-set MongoDB in CI")
-        pytest.skip("set HYBRO_TEST_MONGO_URL to a throwaway replica-set MongoDB")
-    return mongo_url
-
-
 async def _started(tmp_path_factory, backend):
+    from tests._core_mongo import replica_url
     from tests.chat_scenarios.rig import Rig
 
     rig = Rig(
-        mongo_url=_mongo_url(),
+        mongo_url=replica_url(),
         home=tmp_path_factory.mktemp("rig-home"),
         backend=backend,
     )
