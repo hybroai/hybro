@@ -144,6 +144,12 @@ def test_lifespan_gives_the_gateway_the_agent_exclusion_reader():
     assert "agent_exclusion_reader=CapabilityIssueExclusionReader(" in call
 
 
+def test_lifespan_gives_the_gateway_no_discovery_when_it_is_switched_off():
+    source = " ".join(inspect.getsource(container._runtime_lifespan).split())
+
+    assert "_local_agent_service if local_agent_config.enabled else None" in source
+
+
 def test_lifespan_binds_resets_and_shares_the_clients():
     source = inspect.getsource(container._runtime_lifespan)
 
