@@ -261,7 +261,7 @@ describe('useChatRoomCreation', () => {
       })
 
       expect(conversationId!).toBeNull()
-      expect(toast.error).toHaveBeenCalledWith('Server down')
+      expect(vi.mocked(toast.error).mock.calls).toEqual([['Server down']])
     })
 
     it('should derive membership_seed_input: saved_group when targetGroup is a saved group', async () => {

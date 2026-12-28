@@ -1301,6 +1301,9 @@ room membership row and All agents as separate options.
 **Chat** on a group hands over the group itself (`seedGroup`): the picker shows it
 as the chosen one, and the message goes to that saved group.
 
+When a new chat cannot start, `/chat` stays as it is: `useChatRoomCreation` shows the
+reason, and the composer puts the draft text and attachments back, as in a room.
+
 Featured use-case cards on `/chat` stay on the page. A card resolves its declared
 Agents against the live catalog, finds the authenticated user's saved preset group
 by a stable use-case marker, and creates that group through `/agentGroups` only
