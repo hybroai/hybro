@@ -103,7 +103,9 @@ def test_all_api_routes_are_declared_by_api_gateway():
     }
 
     assert current_by_route.keys() == expected_by_route.keys()
-    assert len(current) == len(expected)
+    # A dict keeps one of two equal keys, so a duplicate shows only in the lengths.
+    assert len(current) == len(current_by_route)
+    assert len(expected) == len(expected_by_route)
 
     bad = []
     for key, row in current_by_route.items():

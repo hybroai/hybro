@@ -1,6 +1,7 @@
 import ast
 import inspect
 import json
+import typing
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
@@ -461,6 +462,11 @@ def _annotation_is_broad(annotation, seen: set[object]) -> bool:
     seen.add(annotation)
     if annotation in {Any, object, inspect.Signature.empty, *BARE_CONTAINERS}:
         return True
+    # A bare ``typing.List`` has an origin and no ``__args__``; ``tuple[()]`` has both.
+    if get_origin(annotation) in BARE_CONTAINERS and not hasattr(
+        annotation, "__args__"
+    ):
+        return True
     if get_origin(annotation) is None and inspect.isclass(annotation):
         if issubclass(annotation, FrozenDTO):
             return any(
@@ -548,6 +554,15 @@ def _get_nested_port() -> _NestedPort: ...
 def _get_broad_port(
     nested: Annotated[_NestedPort, Depends(_get_nested_port)],
 ) -> _BroadPort: ...
+
+
+@pytest.mark.parametrize("name", ["Dict", "List", "Mapping", "Tuple"])
+def test_a_bare_typing_alias_is_broad(name):
+    assert _annotation_is_broad(getattr(typing, name), set())
+
+
+def test_an_empty_tuple_type_is_specific():
+    assert not _annotation_is_broad(tuple[()], set())
 
 
 def test_the_broad_shape_check_catches_a_broad_route_protocol():
