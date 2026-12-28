@@ -20,7 +20,6 @@ from api_gateway.dependencies import (
     get_room_ownership_reader,
 )
 from api_gateway.owner_session import get_current_user
-from api_gateway.registry import mark_declared_owner as _mark_declared_owner
 from chat.protocols import ChatOrchestratorPort, ChatQuestionRefused
 from common.auth import ClerkUser
 from common.dto import HITLCancelCommand
@@ -192,6 +191,3 @@ async def cancel_hitl_interaction(
             exc, conversation_id=conversation_id, operation="cancel_interaction"
         )
     _raise_not_found()
-
-
-_mark_declared_owner(router, __name__)

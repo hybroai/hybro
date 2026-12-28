@@ -32,7 +32,6 @@ from api_gateway.dependencies import (
     SessionAccessDependency,
 )
 from api_gateway.file_download import DOWNLOAD_CHUNK_BYTES, FileDownload
-from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
 from models.session import (
     MAX_SESSION_FILE_BYTES,
@@ -1139,6 +1138,3 @@ async def delete_session_record(
         return await sessions.delete(session_id)
     except AppError as exc:
         raise _http_error(exc, session_id=session_id) from exc
-
-
-mark_declared_owner(router, __name__)

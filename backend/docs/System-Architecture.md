@@ -336,8 +336,7 @@ so the 1 MiB card cap also bounds the decoded card.
 Thin HTTP adapters. `api_gateway/router.py` registers the route modules;
 `dependencies.py` defines `APIGatewayDeps` (assembled once at startup and stored
 on `app.state.api_gateway_deps`) and the FastAPI providers that expose it;
-`errors.py` holds shared HTTP error helpers such as `require_chat_room`;
-`registry.py` records route ownership metadata for every route module.
+`errors.py` holds shared HTTP error helpers such as `require_chat_room`.
 Route modules do not import runtime implementation packages, own mutable
 dependency globals, or define `bind_*` functions.
 

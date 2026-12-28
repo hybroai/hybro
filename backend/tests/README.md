@@ -85,4 +85,8 @@ Safe cleanup includes exact duplicate tests, stale generated files, unused
 fixtures/imports, and phase names whose migration is complete. Do not delete a
 legacy/phase gate merely because of its name: first identify the current
 architecture invariant it enforces, move that invariant to its owning test, and
-then remove the obsolete wrapper or manifest.
+then remove the obsolete wrapper or manifest. Do not add a test that only asserts
+that removed code is gone.
+
+A route change updates `openapi.json` and
+`fixtures/api_gateway_route_inventory_expected.json`, and no other snapshot.

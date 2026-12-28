@@ -11,7 +11,6 @@ from api_gateway.dependencies import (
     get_local_agent_discovery,
 )
 from api_gateway.owner_session import get_current_user
-from api_gateway.registry import mark_declared_owner as _mark_declared_owner
 from common.auth import ClerkUser
 from common.dto import AgentAddress, AgentRouteResponse
 from common.observability import events as E
@@ -284,6 +283,3 @@ async def get_agent_list(
         user_id=user.user_id,
         active_only=active_only,
     )
-
-
-_mark_declared_owner(router, __name__)

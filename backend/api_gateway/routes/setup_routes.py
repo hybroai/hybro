@@ -11,7 +11,6 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from api_gateway.owner_session import get_current_user
-from api_gateway.registry import mark_declared_owner
 from common.auth import ClerkUser
 from common.config.runtime_config import AuthMethod, ProviderId
 from llm_gateway.setup_api import (
@@ -130,6 +129,3 @@ async def setup_image_size(
     body: ImageSizeUpdate, setup: SetupDependency
 ) -> ImageSizeSaved:
     return await setup.save_image_size(body)
-
-
-mark_declared_owner(router, "api_gateway.routes.setup_routes")

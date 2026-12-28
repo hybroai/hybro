@@ -6,7 +6,6 @@
     ],
     "name": "receive_a2a_push",
     "endpoint_module": "api_gateway.routes.a2a_push_routes",
-    "declared_owner": "api_gateway.routes.a2a_push_routes",
     "tags": [
       "a2a_push"
     ],
@@ -22,7 +21,6 @@
     ],
     "name": "suggest_agents",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -43,7 +41,6 @@
     ],
     "name": "resolve_capability_issue",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -65,7 +62,6 @@
     ],
     "name": "delete_agent",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -86,7 +82,6 @@
     ],
     "name": "get_agent_by_provider",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -107,7 +102,6 @@
     ],
     "name": "get_agent",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -128,7 +122,6 @@
     ],
     "name": "get_agent_card_from_url",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -149,7 +142,6 @@
     ],
     "name": "get_agent_list",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -170,7 +162,6 @@
     ],
     "name": "register_agent",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -191,7 +182,6 @@
     ],
     "name": "get_agent_address",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -212,7 +202,6 @@
     ],
     "name": "get_capability_issues",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -234,7 +223,6 @@
     ],
     "name": "resolve_all_capability_issues",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -256,7 +244,6 @@
     ],
     "name": "list_agent_groups",
     "endpoint_module": "api_gateway.routes.agent_group_routes",
-    "declared_owner": "api_gateway.routes.agent_group_routes",
     "tags": [
       "agent_group"
     ],
@@ -277,7 +264,6 @@
     ],
     "name": "create_agent_group",
     "endpoint_module": "api_gateway.routes.agent_group_routes",
-    "declared_owner": "api_gateway.routes.agent_group_routes",
     "tags": [
       "agent_group"
     ],
@@ -298,7 +284,6 @@
     ],
     "name": "delete_agent_group",
     "endpoint_module": "api_gateway.routes.agent_group_routes",
-    "declared_owner": "api_gateway.routes.agent_group_routes",
     "tags": [
       "agent_group"
     ],
@@ -319,7 +304,6 @@
     ],
     "name": "get_agent_group",
     "endpoint_module": "api_gateway.routes.agent_group_routes",
-    "declared_owner": "api_gateway.routes.agent_group_routes",
     "tags": [
       "agent_group"
     ],
@@ -340,7 +324,6 @@
     ],
     "name": "update_agent_group",
     "endpoint_module": "api_gateway.routes.agent_group_routes",
-    "declared_owner": "api_gateway.routes.agent_group_routes",
     "tags": [
       "agent_group"
     ],
@@ -361,7 +344,6 @@
     ],
     "name": "discover_agents",
     "endpoint_module": "api_gateway.routes.agent_network_routes",
-    "declared_owner": "api_gateway.routes.agent_network_routes",
     "tags": [
       "agent"
     ],
@@ -379,7 +361,6 @@
     ],
     "name": "list_network_groups",
     "endpoint_module": "api_gateway.routes.agent_network_routes",
-    "declared_owner": "api_gateway.routes.agent_network_routes",
     "tags": [
       "agent"
     ],
@@ -397,7 +378,6 @@
     ],
     "name": "search_agents",
     "endpoint_module": "api_gateway.routes.agent_network_routes",
-    "declared_owner": "api_gateway.routes.agent_network_routes",
     "tags": [
       "agent"
     ],
@@ -415,7 +395,6 @@
     ],
     "name": "get_agent_profile",
     "endpoint_module": "api_gateway.routes.agent_network_routes",
-    "declared_owner": "api_gateway.routes.agent_network_routes",
     "tags": [
       "agent"
     ],
@@ -433,7 +412,6 @@
     ],
     "name": "auth_list_browsers",
     "endpoint_module": "api_gateway.routes.auth_routes",
-    "declared_owner": "api_gateway.routes.auth_routes",
     "tags": [
       "auth"
     ],
@@ -454,7 +432,6 @@
     ],
     "name": "auth_revoke_browser",
     "endpoint_module": "api_gateway.routes.auth_routes",
-    "declared_owner": "api_gateway.routes.auth_routes",
     "tags": [
       "auth"
     ],
@@ -475,7 +452,6 @@
     ],
     "name": "auth_change_password",
     "endpoint_module": "api_gateway.routes.auth_routes",
-    "declared_owner": "api_gateway.routes.auth_routes",
     "tags": [
       "auth"
     ],
@@ -496,7 +472,6 @@
     ],
     "name": "auth_update_profile",
     "endpoint_module": "api_gateway.routes.auth_routes",
-    "declared_owner": "api_gateway.routes.auth_routes",
     "tags": [
       "auth"
     ],
@@ -517,7 +492,6 @@
     ],
     "name": "auth_setup",
     "endpoint_module": "api_gateway.routes.auth_routes",
-    "declared_owner": "api_gateway.routes.auth_routes",
     "tags": [
       "auth"
     ],
@@ -535,7 +509,6 @@
     ],
     "name": "auth_sign_in",
     "endpoint_module": "api_gateway.routes.auth_routes",
-    "declared_owner": "api_gateway.routes.auth_routes",
     "tags": [
       "auth"
     ],
@@ -553,7 +526,6 @@
     ],
     "name": "auth_sign_out",
     "endpoint_module": "api_gateway.routes.auth_routes",
-    "declared_owner": "api_gateway.routes.auth_routes",
     "tags": [
       "auth"
     ],
@@ -574,7 +546,6 @@
     ],
     "name": "auth_status",
     "endpoint_module": "api_gateway.routes.auth_routes",
-    "declared_owner": "api_gateway.routes.auth_routes",
     "tags": [
       "auth"
     ],
@@ -595,7 +566,6 @@
     ],
     "name": "list_clients",
     "endpoint_module": "api_gateway.routes.client_routes",
-    "declared_owner": "api_gateway.routes.client_routes",
     "tags": [
       "clients"
     ],
@@ -615,7 +585,6 @@
     ],
     "name": "create_client",
     "endpoint_module": "api_gateway.routes.client_routes",
-    "declared_owner": "api_gateway.routes.client_routes",
     "tags": [
       "clients"
     ],
@@ -635,7 +604,6 @@
     ],
     "name": "get_token_requirement",
     "endpoint_module": "api_gateway.routes.client_routes",
-    "declared_owner": "api_gateway.routes.client_routes",
     "tags": [
       "clients"
     ],
@@ -655,7 +623,6 @@
     ],
     "name": "set_token_requirement",
     "endpoint_module": "api_gateway.routes.client_routes",
-    "declared_owner": "api_gateway.routes.client_routes",
     "tags": [
       "clients"
     ],
@@ -675,7 +642,6 @@
     ],
     "name": "rename_client",
     "endpoint_module": "api_gateway.routes.client_routes",
-    "declared_owner": "api_gateway.routes.client_routes",
     "tags": [
       "clients"
     ],
@@ -695,7 +661,6 @@
     ],
     "name": "revoke_client",
     "endpoint_module": "api_gateway.routes.client_routes",
-    "declared_owner": "api_gateway.routes.client_routes",
     "tags": [
       "clients"
     ],
@@ -715,7 +680,6 @@
     ],
     "name": "rotate_client_token",
     "endpoint_module": "api_gateway.routes.client_routes",
-    "declared_owner": "api_gateway.routes.client_routes",
     "tags": [
       "clients"
     ],
@@ -735,7 +699,6 @@
     ],
     "name": "diagnostics_events",
     "endpoint_module": "api_gateway.routes.diagnostics_routes",
-    "declared_owner": "api_gateway.routes.diagnostics_routes",
     "tags": [
       "diagnostics"
     ],
@@ -753,7 +716,6 @@
     ],
     "name": "diagnostics_logs",
     "endpoint_module": "api_gateway.routes.diagnostics_routes",
-    "declared_owner": "api_gateway.routes.diagnostics_routes",
     "tags": [
       "diagnostics"
     ],
@@ -771,7 +733,6 @@
     ],
     "name": "diagnostics_snapshot",
     "endpoint_module": "api_gateway.routes.diagnostics_routes",
-    "declared_owner": "api_gateway.routes.diagnostics_routes",
     "tags": [
       "diagnostics"
     ],
@@ -789,7 +750,6 @@
     ],
     "name": "upload_file",
     "endpoint_module": "api_gateway.routes.files_routes",
-    "declared_owner": "api_gateway.routes.files_routes",
     "tags": [
       "files",
       "files"
@@ -813,7 +773,6 @@
     ],
     "name": "download_file",
     "endpoint_module": "api_gateway.routes.files_routes",
-    "declared_owner": "api_gateway.routes.files_routes",
     "tags": [
       "files",
       "files"
@@ -836,7 +795,6 @@
     ],
     "name": "inspect_a2a_connection",
     "endpoint_module": "api_gateway.routes.inspection_routes",
-    "declared_owner": "api_gateway.routes.inspection_routes",
     "tags": [
       "inspection"
     ],
@@ -857,7 +815,6 @@
     ],
     "name": "inspect_agent",
     "endpoint_module": "api_gateway.routes.inspection_routes",
-    "declared_owner": "api_gateway.routes.inspection_routes",
     "tags": [
       "inspection"
     ],
@@ -878,7 +835,6 @@
     ],
     "name": "chat_completions",
     "endpoint_module": "api_gateway.routes.llm_proxy_routes",
-    "declared_owner": "api_gateway.routes.llm_proxy_routes",
     "tags": [
       "internal_llm"
     ],
@@ -898,7 +854,6 @@
     ],
     "name": "image_edits",
     "endpoint_module": "api_gateway.routes.llm_proxy_routes",
-    "declared_owner": "api_gateway.routes.llm_proxy_routes",
     "tags": [
       "internal_llm"
     ],
@@ -918,7 +873,6 @@
     ],
     "name": "image_generations",
     "endpoint_module": "api_gateway.routes.llm_proxy_routes",
-    "declared_owner": "api_gateway.routes.llm_proxy_routes",
     "tags": [
       "internal_llm"
     ],
@@ -938,7 +892,6 @@
     ],
     "name": "discover_local_agents",
     "endpoint_module": "api_gateway.routes.agent_routes",
-    "declared_owner": "api_gateway.routes.agent_routes",
     "tags": [
       "agent"
     ],
@@ -959,7 +912,6 @@
     ],
     "name": "machine_create_client",
     "endpoint_module": "api_gateway.routes.machine_routes",
-    "declared_owner": "api_gateway.routes.machine_routes",
     "tags": [
       "machine"
     ],
@@ -979,7 +931,6 @@
     ],
     "name": "machine_get_token_requirement",
     "endpoint_module": "api_gateway.routes.machine_routes",
-    "declared_owner": "api_gateway.routes.machine_routes",
     "tags": [
       "machine"
     ],
@@ -999,7 +950,6 @@
     ],
     "name": "machine_create_owner",
     "endpoint_module": "api_gateway.routes.machine_routes",
-    "declared_owner": "api_gateway.routes.machine_routes",
     "tags": [
       "machine"
     ],
@@ -1019,7 +969,6 @@
     ],
     "name": "machine_reset_password",
     "endpoint_module": "api_gateway.routes.machine_routes",
-    "declared_owner": "api_gateway.routes.machine_routes",
     "tags": [
       "machine"
     ],
@@ -1039,7 +988,6 @@
     ],
     "name": "machine_issue_setup_code",
     "endpoint_module": "api_gateway.routes.machine_routes",
-    "declared_owner": "api_gateway.routes.machine_routes",
     "tags": [
       "machine"
     ],
@@ -1059,7 +1007,6 @@
     ],
     "name": "get_room_history",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -1081,7 +1028,6 @@
     ],
     "name": "create_new_room",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -1102,7 +1048,6 @@
     ],
     "name": "reorder_pinned_rooms",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -1124,7 +1069,6 @@
     ],
     "name": "delete_room_history_item",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -1146,7 +1090,6 @@
     ],
     "name": "inquiry_room_setting",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -1169,7 +1112,6 @@
     ],
     "name": "update_room_history_item",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -1191,7 +1133,6 @@
     ],
     "name": "inquiry_active_runs",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -1213,7 +1154,6 @@
     ],
     "name": "get_canonical_agent_call_detail",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -1234,7 +1174,6 @@
     ],
     "name": "cancel_hitl_interaction",
     "endpoint_module": "api_gateway.routes.hitl_routes",
-    "declared_owner": "api_gateway.routes.hitl_routes",
     "tags": [
       "hitl",
       "hitl"
@@ -1257,7 +1196,6 @@
     ],
     "name": "get_pending_hitl_requests",
     "endpoint_module": "api_gateway.routes.hitl_routes",
-    "declared_owner": "api_gateway.routes.hitl_routes",
     "tags": [
       "hitl",
       "hitl"
@@ -1280,7 +1218,6 @@
     ],
     "name": "respond_to_hitl_interaction",
     "endpoint_module": "api_gateway.routes.hitl_routes",
-    "declared_owner": "api_gateway.routes.hitl_routes",
     "tags": [
       "hitl",
       "hitl"
@@ -1303,7 +1240,6 @@
     ],
     "name": "inquiry_room_messages",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -1325,7 +1261,6 @@
     ],
     "name": "send_message",
     "endpoint_module": "api_gateway.routes.room_routes",
-    "declared_owner": "api_gateway.routes.room_routes",
     "tags": [
       "room"
     ],
@@ -1348,7 +1283,6 @@
     ],
     "name": "list_rules",
     "endpoint_module": "api_gateway.routes.rule_routes",
-    "declared_owner": "api_gateway.routes.rule_routes",
     "tags": [
       "rules"
     ],
@@ -1368,7 +1302,6 @@
     ],
     "name": "create_rule",
     "endpoint_module": "api_gateway.routes.rule_routes",
-    "declared_owner": "api_gateway.routes.rule_routes",
     "tags": [
       "rules"
     ],
@@ -1388,7 +1321,6 @@
     ],
     "name": "reorder_rules",
     "endpoint_module": "api_gateway.routes.rule_routes",
-    "declared_owner": "api_gateway.routes.rule_routes",
     "tags": [
       "rules"
     ],
@@ -1408,7 +1340,6 @@
     ],
     "name": "delete_rule",
     "endpoint_module": "api_gateway.routes.rule_routes",
-    "declared_owner": "api_gateway.routes.rule_routes",
     "tags": [
       "rules"
     ],
@@ -1428,7 +1359,6 @@
     ],
     "name": "update_rule",
     "endpoint_module": "api_gateway.routes.rule_routes",
-    "declared_owner": "api_gateway.routes.rule_routes",
     "tags": [
       "rules"
     ],
@@ -1448,7 +1378,6 @@
     ],
     "name": "list_sessions",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1466,7 +1395,6 @@
     ],
     "name": "open_session",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1484,7 +1412,6 @@
     ],
     "name": "send_session_message",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1502,7 +1429,6 @@
     ],
     "name": "list_own_sessions",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1521,7 +1447,6 @@
     ],
     "name": "get_session_usage",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1539,7 +1464,6 @@
     ],
     "name": "delete_session",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1557,7 +1481,6 @@
     ],
     "name": "check_session",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1575,7 +1498,6 @@
     ],
     "name": "close_session",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1593,7 +1515,6 @@
     ],
     "name": "follow_session_events",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1612,7 +1533,6 @@
     ],
     "name": "add_session_file",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1630,7 +1550,6 @@
     ],
     "name": "read_session_file",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1648,7 +1567,6 @@
     ],
     "name": "answer_agent_question",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1666,7 +1584,6 @@
     ],
     "name": "delete_session_record",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1684,7 +1601,6 @@
     ],
     "name": "get_session_record",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1702,7 +1618,6 @@
     ],
     "name": "close_session_record",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1720,7 +1635,6 @@
     ],
     "name": "answer_session_question",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1738,7 +1652,6 @@
     ],
     "name": "get_session_steps",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1756,7 +1669,6 @@
     ],
     "name": "check_session_step",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1774,7 +1686,6 @@
     ],
     "name": "cancel_session_step",
     "endpoint_module": "api_gateway.routes.session_routes",
-    "declared_owner": "api_gateway.routes.session_routes",
     "tags": [
       "session"
     ],
@@ -1792,7 +1703,6 @@
     ],
     "name": "read_settings",
     "endpoint_module": "api_gateway.routes.settings_routes",
-    "declared_owner": "api_gateway.routes.settings_routes",
     "tags": [
       "settings"
     ],
@@ -1810,7 +1720,6 @@
     ],
     "name": "update_settings",
     "endpoint_module": "api_gateway.routes.settings_routes",
-    "declared_owner": "api_gateway.routes.settings_routes",
     "tags": [
       "settings"
     ],
@@ -1828,7 +1737,6 @@
     ],
     "name": "restart_services",
     "endpoint_module": "api_gateway.routes.settings_routes",
-    "declared_owner": "api_gateway.routes.settings_routes",
     "tags": [
       "settings"
     ],
@@ -1846,7 +1754,6 @@
     ],
     "name": "setup_api_key",
     "endpoint_module": "api_gateway.routes.setup_routes",
-    "declared_owner": "api_gateway.routes.setup_routes",
     "tags": [
       "setup"
     ],
@@ -1864,7 +1771,6 @@
     ],
     "name": "setup_image_size",
     "endpoint_module": "api_gateway.routes.setup_routes",
-    "declared_owner": "api_gateway.routes.setup_routes",
     "tags": [
       "setup"
     ],
@@ -1882,7 +1788,6 @@
     ],
     "name": "setup_models",
     "endpoint_module": "api_gateway.routes.setup_routes",
-    "declared_owner": "api_gateway.routes.setup_routes",
     "tags": [
       "setup"
     ],
@@ -1900,7 +1805,6 @@
     ],
     "name": "setup_oauth_complete",
     "endpoint_module": "api_gateway.routes.setup_routes",
-    "declared_owner": "api_gateway.routes.setup_routes",
     "tags": [
       "setup"
     ],
@@ -1918,7 +1822,6 @@
     ],
     "name": "setup_oauth_models",
     "endpoint_module": "api_gateway.routes.setup_routes",
-    "declared_owner": "api_gateway.routes.setup_routes",
     "tags": [
       "setup"
     ],
@@ -1936,7 +1839,6 @@
     ],
     "name": "setup_oauth_start",
     "endpoint_module": "api_gateway.routes.setup_routes",
-    "declared_owner": "api_gateway.routes.setup_routes",
     "tags": [
       "setup"
     ],
@@ -1954,7 +1856,6 @@
     ],
     "name": "setup_oauth_cancel",
     "endpoint_module": "api_gateway.routes.setup_routes",
-    "declared_owner": "api_gateway.routes.setup_routes",
     "tags": [
       "setup"
     ],
@@ -1972,7 +1873,6 @@
     ],
     "name": "setup_oauth_login",
     "endpoint_module": "api_gateway.routes.setup_routes",
-    "declared_owner": "api_gateway.routes.setup_routes",
     "tags": [
       "setup"
     ],
@@ -1990,7 +1890,6 @@
     ],
     "name": "setup_status",
     "endpoint_module": "api_gateway.routes.setup_routes",
-    "declared_owner": "api_gateway.routes.setup_routes",
     "tags": [
       "setup"
     ],
@@ -2008,7 +1907,6 @@
     ],
     "name": "cancel_message",
     "endpoint_module": "api_gateway.routes.sse_routes",
-    "declared_owner": "api_gateway.routes.sse_routes",
     "tags": [
       "sse"
     ],
@@ -2030,7 +1928,6 @@
     ],
     "name": "get_room_events",
     "endpoint_module": "api_gateway.routes.sse_routes",
-    "declared_owner": "api_gateway.routes.sse_routes",
     "tags": [
       "sse"
     ],
@@ -2051,7 +1948,6 @@
     ],
     "name": "get_room_sse_status",
     "endpoint_module": "api_gateway.routes.sse_routes",
-    "declared_owner": "api_gateway.routes.sse_routes",
     "tags": [
       "sse"
     ],
@@ -2073,7 +1969,6 @@
     ],
     "name": "stream_room_messages",
     "endpoint_module": "api_gateway.routes.sse_routes",
-    "declared_owner": "api_gateway.routes.sse_routes",
     "tags": [
       "sse"
     ],
@@ -2095,7 +1990,6 @@
     ],
     "name": "health_check",
     "endpoint_module": "main",
-    "declared_owner": "main",
     "tags": [],
     "status_code": null,
     "dependencies": [

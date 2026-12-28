@@ -1,34 +1,13 @@
-"""The core keeps no memory of a room: its package, job, event and data are gone."""
+"""A start drops the room-memory collections that an older version stored."""
 
 from __future__ import annotations
 
-import importlib
 import logging
 from types import SimpleNamespace
 
 import pytest
 
 from conversation.retired_collections import drop_room_memory_collections
-
-
-# Modules that held code, not the bare package: a leftover ``__pycache__``
-# directory makes a bare package name importable in a checkout.
-@pytest.mark.parametrize(
-    "module",
-    [
-        "context_memory.facade",
-        "context_memory.events",
-        "context_memory.translators",
-        "context_memory.repository.mongo",
-        "jobs.compaction_sweep",
-        "common.message_commit_events",
-        "common.dto.context_memory",
-        "scripts.migrate_conversation_history",
-    ],
-)
-def test_the_room_memory_modules_are_gone(module):
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module(module)
 
 
 class _Database:

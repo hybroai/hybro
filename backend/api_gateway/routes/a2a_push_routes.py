@@ -10,8 +10,6 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from api_gateway.registry import mark_declared_owner
-
 router = APIRouter(prefix="/a2a/push")
 
 
@@ -25,6 +23,3 @@ router = APIRouter(prefix="/a2a/push")
 async def receive_a2a_push(call_record_id: str) -> JSONResponse:
     """Reject every push notification: Hybro reads tasks instead."""
     return JSONResponse({"detail": "Push notification rejected"}, status_code=401)
-
-
-mark_declared_owner(router, __name__)

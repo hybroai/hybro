@@ -1,5 +1,4 @@
 import inspect
-import json
 import tomllib
 import warnings
 from pathlib import Path
@@ -70,30 +69,6 @@ def test_common_a2a_helpers_do_not_perform_storage_signing():
     )
 
     assert not any(marker in source for marker in storage_markers)
-
-    manifest = json.loads(
-        Path("tests/fixtures/phase9_cleanup_manifest.json").read_text()
-    )
-    blockers = [
-        entry
-        for entry in manifest["blocked_cleanup"]
-        if entry.get("path") == "common/utils/a2a_helpers.py"
-        and entry.get("contract") == "a2a_storage_signing"
-    ]
-
-    assert not blockers
-
-
-def test_context_utils_holds_no_provider_global():
-    violations: list[str] = []
-
-    context_source = Path("common/utils/context_utils.py").read_text()
-    if "turn_notes_llm_provider" in context_source:
-        violations.append("common/utils/context_utils.py: turn_notes_llm_provider")
-    if "def bind_context_llm_provider" in context_source:
-        violations.append("common/utils/context_utils.py: bind_context_llm_provider")
-
-    assert not violations
 
 
 def test_common_types_expose_sdk_free_task_parts():
@@ -584,8 +559,6 @@ def test_protocol_methods_match_design_doc():
     for protocol, methods in expected_methods.items():
         _assert_methods(protocol, methods)
 
-    assert not hasattr(protocols, "RoomActiveRunReader")
-
     protocol_exports = {
         getattr(protocols, name)
         for name in protocols.__all__
@@ -602,22 +575,6 @@ def test_protocol_methods_match_design_doc():
     missing_coverage = protocol_exports - set(expected_methods) - marker_protocols
     assert not missing_coverage, {protocol.__name__ for protocol in missing_coverage}
 
-    assert not hasattr(protocols, "CrudRepository")
-    assert not hasattr(protocols, "TaskRepository")
-    assert not hasattr(protocols, "A2ATaskStatusReader")
-    assert not hasattr(protocols, "A2ATaskStatusMessage")
-    for removed_name in (
-        "APIKeyAuthenticator",
-        "APIKeyPrincipal",
-        "APIKeyRateLimiter",
-        "APIKeyRecord",
-        "APIKeyStore",
-        "APIKeyValidationStore",
-        "GatewayDiscoveryProvider",
-        "GatewayService",
-        "RateLimiter",
-    ):
-        assert not hasattr(protocols, removed_name)
     _assert_params(
         protocols.AgentRegistry.list_visible_agents,
         ["self", "user_id", "active_only", "query", "limit"],

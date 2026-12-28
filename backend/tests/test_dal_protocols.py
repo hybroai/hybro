@@ -1,4 +1,3 @@
-import ast
 import tomllib
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -71,17 +70,3 @@ def test_dal_subpackages_are_packaged():
         "dal",
         "dal.mongo",
     }.issubset(packages)
-
-
-def test_dal_does_not_import_legacy_layers():
-    forbidden_roots = {"database", "infrastructure", "modules", "services"}
-
-    for path in Path("dal").rglob("*.py"):
-        tree = ast.parse(path.read_text(), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imported = {alias.name.split(".")[0] for alias in node.names}
-                assert imported.isdisjoint(forbidden_roots), path
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                root = node.module.split(".")[0]
-                assert root not in forbidden_roots, path

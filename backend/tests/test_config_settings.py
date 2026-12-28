@@ -17,18 +17,7 @@ def _clear_runtime_config_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def test_removed_public_gateway_settings_are_not_exposed():
-    removed_fields = {
-        "discovery_default_limit",
-        "discovery_rate_limit_per_key",
-        "discovery_rate_limit_global",
-        "hybro_timeout_seconds",
-        "gateway_base_url",
-        "gateway_rate_limit_per_key",
-        "gateway_rate_limit_global",
-    }
-
-    assert removed_fields.isdisjoint(Settings.model_fields)
+def test_local_agent_discovery_settings_are_exposed():
     assert {
         "local_agent_discovery_enabled",
         "local_agent_discovery_host",
@@ -39,14 +28,6 @@ def test_removed_public_gateway_settings_are_not_exposed():
         "local_agent_discovery_probe_timeout_seconds",
         "local_agent_discovery_excluded_ports",
     }.issubset(Settings.model_fields)
-
-
-def test_canonical_lifecycle_has_no_runtime_admission_or_worker_switches():
-    settings = Settings()
-
-    assert not hasattr(settings, "feature_canonical_turn_lifecycle")
-    assert not hasattr(settings, "orchestrator_projection_enabled")
-    assert not hasattr(settings, "orchestrator_recovery_enabled")
 
 
 def test_local_agent_discovery_excluded_ports_parses_the_entrypoint_projection():

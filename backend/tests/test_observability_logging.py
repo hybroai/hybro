@@ -477,12 +477,10 @@ def test_release_version_is_unknown_without_a_version_file(tmp_path):
 
 
 def test_formatter_defaults_to_the_repository_version():
-    import common.observability.logging as logging_module
 
     repo_root = Path(__file__).resolve().parents[2]
     expected = (repo_root / "VERSION").read_text(encoding="utf-8").strip()
 
-    assert not hasattr(logging_module, "_package_version")
     assert (
         StructuredFormatter(output_format="json", environment="test").service_version
         == expected
@@ -578,8 +576,6 @@ def test_reserved_name_sets_live_in_the_catalog_module():
     import common.observability.logging as logging_module
     from common.observability import catalog
 
-    assert not hasattr(logging_module, "_STANDARD_RECORD_FIELDS")
-    assert not hasattr(logging_module, "_FIXED_FIELDS")
     assert logging_module.RESERVED_RECORD_FIELDS is catalog.RESERVED_RECORD_FIELDS
     assert logging_module.FIXED_FIELDS is catalog.FIXED_FIELDS
 

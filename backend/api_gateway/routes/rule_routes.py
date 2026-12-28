@@ -16,7 +16,6 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from api_gateway.client_token import SignedInOwnerDependency
-from api_gateway.registry import mark_declared_owner
 from policy.protocols import (
     RuleCreate,
     RuleLimitReached,
@@ -165,6 +164,3 @@ async def delete_rule(rule_id: str, rules: OwnerRulesDependency) -> Response:
     except RuleNotFound:
         _not_found()
     return Response(status_code=204)
-
-
-mark_declared_owner(router, "api_gateway.routes.rule_routes")

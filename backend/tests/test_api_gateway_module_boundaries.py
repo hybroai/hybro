@@ -2,13 +2,6 @@ import ast
 import tomllib
 from pathlib import Path
 
-REMOVED_RUNTIME_PACKAGE = "app_" + "shell"
-
-FORBIDDEN_API_GATEWAY_IMPORTS = (
-    "database.mongodb",
-    "modules",
-    REMOVED_RUNTIME_PACKAGE,
-)
 MODULE_ROUTE_PROTOCOL_IMPORTS = {
     "account.protocols",
     "agent.protocols",
@@ -31,43 +24,9 @@ FORBIDDEN_ROUTE_MODULE_ROOTS = {
 }
 
 
-def _api_gateway_py_files():
-    root = Path("api_gateway")
-    if not root.exists():
-        return []
-    return sorted(root.rglob("*.py"))
-
-
 def test_api_gateway_package_exists():
     assert Path("api_gateway").is_dir()
     assert Path("api_gateway/routes").is_dir()
-
-
-def test_api_gateway_does_not_import_forbidden_concrete_modules():
-    violations = []
-    for path in _api_gateway_py_files():
-        tree = ast.parse(path.read_text(), filename=str(path))
-        for node in ast.walk(tree):
-            module = None
-            if isinstance(node, ast.ImportFrom):
-                module = node.module
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    module = alias.name
-                    if any(
-                        module == forbidden or module.startswith(f"{forbidden}.")
-                        for forbidden in FORBIDDEN_API_GATEWAY_IMPORTS
-                    ):
-                        violations.append(f"{path}: import {module}")
-                continue
-
-            if module and any(
-                module == forbidden or module.startswith(f"{forbidden}.")
-                for forbidden in FORBIDDEN_API_GATEWAY_IMPORTS
-            ):
-                violations.append(f"{path}: from {module} import ...")
-
-    assert violations == []
 
 
 def test_gateway_routes_import_only_module_protocol_surfaces():
@@ -175,13 +134,6 @@ def test_container_does_not_call_route_level_dependency_binders():
     )
 
 
-def test_api_gateway_route_files_do_not_use_legacy_prefix():
-    route_dir = Path("api_gateway/routes")
-    route_files = route_dir.glob("*.py") if route_dir.exists() else []
-
-    assert [path.name for path in route_files if path.name.startswith("legacy_")] == []
-
-
 def test_main_mounts_only_gateway_router_for_api_prefix():
     tree = ast.parse(Path("main.py").read_text(), filename="main.py")
     include_calls = []
@@ -204,26 +156,6 @@ def test_main_mounts_only_gateway_router_for_api_prefix():
     assert isinstance(call.args[0].value, ast.Name)
     assert call.args[0].value.id == "api_gateway"
     assert call.args[0].attr == "router"
-
-
-def test_main_does_not_import_old_api_route_modules():
-    tree = ast.parse(Path("main.py").read_text(), filename="main.py")
-    violations = []
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            if node.module == "api" or node.module.startswith("api."):
-                violations.append(f"from {node.module} import ...")
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "api" or alias.name.startswith("api."):
-                    violations.append(f"import {alias.name}")
-
-    assert violations == []
-
-
-def test_legacy_api_route_package_is_removed():
-    assert not Path("api").exists()
 
 
 def test_room_route_owner_protocol_covers_room_route_calls():

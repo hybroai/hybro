@@ -12,7 +12,6 @@ from api_gateway.dependencies import (
 )
 from api_gateway.errors import require_chat_room
 from api_gateway.owner_session import get_current_user
-from api_gateway.registry import mark_declared_owner as _mark_declared_owner
 from chat.protocols import ChatOrchestratorPort
 from common.auth import ClerkUser
 from common.dto import CancellationAck
@@ -364,6 +363,3 @@ async def cancel_message(
     except Exception as e:
         logger.emit(E.MESSAGE_CANCELLATION_FAILED, exc=e, message_id=message_id)
         raise HTTPException(status_code=500, detail="Failed to cancel message") from e
-
-
-_mark_declared_owner(router, __name__)

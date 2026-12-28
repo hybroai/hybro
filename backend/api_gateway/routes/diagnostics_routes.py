@@ -16,7 +16,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime
 
 from api_gateway.owner_session import get_optional_user
-from api_gateway.registry import mark_declared_owner
 from common.auth import ClerkUser
 from diagnostics.protocols import (
     ID_PATTERN,
@@ -139,6 +138,3 @@ async def diagnostics_logs(
         before=before,
     )
     return await _page(access.logs(query, source=source))
-
-
-mark_declared_owner(router, "api_gateway.routes.diagnostics_routes")

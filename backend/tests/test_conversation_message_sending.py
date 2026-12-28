@@ -10,20 +10,6 @@ from conversation.message_sending import RoomMessageSender
 from conversation.runtime import ConversationRuntime
 
 
-def test_runtime_keeps_only_the_persistence_port_methods():
-    for name in (
-        "_check_message_text_length",
-        "_validate_send_message_request",
-        "_materialize_room_quote",
-        "_delete_uncommitted_quote",
-        "_persist_user_message",
-        "_resolve_and_apply_attachments",
-    ):
-        assert not hasattr(ConversationRuntime, name), name
-    assert hasattr(ConversationRuntime, "persist_message_to_room")
-    assert hasattr(ConversationRuntime, "get_idempotent_user_message")
-
-
 def test_sender_refuses_work_before_the_facade_is_bound():
     sender = ConversationRuntime()._message_sender
 

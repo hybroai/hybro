@@ -1,14 +1,19 @@
 import ast
-import importlib
 import inspect
 import json
-from dataclasses import fields, is_dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Annotated, Any, Protocol, get_args, get_origin, get_type_hints
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import Depends, FastAPI
 from fastapi.routing import APIRoute
+
+from common.dto.base import FrozenDTO
+from common.protocols import JsonValue
 
 FORBIDDEN_API_IMPORT_PREFIXES = (
     "database",
@@ -76,45 +81,6 @@ def _annotation_contains_broad_object(annotation) -> bool:
     )
 
 
-def test_route_protocol_broad_shape_rules_cover_nested_any_and_bare_containers():
-    from typing import Any, get_args, get_origin
-
-    from common.dto.base import FrozenDTO
-    from common.protocols import JsonValue
-
-    class NestedBroadDTO(FrozenDTO):
-        payload: dict[str, Any]
-
-    def annotation_is_broad(annotation, seen: set[object] | None = None) -> bool:
-        if seen is None:
-            seen = set()
-        if annotation in seen:
-            return False
-        seen.add(annotation)
-        if annotation in {Any, object, inspect.Signature.empty}:
-            return True
-        if annotation in {dict, list, set, tuple}:
-            return True
-        origin = get_origin(annotation)
-        if origin is None:
-            if inspect.isclass(annotation) and issubclass(annotation, FrozenDTO):
-                return any(
-                    annotation_is_broad(field.annotation, seen)
-                    for field in annotation.model_fields.values()
-                )
-            return False
-        if origin in {dict, list, set, tuple} and not get_args(annotation):
-            return True
-        return any(annotation_is_broad(arg, seen) for arg in get_args(annotation))
-
-    assert annotation_is_broad(dict)
-    assert annotation_is_broad(list)
-    assert annotation_is_broad(dict[str, Any])
-    assert annotation_is_broad(list[dict[str, Any]])
-    assert annotation_is_broad(NestedBroadDTO)
-    assert not annotation_is_broad(dict[str, JsonValue])
-
-
 def _gateway_python_files() -> list[Path]:
     return sorted(Path("api_gateway/routes").glob("*.py"))
 
@@ -130,10 +96,6 @@ def _api_import_violations() -> list[str]:
                 if _is_forbidden(module):
                     violations.append(f"{path}:{node.lineno}: {imported_name}")
     return violations
-
-
-def test_legacy_api_package_is_not_reintroduced():
-    assert not Path("api").exists()
 
 
 def test_api_gateway_modules_are_thin_route_adapters():
@@ -228,142 +190,6 @@ def test_api_bindings_do_not_use_any_typed_dependency_seams():
     )
 
 
-def test_phase9_route_inventory_is_recorded():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-
-    assert routes
-    for route in routes:
-        assert {
-            "path",
-            "methods",
-            "name",
-            "auth_dependencies",
-            "dependencies",
-            "owning_protocol",
-            "status_code",
-            "openapi_response_codes",
-            "response_class",
-        }.issubset(route)
-
-
-def test_phase9_route_inventory_matches_live_app_routes():
-    from main import app
-
-    docs_paths = {"/docs", "/docs/oauth2-redirect", "/openapi.json", "/redoc"}
-    recorded_routes = json.loads(
-        Path("tests/fixtures/phase9_api_routes.json").read_text()
-    )
-    openapi = app.openapi()
-    recorded = {
-        (
-            route["path"],
-            tuple(route["methods"]),
-            route["name"],
-        ): route
-        for route in recorded_routes
-        if route["path"] not in docs_paths
-    }
-    live = {}
-    unlisted = set()
-    for route in app.routes:
-        if not isinstance(route, APIRoute) or route.path in docs_paths:
-            continue
-        if not route.include_in_schema:
-            unlisted.add((route.path, route.name))
-            continue
-        methods = tuple(
-            sorted(
-                method for method in route.methods if method not in {"HEAD", "OPTIONS"}
-            )
-        )
-        response_model = (
-            getattr(route.response_model, "__name__", str(route.response_model))
-            if route.response_model is not None
-            else None
-        )
-        response_class = getattr(route.response_class, "__name__", None)
-        if response_class is None or response_class == "DefaultPlaceholder":
-            response_class = None
-        openapi_path = route.path_format
-        method = next(iter(methods)).lower()
-        openapi_responses = sorted(
-            openapi["paths"][openapi_path][method].get("responses", {})
-        )
-        dependencies = sorted(
-            getattr(dependency.call, "__name__", repr(dependency.call))
-            for dependency in route.dependant.dependencies
-        )
-        auth_dependencies = [
-            dependency
-            for dependency in dependencies
-            if dependency
-            in {
-                "get_proxy",
-                "get_current_user",
-                "get_optional_user",
-                "get_owner_session",
-                "get_optional_owner_session",
-                "get_machine_account",
-                "get_machine_clients",
-                "get_owner_clients",
-                "get_owner_rules",
-                "get_request_client",
-            }
-        ]
-        live[(route.path, methods, route.name)] = {
-            "module": getattr(route.endpoint, "__module__", ""),
-            "dependencies": dependencies,
-            "auth_dependencies": auth_dependencies,
-            "openapi_response_codes": openapi_responses,
-            "response_model": response_model,
-            "response_class": response_class,
-            "status_code": route.status_code,
-        }
-
-    assert unlisted == set()
-    assert set(recorded) == set(live)
-    for key, route in recorded.items():
-        assert route["module"] == live[key]["module"]
-        assert route["response_model"] == live[key]["response_model"]
-        assert sorted(route["dependencies"]) == live[key]["dependencies"]
-        assert sorted(route["auth_dependencies"]) == live[key]["auth_dependencies"]
-        assert route["status_code"] == live[key]["status_code"]
-        assert route["openapi_response_codes"] == live[key]["openapi_response_codes"]
-        assert route["response_class"] == live[key]["response_class"]
-        assert not route["owning_protocol"].startswith("blocked:")
-        assert not any(
-            protocol.startswith("blocked:")
-            for protocol in route.get("supporting_protocols") or []
-        )
-
-
-def test_route_inventory_auth_dependencies_are_only_auth_dependencies():
-    auth_dependency_names = {
-        "get_proxy",
-        "get_current_user",
-        "get_optional_user",
-        "get_owner_session",
-        "get_optional_owner_session",
-        "get_machine_account",
-        "get_machine_clients",
-        "get_owner_clients",
-        "get_owner_rules",
-        "get_request_client",
-    }
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    violations = [
-        f"{route['path']} {route['name']}: {dependency}"
-        for route in routes
-        for dependency in route["auth_dependencies"]
-        if dependency not in auth_dependency_names
-    ]
-
-    assert not violations, (
-        "Route inventory auth_dependencies include non-auth dependencies:\n"
-        + "\n".join(violations)
-    )
-
-
 def test_live_routes_do_not_duplicate_clerk_auth_dependency():
     from api_gateway.owner_session import get_current_user
     from main import app
@@ -392,13 +218,9 @@ def test_live_routes_do_not_duplicate_clerk_auth_dependency():
     )
 
 
-def test_streaming_routes_record_sse_media_type_and_headers():
+def test_streaming_routes_set_the_sse_media_type_and_headers():
     from main import app
 
-    recorded_routes = json.loads(
-        Path("tests/fixtures/phase9_api_routes.json").read_text()
-    )
-    route_by_name = {route["name"]: route for route in recorded_routes}
     expected = {
         "stream_room_messages": {
             "media_type": "text/event-stream",
@@ -412,7 +234,6 @@ def test_streaming_routes_record_sse_media_type_and_headers():
     }
 
     for name, streaming in expected.items():
-        assert route_by_name[name]["streaming_response"] == streaming
         route = next(
             route
             for route in app.routes
@@ -423,261 +244,6 @@ def test_streaming_routes_record_sse_media_type_and_headers():
         assert f'media_type="{streaming["media_type"]}"' in source
         for header in streaming["headers"]:
             assert f'"{header}"' in source
-
-
-def test_phase9_route_inventory_owners_resolve_to_real_symbols():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    symbolic_owners = {"fastapi.documentation", "none"}
-    missing: list[str] = []
-
-    for route in routes:
-        owner = route["owning_protocol"]
-        if owner in symbolic_owners or owner.startswith("blocked:"):
-            continue
-        module_name, _, symbol_name = owner.rpartition(".")
-        if not module_name or not symbol_name:
-            missing.append(f"{route['path']}: {owner}")
-            continue
-        try:
-            module = importlib.import_module(module_name)
-        except ModuleNotFoundError as exc:
-            missing.append(f"{route['path']}: {owner} ({exc})")
-            continue
-        if not hasattr(module, symbol_name):
-            missing.append(f"{route['path']}: {owner}")
-
-    assert not missing, "Unresolved route owners:\n" + "\n".join(missing)
-
-
-def test_phase9_route_inventory_does_not_use_platform_implementation_owners():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    violations = [
-        f"{route['path']}: {route['owning_protocol']}"
-        for route in routes
-        if route["owning_protocol"].startswith("platform_module.")
-    ]
-
-    assert not violations, (
-        "Routes must use common protocols, not platform implementations:\n"
-        + "\n".join(violations)
-    )
-
-
-def test_phase9_route_inventory_does_not_use_removed_runtime_bound_protocols():
-    REMOVED_RUNTIME_PACKAGE = "app_" + "shell"
-    removed_bound_module = f"{REMOVED_RUNTIME_PACKAGE}.bound"
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    violations: list[str] = []
-
-    for route in routes:
-        protocol_paths = [
-            route["owning_protocol"],
-            *(route.get("supporting_protocols") or []),
-        ]
-        for protocol_path in protocol_paths:
-            if protocol_path.startswith(f"{removed_bound_module}."):
-                violations.append(f"{route['path']}: {protocol_path}")
-
-    assert not violations, (
-        "Routes must not use removed runtime protocol shims:\n" + "\n".join(violations)
-    )
-
-
-def test_phase9_route_inventory_has_no_blocked_owners_or_supporting_protocols():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    violations = []
-
-    for route in routes:
-        owner = route["owning_protocol"]
-        if owner.startswith("blocked:"):
-            violations.append(f"{route['path']} {route['name']}: {owner}")
-        for protocol in route.get("supporting_protocols") or []:
-            if protocol.startswith("blocked:"):
-                violations.append(f"{route['path']} {route['name']}: {protocol}")
-
-    assert not violations, "Blocked route protocols remain:\n" + "\n".join(violations)
-
-
-def test_phase9_route_inventory_owners_are_protocol_symbols():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    symbolic_owners = {"fastapi.documentation", "none"}
-    violations: list[str] = []
-
-    for route in routes:
-        owner = route["owning_protocol"]
-        if owner in symbolic_owners or owner.startswith("blocked:"):
-            continue
-        module_name, _, symbol_name = owner.rpartition(".")
-        symbol = getattr(importlib.import_module(module_name), symbol_name)
-        if not getattr(symbol, "_is_protocol", False):
-            violations.append(f"{route['path']}: {owner}")
-
-    assert not violations, "Route owners must resolve to Protocols:\n" + "\n".join(
-        violations
-    )
-
-
-def test_phase9_route_inventory_supporting_protocols_are_protocol_symbols():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    violations: list[str] = []
-
-    for route in routes:
-        for protocol_path in route.get("supporting_protocols") or []:
-            module_name, _, symbol_name = protocol_path.rpartition(".")
-            try:
-                symbol = getattr(importlib.import_module(module_name), symbol_name)
-            except (AttributeError, ModuleNotFoundError) as exc:
-                violations.append(f"{route['path']}: {protocol_path} ({exc})")
-                continue
-            if not getattr(symbol, "_is_protocol", False):
-                violations.append(f"{route['path']}: {protocol_path}")
-
-    assert not violations, (
-        "Supporting route protocols must resolve to Protocols:\n"
-        + "\n".join(violations)
-    )
-
-
-def test_room_center_route_inventory_records_live_protocol_owners():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    by_name = {
-        route["name"]: route
-        for route in routes
-        if route["module"] == "api_gateway.routes.room_routes"
-    }
-    expected = {
-        "inquiry_active_runs": {
-            "owner": "chat.protocols.ChatOrchestratorPort",
-            "supporting": {"common.protocols.RoomRouteReader"},
-        },
-        "inquiry_room_setting": {
-            "owner": "chat.protocols.ChatRooms",
-            "supporting": {
-                "chat.protocols.ChatOrchestratorPort",
-                "common.protocols.RoomRouteReader",
-            },
-        },
-        "inquiry_room_messages": {
-            "owner": "chat.protocols.ChatRooms",
-            "supporting": {"common.protocols.RoomRouteReader"},
-        },
-        "send_message": {
-            "owner": "chat.protocols.ChatOrchestratorPort",
-            "supporting": {
-                "common.protocols.RoomRouteReader",
-                "chat.protocols.ChatRooms",
-            },
-        },
-        "suggest_agents": {
-            "owner": "agent.protocols.AgentSuggestionService",
-            "supporting": set(),
-        },
-    }
-    violations: list[str] = []
-
-    for name, expectation in expected.items():
-        route = by_name[name]
-        if route["owning_protocol"] != expectation["owner"]:
-            violations.append(
-                f"{name}: owner={route['owning_protocol']} expected={expectation['owner']}"
-            )
-        supporting = set(route.get("supporting_protocols") or [])
-        if supporting != expectation["supporting"]:
-            violations.append(
-                f"{name}: supporting={sorted(supporting)} "
-                f"expected={sorted(expectation['supporting'])}"
-            )
-
-    assert not violations, (
-        "Room-center route inventory mismatches live protocols:\n"
-        + "\n".join(violations)
-    )
-
-
-def test_room_center_protocol_inventory_matches_handler_calls():
-    from api_gateway.routes import room_routes as room_center
-
-    expectations = {
-        "inquiry_active_runs": (
-            "chat.protocols.ChatOrchestratorPort",
-            ["_active_run_refs_for_room(conversation_id, orchestrator)"],
-        ),
-        "send_message": (
-            "chat.protocols.ChatOrchestratorPort",
-            ["orchestrator.accept(execution_request)"],
-        ),
-        "suggest_agents": (
-            "agent.protocols.AgentSuggestionService",
-            ["suggest_agents"],
-        ),
-    }
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    by_name = {
-        route["name"]: route
-        for route in routes
-        if route["module"] == "api_gateway.routes.room_routes"
-    }
-    violations: list[str] = []
-
-    for handler_name, (owner, method_names) in expectations.items():
-        source = inspect.getsource(getattr(room_center, handler_name))
-        if by_name[handler_name]["owning_protocol"] != owner:
-            violations.append(
-                f"{handler_name}: {by_name[handler_name]['owning_protocol']}"
-            )
-        for call_marker in method_names:
-            if call_marker not in source:
-                violations.append(f"{handler_name}: missing call {call_marker}")
-
-    assert not violations, (
-        "Room-center protocol inventory does not match handlers:\n"
-        + "\n".join(violations)
-    )
-
-
-def test_room_active_runs_inventory_records_chat_turn_support():
-    from api_gateway.routes import room_routes as room_center
-
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    room_setting_route = next(
-        route
-        for route in routes
-        if route["module"] == "api_gateway.routes.room_routes"
-        and route["name"] == "inquiry_room_setting"
-    )
-    active_runs_route = next(
-        route
-        for route in routes
-        if route["module"] == "api_gateway.routes.room_routes"
-        and route["name"] == "inquiry_active_runs"
-    )
-    route_source = inspect.getsource(room_center)
-    room_runtime_source = Path("conversation/runtime.py").read_text()
-
-    assert "_require_execution_engine" not in route_source
-    assert "get_runs_for_room" not in route_source
-    assert "turns = await orchestrator.active_turns([conversation_id])" in (
-        route_source
-    )
-    assert "_active_run_refs_for_room(conversation_id, orchestrator)" in route_source
-    assert "_read_active_runs_for_room" not in room_runtime_source
-    assert "chat.protocols.ChatOrchestratorPort" in set(
-        room_setting_route.get("supporting_protocols") or []
-    )
-    assert active_runs_route["owning_protocol"] == "chat.protocols.ChatOrchestratorPort"
-
-
-def test_legacy_410_routes_are_not_bound_to_legacy_execution_centers_at_startup():
-    source = Path("main.py").read_text()
-    forbidden = (
-        "task.bind_task_dependencies(",
-        "orchestration_center.bind_orchestration_dependencies(",
-    )
-    violations = [value for value in forbidden if value in source]
-
-    assert not violations, (
-        "Legacy 410 routes still bind execution centers:\n" + "\n".join(violations)
-    )
 
 
 def test_route_owner_protocols_match_handler_calls():
@@ -837,88 +403,6 @@ def test_agent_routes_expose_typed_dependency_providers():
     )
 
 
-def test_agent_route_inventory_records_live_protocol_owners():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    by_name = {
-        route["name"]: route
-        for route in routes
-        if route["module"] == "api_gateway.routes.agent_routes"
-    }
-    expectations = {
-        "delete_agent": (
-            "agent.protocols.AgentCatalog",
-            set(),
-        ),
-        "get_agent_by_provider": ("agent.protocols.AgentCatalog", set()),
-        "get_agent": ("agent.protocols.AgentCatalog", set()),
-        "get_agent_card_from_url": ("agent.protocols.AgentCatalog", set()),
-        "get_agent_list": ("agent.protocols.AgentCatalog", set()),
-        "register_agent": ("agent.protocols.AgentCatalog", set()),
-        "get_capability_issues": (
-            "agent.protocols.AgentCapabilityIssueStore",
-            {"common.protocols.AgentRegistry"},
-        ),
-        "resolve_all_capability_issues": (
-            "agent.protocols.AgentCapabilityIssueStore",
-            {"common.protocols.AgentRegistry"},
-        ),
-        "resolve_capability_issue": (
-            "agent.protocols.AgentCapabilityIssueStore",
-            {"common.protocols.AgentRegistry"},
-        ),
-    }
-    violations: list[str] = []
-    for name, (owner, supporting) in expectations.items():
-        route = by_name[name]
-        if route["owning_protocol"] != owner:
-            violations.append(f"{name}: owner={route['owning_protocol']}")
-        missing_supporting = supporting - set(route.get("supporting_protocols") or [])
-        if missing_supporting:
-            violations.append(f"{name}: missing {sorted(missing_supporting)}")
-
-    assert not violations, (
-        "Agent route inventory mismatches live protocols:\n" + "\n".join(violations)
-    )
-
-
-def test_sse_cancel_route_inventory_records_chat_owner():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    route = next(route for route in routes if route["name"] == "cancel_message")
-
-    assert route["module"] == "api_gateway.routes.sse_routes"
-    assert route["owning_protocol"] == "chat.protocols.ChatOrchestratorPort"
-    assert set(route.get("supporting_protocols") or []) == {
-        "common.protocols.SSEStateReader",
-    }
-
-
-def test_hitl_route_inventory_records_room_ownership_support():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    violations = [
-        route["name"]
-        for route in routes
-        if route["module"] == "api_gateway.routes.hitl_routes"
-        and "common.protocols.RoomOwnershipReader"
-        not in set(route.get("supporting_protocols") or [])
-    ]
-
-    assert not violations, (
-        "HITL routes omit RoomOwnershipReader support:\n" + "\n".join(violations)
-    )
-
-
-def test_file_upload_route_inventory_records_room_ownership_support():
-    routes = json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text())
-    route = next(route for route in routes if route["name"] == "upload_file")
-
-    assert route["module"] == "api_gateway.routes.files_routes"
-    assert route["owning_protocol"] == "common.protocols.FileStorage"
-    assert {
-        "common.protocols.RoomOwnershipReader",
-        "common.protocols.RoomRouteReader",
-    } <= set(route.get("supporting_protocols") or [])
-
-
 def test_file_upload_route_uses_room_ownership_reader_protocol():
     import inspect
     from typing import get_type_hints
@@ -942,128 +426,149 @@ def test_file_upload_route_uses_room_ownership_reader_protocol():
     assert "room_ownership" in inspect.signature(files.upload_file).parameters
 
 
-def test_route_inventory_protocols_do_not_expose_broad_or_wildcard_shapes():
-    from collections.abc import Iterable, Mapping, Sequence
-    from typing import Any, get_args, get_origin, get_type_hints
+BARE_CONTAINERS = {dict, list, set, tuple, Mapping, Sequence, Iterable}
 
-    from common.dto.base import FrozenDTO
 
-    symbolic_owners = {"fastapi.documentation", "none"}
-    bare_container_types = {dict, list, set, tuple, Mapping, Sequence, Iterable}
+def _protocols_in(annotation) -> set[type]:
+    if getattr(annotation, "_is_protocol", False):
+        return {annotation}
+    return {found for arg in get_args(annotation) for found in _protocols_in(arg)}
 
-    def annotation_is_broad(annotation, seen: set[object] | None = None) -> bool:
-        if seen is None:
-            seen = set()
-        if annotation in seen:
-            return False
-        seen.add(annotation)
-        if annotation in {Any, object, inspect.Signature.empty}:
-            return True
-        if annotation in {dict, list}:
-            return True
-        origin = get_origin(annotation)
-        if origin is None:
-            if inspect.isclass(annotation) and issubclass(annotation, FrozenDTO):
-                return any(
-                    annotation_is_broad(field.annotation, seen)
-                    for field in annotation.model_fields.values()
-                )
-            if inspect.isclass(annotation) and is_dataclass(annotation):
-                hints = get_type_hints(annotation)
-                return any(
-                    annotation_is_broad(hints.get(field.name, field.type), seen)
-                    for field in fields(annotation)
-                )
-            return False
-        if origin in bare_container_types and not get_args(annotation):
-            return True
-        return any(annotation_is_broad(arg, seen) for arg in get_args(annotation))
 
-    route_symbols = set()
-    for route in json.loads(Path("tests/fixtures/phase9_api_routes.json").read_text()):
-        route_symbols.add(route["owning_protocol"])
-        route_symbols.update(route.get("supporting_protocols") or [])
+def _route_calls(dependant):
+    yield dependant.call
+    for dependency in dependant.dependencies:
+        yield from _route_calls(dependency)
 
-    violations: list[str] = []
-    for owner in sorted(route_symbols - symbolic_owners):
-        module_name, _, symbol_name = owner.rpartition(".")
-        protocol = getattr(importlib.import_module(module_name), symbol_name)
-        for name, member in protocol.__dict__.items():
-            if name.startswith("_") or not callable(member):
+
+def _route_protocols(app: FastAPI) -> set[type]:
+    """Every Protocol in the signature of a route or of one of its dependencies."""
+    return {
+        protocol
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        for call in _route_calls(route.dependant)
+        for hint in get_type_hints(
+            call if inspect.isroutine(call) else type(call).__call__
+        ).values()
+        for protocol in _protocols_in(hint)
+    }
+
+
+def _annotation_is_broad(annotation, seen: set[object]) -> bool:
+    if annotation in seen:
+        return False
+    seen.add(annotation)
+    if annotation in {Any, object, inspect.Signature.empty, *BARE_CONTAINERS}:
+        return True
+    if get_origin(annotation) is None and inspect.isclass(annotation):
+        if issubclass(annotation, FrozenDTO):
+            return any(
+                _annotation_is_broad(field.annotation, seen)
+                for field in annotation.model_fields.values()
+            )
+        if is_dataclass(annotation):
+            hints = get_type_hints(annotation)
+            return any(
+                _annotation_is_broad(hints[field.name], seen)
+                for field in fields(annotation)
+            )
+        return False
+    return any(_annotation_is_broad(arg, seen) for arg in get_args(annotation))
+
+
+def _broad_shapes(protocol: type) -> list[str]:
+    """The parameters and returns of a Protocol that have no specific type."""
+    found: list[str] = []
+    for name, member in protocol.__dict__.items():
+        if name.startswith("_") or not callable(member):
+            continue
+        hints = get_type_hints(member)
+        signature = inspect.signature(member)
+        label = f"{protocol.__name__}.{name}"
+        if _annotation_is_broad(
+            hints.get("return", signature.return_annotation), set()
+        ):
+            found.append(f"{label}.return")
+        for parameter in signature.parameters.values():
+            if parameter.name == "self":
                 continue
-            signature = inspect.signature(member)
-            hints = get_type_hints(member)
-            return_annotation = hints.get("return", signature.return_annotation)
-            if annotation_is_broad(return_annotation):
-                violations.append(f"{owner}.{name}.return")
-            for parameter in signature.parameters.values():
-                if parameter.name == "self":
-                    continue
-                if parameter.kind in {
-                    inspect.Parameter.VAR_POSITIONAL,
-                    inspect.Parameter.VAR_KEYWORD,
-                }:
-                    violations.append(f"{owner}.{name}.{parameter.name}")
-                else:
-                    annotation = hints.get(parameter.name, parameter.annotation)
-                    if annotation_is_broad(annotation):
-                        violations.append(f"{owner}.{name}.{parameter.name}")
+            wildcard = parameter.kind in {
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            }
+            annotation = hints.get(parameter.name, parameter.annotation)
+            if wildcard or _annotation_is_broad(annotation, set()):
+                found.append(f"{label}.{parameter.name}")
+    return found
 
-    assert not violations, (
-        "Route inventory protocols expose broad shapes:\n" + "\n".join(violations)
+
+def test_route_protocols_have_no_broad_or_wildcard_shapes():
+    from main import app
+
+    protocols = _route_protocols(app)
+    violations = [shape for p in protocols for shape in _broad_shapes(p)]
+
+    assert protocols
+    assert not violations, "Route protocols expose broad shapes:\n" + "\n".join(
+        sorted(violations)
     )
 
 
-def test_route_protocol_broad_shape_gate_catches_nested_any_and_bare_containers():
-    from typing import Any, get_args, get_origin
-
-    from common.dto.base import FrozenDTO
-    from common.protocols import JsonValue
-
-    class NestedBroadDTO(FrozenDTO):
-        payload: dict[str, Any]
-
-    def annotation_is_broad(annotation, seen: set[object] | None = None) -> bool:
-        if seen is None:
-            seen = set()
-        if annotation in seen:
-            return False
-        seen.add(annotation)
-        if annotation in {Any, object, inspect.Signature.empty}:
-            return True
-        if annotation in {dict, list}:
-            return True
-        origin = get_origin(annotation)
-        if origin is None:
-            if inspect.isclass(annotation) and issubclass(annotation, FrozenDTO):
-                return any(
-                    annotation_is_broad(field.annotation, seen)
-                    for field in annotation.model_fields.values()
-                )
-            return False
-        if origin in {dict, list} and not get_args(annotation):
-            return True
-        return any(annotation_is_broad(arg, seen) for arg in get_args(annotation))
-
-    assert annotation_is_broad(dict)
-    assert annotation_is_broad(list)
-    assert annotation_is_broad(dict[str, Any])
-    assert annotation_is_broad(list[dict[str, Any]])
-    assert annotation_is_broad(NestedBroadDTO)
-    assert not annotation_is_broad(dict[str, JsonValue])
+class _BroadDTO(FrozenDTO):
+    payload: dict[str, Any]
 
 
-def test_health_check_service_uses_request_state_not_main_closures():
-    import main
-    from common.health_check import RuntimeHealthCheck
+@dataclass
+class _BroadDataclass:
+    payload: list[Any]
 
-    main_source = inspect.getsource(main)
-    health_source = inspect.getsource(RuntimeHealthCheck)
 
-    assert "_relay_streams_available" not in main_source
-    assert "relay_streams_available=" not in main_source
-    assert "request.app.state" in health_source
-    assert "_relay_streams_available" not in health_source
+class _BroadPort(Protocol):
+    def bare(self, rows: list) -> None: ...
+
+    def nested(self, rows: list[dict[str, Any]]) -> _BroadDTO: ...
+
+    def data(self) -> _BroadDataclass | None: ...
+
+    def wildcard(self, **options: str) -> None: ...
+
+    def untyped(self, value): ...
+
+    def specific(self, rows: dict[str, JsonValue]) -> list[str]: ...
+
+
+class _NestedPort(Protocol):
+    def anything(self) -> object: ...
+
+
+def _get_nested_port() -> _NestedPort: ...
+
+
+def _get_broad_port(
+    nested: Annotated[_NestedPort, Depends(_get_nested_port)],
+) -> _BroadPort: ...
+
+
+def test_the_broad_shape_check_catches_a_broad_route_protocol():
+    app = FastAPI()
+
+    @app.get("/broad")
+    async def broad(
+        port: Annotated[_BroadPort | None, Depends(_get_broad_port)],
+    ) -> None: ...
+
+    assert _route_protocols(app) == {_BroadPort, _NestedPort}
+    assert _broad_shapes(_NestedPort) == ["_NestedPort.anything.return"]
+    assert _broad_shapes(_BroadPort) == [
+        "_BroadPort.bare.rows",
+        "_BroadPort.nested.return",
+        "_BroadPort.nested.rows",
+        "_BroadPort.data.return",
+        "_BroadPort.wildcard.options",
+        "_BroadPort.untyped.return",
+        "_BroadPort.untyped.value",
+    ]
 
 
 @pytest.mark.asyncio

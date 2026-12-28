@@ -15,7 +15,6 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from api_gateway.owner_session import get_current_user
-from api_gateway.registry import mark_declared_owner
 from common.auth import ClerkUser
 from instance_settings.models import (
     RestartAccepted,
@@ -97,6 +96,3 @@ async def restart_services(
     # After the response is sent: the restart stops this backend too.
     background.add_task(settings.launch_restart)
     return accepted
-
-
-mark_declared_owner(router, "api_gateway.routes.settings_routes")

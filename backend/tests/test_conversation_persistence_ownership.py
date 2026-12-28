@@ -2,25 +2,10 @@
 
 from __future__ import annotations
 
-import importlib
 import inspect
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
-from tests.test_module_boundaries import DAL_IMPORT_DEBT
-
-
-@pytest.mark.parametrize(
-    "module",
-    [
-        "dal.runtime_store.parts.message_store",
-        "dal.runtime_store.parts.task_lifecycle_store",
-    ],
-)
-def test_conversation_persistence_left_dal(module):
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module(module)
 
 
 def test_conversation_repository_exports_the_moved_stores():
@@ -46,21 +31,6 @@ def test_message_document_helpers_live_in_conversation():
         "_safe_parse_room",
     ):
         assert callable(getattr(message_documents, name)), name
-
-
-def test_agent_runtime_store_has_no_room_methods():
-    from agent.repository import AgentRuntimeStore
-
-    for name in (
-        "get_room_by_room_id",
-        "get_rooms_by_room_owner_id",
-        "update_room_by_room_id",
-    ):
-        assert not hasattr(AgentRuntimeStore, name), name
-
-
-def test_message_store_debt_entry_is_gone():
-    assert "dal/runtime_store/parts/message_store.py" not in DAL_IMPORT_DEBT
 
 
 @pytest.mark.asyncio

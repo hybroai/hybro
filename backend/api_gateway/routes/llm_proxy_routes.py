@@ -19,7 +19,6 @@ from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, ValidationError
 
-from api_gateway.registry import mark_declared_owner
 from llm_gateway._diagnostics import _exception_diagnostic
 from llm_gateway.agent_proxy import (
     ChatRequest,
@@ -280,6 +279,3 @@ async def image_edits(
     finally:
         await image.close()
     return await _image(proxy, body)
-
-
-mark_declared_owner(router, "api_gateway.routes.llm_proxy_routes")

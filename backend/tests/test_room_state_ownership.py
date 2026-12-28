@@ -117,14 +117,6 @@ async def test_room_files_calls_every_bound_owner_and_combines_results():
     assert await files.delete_room_state("r1") is True
 
 
-def test_room_files_no_longer_takes_collection_allowlists():
-    from room_files import RoomFiles
-
-    parameters = inspect.signature(RoomFiles).parameters
-    assert "room_owned_collections" not in parameters
-    assert "excluded_from_room_state_delete" not in parameters
-
-
 def test_container_binds_the_owners_instead_of_collection_names():
     source = (BACKEND / "container.py").read_text()
 

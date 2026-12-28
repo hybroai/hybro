@@ -14,7 +14,6 @@ from fastapi import APIRouter, Depends, Query, Request
 from agent.protocols import AgentGroupStore
 from api_gateway.dependencies import get_agent_group_store
 from api_gateway.owner_session import get_current_user
-from api_gateway.registry import mark_declared_owner as _mark_declared_owner
 from common.auth import ClerkUser
 from models.agent_group import (
     BUILTIN_GROUP_ALL_AGENTS,
@@ -327,6 +326,3 @@ async def delete_agent_group(
             "error": "Failed to delete agent group",
             "status_code": 500,
         }
-
-
-_mark_declared_owner(router, __name__)

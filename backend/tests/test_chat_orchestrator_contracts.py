@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
@@ -674,3 +676,31 @@ def test_a_join_goes_to_the_most_recently_presented_question_of_its_tool():
 
     assert _find_join_target(run, "agent_abc") == "parent-2"
     assert _find_join_target(run, "other_agent") is None
+
+
+@pytest.mark.asyncio
+async def test_room_processing_status_emits_the_public_event():
+    from chat.orchestrator.contracts.status_events import (
+        emit_room_processing_status,
+    )
+
+    publisher = SimpleNamespace(emit=AsyncMock())
+    resolver = SimpleNamespace(
+        resolve_client_request_id=AsyncMock(return_value="client-1")
+    )
+
+    await emit_room_processing_status(
+        conversation_id="room-1",
+        status="processing",
+        message_id="message-1",
+        event_publisher=publisher,
+        client_request_id_resolver=resolver,
+        details="Working",
+    )
+
+    event = publisher.emit.await_args.args[0]
+    assert event.conversation_id == "room-1"
+    assert event.message_id == "message-1"
+    assert event.status == "processing"
+    assert event.client_request_id == "client-1"
+    assert event.details == {"message": "Working"}

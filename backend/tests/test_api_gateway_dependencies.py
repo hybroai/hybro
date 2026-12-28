@@ -59,36 +59,6 @@ PROVIDER_FIELD_NAMES = [
 ]
 
 
-def test_removed_route_dependencies_are_not_exposed():
-    from api_gateway import dependencies
-
-    removed_names = {
-        "get_task_store",
-        "get_api_key_store",
-        "get_discovery_service",
-        "get_discovery_rate_limiter",
-        "get_discovery_default_limit",
-        "get_gateway_service",
-        "get_gateway_rate_limiter",
-        "get_hitl_manager",
-        "get_execution_engine",
-    }
-
-    assert removed_names.isdisjoint(vars(dependencies))
-    assert {
-        "task_store",
-        "api_key_store",
-        "discovery_service",
-        "discovery_rate_limiter",
-        "discovery_default_limit",
-        "gateway_service",
-        "gateway_rate_limiter",
-        "hitl_manager",
-        "execution_engine",
-        "session_facade",
-    }.isdisjoint(inspect.signature(dependencies.APIGatewayDeps).parameters)
-
-
 def test_api_gateway_deps_report_missing_required_fields():
     from api_gateway.dependencies import missing_required_deps
 

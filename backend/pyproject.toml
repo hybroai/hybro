@@ -105,7 +105,6 @@ ignore = ["E501"]
 
 "a2a_adapter/webhook_payloads.py" = ["C901"]
 "agent/facade.py" = ["C901"]
-"api_gateway/registry.py" = ["C901"]
 "api_gateway/routes/agent_group_routes.py" = ["B008"]
 "api_gateway/routes/agent_routes.py" = ["B008", "C901"]
 "api_gateway/routes/files_routes.py" = ["B008"]
@@ -133,7 +132,6 @@ ignore = ["E501"]
 "models/response.py" = ["UP046"]
 "tests/test_api_thin_adapters.py" = ["C901"]
 "tests/test_delivery_protocols.py" = ["C901"]
-"tests/test_phase7a_processing_status_gate.py" = ["C901"]
 
 [tool.ruff.lint.isort]
 # The fixture generators import test modules that exist only at the commit they

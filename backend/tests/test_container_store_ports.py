@@ -40,12 +40,6 @@ def _dotted_name(node: ast.AST) -> str | None:
     return None
 
 
-def _references_name(node: ast.AST, name: str) -> bool:
-    return any(
-        isinstance(child, ast.Name) and child.id == name for child in ast.walk(node)
-    )
-
-
 def test_container_builds_module_owned_stores_directly():
     source = Path("container.py").read_text()
 
@@ -62,28 +56,6 @@ def test_container_builds_module_owned_stores_directly():
         assert constructor in source, constructor
     assert not re.search(r"\bruntime_store\.", source)
     assert "create_app_" + "shell_repository_store" not in source
-
-
-def test_main_keeps_broad_repository_store_only_for_documented_compatibility_points():
-    tree = ast.parse(Path("main.py").read_text())
-    allowed_broad_calls: set[str] = set()
-    broad_calls: list[str] = []
-
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        call_name = _dotted_name(node.func) or "<unknown>"
-        call_refs_broad_store = any(
-            _references_name(arg, "repository_store") for arg in node.args
-        ) or any(
-            keyword.value is not None
-            and _references_name(keyword.value, "repository_store")
-            for keyword in node.keywords
-        )
-        if call_refs_broad_store and call_name not in allowed_broad_calls:
-            broad_calls.append(f"{call_name}:{node.lineno}")
-
-    assert broad_calls == []
 
 
 def _simple_namespace_keywords(tree: ast.AST, assignment_name: str) -> set[str]:

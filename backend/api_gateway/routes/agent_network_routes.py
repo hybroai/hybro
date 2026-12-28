@@ -9,7 +9,6 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 
 from api_gateway.dependencies import AgentNetworkDependency
-from api_gateway.registry import mark_declared_owner
 from common.errors import AppError
 from models.agent_network import (
     AgentDiscoveryResponse,
@@ -134,6 +133,3 @@ async def get_agent_profile(
         return await network.get_profile(agent_id)
     except AppError as exc:
         raise _http_error(exc) from exc
-
-
-mark_declared_owner(router, __name__)

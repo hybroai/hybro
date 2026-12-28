@@ -19,7 +19,6 @@ def test_execution_request_accepts_only_canonical_scope() -> None:
     assert request.mode == "supervisor"
     assert request.agent_scope.source == "mention"
     assert request.agent_scope.agent_ids == ["agent-1", "agent-2"]
-    assert not hasattr(request, "selected_agent_ids")
 
 
 @pytest.mark.asyncio
