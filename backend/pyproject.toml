@@ -11,7 +11,6 @@ dependencies = [
     # Web framework
     "fastapi",
     "uvicorn[standard]",
-    "sse-starlette>=2.3.6",
     "starlette>=0.46.2",
     "python-multipart>=0.0.20",
     # A2A protocol
@@ -37,7 +36,6 @@ dependencies = [
     # Utilities
     "cachetools>=5.5.2",
     "pypdf>=5.0.0,<7",
-    "gunicorn>=25.3.0",
     # The time zones for zoneinfo: the image's system has none
     "tzdata>=2025.2",
 ]
@@ -53,6 +51,8 @@ mcp = [
     "pydantic>=2.12,<3",
 ]
 dev = [
+    # Tests run an agent on the A2A library's own server.
+    "a2a-sdk[http-server]>=1.1.2,<2",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
     "pytest-cov>=4.1.0",

@@ -291,7 +291,6 @@ def test_image_container_defaults(monkeypatch, tmp_path):
     finally:
         get_settings.cache_clear()
     assert settings.mongodb_url == "mongodb://127.0.0.1:27017/hybro?replicaSet=rs0"
-    assert settings.redis_url == ""
     assert settings.hybro_file_dir == "/data/files"
     assert settings.local_agent_discovery_enabled is True
     assert settings.local_agent_discovery_excluded_ports == frozenset({7004, 7001})

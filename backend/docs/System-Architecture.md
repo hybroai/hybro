@@ -514,8 +514,7 @@ argument `orchestrator_origin` overrides it, for tests only, as
 `llm_turn_gateway` replaces the gateway under its model runtime). It also
 takes the `room_files` service as `chat_files` (a call's attachments are
 copied from it) and the attachment text reader as `attachment_text`.
-Startup makes no HTTP call. The backend refuses to start under gunicorn
-(`refuse_several_workers`), before anything is written: a second worker's
+Startup makes no HTTP call. Hybro runs as one process: a second worker's
 token would revoke the first's. Shutdown, before the step path's, cancels each
 running turn's task and closes the client; the turns stay open in MongoDB.
 The start's last step starts the recovery pass (`recovery.Recoveries`): it
@@ -1851,8 +1850,7 @@ Entry points used by `main.py`:
 
 Startup phases:
 
-1. Infrastructure: refuse a start under gunicorn (`refuse_several_workers`),
-   before anything is written; load the configuration snapshot and auth store;
+1. Infrastructure: load the configuration snapshot and auth store;
    connect `MongoDAL`; create indexes; build Delivery, the local file-content
    store, stores, facades, and owner adapters.
 2. Background services: start the background jobs, then the step path
@@ -2094,7 +2092,9 @@ the next save. The 0.3 `instances` block (host ports) follows the same rule:
 ports are now `hybro start --port`, and the next save omits it. `frontend.mcp_url`
 is rejected, because MCP is always `{origin}/mcp`. `auth.json` service keys
 follow the same rule through `runtime_store.RETIRED_SERVICE_KEYS`
-(`mongodb_password`, `webhook_signing_key`).
+(`mongodb_password`, `webhook_signing_key`, `default_agent_registrar_token`,
+`redis_url`). In the image the entrypoint rewrites `auth.json` before the backend
+reads it, so the entrypoint prints that warning.
 Credentials stay in `auth.json`; its `services` mapping holds scoped service
 secrets separately from Provider credentials. Setup edits and OAuth rotations
 preserve unrelated fields. The Provider selection and its credential reload
@@ -2109,8 +2109,7 @@ image (`HYBRO_CONTAINER` unset), the loader keeps host defaults and points
 `bundled_agents_manifest` at the repository's `default_agents/agents.yaml`.
 
 The raw-environment gate allows only configuration and entrypoint boundaries.
-Framework metadata such as `SERVER_SOFTWARE` is not user configuration. The
-allowlisted script-to-container transport is `HYBRO_LISTEN`,
+The allowlisted script-to-container transport is `HYBRO_LISTEN`,
 `HYBRO_PUBLIC_PORT`, and `HYBRO_INSECURE_NO_AUTH`; `HYBRO_NO_UPDATE_CHECK` is a
 host-side switch of the script and never reaches the container.
 
@@ -2204,7 +2203,7 @@ temporary `mongod` down. Every supervised program has `killasgroup=true`, so a
 launcher killed after its stop timeout takes its child with it.
 
 The image sets `HYBRO_CONTAINER=image`. `loader.py` then defaults `mongodb_url`
-to `mongodb://127.0.0.1:27017/hybro?replicaSet=rs0`, `redis_url` to empty,
+to `mongodb://127.0.0.1:27017/hybro?replicaSet=rs0`,
 `hybro_file_dir` to `/data/files`, enables discovery with the manifest ports
 excluded (bundled agents on container loopback and host agents on the same port
 share a URL key), sets `bundled_agents_manifest` to `/app/bundled_agents.yaml`,
@@ -2940,7 +2939,7 @@ runtime mount reaches an Agent. The backend checks this
 inference-only Bearer token before parsing bodies.
 The image entrypoint generates missing service credentials without rotating
 existing ones. The retired `default_agent_registrar_token` is accepted in `auth.json`
-and dropped on the next credential rewrite.
+and dropped on the next credential rewrite, like every retired service key.
 
 `/api/v1/internal/llm` is an operational network boundary: the token proves a
 bundled Agent, never a human. Caddy forwards the whole API prefix, so the route
@@ -4421,8 +4420,8 @@ the sink pipeline.
 
 ## Deployment Modes
 
-Hybro runs as one backend process: the image runs one uvicorn worker, and the backend
-refuses to start under gunicorn. SSE broadcast, agent calls, timers and the event
+Hybro runs as one backend process: the image runs one uvicorn worker, and several
+workers are not supported. SSE broadcast, agent calls, timers and the event
 stream's wake-ups live in that process, so two backends must not share a database.
 
 - A checkout runs `uvicorn main:app --timeout-graceful-shutdown 5` (or

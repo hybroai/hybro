@@ -1243,6 +1243,30 @@ def test_plan_runtime_matches_the_user_phase_outputs(started):
     } == program_files(started)
 
 
+@pytest.mark.parametrize("in_config", [False, True])
+def test_a_start_names_and_drops_an_old_redis_url_in_auth_json(
+    started, capsys, in_config
+):
+    """The start rewrites auth.json before the backend could name the key."""
+    path = entry.RUNTIME_DIR / "auth.json"
+    before = json.loads(path.read_text())
+    old = {**before["services"], "redis_url": "redis://:pw-PLANTED@cache:6379/0"}
+    path.write_text(json.dumps({**before, "services": old}))
+    if in_config:
+        write_runtime_config({"version": 1, "backend": {"redis_url": "redis://cache"}})
+    capsys.readouterr()
+
+    entry.user_phase()
+
+    warnings = [
+        line for line in capsys.readouterr().err.splitlines() if "WARNING" in line
+    ]
+    assert warnings == [
+        "WARNING: auth.json held settings Hybro no longer has; removed: redis_url."
+    ]
+    assert json.loads(path.read_text()) == before
+
+
 def test_runtime_record_is_private_and_names_the_services_revision(started):
     from common.config.runtime_config import RuntimeConfig
 

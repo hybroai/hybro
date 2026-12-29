@@ -123,19 +123,6 @@ DEFAULT_ORCHESTRATOR_ORIGIN = "http://127.0.0.1:8000"
 STARTUP_CLEANUP_STEP_SECONDS = 5.0
 
 
-def refuse_several_workers(*, is_gunicorn: bool) -> None:
-    """Refuse to start under gunicorn: Hybro runs as one process.
-
-    The bundled orchestrator's token is issued at each start and replaces the
-    last one, so a second worker would revoke the first worker's token.
-    """
-    if is_gunicorn:
-        raise RuntimeError(
-            "Hybro runs as one process: the bundled orchestrator holds a token "
-            "for this process only. Start one uvicorn worker."
-        )
-
-
 @dataclass
 class ApplicationRuntime:
     settings: Any
@@ -165,7 +152,6 @@ def startup_summary(app_settings: Any) -> dict[str, Any]:
             app_settings.local_agent_discovery_enabled
         ),
         "agent_health_check_enabled": bool(app_settings.agent_health_check_enabled),
-        "orchestrator_canary_enabled": bool(app_settings.orchestrator_canary_enabled),
         "orchestrator_worker_interval_seconds": (
             app_settings.orchestrator_worker_interval_seconds
         ),
@@ -474,9 +460,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             await chat_orchestrator.aclose()
 
     try:
-        # Before anything is written, the managed client's token included.
-        refuse_several_workers(is_gunicorn=runtime.settings.is_gunicorn)
-
         # ── Phase 1: Infrastructure (no background work) ──
 
         mongo_dal = create_mongo_dal()

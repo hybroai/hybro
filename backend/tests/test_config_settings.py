@@ -69,15 +69,15 @@ def test_runtime_config_unification_explicit_overrides(
 
 
 @pytest.mark.parametrize("raw", ["", "yes", "true", 1, None])
-def test_orchestrator_canary_enabled_requires_a_boolean(raw: object) -> None:
-    with pytest.raises(ValidationError, match="orchestrator_canary_enabled"):
-        Settings.model_validate({"orchestrator_canary_enabled": raw})
+def test_a_switch_requires_a_boolean(raw: object) -> None:
+    with pytest.raises(ValidationError, match="agent_health_check_enabled"):
+        Settings.model_validate({"agent_health_check_enabled": raw})
 
 
-def test_orchestrator_canary_enabled_accepts_booleans() -> None:
-    settings = Settings.model_validate({"orchestrator_canary_enabled": True})
-    assert settings.orchestrator_canary_enabled is True
-    assert Settings().orchestrator_canary_enabled is False
+def test_a_switch_accepts_booleans() -> None:
+    settings = Settings.model_validate({"agent_health_check_enabled": False})
+    assert settings.agent_health_check_enabled is False
+    assert Settings().agent_health_check_enabled is True
 
 
 @pytest.mark.parametrize(

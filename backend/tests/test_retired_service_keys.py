@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 
@@ -33,6 +34,7 @@ def test_mongodb_password_is_retired_not_a_service_key():
         "mongodb_password",
         "webhook_signing_key",
         "default_agent_registrar_token",
+        "redis_url",
     }
     assert not RETIRED_SERVICE_KEYS & SERVICE_KEYS
 
@@ -114,6 +116,7 @@ def test_setup_save_reads_auth_json_carrying_retired_key(tmp_path):
     )
 
     assert runtime.read_service_credentials() == live
+    assert _services_on_disk(runtime) == live
     credential = runtime.load({}).authentication.credential
     assert credential.api_key.get_secret_value() == "fixture-rotated"
 
@@ -143,3 +146,96 @@ def test_webhook_signing_key_is_retired_and_pruned(tmp_path):
 
     assert "webhook_signing_key" not in services
     assert "webhook_signing_key" not in _services_on_disk(runtime)
+
+
+REDIS_URL = "redis://user:pw-PLANTED@cache:6379/0"
+
+
+def _settings_and_warnings(runtime, monkeypatch, caplog):
+    monkeypatch.setenv("HYBRO_HOME", str(runtime.home))
+    loader.get_settings.cache_clear()
+    caplog.set_level(logging.WARNING, logger="common.config.loader")
+    try:
+        settings = loader.get_settings()
+    finally:
+        loader.get_settings.cache_clear()
+    return settings, [
+        record
+        for record in caplog.records
+        if record.getMessage() == "removed_config_fields_ignored"
+    ]
+
+
+@pytest.mark.parametrize("in_config", [False, True])
+def test_an_old_redis_url_starts_with_one_warning_without_its_value(
+    tmp_path, monkeypatch, caplog, in_config
+):
+    runtime = configured(tmp_path)
+    _add_services(runtime, redis_url=REDIS_URL, mongodb_url="mongodb://db:27017/x")
+    if in_config:
+        path = runtime.home / "config.json"
+        document = json.loads(path.read_text())
+        document["backend"] = {"redis_url": REDIS_URL, "redis_max_connections": 5}
+        path.write_text(json.dumps(document))
+
+    settings, [warning] = _settings_and_warnings(runtime, monkeypatch, caplog)
+
+    assert settings.mongodb_url == "mongodb://db:27017/x"
+    names = ["redis_max_connections", "redis_url"] if in_config else ["redis_url"]
+    assert warning.removed_fields == names
+    assert "PLANTED" not in str(vars(warning))
+
+
+@pytest.mark.parametrize("value", [None, 6379, ["redis://cache"]])
+def test_an_invalid_retired_service_value_does_not_stop_the_start(
+    tmp_path, monkeypatch, caplog, value
+):
+    runtime = configured(tmp_path)
+    _add_services(runtime, redis_url=value)
+
+    _, [warning] = _settings_and_warnings(runtime, monkeypatch, caplog)
+
+    assert warning.removed_fields == ["redis_url"]
+
+
+def test_an_invalid_live_service_value_is_still_rejected():
+    with pytest.raises(RuntimeConfigurationError):
+        _auth_object(json.dumps({"services": {"mongodb_url": 5}}).encode())
+
+
+def test_a_mongodb_url_in_both_files_is_still_refused(tmp_path, monkeypatch):
+    runtime = configured(tmp_path)
+    runtime.update_config(["backend", "mongodb_url"], "mongodb://db:27017/x")
+    _add_services(runtime, mongodb_url="mongodb://db:27017/x")
+    monkeypatch.setenv("HYBRO_HOME", str(runtime.home))
+    loader.get_settings.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="not both"):
+            loader.get_settings()
+    finally:
+        loader.get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("api_key", ["fixture-key", "fixture-rotated"])
+def test_the_next_credential_save_drops_redis_url_and_keeps_the_rest(tmp_path, api_key):
+    from pydantic import SecretStr
+
+    from common.config.runtime_config import ApiKeyCredential
+    from tests.test_json_runtime_config import selection
+
+    runtime = configured(tmp_path)
+    kept = {
+        **runtime.ensure_service_credentials(),
+        "mongodb_url": "mongodb://db:27017/x",
+        "clerk_secret_key": "fixture-clerk",
+        "clerk_webhook_secret": "fixture-webhook",
+    }
+    _add_services(runtime, redis_url=REDIS_URL, **kept)
+
+    runtime.save(
+        selection(),
+        ApiKeyCredential(provider="openai", api_key=SecretStr(api_key)),
+        {},
+    )
+
+    assert _services_on_disk(runtime) == kept
