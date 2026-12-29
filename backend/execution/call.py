@@ -429,7 +429,10 @@ async def run_call(
         # The mode is chosen last before the send.
         sent = uncertain or progress.mode is not None
         return CallEnd(failed(code, progress), exc, left_open=sent)
-    timeout.reschedule(None)
+    if not timeout.expired():
+        # One that fired cannot be changed any more, and its cancellation got lost
+        # below, as anyio loses one while it connects. The reply is here, so it counts.
+        timeout.reschedule(None)
     return await _replied(reply, progress, secret_values)
 
 

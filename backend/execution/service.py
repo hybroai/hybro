@@ -319,6 +319,10 @@ class Execution:
             self._log_ended(call, "canceled", None, started)
             await self._tell_agent(call, running.progress)
             return
+        except Exception as exc:
+            # Without an end the Step would stay ``working``.
+            outcome = failed("agent_call_error", running.progress, task_open=True)
+            end = CallEnd(outcome, exc)
         finally:
             self.forget(call)
         outcome = end.outcome
@@ -335,7 +339,9 @@ class Execution:
         if end.exc is not None:
             fields["error_class"] = type(end.exc).__name__
         code = outcome.error.code if outcome.error else None
-        self._log_ended(call, outcome.state, code, started, **fields)
+        # Where a bug is, or an answer that could not be read.
+        exc = end.exc if code == "agent_call_error" else None
+        self._log_ended(call, outcome.state, code, started, exc=exc, **fields)
         try:
             await ended.call_ended(call, outcome)
         except Exception as exc:
@@ -369,6 +375,8 @@ class Execution:
             # Before the write, which may be slow or fail.
             nonlocal limit
             limit = end_time
+            # Raises when the limit fired already: ``run_call`` then leaves the stream,
+            # which has no limit any more, and the task is followed.
             timeout.reschedule(asyncio.get_running_loop().time() + limit.left())
             await task_named()
 
@@ -433,10 +441,17 @@ class Execution:
 
     @staticmethod
     def _log_ended(
-        call: AgentCall, state: str, code: str | None, started: float, **fields: str
+        call: AgentCall,
+        state: str,
+        code: str | None,
+        started: float,
+        *,
+        exc: BaseException | None = None,
+        **fields: str,
     ) -> None:
         logger.emit(
             E.STEP_CALL_ENDED,
+            exc=exc,
             session_id=log_id(call.session_id),
             step_id=log_id(call.step_id),
             call_id=log_id(call.call_id),
