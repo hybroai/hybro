@@ -597,6 +597,10 @@ async def test_a_bug_in_the_call_is_a_call_error(make_rig, monkeypatch, caplog):
     assert "secret detail" not in json.dumps(step)
     assert _ended_error_classes(caplog) == ["KeyError"]
     assert "secret detail" not in caplog.text
+    # The line says where the bug is, without its message.
+    (line,) = [r for r in caplog.records if r.getMessage() == "step_call_ended"]
+    assert "broken" in str(line.error_stack)
+    assert "secret detail" not in str(vars(line))
 
 
 async def test_the_stored_end_of_a_call_holds_no_text_and_no_address(make_rig, caplog):

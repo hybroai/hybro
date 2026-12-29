@@ -6,9 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 
+import httpx
 import pytest
 
+from execution import call as execution_call
+from execution import service as execution_service
 from tests._step_rig import (
     CommitHold,
     HeldAgent,
@@ -16,6 +20,7 @@ from tests._step_rig import (
     streaming_stub,
     until,
 )
+from tests.fakes.a2a_v1_agent import completed_task_payload, text_status_update
 
 WORKING = ("working", None)
 COMPLETED = ("completed", None)
@@ -35,6 +40,12 @@ def _dropped(caplog) -> list[tuple[str, str]]:
         (r.change, r.why)
         for r in caplog.records
         if r.getMessage() == "step_write_dropped"
+    ]
+
+
+def _ended_lines(caplog) -> list[tuple[str, str | None]]:
+    return [
+        (r.state, r.code) for r in caplog.records if r.getMessage() == "step_call_ended"
     ]
 
 
@@ -253,3 +264,132 @@ async def test_a_shutdown_before_the_limit_writes_nothing(make_rig):
         step = await rig.step(client, session_id, "req-1")
         assert step["state"] == "working"
     assert agent.log == ["stream_closed"]
+
+
+class _AnswersAtTheLimit(httpx.AsyncBaseTransport):
+    """An agent's transport that answers the first message when the limit fires: the
+    message is held until the limit cancels the call, and that cancellation goes no
+    further. anyio loses one in this way when it comes as a connection opens, and the
+    A2A library's server when it runs inside the call's task, as in
+    ``test_step_real_agent``."""
+
+    def __init__(self, agent) -> None:
+        self._inner = agent.transport()
+        self._stub = getattr(agent, "stub", agent)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and self._stub.send_count == 0:
+            with suppress(asyncio.CancelledError):
+                await asyncio.Event().wait()
+        return await self._inner.handle_async_request(request)
+
+
+async def _answers_at_the_limit(make_rig, agent, *, request_limit: float = 0.5):
+    return await make_rig(
+        stub=getattr(agent, "stub", agent),
+        transport=lambda: _AnswersAtTheLimit(agent),
+        request_limit=request_limit,
+    )
+
+
+@pytest.mark.parametrize("make_stub", [streaming_stub, blocking_stub])
+@pytest.mark.parametrize("limit", [{}, LIMIT], ids=["owner", "client"])
+async def test_an_answer_that_is_there_when_the_limit_fires_counts(
+    make_rig, caplog, make_stub, limit
+):
+    caplog.set_level(logging.INFO)
+    # The client's limit is the one that fires when there is one.
+    rig = await _answers_at_the_limit(
+        make_rig, make_stub(), request_limit=300 if limit else 0.5
+    )
+    async with rig.client() as client:
+        session_id = await _sent(rig, client, **limit)
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert (_reads(step), step["reply"]) == (COMPLETED, "done")
+    assert _ended_lines(caplog) == [("done", None)]
+    assert rig.stub.canceled_task_ids == []
+
+
+@pytest.mark.parametrize("limit", [{}, LIMIT], ids=["owner", "client"])
+async def test_a_task_that_is_named_when_the_limit_fires_is_followed(
+    make_rig, caplog, limit
+):
+    """The stream has no limit any more, so Hybro leaves it, open as it is, and reads
+    the task."""
+    caplog.set_level(logging.INFO)
+    agent = HeldAgent()
+    agent.stub.task_payload = completed_task_payload()
+    rig = await _answers_at_the_limit(
+        make_rig, agent, request_limit=300 if limit else 0.5
+    )
+    async with rig.client() as client:
+        session_id = await _sent(rig, client, **limit)
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert (_reads(step), step["reply"]) == (COMPLETED, "done")
+    assert agent.log == ["stream_closed"]
+    assert len(agent.stub.reads) == 1
+    assert _ended_lines(caplog) == [("done", None)]
+
+
+@pytest.mark.parametrize("stop", ["cancel", "shutdown"])
+async def test_a_stop_after_an_answer_at_the_limit(make_rig, monkeypatch, caplog, stop):
+    """The files of the reply are being fetched."""
+    caplog.set_level(logging.INFO)
+    fetching = asyncio.Event()
+
+    async def held(_files) -> list:
+        fetching.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(execution_call, "read_files", held)
+    rig = await _answers_at_the_limit(make_rig, blocking_stub())
+    async with rig.client() as client:
+        session_id = await _sent(rig, client)
+        await asyncio.wait_for(fetching.wait(), 5)
+        if stop == "cancel":
+            assert _reads(await _cancel(client, session_id)) == CANCELED
+            await rig.settle()
+            assert _ended_lines(caplog) == [("canceled", None)]
+            assert rig.stub.canceled_task_ids == ["task-1"]
+        else:
+            await rig.step_path.execution.stop()
+            assert _reads(await rig.step(client, session_id, "req-1")) == WORKING
+            assert _ended_lines(caplog) == []
+            assert rig.stub.canceled_task_ids == []
+
+
+# -- a bug in the call -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("part", ["run_call", "follow"])
+async def test_an_error_no_one_expects_ends_the_step(
+    make_rig, monkeypatch, caplog, part
+):
+    caplog.set_level(logging.INFO)
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(execution_service, part, broken)
+    # The stream ends with its task at work, so the task is followed.
+    rig = await make_rig(
+        stub=streaming_stub(
+            frames=[{"statusUpdate": text_status_update()}],
+            task_payload=completed_task_payload(),
+        )
+    )
+    async with rig.client() as client:
+        session_id = await _sent(rig, client)
+        await rig.settle()
+        step = await rig.step(client, session_id, "req-1")
+        assert _reads(step) == ("failed", "agent_call_error")
+        assert "secret detail" not in str(step)
+    (line,) = [r for r in caplog.records if r.getMessage() == "step_call_ended"]
+    assert (line.code, line.error_class) == ("agent_call_error", "RuntimeError")
+    # Where the bug is, without its message.
+    assert "broken" in str(line.error_stack)
+    assert "secret detail" not in str(vars(line))
+    # The agent of a task that may go on is told.
+    assert rig.stub.canceled_task_ids == (["task-1"] if part == "follow" else [])
