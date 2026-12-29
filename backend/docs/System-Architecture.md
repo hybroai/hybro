@@ -1059,7 +1059,7 @@ registered on `events.CATALOG`. Code logs through
   (subject to `backend.log_level`), and `emit` sets `_hybro_system` on their
   records. They are the lifecycle events and the end of each step's work, which
   holds ids, the state, the error code, the duration and the class of an
-  exception, and no text or address: `startup_completed`,
+  exception, or its fields as above, and no text or address: `startup_completed`,
   `shutdown_started`, `provider_config_reloaded`,
   `provider_config_reload_failed`, `agent_registered`,
   `bundled_agent_registered`, `agent_deactivated`, `agent_reactivated`,
@@ -1087,10 +1087,10 @@ registered on `events.CATALOG`. Code logs through
   exception carries the exception fields and `error_code`; an A2A error response
   without an exception (a JSON-RPC error) carries only `error_type` and
   `error_code`.
-- `execution` reports each ended call as `step_call_ended`, a call that ended
-  before it was sent as `step_call_not_started`, one whose task it goes on
-  reading as `step_call_followed`, and an agent it could not tell of a stop as
-  `step_agent_not_told`.
+- `execution` reports each ended call as `step_call_ended`, with the exception fields
+  when the code is `agent_call_error`; a call that ended before it was sent as
+  `step_call_not_started`; one whose task it goes on reading as `step_call_followed`;
+  and an agent it could not tell of a stop as `step_agent_not_told`.
 - `main.lifespan` emits `startup_completed` once startup bindings are verified,
   with `startup_duration_ms`, `provider_state` and `config`
   (`container.startup_summary`: an allowlist of flags, numbers and enumerated
@@ -3972,12 +3972,15 @@ covers the exchanges and the following, and time that Hybro was down; the waits 
 answers do not count: a pause writes the time used so far (`used_seconds`), and the
 next answer gets what is left. While the agent has named no task,
 `orchestrator_passthrough_deadline_seconds` ends the request before that
-(`time_limit_exceeded`): Hybro could neither read nor cancel such a task. The last read
-may finish after the end time, at most 30 seconds when the agent is silent.
+(`time_limit_exceeded`): Hybro could neither read nor cancel such a task. When the
+limit's cancellation gets lost while the exchange goes on, the reply that then arrives
+counts. The last read may finish after the end time, at most 30 seconds when the agent is
+silent.
 
 | How the exchange ended | The code when following gives up |
 |---|---|
 | A reply, or a stream's end, with the task still at work | `agent_task_unfinished` |
+| A stream that Hybro left at the frame that named its task, because its limit's cancellation got lost | `agent_task_unfinished` |
 | The connection broke, or an HTTP error other than 401 | `delivery_uncertain` |
 | The agent answered with an error, or with no task | `agent_error_response` |
 | Any other exception, as a frame that cannot be parsed | `agent_call_error` |
