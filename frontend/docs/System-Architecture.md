@@ -1819,9 +1819,7 @@ source of the code, so changing it replaces a pasted one and clears a refusal
 from the previous link. Enter in the paste field continues; Shift+Enter adds
 a line. A link with no code
 is refused on the page. A machine without a browser is pointed at
-`hybro owner create`. When several administrators are listed (the deprecated
-Clerk mode), the browser cannot choose one, so the refusal names
-`hybro owner create --owner-id <id>` and the choices. An invalid or replaced
+`hybro owner create`. An invalid or replaced
 code clears the fragment, returns to the recovery screen, and shows the
 message to run `hybro status` and open the new link.
 Both pages show a warning when they are on plain HTTP and the host is not

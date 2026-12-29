@@ -92,13 +92,6 @@ def test_create_posts_the_owner_with_the_password_from_stdin(handoff):
     assert PASSWORD not in out
 
 
-def test_create_passes_the_owner_id(handoff):
-    backend = FakeBackend(201, PROFILE)
-    code, _, _ = run([*CREATE, "--owner-id", "user_2"], handoff, backend)
-    assert code == 0
-    assert backend.calls[0][2]["owner_id"] == "user_2"
-
-
 def test_reset_password_posts_the_new_password(handoff):
     backend = FakeBackend(204)
     code, out, err = run(["reset-password"], handoff, backend)
@@ -183,33 +176,11 @@ def test_reset_without_an_account_points_to_create(handoff):
     )
 
 
-def test_create_that_needs_an_owner_id_lists_the_choices(handoff):
-    backend = _refusal(
-        409,
-        "owner_id_required",
-        "Choose which administrator the owner account takes over.",
-        choices=["user_a", "user_b"],
-    )
-    code, _, err = run(CREATE, handoff, backend)
-    assert code == 1
-    assert err == (
-        "hybro owner: Choose which administrator the owner account takes over. "
-        "Run again with --owner-id and one of: user_a, user_b\n"
-    )
-
-
 def test_create_with_an_invalid_name_or_email_says_which_fields(handoff):
     backend = _refusal(422, "invalid_request", "Invalid request; check the fields.")
     code, _, err = run(CREATE, handoff, backend)
     assert code == 1
     assert "the name or the email is not valid" in err
-
-
-def test_an_invalid_create_with_an_owner_id_names_it(handoff):
-    backend = _refusal(422, "invalid_request", "Invalid request; check the fields.")
-    code, _, err = run([*CREATE, "--owner-id", "   "], handoff, backend)
-    assert code == 1
-    assert "the name, the email or the owner id is not valid" in err
 
 
 def test_other_refusals_print_the_backend_message(handoff):

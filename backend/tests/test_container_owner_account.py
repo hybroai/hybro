@@ -25,20 +25,18 @@ def _mongo() -> SimpleNamespace:
 
 
 @pytest.mark.asyncio
-async def test_create_owner_account_uses_the_configured_identity_rule():
+async def test_create_owner_account_binds_the_users_collection():
     mongo = _mongo()
-    settings = Settings(auth_mode="clerk", admin_user_ids=["user_admin"])
-
-    account = container.create_owner_account(
-        settings=settings, mongo=mongo, params=FAST_SCRYPT
-    )
+    account = container.create_owner_account(mongo=mongo, params=FAST_SCRYPT)
     profile = await account.create_owner(
         OwnerCreate(name="Ada", email="ada@example.com", password="correct horse")
     )
 
     assert isinstance(account, OwnerAccount)
-    assert profile.user_id == "user_admin"
-    assert mongo.created.insert_one.await_args.args[0]["user_id"] == "user_admin"
+    assert profile.user_id == "user_local_developer"
+    assert (
+        mongo.created.insert_one.await_args.args[0]["user_id"] == "user_local_developer"
+    )
 
 
 def test_the_account_repository_creates_its_indexes_with_the_other_owners():

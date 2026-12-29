@@ -1,8 +1,7 @@
 """The container side of ``hybro owner``; run by ``scripts/hybro``::
 
     ... | docker exec -i <container> /app/backend/.venv/bin/python \\
-        /app/backend/owner_cli.py create --name <name> --email <email> \\
-        [--owner-id <id>]
+        /app/backend/owner_cli.py create --name <name> --email <email>
     ... | docker exec -i <container> /app/backend/.venv/bin/python \\
         /app/backend/owner_cli.py reset-password
     docker exec <container> /app/backend/.venv/bin/python \\
@@ -49,12 +48,12 @@ PASSWORD_MAX = 1024
 # Enough bytes for the longest password in UTF-8 and its newline.
 LINE_LIMIT = PASSWORD_MAX * 4 + 1
 USAGE = (
-    "usage: owner_cli.py [--handoff <file>] create --name <name> --email <email> [--owner-id <id>]"
+    "usage: owner_cli.py [--handoff <file>] create --name <name> --email <email>"
     " | reset-password | setup-code\n"
     "The password is the first line of standard input.\n"
 )
 OPTIONS = {
-    "create": {"--name", "--email", "--owner-id"},
+    "create": {"--name", "--email"},
     "reset-password": set(),
     "setup-code": set(),
 }
@@ -215,7 +214,7 @@ def _detail(body: bytes) -> dict[str, Any]:
     return detail if isinstance(detail, dict) else {}
 
 
-def refusal(command: str, status: int, body: bytes, *, owner_id: bool) -> Failed:
+def refusal(command: str, status: int, body: bytes) -> Failed:
     detail = _detail(body)
     code = detail.get("code")
     message = detail.get("message")
@@ -231,13 +230,8 @@ def refusal(command: str, status: int, body: bytes, *, owner_id: bool) -> Failed
             "the backend refused the machine token; restart Hybro and try again", 2
         )
     if code == "invalid_request" and command == "create":
-        fields = (
-            "the name, the email or the owner id"
-            if owner_id
-            else "the name or the email"
-        )
         return Failed(
-            f"{fields} is not valid (an email looks like "
+            "the name or the email is not valid (an email looks like "
             "name@example.com); nothing was changed",
             1,
         )
@@ -247,12 +241,6 @@ def refusal(command: str, status: int, body: bytes, *, owner_id: bool) -> Failed
         message += " To set a new password, run: hybro owner reset-password"
     elif code == "no_account":
         message += " Create it with: hybro owner create --name <name> --email <email>"
-    elif code == "owner_id_required":
-        choices = detail.get("choices")
-        if isinstance(choices, list) and choices:
-            message += " Run again with --owner-id and one of: " + ", ".join(
-                str(choice) for choice in choices
-            )
     return Failed(message, 1)
 
 
@@ -292,7 +280,7 @@ def run(
     if command == "setup-code":
         status, body = _post(post, base_url + "/setup-code", token, {})
         if status != 200:
-            failed = refusal(command, status, body, owner_id=False)
+            failed = refusal(command, status, body)
             # Exit 1 means "the account exists, no link needed" to the script;
             # every other refusal is a code it could not get.
             if _detail(body).get("code") != "account_exists":
@@ -309,8 +297,6 @@ def run(
             "email": options["--email"],
             "password": password,
         }
-        if "--owner-id" in options:
-            payload["owner_id"] = options["--owner-id"]
         expected = 201
     else:
         path = "/owner/password"
@@ -318,7 +304,7 @@ def run(
         expected = 204
     status, body = _post(post, base_url + path, token, payload)
     if status != expected:
-        raise refusal(command, status, body, owner_id="--owner-id" in options)
+        raise refusal(command, status, body)
     if command == "create":
         email = _profile_email(body) or options["--email"]
         stdout.write(f"Created the owner account for {email}.\n")

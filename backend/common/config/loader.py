@@ -4,7 +4,7 @@ import math
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -12,7 +12,6 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    StringConstraints,
     ValidationInfo,
     field_validator,
 )
@@ -153,19 +152,6 @@ class Settings(BaseModel):
     # them so it does not register those agents a second time over the host URL.
     local_agent_discovery_excluded_ports: frozenset[int] = frozenset()
 
-    # Deprecated: Clerk sign-in is off, and the owner account signs in on every
-    # install. Still accepted so no configuration fails to load; removed in a
-    # later release. ``clerk_secret_key`` is ignored. ``auth_mode`` decides
-    # only the owner account's id (with ``admin_user_ids``) and whether the
-    # client-token requirement starts on.
-    clerk_secret_key: str = ""
-    auth_mode: Literal["mock", "clerk"] = "mock"
-    # With ``auth_mode`` "clerk": the stored identity the owner account takes
-    # over, chosen at setup when several are listed.
-    admin_user_ids: list[
-        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-    ] = Field(default_factory=list)
-
     # Inference-only credential for bundled agents; never grants user access.
     default_agent_llm_token: str = Field(default="", repr=False)
     # The per-start diagnostics handoff the image entrypoint writes; empty in a
@@ -305,7 +291,6 @@ PRIVATE_FIELDS = frozenset(
         "deepseek_api_key",
         "google_api_key",
         "gemini_api_key",
-        "clerk_secret_key",
         "default_agent_llm_token",
         "diagnostics_handoff_file",
         "machine_handoff_file",
@@ -414,8 +399,25 @@ REMOVED_FIELDS = frozenset(
         "orchestrator_canary_blocked_intent_max_age_seconds",
         "orchestrator_canary_recovery_cycle_max_age_seconds",
         "orchestrator_canary_observation_conflicts_max",
+        "auth_mode",
+        "admin_user_ids",
     }
 )
+# The same for the frontend section.
+REMOVED_FRONTEND_FIELDS = frozenset(
+    {
+        "clerk_publishable_key",
+        "clerk_sign_in_url",
+        "clerk_sign_up_url",
+        "clerk_sign_in_fallback_redirect_url",
+        "clerk_sign_up_fallback_redirect_url",
+        "enable_waitlist",
+    }
+)
+REMOVED_SECTION_FIELDS = {
+    "backend": REMOVED_FIELDS,
+    "frontend": REMOVED_FRONTEND_FIELDS,
+}
 ROUTE_FIELDS = frozenset(
     {
         "lead_ai_model",
@@ -430,13 +432,14 @@ ROUTE_FIELDS = frozenset(
 
 
 def strip_removed_fields(
-    values: dict[str, object],
+    values: dict[str, object], section: str = "backend"
 ) -> tuple[dict[str, object], tuple[str, ...]]:
     """Return the values without retired keys, and the sorted retired keys found."""
-    removed = tuple(sorted(REMOVED_FIELDS.intersection(values)))
+    retired = REMOVED_SECTION_FIELDS[section]
+    removed = tuple(sorted(retired.intersection(values)))
     if not removed:
         return values, ()
-    return {k: v for k, v in values.items() if k not in REMOVED_FIELDS}, removed
+    return {k: v for k, v in values.items() if k not in retired}, removed
 
 
 def validate_openai_base_url(value: str | None) -> str | None:
@@ -515,14 +518,6 @@ class FrontendSettings(BaseModel):
     api_base_url: str = "http://localhost:8000"
     api_prefix: str = "/api/v1"
     server_url: str = "http://localhost:3000"
-    # Deprecated and ignored: the five Clerk fields and enable_waitlist stay
-    # accepted so no configuration fails to load, and go in a later release.
-    clerk_publishable_key: str = ""
-    clerk_sign_in_url: str = "/sign-in"
-    clerk_sign_up_url: str = "/sign-up"
-    clerk_sign_in_fallback_redirect_url: str = "/"
-    clerk_sign_up_fallback_redirect_url: str = "/"
-    enable_waitlist: bool = True
     # The backend's message limit, and setTimeout's cap of 2**31 - 1 ms.
     max_message_length: int = Field(default=10000, gt=0, le=_MAX_MESSAGE_LENGTH)
     inspection_timeout_ms: int = Field(default=300000, gt=0, le=2**31 - 1)
@@ -605,7 +600,11 @@ def get_settings() -> Settings:
 
     store = RuntimeConfigStore(runtime_home(os.environ))
     document = store.load({}).config
-    removed = {*document.removed_backend_fields, *store.retired_service_keys()}
+    removed = {
+        *document.removed_backend_fields,
+        *document.removed_frontend_fields,
+        *store.retired_service_keys(),
+    }
     if removed:
         logger.emit(E.REMOVED_CONFIG_FIELDS_IGNORED, removed_fields=sorted(removed))
     if document.had_instances:

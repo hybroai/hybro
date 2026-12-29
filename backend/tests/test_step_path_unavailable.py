@@ -48,9 +48,7 @@ TOKEN_PATHS = [
 
 def make_app(*, token_required: bool = False):
     app = main.create_app()
-    clients = ClientService(
-        store_with_requirement(required=token_required), auth_mode="mock"
-    )
+    clients = ClientService(store_with_requirement(required=token_required))
     app.state.client_registry = clients
     app.state.owner_account = build_service(store=store_with_owner())
     return app, clients

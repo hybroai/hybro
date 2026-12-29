@@ -129,7 +129,7 @@ does not change.
   `GET /health` and of the diagnostics stay.
 - In the next major release. Open question: which version is the oldest
   supported upgrade.
-  - `REMOVED_FIELDS`, `strip_removed_fields`, `RETIRED_SERVICE_KEYS` and the
+  - `REMOVED_FIELDS`, `REMOVED_FRONTEND_FIELDS`, `strip_removed_fields`, `RETIRED_SERVICE_KEYS` and the
     `instances` handling, with the `google_api_key` and `gemini_api_key`
     fields
   - the one-off operator scripts
@@ -248,10 +248,10 @@ Nothing depends on an authentication mode or on how the instance was started.
    that ships the owner account and removed in a later one:
    - Clerk mode, with the five `clerk_*` frontend fields,
      `clerk_webhook_secret`, `enable_waitlist`, the Clerk library and the
-     direct `pyjwt` dependency. Its settings stay accepted until their
-     removal, so no configuration file fails to load.
-   - `mock` mode. It is treated as the built-in account, and `auth_mode`
-     becomes a retired key when Clerk mode is removed. Tests provide their own
+     direct `pyjwt` dependency. Done: its settings are retired keys, so no
+     configuration file fails to load.
+   - `mock` mode, which became the built-in account. `auth_mode` is a retired
+     key. Tests provide their own
      user in the test setup, so no production path skips authentication.
    - the `--insecure-no-auth` option, in favour of the switch
    - the code that reads the `?token=` query parameter on the event stream
@@ -265,8 +265,7 @@ Nothing depends on an authentication mode or on how the instance was started.
    release. This is an exception to the deprecation rule in "How we move":
    no install is known to run in Clerk mode, and the Panel does not work with
    it today. From that release on a Clerk token opens nothing. The Clerk
-   library leaves in the same release, because only that sign-in used it; the
-   Clerk settings stay accepted until Clerk mode is removed.
+   library leaves in the same release, because only that sign-in used it.
 
    `POST /agents/messages` is removed in this phase with no deprecation
    release, an exception to the deprecation rule in "How we move": nothing in
@@ -285,7 +284,7 @@ Nothing depends on an authentication mode or on how the instance was started.
 - **From Clerk mode.** No install is known to run in Clerk mode: the Panel
   does not work with it today. There is no separate move path, and a
   configuration with `auth_mode: clerk` gets the same account as every other
-  install. For such a configuration:
+  install. On 0.5.x, for such a configuration:
   - The new account takes over the identity listed in
     `backend.admin_user_ids`. If several are listed, the owner chooses one;
     if none is, it takes the same identity as on every other install.
@@ -293,8 +292,21 @@ Nothing depends on an authentication mode or on how the instance was started.
     before. A client that sent a Clerk token needs a client token.
   - What other users stored stays in the database, unchanged and not shown.
     Nothing is deleted or rewritten.
-- No upgrade from a released version leaves an install more open than it was.
-  A fresh install starts with the token requirement on.
+- No upgrade from a released version leaves an install more open than it was,
+  with two exceptions, which the maintainer accepted when Clerk mode was
+  removed. The first is an install that still runs 0.4.x with
+  `auth_mode: clerk` and skips 0.5.x. Its
+  database holds data, so the token requirement starts off, and its new account
+  takes the default identity and does not show the earlier chats and sessions.
+  No such install is known, and
+  [the upgrade notes](upgrading.md#an-install-with-clerk-sign-in) tell it to
+  create its owner account on 0.5.x first.
+  The second is an install that set `auth_mode: clerk` on 0.5.x, after its switch
+  was created off. It loses what Clerk mode added: the stored switch decides, so
+  no token is required until the owner turns it on. The upgrade notes tell it to
+  turn the switch on before other machines reach it again, and the warning for
+  an open listener (`--listen`) still shows.
+- A fresh install starts with the token requirement on.
 
 **Done when.**
 
@@ -310,8 +322,8 @@ Nothing depends on an authentication mode or on how the instance was started.
 - The owner account can be created only through the setup link or
   `hybro owner create`, and only while none exists.
 - An install upgraded from mock mode keeps its data, and its connected
-  clients keep working. A configuration with `auth_mode: clerk` gets an
-  owner account that takes over the listed admin's data, and it requires a
+  clients keep working. On 0.5.x a configuration with `auth_mode: clerk` gets
+  an owner account that takes over the listed admin's data, and it requires a
   client token.
 - The functional tests create the owner with `hybro owner create`.
 - An MCP client can connect from another machine with a client token, and the
@@ -321,7 +333,7 @@ Nothing depends on an authentication mode or on how the instance was started.
 
 - the five `clerk_*` frontend fields, `clerk_webhook_secret`, `enable_waitlist`
   and the direct `pyjwt` dependency (the Clerk library itself is gone):
-  retired with Clerk mode, in item 7
+  done, with Clerk mode, in item 7
 - the signed-out frontend surface: done. `/sign-in` is the owner's sign-in,
   `/sign-up` is removed and `/setup` opens from the setup link, one gate in
   the portal layout replaces the per-page check, and the account dialog calls
@@ -335,17 +347,16 @@ request and response shapes. What changes for a user: the Panel asks for
 sign-in on every install, and a fresh install asks a client for a token. A
 change to how a client connects follows the deprecation rule above.
 
-**Carried forward.** Marked as deprecated in this phase and removed in a
-later release, together, when Clerk mode is removed:
+**Carried forward, and done.** Marked as deprecated in this phase and removed
+together, in a later release:
 
 - the Clerk settings: the five `clerk_*` frontend fields, `enable_waitlist`,
-  `clerk_secret_key` and `clerk_webhook_secret` (the Clerk library is gone)
-- `mock` mode, and `auth_mode` with `admin_user_ids`, which then become
-  retired keys
-- `--insecure-no-auth`, which does nothing, with `HYBRO_INSECURE_NO_AUTH` and
+  `clerk_secret_key` and `clerk_webhook_secret`, now retired keys
+- `auth_mode` with `admin_user_ids`, now retired keys, and with them the choice
+  of an owner id during setup and in `hybro owner create`
+- `--insecure-no-auth`, which did nothing, with `HYBRO_INSECURE_NO_AUTH` and
   the `insecure_no_auth` field in `runtime.json`
-- the rename of `ClerkUser`, the type every route receives
-- the `pyjwt` dependency, which nothing imports
+- the `pyjwt` dependency, which nothing imported
 
 The `?token=` handling on the event stream routes is already gone.
 
@@ -904,7 +915,7 @@ against a scripted A2A agent.
   the Redis fields of `GET /health` are always `false`, and a Redis that is down
   no longer makes it answer 503. `hybro doctor` has no Redis, recovery and canary
   lines. The other settings that lost their effect are in
-  [Deprecated settings](configuration.md#deprecated-settings) and in the rows
+  [Removed settings](configuration.md#removed-settings) and in the rows
   that say so.
 - An agent's call count no longer includes calls that a cancel, a close or an
   expired question ended, or that a start finds without a task id.

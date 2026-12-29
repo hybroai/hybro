@@ -17,7 +17,7 @@ from api_gateway.errors import settings_request_error_handler
 from api_gateway.owner_session import get_current_user
 from api_gateway.routes.settings_routes import router
 from common.auth import ClerkUser
-from common.config.loader import REMOVED_FIELDS, Settings
+from common.config.loader import REMOVED_SECTION_FIELDS, Settings
 from common.config.runtime_config import (
     ApiKeyCredential,
     RuntimeConfig,
@@ -77,7 +77,7 @@ async def harness(tmp_path):
     await harness.aclose()
 
 
-async def test_mock_mode_reads_the_settings(harness):
+async def test_the_signed_in_owner_reads_the_settings(harness):
     response = await harness.http.get("/settings")
     assert response.status_code == 200, response.text
     body = response.json()
@@ -430,7 +430,7 @@ async def test_other_sections_and_auth_are_untouched(harness):
     )
     harness.store.update_config(["image_size"], "auto")
     harness.store.update_config(["backend", "mongodb_url"], "mongodb://db:27017/x")
-    harness.store.update_config(["frontend", "clerk_sign_in_url"], "/in")
+    harness.store.update_config(["frontend", "server_url"], "http://localhost:9")
     harness.store.ensure_service_credentials()
     auth = (harness.store.home / "auth.json").read_bytes()
     before = harness.store.read_config()
@@ -448,7 +448,10 @@ async def test_other_sections_and_auth_are_untouched(harness):
         "mongodb_url": "mongodb://db:27017/x",
         "log_level": "DEBUG",
     }
-    assert after.frontend == {"clerk_sign_in_url": "/in", "max_message_length": 9}
+    assert after.frontend == {
+        "server_url": "http://localhost:9",
+        "max_message_length": 9,
+    }
     assert (harness.store.home / "auth.json").read_bytes() == auth
 
 
@@ -464,7 +467,11 @@ async def test_retired_keys_and_instances_are_dropped_on_save(harness):
     assert response.json()["settings"]["notices"] == []
 
 
-RETIRED_KEYS = [f"backend.{name}" for name in sorted(REMOVED_FIELDS)]
+RETIRED_KEYS = [
+    f"{section}.{name}"
+    for section, names in REMOVED_SECTION_FIELDS.items()
+    for name in sorted(names)
+]
 
 
 async def test_a_retired_key_is_not_in_the_view(harness):

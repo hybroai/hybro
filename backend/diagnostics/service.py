@@ -209,7 +209,6 @@ class DiagnosticsService:
         repository: DiagnosticsMongoRepository,
         ring: RingBufferSink | None,
         token: str,
-        auth_mode: str,
         version: str,
         instance_id: str,
         environment: str,
@@ -226,7 +225,8 @@ class DiagnosticsService:
             "version": version,
             "instance_id": instance_id,
             "environment": environment,
-            "auth_mode": auth_mode,
+            # The owner account signs in on every install.
+            "auth_mode": "account",
             "log_format": log_format,
         }
         # Read per snapshot: the Settings API changes the level live.

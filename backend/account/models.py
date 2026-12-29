@@ -34,9 +34,6 @@ Email = Annotated[
 NewPassword = Annotated[SecretStr, Field(min_length=8, max_length=1024)]
 GivenPassword = Annotated[SecretStr, Field(min_length=1, max_length=1024)]
 SetupCodeValue = Annotated[SecretStr, Field(min_length=1, max_length=200)]
-OwnerId = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
-]
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,9 +114,6 @@ class SetupRequest(BaseModel):
     name: Name
     email: Email
     password: NewPassword
-    # Needed only when ``backend.auth_mode`` is ``clerk`` and
-    # ``backend.admin_user_ids`` lists several ids.
-    owner_id: OwnerId | None = None
 
 
 class SignInRequest(BaseModel):
@@ -153,7 +147,6 @@ class OwnerCreate(BaseModel):
     name: Name
     email: Email
     password: NewPassword
-    owner_id: OwnerId | None = None
 
 
 class PasswordReset(BaseModel):

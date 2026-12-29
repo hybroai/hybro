@@ -17,6 +17,17 @@ upgrade, going back to 0.4.10, and the 0.3 migration.
   After the upgrade, a chat that was not finished takes no new message in the browser,
   and a session's request that was not finished shows as failed.
 
+**Before you upgrade an install with `"auth_mode": "clerk"`** in `~/.hybro/config.json`,
+read [An install with Clerk sign-in](#an-install-with-clerk-sign-in). It has its own order
+of steps; a plain `hybro upgrade` can leave Hybro open and your chats out of sight.
+
+**Before you upgrade, take `--insecure-no-auth` out** of your startup scripts, aliases
+and service files. The release after 0.5.2 no longer has the option, and Hybro does not
+start with it: `hybro` stops with `unknown option` (exit status 2) and starts nothing.
+A Hybro that is already running keeps running, and `hybro upgrade` works. 0.4.10 needed
+the option for an address that other machines reach without sign-in, so on 0.4.10 take it
+out right before the upgrade. Now such an address (`--listen`) needs no flag.
+
 ```bash
 hybro upgrade --check       # report; exits non-zero when a newer release exists
 hybro upgrade
@@ -39,11 +50,10 @@ changes these for every install:
 - Connected clients (MCP clients and scripts on the Client API) are refused
   with 503 `no_account` until the account exists.
 - Clerk sign-in and the `?token=` query parameter on the event stream stop
-  working; a Clerk token opens nothing. The Clerk settings are still accepted
-  and ignored; see
-  [configuration.md](configuration.md#deprecated-settings).
-- A public listener (`--listen`) needs no flag. `--insecure-no-auth` is
-  deprecated: it prints a notice and changes nothing.
+  working; a Clerk token opens nothing. See
+  [An install with Clerk sign-in](#an-install-with-clerk-sign-in).
+- A public listener (`--listen`) needs no flag. Take `--insecure-no-auth` out before
+  the upgrade; see [Upgrading](#upgrading).
 - Behind a reverse proxy, set `backend.proxy_hops` so the sign-in cookie is
   marked secure and the sign-in delay counts the browser's address. The proxy
   keeps the `Host` header, or, with `backend.proxy_hops` set, sends an IP
@@ -102,6 +112,48 @@ good, so such an agent can be selected again. To stop calls to one, set it to
 frame, also when that page is yours or belongs to an editor's preview. Open Hybro
 in a browser tab instead.
 
+### An install with Clerk sign-in
+
+This concerns you only if `~/.hybro/config.json` has `"auth_mode": "clerk"`. The
+release after 0.5.2 no longer reads that setting or `admin_user_ids`: the files still
+load, a warning names the settings, and the next save drops them. The first start also
+takes the Clerk secrets out of `auth.json`. To be able to go back to 0.4.10 with Clerk
+sign-in, copy both `config.json` and `auth.json` first, and keep the copy private.
+
+**If you still run 0.4.x, upgrade to 0.5.2 first**, not with `hybro upgrade`, which
+installs the newest release:
+
+1. Install the 0.5.2 command: `npm install -g @hybroai/cli@0.5.2`, or put
+   `https://github.com/hybroai/hybro/releases/download/v0.5.2/hybro` in place of your
+   `hybro` file and make it executable (`chmod 755`).
+2. `hybro stop`. If `backend.admin_user_ids` in `config.json` is empty or missing, put
+   your Clerk user id in it: without it, the new account does not show your chats. Then
+   `hybro start`, with your `--port` and `--listen` if you used them.
+3. Create the owner account there, with the setup link or with `hybro owner create`. It
+   takes over the administrator in `admin_user_ids`; with several, choose one with
+   `--owner-id`.
+4. `hybro upgrade`. The account keeps that administrator's chats.
+
+If you skip 0.5.2, the new owner account does not show the chats from before, and
+clients need no token: anyone who can reach the port can send work to your agents. Turn
+on **Require a client token** on the **Clients** page at once. The same holds after the
+migration of a 0.3 install in Clerk mode, which cannot go to 0.5.2 first.
+
+**If you already run 0.5.x in Clerk mode**, upgrade in this order. Clerk mode always
+required a client token, also when the switch **Require a client token** is stored as off,
+which its **Clients** page does not show. After the upgrade only the switch counts:
+
+1. If there is no owner account yet, create it, as in steps 2 and 3 above.
+2. `hybro stop`. If a reverse proxy leads to Hybro, stop the proxy too.
+3. `hybro upgrade`, then `hybro start` with your `--port` but without `--listen`, so that
+   only this machine reaches Hybro. Until the next step, a program on it may need no token.
+4. On the **Clients** page, turn on **Require a client token** if it is off.
+5. `hybro stop`, then `hybro start` with your `--port` and `--listen`. Start the proxy again.
+
+If you upgraded in another way, look at the switch at once. While it is off,
+`hybro status` and the log of each start warn about it, but only on an install that was
+started with `--listen`, not on one that only a reverse proxy opens.
+
 ## Going back to 0.4.10
 
 The sessions you see in Hybro stay. The first start of 0.5.1 or later deletes the old
@@ -121,8 +173,9 @@ If you need a way back, before the upgrade run `hybro stop`,
 [back up the `hybro-data` volume](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes)
 and copy `~/.hybro/config.json`. With `mongodb_url` set, back up that database too.
 Then run `hybro upgrade` and `hybro start`, with your `--port` and `--listen` if you
-used them. To go back, after step 1 below remove the stopped `hybro` container and
-restore the backup into an empty `hybro-data` volume, and with `mongodb_url` set that
+used them; with Clerk sign-in, follow
+[its own steps](#an-install-with-clerk-sign-in) instead. To go back, after step 1 below
+remove the stopped `hybro` container and restore the backup into an empty `hybro-data` volume, and with `mongodb_url` set that
 database too. Then go on with step 2. Everything done after the backup is lost. With a
 backup made on 0.5.0, room chat has no memory of earlier turns.
 
@@ -135,14 +188,20 @@ be answered. To run it:
    Otherwise take out `provider`, `models` and any setting you added since 0.4.x, and
    set up the provider again in **Settings** after step 4. 0.4.10 does not start with a
    setting or a model it does not know.
+
+   If you used Clerk sign-in, put back the copies of `config.json` and `auth.json` that you
+   made before the upgrade, also when they are from 0.5.x, and then take the same things out
+   of `config.json`. Check that it still has `"auth_mode": "clerk"`: without that, 0.4.10
+   has no sign-in.
 3. Install the 0.4.10 command: `npm install -g @hybroai/cli@0.4.10`, or put
    `https://github.com/hybroai/hybro/releases/download/v0.4.10/hybro` in place of
    your `hybro` file and make it executable (`chmod 755`).
 4. `hybro start`, with your `--port` and `--listen` if you used them.
 
-A message sent again on the other version may run again. Unless you used Clerk, 0.4.10
-has no sign-in and refuses a `--listen` address that other machines reach unless you
-add `--insecure-no-auth`; anyone who reaches the port then controls Hybro.
+A message sent again on the other version may run again. Unless its
+`config.json` has Clerk mode, which a save on a newer release drops, 0.4.10 has no
+sign-in and refuses a `--listen` address that other machines reach unless you add
+`--insecure-no-auth`; anyone who reaches the port then controls Hybro.
 
 ## Upgrading from 0.3
 

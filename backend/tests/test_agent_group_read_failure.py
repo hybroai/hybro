@@ -90,7 +90,7 @@ async def client(app, collection, monkeypatch, make_api_gateway_deps):
     for name, value in (
         (
             "client_registry",
-            ClientService(store_with_requirement(required=False), auth_mode="mock"),
+            ClientService(store_with_requirement(required=False)),
         ),
         ("owner_account", build_service(store=store_with_owner())),
     ):

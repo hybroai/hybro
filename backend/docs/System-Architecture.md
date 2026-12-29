@@ -410,9 +410,8 @@ the outermost middleware after the request log and the path check (see
 422 body is a fixed message, because FastAPI's default repeats the rejected
 input and these bodies carry passwords and setup codes.
 
-Every frontend-facing route needs the owner's sign-in, in every
-`backend.auth_mode`; a bearer token, a Clerk token and the `?token=` query
-parameter open nothing. The Client API uses client tokens instead. Before the
+Every frontend-facing route needs the owner's sign-in; a bearer token and the
+`?token=` query parameter open nothing. The Client API uses client tokens instead. Before the
 owner account exists the owner routes answer 401 and the Client API 401
 `client_token_required` while a token is required, else 503 `no_account`. No production path installs a dependency override; the test
 `app` fixture installs its own user.
@@ -1093,7 +1092,7 @@ registered on `events.CATALOG`. Code logs through
   reading as `step_call_followed`, and an agent it could not tell of a stop as
   `step_agent_not_told`.
 - `main.lifespan` emits `startup_completed` once startup bindings are verified,
-  with `startup_duration_ms`, `provider_state`, `auth_mode` and `config`
+  with `startup_duration_ms`, `provider_state` and `config`
   (`container.startup_summary`: an allowlist of flags, numbers and enumerated
   names such as `log_level` and `bundled_agents_configured`, never a
   URL, path, key or id). `container.shutdown_runtime` emits `shutdown_started`
@@ -1327,11 +1326,9 @@ Behaviour:
 
 - **Owner id.** The record takes `user_local_developer`
   (`account.models.OWNER_USER_ID`), the id the stored rooms, sessions and
-  agents of an install already carry, so nothing stored is rewritten. Only
-  when the deprecated `backend.auth_mode` is `clerk` and
-  `backend.admin_user_ids` is not empty does it take one of those ids: the only one, or the one the request
-  names in `owner_id` when several are listed (`OwnerIdRequired` otherwise,
-  with the choices). A unique partial index on `users.role` allows one owner,
+  agents of an install already carry, so nothing stored is rewritten. An
+  account that 0.5.x created in Clerk mode may have another id; the stored
+  record decides, and it keeps that id. A unique partial index on `users.role` allows one owner,
   so two creations at the same moment cannot both succeed.
 - **Password.** `account.passwords` uses `hashlib.scrypt` (`n=2**15`, `r=8`,
   `p=3`, a 16-byte salt, a 32-byte key). `maxmem` is passed explicitly,
@@ -1363,8 +1360,7 @@ Behaviour:
   and a password reset deletes all of them.
 - **Setup code.** `issue_setup_code` stores the SHA-256 of a new random code
   under one fixed key, so a newer code replaces the older one. Setup accepts a
-  code for 24 hours and uses it up with one delete, so it works once. A
-  request that must still name `owner_id` does not use the code up.
+  code for 24 hours and uses it up with one delete, so it works once.
 - **Attempt limit.** `account.attempts.AttemptLimiter` keeps counts in this
   process's memory, per account (the submitted email) and per client address
   for sign-in, per address for setup, and per account for a password change.
@@ -1649,13 +1645,9 @@ owner changes without a restart. `container.seed_token_requirement` creates it
 during startup, before the app serves, with an insert that never overwrites
 (`$setOnInsert`): on when no document exists in `users`, `rooms` or
 `sessions` (a fresh install), off with `started_off` true when one does (an
-install upgraded with data), and always on with the deprecated
-`backend.auth_mode="clerk"`. A switch set earlier is kept. With `clerk` a
-token is always required, and the switch reads as on, whatever was stored.
-`token_required()`
+install upgraded with data). A switch set earlier is kept. `token_required()`
 reads it on every Client API request and is true when the document is
-missing, so a deleted switch fails closed. When the switch is off (never with
-`clerk`) and the
+missing, so a deleted switch fails closed. When the switch is off and the
 runtime record says the listener is public (`InstanceSettings.listen()`), the
 backend logs `client_token_not_required_on_public_listener` once at startup.
 
@@ -1674,7 +1666,7 @@ re-check (`ClientRegistry.is_current`, or for "No token" the switch).
 
 - An `Authorization` header that is not `Bearer` and a current client token is
   401 `unknown_client_token` with `WWW-Authenticate: Bearer`, whatever the
-  requirement; a leftover Clerk or other header is refused, not ignored.
+  requirement; a leftover header of another kind is refused, not ignored.
 - No header and a token required: 401 `client_token_required`.
 - No header and an `Origin` that does not name Hybro's own address (the rule
   of [Requests from other websites](#requests-from-other-websites)): 403
@@ -1714,7 +1706,7 @@ reach them.
 | `POST /clients/{client_id}/rotate` | A new token, returned once. 409 `client_revoked`. |
 | `POST /clients/{client_id}/revoke` | Revokes it. |
 | `GET /clients/token-requirement` | The switch: `required`, `started_off`, `updated_at`. |
-| `PUT /clients/token-requirement` | Sets it (`required`, a strict boolean); returns the switch. 409 `token_required_by_auth_mode` for `false` with `backend.auth_mode="clerk"`. |
+| `PUT /clients/token-requirement` | Sets it (`required`, a strict boolean); returns the switch. |
 
 An unknown id is 404 `client_not_found`. Rename, rotate and
 revoke of a managed client are 409 `client_managed` ("This client is
@@ -2085,15 +2077,16 @@ start. `provider` and `models` are set together or not at all; a missing
 Model access and setup), and the UI points to Settings, Model provider. Model
 routes and credentials are not backend JSON fields: setting a route field
 (`loader.ROUTE_FIELDS`) or a credential (`loader.PRIVATE_FIELDS`) is rejected
-with a pointer to Settings and `auth.json`. Keys in `loader.REMOVED_FIELDS` are
-accepted on read, dropped, named in one startup warning, and not written back on
-the next save. The 0.3 `instances` block (host ports) follows the same rule:
+with a pointer to Settings and `auth.json`. Retired keys of both sections
+(`loader.REMOVED_SECTION_FIELDS`: `REMOVED_FIELDS` for `backend`,
+`REMOVED_FRONTEND_FIELDS` for `frontend`) are accepted on read, dropped, named in
+one startup warning, and not written back on the next save. The 0.3 `instances` block (host ports) follows the same rule:
 `RuntimeConfig` drops it on load (`had_instances`), `get_settings` warns that
 ports are now `hybro start --port`, and the next save omits it. `frontend.mcp_url`
 is rejected, because MCP is always `{origin}/mcp`. `auth.json` service keys
 follow the same rule through `runtime_store.RETIRED_SERVICE_KEYS`
 (`mongodb_password`, `webhook_signing_key`, `default_agent_registrar_token`,
-`redis_url`). In the image the entrypoint rewrites `auth.json` before the backend
+`redis_url`, `clerk_secret_key`, `clerk_webhook_secret`). In the image the entrypoint rewrites `auth.json` before the backend
 reads it, so the entrypoint prints that warning.
 Credentials stay in `auth.json`; its `services` mapping holds scoped service
 secrets separately from Provider credentials. Setup edits and OAuth rotations
@@ -2109,8 +2102,8 @@ image (`HYBRO_CONTAINER` unset), the loader keeps host defaults and points
 `bundled_agents_manifest` at the repository's `default_agents/agents.yaml`.
 
 The raw-environment gate allows only configuration and entrypoint boundaries.
-The allowlisted script-to-container transport is `HYBRO_LISTEN`,
-`HYBRO_PUBLIC_PORT`, and `HYBRO_INSECURE_NO_AUTH`; `HYBRO_NO_UPDATE_CHECK` is a
+The allowlisted script-to-container transport is `HYBRO_LISTEN` and
+`HYBRO_PUBLIC_PORT`; `HYBRO_NO_UPDATE_CHECK` is a
 host-side switch of the script and never reaches the container.
 
 ### Single image
@@ -2151,15 +2144,13 @@ and re-execs itself with `setpriv`. The user phase loads and validates
 `config.json` (a missing file is unconfigured; an unresolvable credential still
 boots into `credential_invalid`), generates missing internal credentials, and
 reads the transport variables `HYBRO_LISTEN` (`loopback` or `public`; missing
-means `public`), `HYBRO_PUBLIC_PORT`, and `HYBRO_INSECURE_NO_AUTH`. A public listener needs no
+means `public`) and `HYBRO_PUBLIC_PORT`. A public listener needs no
 flag; the entrypoint prints one routine line for it, saying that the Panel
 needs the owner's sign-in and that the client-token requirement is set on
 the Clients page (the backend, which reads it, warns when it is off). With
 `backend.proxy_hops` above 0 on a public listener it also prints a `WARNING`
 line: anything that reaches the port around the proxy can forge the forwarded
-headers.
-`HYBRO_INSECURE_NO_AUTH` (deprecated `--insecure-no-auth`) changes nothing and
-is only recorded in `runtime.json` until its removal. It then writes each program's
+headers. It then writes each program's
 command and scoped environment to a private file under `/tmp/hybro/programs`,
 writes the Caddyfile and supervisor configuration, writes the two per-start
 handoff files (`/tmp/hybro/diagnostics.json` and `/tmp/hybro/machine.json`,
@@ -2176,7 +2167,7 @@ supervisord logs neither CRIT notice. Each program's environment:
 - frontend: `api_base_url` empty (same origin), `server_url`
   `http://localhost:<public port>` on loopback or `frontend.server_url` on a
   public listener, and on loopback too when `backend.proxy_hops` is above 0
-  and `frontend.server_url` is set; no Clerk secret, which nothing reads. The browser derives the MCP URL as
+  and `frontend.server_url` is set. The browser derives the MCP URL as
   `{origin}/mcp`;
 - backend: `HYBRO_FRONTEND_ORIGINS` (`http://localhost:<port>` and
   `http://127.0.0.1:<port>` on loopback, plus `frontend.server_url` when
@@ -2312,7 +2303,7 @@ a forced reconfig from data whose replica set names `mongo:27017`.
 helper. `main()` matches it before the root branch, so it never runs the root
 or user phase and never starts a second supervisord, even when the services run
 as root. It reads `/tmp/hybro/runtime.json`, which the user phase writes on
-every start (mode 0600: `listen`, `public_port`, `insecure_no_auth`,
+every start (mode 0600: `listen`, `public_port`,
 `embedded_mongo`, and `services_revision`, the `restart_revision` of the
 configuration the programs were projected from). It then runs `plan_runtime`,
 the same validation and projection the user phase uses; `--check` reads the
@@ -2372,8 +2363,7 @@ updates and the release workflow compares with the tag.
 - **Start.** Docker check, 0.3 layout check, flag validation, image, then
   `docker run -d` with the volume at `/data`, `HYBRO_HOME` (created 0700 first)
   at `/var/lib/hybro/runtime`, the published port (below), `HYBRO_LISTEN`,
-  `HYBRO_PUBLIC_PORT`, optional `HYBRO_INSECURE_NO_AUTH=1` (the deprecated
-  `--insecure-no-auth`, which prints one notice and changes nothing),
+  `HYBRO_PUBLIC_PORT`,
   `--add-host host.docker.internal:host-gateway`, `--stop-timeout 60`, and
   `-p 127.0.0.1:1455:1455` for the OAuth callback. When 1455 is taken, it runs
   again without it and the ChatGPT login uses the paste flow. A stopped
@@ -2405,8 +2395,7 @@ Start options are flags only.
   installed file, or installed with `npm install -g @hybroai/cli@<version>`;
   the new script then continues with `upgrade --continue`. It pulls its image,
   migrates 0.3 data when found, and re-runs a running container on the new
-  image with the port from `docker port` and `HYBRO_LISTEN` and
-  `HYBRO_INSECURE_NO_AUTH` from `docker inspect`; a loopback container that was
+  image with the port from `docker port` and `HYBRO_LISTEN` from `docker inspect`; a loopback container that was
   published on one address comes back on both. In a checkout, `upgrade` only migrates.
 - **Doctor.** `hybro doctor` runs `/app/backend/diagnostics_cli.py` with the
   image's Python inside the running container (`docker exec`), after checking
@@ -2443,8 +2432,8 @@ Start options are flags only.
   entrypoint, supervisord), drops `frontend`, `mongod` and `agent-*` lines and
   counts both per program in the manifest; a kept line that is not a JSON
   object goes through `sanitize_text`. The token is in no file of the bundle.
-- **Owner.** `hybro owner create --name <name> --email <email> [--owner-id
-  <id>]` and `hybro owner reset-password` check the flags (a usage error
+- **Owner.** `hybro owner create --name <name> --email <email>`
+  and `hybro owner reset-password` check the flags (a usage error
   exits 2 before Docker is used), that the container is running and that it
   has `/app/backend/owner_cli.py` (else exit 2: not running, or an older
   image), and then read the password: on a terminal it is asked twice with
@@ -2462,8 +2451,8 @@ Start options are flags only.
   POSTs to `/machine/owner` or
   `/machine/owner/password` with `X-Hybro-Machine-Token`, a 30 s timeout and
   no proxy. It prints the backend's fixed refusal text with a next step
-  (`reset-password` after `account_exists`, `create` after `no_account`, the
-  choices and `--owner-id` after `owner_id_required`) and never the password
+  (`reset-password` after `account_exists`, `create` after `no_account`)
+  and never the password
   or the token. Exit status 0 done, 1 refused with nothing changed, 2 could
   not run or the outcome is unknown (handoff file missing, backend
   unreachable, machine token refused, a 5xx or unexpected answer, no answer
@@ -2706,7 +2695,7 @@ Routes under `{api_prefix}/auth`:
 | Route | Credential | Does |
 |---|---|---|
 | `GET /status` | none | `{account_exists, owner}`; `owner` is set only for a request that carries a valid sign-in. |
-| `POST /setup` | the setup code in the body | Creates the owner (`code`, `name`, `email`, `password`, optional `owner_id`) and signs in; answers as `POST /sign-in` does. 409 `account_exists`, 403 `invalid_setup_code`, 409 `owner_id_required` with `choices`. |
+| `POST /setup` | the setup code in the body | Creates the owner (`code`, `name`, `email`, `password`) and signs in; answers as `POST /sign-in` does. 409 `account_exists`, 403 `invalid_setup_code`. |
 | `POST /sign-in` | email and password | Sets the cookie and returns the owner with `browser_token`, under `Cache-Control: no-store`. 401 `invalid_credentials`; 429 `too_many_attempts` when 256 password checks are already waiting, as for setup and a password change. |
 | `POST /sign-out` | the sign-in, if any | Ends that browser's session and clears the cookie. Always 204. |
 | `PATCH /profile` | the sign-in | Changes the name and the email. |
@@ -2742,7 +2731,7 @@ Routes under `{api_prefix}/machine`, for the `hybro` command:
 | Route | Does |
 |---|---|
 | `POST /setup-code` | Issues a setup code (`code`, `expires_at`). 409 `account_exists`. |
-| `POST /owner` | Creates the owner (`name`, `email`, `password`, optional `owner_id`). 201; 409 `account_exists` or `owner_id_required`. |
+| `POST /owner` | Creates the owner (`name`, `email`, `password`). 201; 409 `account_exists`. |
 | `POST /owner/password` | Sets a new password and signs out every browser. 204; 409 `no_account`. |
 | `POST /clients` | Creates a client (`name`). 201 with its token, returned once. |
 | `GET /clients/token-requirement` | The token requirement switch, read only. 503 `token_requirement_unavailable` while it is missing. |
@@ -2867,8 +2856,8 @@ the owner's sign-in, else 401 `not_signed_in`; a missing
 
 | Route | Behavior |
 |---|---|
-| `GET ""` | `SettingsView`: `revision`, `config_error`, top-level `restart_pending`, `restart` status, `groups`, `fields` (registry spec with `depends_on`, the switch that must be on for the field to matter, `default`, effective `value`, `source`, per-field `restart_pending`), `notices` (`removed_fields`, `instances_ignored`, `unlisted_fields`, names only), and `system` (version, `image` or `checkout`, port, listen mode, auth mode (always `account`, the built-in owner account; `mock` and `clerk` stay in the type until Clerk mode is removed), MCP availability (true in the image, which serves MCP on every listener; null in a checkout), a generic config location). |
-| `PUT ""` | `SettingsUpdate` `{revision, values}`, registry keys only, `null` removes a key. A retired key (`REMOVED_FIELDS`) is dropped, so a form an older release rendered still saves, unless `config.json` itself held a retired key: that key counted in the old form's revision, so the form is stale (409). A body of retired keys only changes nothing. Returns `SettingsSaved` `{changed, restart_required, settings}`. |
+| `GET ""` | `SettingsView`: `revision`, `config_error`, top-level `restart_pending`, `restart` status, `groups`, `fields` (registry spec with `depends_on`, the switch that must be on for the field to matter, `default`, effective `value`, `source`, per-field `restart_pending`), `notices` (`removed_fields`, `instances_ignored`, `unlisted_fields`, names only), and `system` (version, `image` or `checkout`, port, listen mode, auth mode (always `account`, the built-in owner account), MCP availability (true in the image, which serves MCP on every listener; null in a checkout), a generic config location). |
+| `PUT ""` | `SettingsUpdate` `{revision, values}`, registry keys only, `null` removes a key. A retired key (`REMOVED_SECTION_FIELDS`) is dropped, so a form an older release rendered still saves, unless `config.json` itself held a retired key: that key counted in the old form's revision, so the form is stale (409). A body of retired keys only changes nothing. Returns `SettingsSaved` `{changed, restart_required, settings}`. |
 | `POST "/restart"` | 202 `RestartAccepted` `{restart}`; the helper is launched in a background task after the response. |
 
 Read: every `GET` reads `config.json` again and compares it with what is

@@ -19,11 +19,10 @@ from client.protocols import (
     ClientNotFound,
     ClientRegistry,
     ClientRevoked,
-    TokenRequirementLocked,
     TokenRequirementUnset,
     token_digest,
 )
-from tests.fakes.client import MemoryClientStore, store_with_requirement
+from tests.fakes.client import MemoryClientStore
 
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 
@@ -36,10 +35,10 @@ class Clock:
         return self.now
 
 
-def make(auth_mode="mock"):
+def make():
     store = MemoryClientStore()
     clock = Clock()
-    return ClientService(store, auth_mode=auth_mode, now=clock), store, clock
+    return ClientService(store, now=clock), store, clock
 
 
 def test_service_satisfies_the_registry_port():
@@ -167,19 +166,9 @@ async def test_identities_include_no_token_and_skip_unknown_ids():
     assert "gone" not in found
 
 
-@pytest.mark.parametrize(
-    ("mode", "existing", "required"),
-    [
-        ("mock", False, True),
-        ("mock", True, False),
-        ("clerk", False, True),
-        ("clerk", True, True),
-    ],
-)
-async def test_the_seed_is_on_for_a_fresh_install_and_in_clerk_mode(
-    mode, existing, required
-):
-    service, _, _ = make(auth_mode=mode)
+@pytest.mark.parametrize(("existing", "required"), [(False, True), (True, False)])
+async def test_the_seed_is_on_for_a_fresh_install_only(existing, required):
+    service, _, _ = make()
 
     seeded = await service.seed_token_requirement(existing_install=existing)
 
@@ -213,20 +202,6 @@ async def test_the_owner_changes_the_switch_and_keeps_how_it_started():
     assert on.started_off is True
     assert on.updated_at == NOW + timedelta(minutes=5)
     assert await service.token_required() is True
-
-
-async def test_clerk_mode_always_requires_a_token_whatever_was_stored():
-    # Seeded off in mock mode, then started with clerk: the stored off stays,
-    # and Clerk mode must not become more open than it was.
-    store = store_with_requirement(required=False)
-    service = ClientService(store, auth_mode="clerk", now=Clock())
-
-    assert await service.token_required() is True
-    assert (await service.token_requirement()).required is True
-    with pytest.raises(TokenRequirementLocked):
-        await service.set_token_required(False)
-    assert store.requirement.required is False
-    assert (await service.set_token_required(True)).required is True
 
 
 async def test_an_unseeded_switch_requires_a_token_and_cannot_be_changed():
@@ -323,7 +298,7 @@ class CountingStore(MemoryClientStore):
 
 async def test_is_current_holds_while_the_token_digest_is_the_stored_one():
     store = CountingStore()
-    service = ClientService(store, auth_mode="mock", now=Clock())
+    service = ClientService(store, now=Clock())
     created = await service.create("CI bot")
     digest = token_digest(created.token)
     writes = store.writes
@@ -502,7 +477,7 @@ async def test_the_managed_client_is_created_once():
 async def test_a_lost_insert_keeps_the_stored_managed_client():
     winner = managed_record(created_at=NOW - timedelta(days=1))
     store = _RacingStore(winner)
-    service = ClientService(store, auth_mode="mock", now=Clock())
+    service = ClientService(store, now=Clock())
 
     assert await service.ensure_managed_client() == "kept"
     assert store.records[MANAGED_ID] == winner

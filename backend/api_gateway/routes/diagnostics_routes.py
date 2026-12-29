@@ -2,9 +2,8 @@
 
 ``hybro doctor`` authenticates with the per-start token in the
 ``X-Hybro-Diagnostics-Token`` header. The header is read from the request, not
-declared, so the schema does not advertise it; it is not ``Authorization``, so
-Clerk verification never sees it. Everyone else needs a signed-in user who may
-read diagnostics (an administrator, or anyone in mock mode).
+declared, so the schema does not advertise it. Everyone else needs the owner's
+sign-in.
 """
 
 from __future__ import annotations

@@ -85,7 +85,7 @@ async def restart_services(
 
     The body is ``{}``. Requiring a JSON content type makes the browser send a
     CORS preflight, so another site cannot trigger a restart with a simple
-    POST, which mock mode would otherwise accept from any page.
+    POST.
     """
     media_type = request.headers.get("content-type", "").split(";")[0].strip()
     if media_type.lower() != "application/json":

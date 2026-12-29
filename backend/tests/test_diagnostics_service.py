@@ -130,7 +130,6 @@ def _service(
     repository: _Repository | None = None,
     ring: RingBufferSink | None = None,
     token: str = TOKEN,
-    auth_mode: str = "clerk",
     clock: _Clock | None = None,
     log_level: Callable[[], str] = lambda: "INFO",
 ) -> DiagnosticsService:
@@ -140,7 +139,6 @@ def _service(
         repository=repository or _Repository(),
         ring=ring,
         token=token,
-        auth_mode=auth_mode,
         version="0.4.4",
         instance_id="ab12cd34",
         environment="test",
@@ -178,7 +176,7 @@ async def test_snapshot_maps_every_section():
     assert snapshot.service.version == "0.4.4"
     assert snapshot.service.instance_id == "ab12cd34"
     assert snapshot.service.environment == "test"
-    assert snapshot.service.auth_mode == "clerk"
+    assert snapshot.service.auth_mode == "account"
     assert snapshot.health == _health()
     assert snapshot.provider == ProviderSection(
         state="unconfigured", last_error="config_invalid"

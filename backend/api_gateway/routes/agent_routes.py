@@ -57,7 +57,6 @@ async def register_agent(
     """Register a new agent - PROTECTED"""
     request_data = await request.json()
     agent_url = request_data.get("agent_url")
-    # we should use current user's clerk id as provider_id
     provider_id = user.user_id
 
     if not agent_url:

@@ -54,14 +54,6 @@ class BrowserNotFound(Exception):
     """No signed-in browser of the owner has this id."""
 
 
-class OwnerIdRequired(Exception):
-    """The request must name which stored identity the owner takes over."""
-
-    def __init__(self, choices: tuple[str, ...]) -> None:
-        super().__init__("owner_id is required")
-        self.choices = choices
-
-
 @runtime_checkable
 class OwnerAccount(Protocol):
     async def exists(self) -> bool: ...
@@ -127,7 +119,6 @@ __all__ = [
     "NoAccount",
     "OwnerAccount",
     "OwnerCreate",
-    "OwnerIdRequired",
     "OwnerProfile",
     "PasswordChange",
     "PasswordReset",

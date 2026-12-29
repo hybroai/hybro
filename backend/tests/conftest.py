@@ -488,7 +488,6 @@ def mock_chat_rooms():
 def mock_settings():
     """Create mock settings for tests."""
     with patch("common.config.loader.settings") as mock:
-        mock.clerk_secret_key = "test_secret_key"
         mock.mongodb_uri = "mongodb://localhost:27017"
         mock.mongodb_database = "test_db"
         mock.openai_api_key = "test_openai_key"

@@ -97,25 +97,29 @@ class RuntimeConfig(_StrictModel):
     frontend: dict[str, object] = Field(default_factory=dict)
     image_size: Literal["1024x1024", "1536x1024", "1024x1536", "auto"] = "1024x1024"
     _removed_backend_fields: tuple[str, ...] = PrivateAttr(default=())
+    _removed_frontend_fields: tuple[str, ...] = PrivateAttr(default=())
     _had_instances: bool = PrivateAttr(default=False)
 
     @model_validator(mode="wrap")
     @classmethod
-    def record_removed_backend_fields(cls, data: object, handler) -> Self:
+    def record_removed_fields(cls, data: object, handler) -> Self:
         from common.config.loader import strip_removed_fields
 
-        removed: tuple[str, ...] = ()
+        removed: dict[str, tuple[str, ...]] = {}
         had_instances = False
         if isinstance(data, Mapping):
-            if isinstance(data.get("backend"), Mapping):
-                _, removed = strip_removed_fields(dict(data["backend"]))
+            for section in ("backend", "frontend"):
+                if isinstance(data.get(section), Mapping):
+                    _, removed[section] = strip_removed_fields(
+                        dict(data[section]), section
+                    )
             # The 0.3 CLI's host ports; the 0.4 script takes --port instead.
             if "instances" in data:
                 had_instances = True
                 data = {k: v for k, v in data.items() if k != "instances"}
         config = handler(data)
-        if removed:
-            config._removed_backend_fields = removed
+        config._removed_backend_fields = removed.get("backend", ())
+        config._removed_frontend_fields = removed.get("frontend", ())
         config._had_instances = had_instances
         return config
 
@@ -123,6 +127,11 @@ class RuntimeConfig(_StrictModel):
     def removed_backend_fields(self) -> tuple[str, ...]:
         """Retired backend keys dropped while this document was validated."""
         return self._removed_backend_fields
+
+    @property
+    def removed_frontend_fields(self) -> tuple[str, ...]:
+        """Retired frontend keys dropped while this document was validated."""
+        return self._removed_frontend_fields
 
     @property
     def had_instances(self) -> bool:
@@ -141,7 +150,11 @@ class RuntimeConfig(_StrictModel):
     @field_validator("frontend")
     @classmethod
     def validate_frontend_settings(cls, value: dict[str, object]) -> dict[str, object]:
-        from common.config.loader import DERIVED_FRONTEND_FIELDS, FrontendSettings
+        from common.config.loader import (
+            DERIVED_FRONTEND_FIELDS,
+            FrontendSettings,
+            strip_removed_fields,
+        )
 
         # The browser serves MCP from its own origin; none is a user setting.
         if DERIVED_FRONTEND_FIELDS.intersection(value):
@@ -149,8 +162,9 @@ class RuntimeConfig(_StrictModel):
                 "derived_mcp_url",
                 "The MCP URL is the app's address plus /mcp; remove frontend.mcp_url",
             )
-        FrontendSettings.model_validate(value)
-        return value
+        pruned, _ = strip_removed_fields(value, "frontend")
+        FrontendSettings.model_validate(pruned)
+        return pruned
 
     @model_validator(mode="after")
     def validate_selection(self) -> Self:

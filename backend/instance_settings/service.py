@@ -22,7 +22,7 @@ from typing import Literal
 from pydantic import BaseModel, ValidationError
 
 from common.config.loader import (
-    REMOVED_FIELDS,
+    REMOVED_SECTION_FIELDS,
     BackendFieldError,
     FrontendSettings,
     Settings,
@@ -65,7 +65,11 @@ from instance_settings.restart import RestartControl
 # Shown instead of a path: the backend cannot know the host's location.
 CONFIG_LOCATION = "~/.hybro/config.json (or $HYBRO_HOME/config.json)"
 _MAX_RUNTIME_FILE_BYTES = 64 * 1024
-_RETIRED_KEYS = frozenset(f"backend.{name}" for name in REMOVED_FIELDS)
+_RETIRED_KEYS = frozenset(
+    f"{section}.{name}"
+    for section, names in REMOVED_SECTION_FIELDS.items()
+    for name in names
+)
 _NOTICE_MESSAGES = {
     "removed_fields": (
         "These retired settings are ignored and are dropped on the next save."
@@ -401,13 +405,12 @@ def _normalize(
 
 def _notices(config: RuntimeConfig) -> tuple[SettingsNotice, ...]:
     notices: list[SettingsNotice] = []
-    if config.removed_backend_fields:
-        notices.append(
-            _notice(
-                "removed_fields",
-                tuple(f"backend.{name}" for name in config.removed_backend_fields),
-            )
-        )
+    removed = (
+        *(f"backend.{name}" for name in config.removed_backend_fields),
+        *(f"frontend.{name}" for name in config.removed_frontend_fields),
+    )
+    if removed:
+        notices.append(_notice("removed_fields", removed))
     if config.had_instances:
         notices.append(_notice("instances_ignored", ()))
     # Names the strict models accepted as known fields; never their values.

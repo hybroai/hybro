@@ -33,8 +33,7 @@ restart: the Settings API restarts the services in place in the image, and
 
 `.env`, `.env.example` and `frontend/.env.local` are not required by this contract.
 The container's entrypoint supplies only scoped values to each service; the
-CLI's transport variables (`HYBRO_LISTEN`, `HYBRO_PUBLIC_PORT`,
-`HYBRO_INSECURE_NO_AUTH`) do not become another user configuration source. Secrets
+CLI's transport variables (`HYBRO_LISTEN`, `HYBRO_PUBLIC_PORT`) do not become another user configuration source. Secrets
 must never enter the browser bundle or be forwarded wholesale to Agents.
 
 On every start the container also creates a diagnostics token in
@@ -194,8 +193,7 @@ The already-implemented Agent proxy shares backend's setup-selected gateway.
 Agents retain SDKs, tools, HITL and A2A execution. Agents receive a scoped
 `HYBRO_AGENT_CONFIG` projection containing the backend proxy URL, a separate
 inference token and image size. They pass these values explicitly to their SDKs.
-The token cannot authenticate as a user; it is required even under
-mock auth. Agents never receive Provider credentials or the setup directory.
+The token cannot authenticate as a user. Agents never receive Provider credentials or the setup directory.
 See [gateway architecture](../backend/docs/System-Architecture.md#llm_gateway) for
 the supported proxy subset and limits.
 
@@ -313,19 +311,9 @@ the log is full, Hybro drops the oldest entries.
 container's log stream on the host; these are command options, not
 configuration fields.
 
-## Deprecated settings
+## Removed settings
 
-These settings are still accepted, so no configuration file fails to load, and
-are removed in a later release. The owner account is the only sign-in:
-
-| Field | Now |
-|---|---|
-| `backend.auth_mode` | Turns no sign-in on or off. It still decides two things: which identity the owner account takes when it is created (with `clerk`, an id in `backend.admin_user_ids`; otherwise `user_local_developer`), and, with `clerk`, that the Client API refuses requests without a client token. |
-| `backend.admin_user_ids` | Read only with `backend.auth_mode` set to `clerk`, as above. The admin rule is the signed-in owner. |
-| `clerk_secret_key`, `clerk_webhook_secret` (in `auth.json`) | Ignored. A Clerk token opens nothing. |
-| `frontend.clerk_*`, `frontend.enable_waitlist` | Ignored. |
-
-Settings that no longer exist do not stop a start either: Hybro ignores them,
+Settings that no longer exist do not stop a start: Hybro ignores them,
 whatever their value, and a warning names them without the value. Among them are
 those below. In `config.json` they go with the next save. In `auth.json` the image
 removes them at the start, and a checkout with the next save of the model provider:
@@ -335,10 +323,16 @@ removes them at the start, and a checkout with the next save of the model provid
 - `backend.terminal_redis_io_timeout_seconds`, `backend.dead_letter_memory_maxlen`
   and `backend.delivery_started_*`
 - `backend.orchestrator_canary_*`
+- `backend.auth_mode` and `backend.admin_user_ids`, `clerk_secret_key` and
+  `clerk_webhook_secret` in `auth.json`, `frontend.clerk_*` and
+  `frontend.enable_waitlist`. The owner account is the only sign-in, and whether a
+  client needs a token is the switch on the **Clients** page. An install that used
+  Clerk sign-in reads [the upgrade notes](upgrading.md#an-install-with-clerk-sign-in)
 
-`hybro --insecure-no-auth` is deprecated too: it prints a notice and changes
-nothing, because a public listener needs no flag. `frontend.server_url` is not
-deprecated: it names the address a public install answers to (see
+The option `hybro --insecure-no-auth` is gone too: a public listener needs no
+flag, and `hybro` refuses the option like any it does not know. See
+[the upgrade notes](upgrading.md#upgrading).
+`frontend.server_url` stays: it names the address a public install answers to (see
 [Addresses Hybro answers to](#addresses-hybro-answers-to)).
 
 Retired or expiring model IDs already saved in `config.json` (`gpt-5-mini`,

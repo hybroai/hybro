@@ -18,14 +18,19 @@ from account.protocols import (
     NoAccount,
     OwnerAccount,
     OwnerCreate,
-    OwnerIdRequired,
     PasswordChange,
     PasswordReset,
     ProfileUpdate,
     SetupRequest,
     SignInRequest,
 )
-from tests.fakes.account import Clock, MemoryAccountStore, Sleeper, build_service
+from tests.fakes.account import (
+    Clock,
+    MemoryAccountStore,
+    Sleeper,
+    build_service,
+    store_with_owner,
+)
 
 T0 = datetime(2030, 1, 1, tzinfo=UTC)
 PASSWORD = "correct horse battery"
@@ -77,46 +82,6 @@ async def test_create_owner_fails_once_an_account_exists():
 
     with pytest.raises(AccountExists):
         await service.create_owner(_create(email="other@example.com"))
-
-
-@pytest.mark.asyncio
-async def test_clerk_mode_takes_the_single_listed_admin_id():
-    service = build_service(auth_mode="clerk", admin_user_ids=frozenset({"user_abc"}))
-
-    assert (await service.create_owner(_create())).user_id == "user_abc"
-
-
-@pytest.mark.asyncio
-async def test_clerk_mode_without_a_listed_admin_takes_the_fixed_id():
-    service = build_service(auth_mode="clerk")
-
-    assert (await service.create_owner(_create())).user_id == OWNER_USER_ID
-
-
-@pytest.mark.asyncio
-async def test_clerk_mode_with_several_admins_asks_which_one():
-    service = build_service(
-        auth_mode="clerk", admin_user_ids=frozenset({"user_b", "user_a"})
-    )
-
-    with pytest.raises(OwnerIdRequired) as raised:
-        await service.create_owner(_create())
-    assert raised.value.choices == ("user_a", "user_b")
-    with pytest.raises(OwnerIdRequired):
-        await service.create_owner(_create(owner_id="user_c"))
-
-    assert (await service.create_owner(_create(owner_id="user_b"))).user_id == "user_b"
-
-
-@pytest.mark.asyncio
-async def test_mock_mode_ignores_listed_admins_and_refuses_another_id():
-    service = build_service(admin_user_ids=frozenset({"user_abc"}))
-
-    with pytest.raises(OwnerIdRequired) as raised:
-        await service.create_owner(_create(owner_id="user_abc"))
-    assert raised.value.choices == (OWNER_USER_ID,)
-
-    assert (await service.create_owner(_create())).user_id == OWNER_USER_ID
 
 
 # ---- The setup code ----
@@ -203,39 +168,6 @@ async def test_no_setup_code_is_issued_once_an_account_exists():
 
     with pytest.raises(AccountExists):
         await service.issue_setup_code()
-
-
-@pytest.mark.asyncio
-async def test_asking_which_admin_does_not_use_up_the_setup_code():
-    service = build_service(
-        auth_mode="clerk", admin_user_ids=frozenset({"user_a", "user_b"})
-    )
-    issued = await service.issue_setup_code()
-
-    with pytest.raises(OwnerIdRequired):
-        await service.setup(
-            SetupRequest(code=issued.code, **OWNER), address="a", user_agent=""
-        )
-    new = await service.setup(
-        SetupRequest(code=issued.code, owner_id="user_a", **OWNER),
-        address="a",
-        user_agent="",
-    )
-
-    assert new.owner.user_id == "user_a"
-
-
-@pytest.mark.asyncio
-async def test_the_admin_choices_are_not_shown_for_a_wrong_code():
-    service = build_service(
-        auth_mode="clerk", admin_user_ids=frozenset({"user_a", "user_b"})
-    )
-    await service.issue_setup_code()
-
-    with pytest.raises(InvalidSetupCode):
-        await service.setup(
-            SetupRequest(code="y" * 43, **OWNER), address="a", user_agent=""
-        )
 
 
 @pytest.mark.asyncio
@@ -1101,12 +1033,10 @@ async def test_a_failed_cleanup_keeps_the_first_error_and_other_browsers():
 
 @pytest.mark.asyncio
 async def test_acting_owner_is_the_owner_record_and_refuses_before_it():
-    service = build_service(
-        auth_mode="clerk", admin_user_ids=frozenset({"user_a", "user_b"})
-    )
     with pytest.raises(NoAccount):
-        await service.acting_owner()
+        await build_service().acting_owner()
 
-    await service.create_owner(_create(owner_id="user_b"))
+    # The record's id decides, also one that an earlier release gave it.
+    service = build_service(store=store_with_owner("user_b"))
     owner = await service.acting_owner()
     assert (owner.user_id, owner.name) == ("user_b", "Ada")

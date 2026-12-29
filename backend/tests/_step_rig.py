@@ -347,9 +347,7 @@ class StepRig:
         self.app = main.create_app()
         self.app.dependency_overrides[get_current_user] = lambda: LOCAL_TEST_USER
         self.app.dependency_overrides[get_optional_user] = lambda: LOCAL_TEST_USER
-        self.clients = ClientService(
-            store_with_requirement(required=token_required), auth_mode="mock"
-        )
+        self.clients = ClientService(store_with_requirement(required=token_required))
         self.app.state.client_registry = self.clients
         self.app.state.owner_account = build_service(store=store_with_owner())
         self.rules = create_policy_rules(mongo=self.mongo)

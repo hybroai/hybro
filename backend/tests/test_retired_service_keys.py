@@ -35,6 +35,8 @@ def test_mongodb_password_is_retired_not_a_service_key():
         "webhook_signing_key",
         "default_agent_registrar_token",
         "redis_url",
+        "clerk_secret_key",
+        "clerk_webhook_secret",
     }
     assert not RETIRED_SERVICE_KEYS & SERVICE_KEYS
 
@@ -149,6 +151,11 @@ def test_webhook_signing_key_is_retired_and_pruned(tmp_path):
 
 
 REDIS_URL = "redis://user:pw-PLANTED@cache:6379/0"
+RETIRED_VALUES = {
+    "redis_url": REDIS_URL,
+    "clerk_secret_key": "fixture-clerk",
+    "clerk_webhook_secret": "fixture-webhook",
+}
 
 
 def _settings_and_warnings(runtime, monkeypatch, caplog):
@@ -186,16 +193,45 @@ def test_an_old_redis_url_starts_with_one_warning_without_its_value(
     assert "PLANTED" not in str(vars(warning))
 
 
+@pytest.mark.parametrize("name", ["redis_url", "clerk_secret_key"])
 @pytest.mark.parametrize("value", [None, 6379, ["redis://cache"]])
 def test_an_invalid_retired_service_value_does_not_stop_the_start(
-    tmp_path, monkeypatch, caplog, value
+    tmp_path, monkeypatch, caplog, name, value
 ):
     runtime = configured(tmp_path)
-    _add_services(runtime, redis_url=value)
+    _add_services(runtime, **{name: value})
 
     _, [warning] = _settings_and_warnings(runtime, monkeypatch, caplog)
 
-    assert warning.removed_fields == ["redis_url"]
+    assert warning.removed_fields == [name]
+
+
+def test_the_clerk_secrets_start_with_one_warning_without_their_values(
+    tmp_path, monkeypatch, caplog
+):
+    runtime = configured(tmp_path)
+    live = runtime.ensure_service_credentials()
+    _add_services(
+        runtime, clerk_secret_key="sk-PLANTED", clerk_webhook_secret="whsec-PLANTED"
+    )
+    path = runtime.home / "config.json"
+    document = json.loads(path.read_text())
+    document["backend"] = {"auth_mode": "clerk", "admin_user_ids": ["user-PLANTED"]}
+    document["frontend"] = {"clerk_publishable_key": "pk-PLANTED"}
+    path.write_text(json.dumps(document))
+
+    _, [warning] = _settings_and_warnings(runtime, monkeypatch, caplog)
+
+    assert warning.removed_fields == [
+        "admin_user_ids",
+        "auth_mode",
+        "clerk_publishable_key",
+        "clerk_secret_key",
+        "clerk_webhook_secret",
+    ]
+    assert "PLANTED" not in str(vars(warning))
+    assert runtime.ensure_service_credentials() == live
+    assert _services_on_disk(runtime) == live
 
 
 def test_an_invalid_live_service_value_is_still_rejected():
@@ -217,7 +253,9 @@ def test_a_mongodb_url_in_both_files_is_still_refused(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("api_key", ["fixture-key", "fixture-rotated"])
-def test_the_next_credential_save_drops_redis_url_and_keeps_the_rest(tmp_path, api_key):
+def test_the_next_credential_save_drops_retired_keys_and_keeps_the_rest(
+    tmp_path, api_key
+):
     from pydantic import SecretStr
 
     from common.config.runtime_config import ApiKeyCredential
@@ -227,10 +265,8 @@ def test_the_next_credential_save_drops_redis_url_and_keeps_the_rest(tmp_path, a
     kept = {
         **runtime.ensure_service_credentials(),
         "mongodb_url": "mongodb://db:27017/x",
-        "clerk_secret_key": "fixture-clerk",
-        "clerk_webhook_secret": "fixture-webhook",
     }
-    _add_services(runtime, redis_url=REDIS_URL, **kept)
+    _add_services(runtime, **RETIRED_VALUES, **kept)
 
     runtime.save(
         selection(),

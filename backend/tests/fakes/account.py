@@ -144,8 +144,6 @@ class Sleeper:
 def build_service(
     *,
     store: MemoryAccountStore | None = None,
-    auth_mode: str = "mock",
-    admin_user_ids: frozenset[str] = frozenset(),
     clock: Clock | None = None,
     sleeper: Sleeper | None = None,
     limiter: AttemptLimiter | None = None,
@@ -162,8 +160,6 @@ def build_service(
         kwargs["limiter"] = limiter
     return AccountService(
         store or MemoryAccountStore(),
-        auth_mode=auth_mode,
-        admin_user_ids=admin_user_ids,
         params=params,
         sleep=sleeper,
         **kwargs,

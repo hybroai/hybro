@@ -20,9 +20,7 @@ RULES = f"{API}/rules"
 def make_app():
     app = create_app()
     app.state.policy_rules = PolicyService(MemoryRuleStore())
-    app.state.owner_account = build_service(
-        store=store_with_owner(OWNER_USER_ID), auth_mode="mock"
-    )
+    app.state.owner_account = build_service(store=store_with_owner(OWNER_USER_ID))
     app.dependency_overrides[get_current_user] = lambda: ClerkUser(
         user_id=OWNER_USER_ID, session_id="s", claims={"name": "Ada"}
     )
