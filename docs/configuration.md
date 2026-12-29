@@ -103,8 +103,8 @@ Startup rules added with the Settings API (all under `backend` unless named
 `frontend`):
 
 - Greater than 0: the Fast and Ultimate `max_agent_calls` and
-  `deadline_seconds`, `agent_health_check_interval`,
-  `llm_gateway_request_timeout_seconds` and `llm_gateway_stream_timeout_seconds`.
+  `deadline_seconds`, `agent_health_check_interval` and
+  `llm_gateway_request_timeout_seconds`.
 - `local_agent_discovery_port_start` must not exceed the port end, including the
   default end.
 - At most 87600 (ten years): `approval_deadline_hours` and

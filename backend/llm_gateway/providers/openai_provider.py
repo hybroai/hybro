@@ -6,7 +6,7 @@ from typing import Any
 
 from openai import APITimeoutError, AsyncOpenAI
 
-from common.dto import LLMResponse, LLMStructuredResponse, LLMUsage
+from common.dto import LLMResponse, LLMUsage
 from llm_gateway.turn_types import (
     GatewayToolCallPart,
     GatewayToolResultPart,
@@ -42,21 +42,9 @@ class OpenAIProvider:
         api_key: str | None = None,
         base_url: str | None = None,
     ) -> None:
-        if client:
-            self._client = client
-            return
-        # Explicit credentials and endpoints skip the settings snapshot. The
-        # gateway builds its default OpenAI provider with empty values when
-        # OpenAI is not configured, so those fall back to the settings defaults.
-        if not api_key or not base_url:
-            from common.config.loader import settings
-
-            api_key = api_key or settings.openai_api_key or "missing"
-            base_url = base_url or getattr(settings, "openai_base_url", None)
-        resolved_base_url = base_url or None
-        self._client = AsyncOpenAI(
+        self._client = client or AsyncOpenAI(
             api_key=api_key,
-            base_url=resolved_base_url,
+            base_url=base_url,
             max_retries=0,
         )
 
@@ -77,68 +65,6 @@ class OpenAIProvider:
             usage=_usage_from_openai(response),
             raw_response=_raw_response(response),
         )
-
-    async def generate_structured(
-        self,
-        messages: list[dict],
-        *,
-        model: str,
-        schema: dict | None = None,
-        json_mode: bool = False,
-        **kwargs,
-    ) -> LLMStructuredResponse:
-        if schema is None and json_mode:
-            response_format = {"type": "json_object"}
-        else:
-            response_format = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "structured_response",
-                    "schema": schema,
-                    "strict": True,
-                },
-            }
-        response = await self._client.chat.completions.create(
-            model=model,
-            messages=messages,
-            response_format=response_format,
-            **_chat_options(model, kwargs),
-        )
-        content = _content_from_chat_response(response)
-        return LLMStructuredResponse(
-            data=json.loads(content),
-            model=_response_model(response, model),
-            usage=_usage_from_openai(response),
-            raw_response=_raw_response(response),
-        )
-
-    async def generate_stream(
-        self,
-        messages: list[dict],
-        model: str,
-        **kwargs,
-    ):
-        stream = await self._client.chat.completions.create(
-            model=model,
-            messages=messages,
-            stream=True,
-            **_chat_options(model, kwargs),
-        )
-        try:
-            async for event in stream:
-                choices = getattr(event, "choices", [])
-                if not choices:
-                    continue
-                delta = getattr(choices[0], "delta", None)
-                content = getattr(delta, "content", None)
-                if content:
-                    yield content
-        finally:
-            close = getattr(stream, "aclose", None) or getattr(stream, "close", None)
-            if close is not None:
-                result = close()
-                if hasattr(result, "__await__"):
-                    await result
 
     async def stream_turn_once(
         self,
@@ -521,23 +447,6 @@ class OpenAIProvider:
                     await result
         if timed_out:
             raise TimeoutError("Provider request timed out")
-
-    async def embed(self, text: str, model: str) -> list[float]:
-        embeddings = await self.embed_batch([text], model=model)
-        return embeddings[0] if embeddings else []
-
-    async def embed_batch(
-        self,
-        texts: list[str],
-        model: str,
-    ) -> list[list[float]]:
-        if not texts:
-            return []
-        response = await self._client.embeddings.create(
-            model=model,
-            input=texts,
-        )
-        return [list(item.embedding) for item in response.data]
 
 
 def _content_from_chat_response(response: Any) -> str:

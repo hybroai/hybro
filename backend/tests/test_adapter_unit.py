@@ -3,14 +3,13 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from common.dto import (
     LLMResponse,
-    LLMStructuredResponse,
     LLMUsage,
 )
 from llm_gateway.model_registry import ModelInfo
@@ -967,7 +966,6 @@ def test_model_registry_looks_up_models_by_logical_name_and_model_id(monkeypatch
 
     monkeypatch.setattr(registry_module.settings, "lead_ai_model", "gpt-lead")
     monkeypatch.setattr(registry_module.settings, "classifier_ai_model", "gpt-classify")
-    monkeypatch.setattr(registry_module.settings, "embedding_model", "embed-openai")
     registry = registry_module.ModelRegistryImpl()
 
     assert registry.get_model("lead_ai_model").model_id == "gpt-lead"
@@ -975,7 +973,7 @@ def test_model_registry_looks_up_models_by_logical_name_and_model_id(monkeypatch
     assert registry.get_model("supervisor_model").logical_name == "supervisor_model"
 
 
-def test_model_registry_routes_generation_to_deepseek_but_not_embeddings():
+def test_model_registry_routes_generation_to_deepseek():
     from common.config.loader import Settings
     from llm_gateway.model_registry import ModelRegistryImpl
 
@@ -983,7 +981,6 @@ def test_model_registry_routes_generation_to_deepseek_but_not_embeddings():
         deepseek_api_key="test-deepseek-key",
         deepseek_model_name="deepseek-v4-pro",
         llm_gateway_generation_provider="deepseek",
-        embedding_model="embed-openai",
     )
     registry = ModelRegistryImpl(settings)
 
@@ -995,12 +992,7 @@ def test_model_registry_routes_generation_to_deepseek_but_not_embeddings():
         model = registry.get_model(logical_name)
         assert model.provider == "deepseek"
         assert model.model_id == "deepseek-v4-pro"
-        assert model.capabilities == ["json_schema"]
 
-    embedding = registry.get_model("embedding_model")
-    assert embedding.provider == "openai"
-    assert embedding.model_id == "embed-openai"
-    assert embedding.capabilities == ["embedding"]
     with pytest.raises(KeyError):
         registry.get_model("gemini_model_name")
 
@@ -1021,7 +1013,7 @@ def test_model_registry_rejects_gemini_only_configuration():
 
 
 @pytest.mark.asyncio
-async def test_openai_provider_generates_structured_responses_and_embeddings():
+async def test_openai_provider_generates_text_with_usage():
     from llm_gateway.providers.openai_provider import OpenAIProvider
 
     completion = SimpleNamespace(
@@ -1038,123 +1030,28 @@ async def test_openai_provider_generates_structured_responses_and_embeddings():
         ],
         model_dump=lambda mode="json": {"id": "completion-1"},
     )
-    embedding_response = SimpleNamespace(
-        data=[
-            SimpleNamespace(embedding=[0.1, 0.2]),
-            SimpleNamespace(embedding=[0.3, 0.4]),
-        ],
-        model_dump=lambda mode="json": {"id": "embedding-1"},
-    )
     client = SimpleNamespace(
         chat=SimpleNamespace(
             completions=SimpleNamespace(create=AsyncMock(return_value=completion))
         ),
-        embeddings=SimpleNamespace(create=AsyncMock(return_value=embedding_response)),
     )
     provider = OpenAIProvider(client=client)
 
     text = await provider.generate([{"role": "user", "content": "hello"}], "gpt-test")
-    structured = await provider.generate_structured(
-        [{"role": "user", "content": "hello"}],
-        model="gpt-test",
-        schema={"type": "object"},
-    )
-    embeddings = await provider.embed_batch(["a", "b"], "embed-test")
 
     assert text.content == '{"ok": true}'
     assert text.usage == LLMUsage(prompt_tokens=3, completion_tokens=4, total_tokens=7)
-    assert structured.data == {"ok": True}
-    assert embeddings == [[0.1, 0.2], [0.3, 0.4]]
-    structured_call = client.chat.completions.create.await_args_list[1].kwargs
-    assert structured_call["response_format"]["type"] == "json_schema"
-    assert structured_call["response_format"]["json_schema"]["strict"] is True
-    assert structured_call["response_format"]["json_schema"]["schema"] == {
-        "type": "object"
-    }
+    assert text.raw_response == {"id": "completion-1"}
 
 
 @pytest.mark.asyncio
-async def test_openai_provider_generate_structured_propagates_invalid_json():
-    from llm_gateway.providers.openai_provider import OpenAIProvider
-
-    completion = SimpleNamespace(
-        model="gpt-test",
-        usage=None,
-        choices=[SimpleNamespace(message=SimpleNamespace(content="not json"))],
-        model_dump=lambda mode="json": {"id": "completion-1"},
-    )
-    client = SimpleNamespace(
-        chat=SimpleNamespace(
-            completions=SimpleNamespace(create=AsyncMock(return_value=completion))
-        )
-    )
-    provider = OpenAIProvider(client=client)
-
-    with pytest.raises(json.JSONDecodeError):
-        await provider.generate_structured(
-            [{"role": "user", "content": "hello"}],
-            model="gpt-test",
-            schema={"type": "object"},
-        )
-
-
-@pytest.mark.asyncio
-async def test_openai_provider_schema_only_structured_call_requires_model():
-    from llm_gateway.providers.openai_provider import OpenAIProvider
-
-    completion = SimpleNamespace(
-        model="default-model",
-        usage=None,
-        choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))],
-        model_dump=lambda mode="json": {"id": "completion-1"},
-    )
-    client = SimpleNamespace(
-        chat=SimpleNamespace(
-            completions=SimpleNamespace(create=AsyncMock(return_value=completion))
-        )
-    )
-    provider = OpenAIProvider(client=client)
-
-    with pytest.raises(TypeError, match="keyword-only argument: 'model'"):
-        await provider.generate_structured(  # type: ignore[call-arg]
-            [{"role": "user", "content": "hello"}],
-            schema={"type": "object"},
-        )
-
-    client.chat.completions.create.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_openai_provider_embed_batch_returns_empty_for_empty_texts():
-    from llm_gateway.providers.openai_provider import OpenAIProvider
-
-    client = SimpleNamespace(
-        embeddings=SimpleNamespace(
-            create=AsyncMock(side_effect=AssertionError("embedding API called"))
-        )
-    )
-    provider = OpenAIProvider(client=client)
-
-    assert await provider.embed_batch([], "embed-test") == []
-    client.embeddings.create.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_llm_gateway_routes_generation_structured_and_embeddings():
+async def test_llm_gateway_routes_a_logical_model_to_its_concrete_model():
     from llm_gateway.gateway import LLMGatewayImpl
 
     provider = SimpleNamespace(
         generate=AsyncMock(
             return_value=LLMResponse(content="ok", model="concrete-model")
         ),
-        generate_structured=AsyncMock(
-            return_value=LLMStructuredResponse(
-                data={"ok": True},
-                model="concrete-model",
-            )
-        ),
-        embed=AsyncMock(return_value=[0.1, 0.2]),
-        embed_batch=AsyncMock(return_value=[[0.1, 0.2], [0.3, 0.4]]),
     )
     registry = _FakeModelRegistry(
         {
@@ -1162,15 +1059,7 @@ async def test_llm_gateway_routes_generation_structured_and_embeddings():
                 logical_name="logical_model",
                 model_id="concrete-model",
                 provider="openai",
-                capabilities=["json_schema"],
                 max_context_tokens=128000,
-            ),
-            "embedding_model": ModelInfo(
-                logical_name="embedding_model",
-                model_id="embedding-concrete",
-                provider="openai",
-                capabilities=["embedding"],
-                max_context_tokens=8192,
             ),
         }
     )
@@ -1183,50 +1072,12 @@ async def test_llm_gateway_routes_generation_structured_and_embeddings():
         [{"role": "user", "content": "hello"}],
         model="logical_model",
     )
-    structured = await gateway.generate_structured(
-        [{"role": "user", "content": "hello"}],
-        {"type": "object"},
-        model="logical_model",
-    )
-    embedding = await gateway.embed("hello", model="embedding_model")
-    embeddings = await gateway.embed_batch(["a", "b"], model="embedding_model")
 
     assert text.content == "ok"
-    assert structured.data == {"ok": True}
-    assert embedding == [0.1, 0.2]
-    assert embeddings == [[0.1, 0.2], [0.3, 0.4]]
     provider.generate.assert_awaited_once_with(
         [{"role": "user", "content": "hello"}],
         model="concrete-model",
     )
-    provider.generate_structured.assert_awaited_once_with(
-        [{"role": "user", "content": "hello"}],
-        model="concrete-model",
-        schema={"type": "object"},
-        json_mode=False,
-    )
-    provider.embed.assert_awaited_once_with("hello", model="embedding-concrete")
-
-
-@pytest.mark.asyncio
-async def test_llm_gateway_rejects_non_embedding_model_for_embeddings():
-    from llm_gateway.gateway import LLMGatewayImpl
-
-    registry = _FakeModelRegistry(
-        {
-            "logical_model": ModelInfo(
-                logical_name="logical_model",
-                model_id="concrete-model",
-                provider="openai",
-                capabilities=["json_schema"],
-                max_context_tokens=128000,
-            ),
-        }
-    )
-    gateway = LLMGatewayImpl(model_registry=registry, providers={"openai": MagicMock()})
-
-    with pytest.raises(ValueError):
-        await gateway.embed("hello", model="logical_model")
 
 
 def test_llm_gateway_preserves_explicit_empty_provider_mapping():
@@ -1238,7 +1089,6 @@ def test_llm_gateway_preserves_explicit_empty_provider_mapping():
                 logical_name="logical_model",
                 model_id="concrete-model",
                 provider="openai",
-                capabilities=["json_schema"],
                 max_context_tokens=128000,
             ),
         }

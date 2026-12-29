@@ -493,9 +493,6 @@ def test_protocol_methods_match_design_doc():
             "get_room_status",
         },
         protocols.LLMTextGateway: {"generate"},
-        protocols.LLMStructuredGateway: {"generate_structured"},
-        protocols.LLMEmbeddingGateway: {"embed", "embed_batch"},
-        protocols.LLMStreamGateway: {"generate_stream"},
         protocols.FileStorage: {
             "upload",
             "delete",
@@ -558,7 +555,6 @@ def test_protocol_methods_match_design_doc():
     }
     marker_protocols = {
         protocols.HealthCheck,
-        protocols.LLMGateway,
         protocols.MongoChangeStream,
         protocols.RoomRouteRecord,
         protocols.SSEUserMessageRecord,

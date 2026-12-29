@@ -1506,9 +1506,9 @@ authentication. Provider adapters under `llm_gateway/providers/` (OpenAI,
 DeepSeek, Anthropic, and the OpenAI Codex subscription adapter) are the only LLM
 code that imports a provider SDK. `LLMGatewayImpl` resolves logical routes
 through `ModelRegistryImpl`, applies retry and timeout policy from
-`LLMGatewayConfig`, and exposes text, structured JSON, embedding, streaming, turn
-(`stream_turn_once`), and image operations. `AgentSelectionLLMService` reranks
-agent suggestions for `AgentSelectionService`. Setup (`SetupService`), OAuth
+`LLMGatewayConfig`, and exposes text (`generate`), turn streaming
+(`stream_turn_once`, `stream_turn_selected`), and image operations.
+`AgentSelectionLLMService` reranks agent suggestions for `AgentSelectionService`. Setup (`SetupService`), OAuth
 (`openai_oauth`), and the bundled-agent proxy (`agent_proxy.AgentLLMProxy`) also live here.
 `ProviderRuntime` (`provider_runtime`) owns the current Provider pair and its
 live reload. `setup_api.BrowserSetup` and `setup_api.OAuthLogins` serve the
@@ -1516,9 +1516,8 @@ browser setup routes.
 
 - Writes no collections; setup and OAuth write `config.json` and `auth.json`
   under `HYBRO_HOME`.
-- Exposes: implements `LLMTextGateway`, `LLMStructuredGateway`,
-  `LLMStreamGateway`, and `LLMEmbeddingGateway`; declares `LLMTurnGateway` (used by `chat`) and `_AgentLLMProxyPort` (used by
-  the proxy route).
+- Exposes: implements `LLMTextGateway`; declares `LLMTurnGateway` (used by
+  `chat`) and `_AgentLLMProxyPort` (used by the proxy route).
 - Consumes no other package's protocols.
 
 ### `local_agents`
@@ -2028,10 +2027,6 @@ port, or facade port, update the exact method inventory in
 | `DeliveryEventPublisher` | `common.protocols.delivery_protocols` | `delivery.event_publisher.EventPublisherImpl` | crosses to `chat`; composition root; `delivery` |
 | `SSEConnectionLike` | `common.protocols.delivery_protocols` | `delivery.sse.connection.SSEConnection` | crosses to `delivery` |
 | `SSERouteTransport` | `common.protocols.delivery_protocols` | `delivery.facade.DeliveryFacade` | crosses to `api_gateway`; `delivery` |
-| `LLMEmbeddingGateway` | `common.protocols.llm_protocols` | `llm_gateway.gateway.LLMGatewayImpl` | crosses to `llm_gateway` |
-| `LLMGateway` | `common.protocols.llm_protocols` | attribute shape (records read by attribute) | no production consumer; tests pin the full gateway shape |
-| `LLMStreamGateway` | `common.protocols.llm_protocols` | `llm_gateway.gateway.LLMGatewayImpl` | crosses to `llm_gateway` |
-| `LLMStructuredGateway` | `common.protocols.llm_protocols` | `llm_gateway.gateway.LLMGatewayImpl` | crosses to `llm_gateway` |
 | `LLMTextGateway` | `common.protocols.llm_protocols` | `llm_gateway.gateway.LLMGatewayImpl` | crosses to `llm_gateway` |
 | `FileStorage` | `common.protocols.platform_protocols` | `room_files.service.RoomFiles` | crosses to `api_gateway`; composition root; `room_files` |
 | `HealthCheck` | `common.protocols.platform_protocols` | `common.health_check.RuntimeHealthCheck` | crosses to composition root |
@@ -2582,11 +2577,9 @@ credentials within one call. Without a working pair, every model call raises
 whose message directs the user to "open Settings, Model provider" (the
 frontend settings section that calls the Browser setup API).
 OpenAI, DeepSeek, Anthropic, and the OpenAI Codex subscription adapter
-are gateway-internal. Embeddings use the OpenAI route, reusing a stored OpenAI
-API key when that is the selected authentication. Gemini-only credentials fail
-fast as unsupported. DeepSeek schema calls use a schema-bearing prompt with its
-`json_object` mode, and DeepSeek thinking is disabled by default unless a frozen
-profile selects it.
+are gateway-internal. Gemini-only credentials fail fast as unsupported. DeepSeek
+turns use a schema-bearing prompt with its `json_object` mode, and DeepSeek
+thinking is disabled by default unless a frozen profile selects it.
 
 The gateway-local `runtime_home` resolver reads `HYBRO_HOME` (absolute path),
 defaulting to `~/.hybro`. The private directory has mode `0700`; config and

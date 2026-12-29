@@ -25,18 +25,6 @@ def with_json_object_instruction(
     return _with_system_instruction(messages, JSON_OBJECT_INSTRUCTION)
 
 
-def with_json_schema_instruction(
-    messages: list[dict[str, Any]],
-    schema: dict[str, Any],
-) -> list[dict[str, Any]]:
-    instruction = (
-        f"{JSON_OBJECT_INSTRUCTION}\n"
-        "The JSON object must conform to this schema:\n"
-        f"{json.dumps(schema, ensure_ascii=False, separators=(',', ':'))}"
-    )
-    return _with_system_instruction(messages, instruction)
-
-
 def structured_action_instruction(tools: list[GatewayToolDefinition]) -> str:
     tool_names = [tool.name for tool in tools]
     schema = {

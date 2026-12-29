@@ -1,8 +1,5 @@
 """Original public calls with mandatory JSON setup and stored credentials."""
 
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
-
 import pytest
 
 from common.config.loader import Settings
@@ -12,7 +9,7 @@ from common.config.runtime_store import (
     current_store,
     runtime_home,
 )
-from common.dto import LLMResponse, LLMStructuredResponse
+from common.dto import LLMResponse
 from llm_gateway.config import LLMGatewayConfig
 from llm_gateway.errors import ProviderNotConfigured
 from llm_gateway.gateway import LLMGatewayImpl
@@ -35,14 +32,6 @@ class Provider:
     async def generate(self, messages, model, **kwargs):
         self.calls.append((model, kwargs))
         return LLMResponse(content="ok", model=model)
-
-    async def generate_structured(self, messages, model, **kwargs):
-        self.calls.append((model, kwargs))
-        return LLMStructuredResponse(data={"ok": True}, model=model)
-
-    async def generate_stream(self, messages, model, **kwargs):
-        self.calls.append((model, kwargs))
-        yield "ok"
 
     async def stream_turn_once(self, request, *, model=None, cancel_event=None):
         self.calls.append(
@@ -69,7 +58,7 @@ def composition(settings, providers):
 
 @pytest.mark.parametrize("selected", MODELS)
 @pytest.mark.parametrize("source", ["stored", "environment"])
-async def test_setup_controls_all_original_text_entrypoints_and_not_embeddings(
+async def test_setup_controls_every_text_entrypoint(
     tmp_path, monkeypatch, selected, source
 ):
     state = runtime_state(selected, MODELS[selected])
@@ -94,31 +83,12 @@ async def test_setup_controls_all_original_text_entrypoints_and_not_embeddings(
         deepseek_api_key=environment.get("DEEPSEEK_API_KEY", ""),
     )
     text = Provider()
-    embedding = SimpleNamespace(
-        embed=AsyncMock(return_value=[1.0]), embed_batch=AsyncMock(return_value=[[2.0]])
-    )
-    # Separate injected clients prove that embeddings retain the original route.
-    providers = {"openai": embedding, selected: text}
-    if selected == "openai":
-        text.embed = embedding.embed
-        text.embed_batch = embedding.embed_batch
-    gateway = composition(settings, providers)
-    assert gateway._model_registry.get_model("embedding_model").provider == "openai"
+    unselected = Provider()
+    gateway = composition(settings, {"openai": unselected, selected: text})
     await gateway.generate(
         [], model="lead_ai_model", temperature=0.25, custom_option="kept"
     )
-    await gateway.generate_structured([], json_mode=True)
-    assert [s async for s in gateway.generate_stream([])] == ["ok"]
-    await gateway.generate_with_provider([], model="custom-model", provider="deepseek")
-    await gateway.generate_structured_with_provider(
-        [], model="custom-model", provider="deepseek", json_mode=True
-    )
-    assert [
-        s
-        async for s in gateway.generate_stream_with_provider(
-            [], model="custom-model", provider="deepseek"
-        )
-    ] == ["ok"]
+    await gateway.generate([], model="custom-model")
     request = GatewayTurnRequest(
         provider="openai",
         model_id="legacy-frozen-model",
@@ -136,7 +106,8 @@ async def test_setup_controls_all_original_text_entrypoints_and_not_embeddings(
     result = [event async for event in gateway.stream_turn_once(request)]
     assert result[0].provider_request_id == "provider-id"
     assert request.model_dump() == original
-    assert {model for model, _ in text.calls} == {MODELS[selected]}
+    assert [model for model, _ in text.calls] == [MODELS[selected]] * 3
+    assert unselected.calls == []
     assert text.calls[0][1]["custom_option"] == "kept"
     wire = text.calls[-1][1]["request"]
     assert wire.turn_id == "exact-turn-id" and wire.timeout_seconds == 7
@@ -144,12 +115,6 @@ async def test_setup_controls_all_original_text_entrypoints_and_not_embeddings(
         assert (
             wire is request
         )  # Provider identity travels separately, never impersonated.
-    assert await gateway.embed("one") == [1.0]
-    assert await gateway.embed_batch(["two"]) == [[2.0]]
-    embedding.embed.assert_awaited_once_with("one", model="text-embedding-3-small")
-    embedding.embed_batch.assert_awaited_once_with(
-        ["two"], model="text-embedding-3-small"
-    )
 
 
 @pytest.mark.parametrize("fault", ["malformed", "missing_key", "oauth"])
@@ -200,19 +165,12 @@ async def test_missing_setup_rejects_legacy_model_hints_before_calling_provider(
         lead_ai_model="custom-old-model",
     )
     provider = Provider()
-    provider.embed = AsyncMock(return_value=[3.0])
-    provider.embed_batch = AsyncMock(return_value=[[4.0]])
     gateway = composition(settings, {"openai": provider})
-    for call in (
-        gateway.generate([], model="lead_ai_model"),
-        gateway.generate_with_provider([], model="custom", provider="openai"),
-        gateway.embed("one"),
-    ):
+    for model in ("lead_ai_model", "custom"):
         with pytest.raises(ProviderNotConfigured) as caught:
-            await call
+            await gateway.generate([], model=model)
         assert caught.value.code == "provider_not_configured"
     assert provider.calls == []
-    provider.embed.assert_not_awaited()
 
 
 @pytest.mark.parametrize("selected", MODELS)
@@ -239,6 +197,9 @@ async def test_setup_selected_wire_through_original_gateway(
         payload = json.loads(request.content)
         calls.append((request.url.host, payload))
         assert payload["model"] == MODELS[selected]
+        assert "test-only-key" in request.headers.get(
+            "x-api-key", request.headers.get("authorization", "")
+        )
         if selected == "anthropic":
             return httpx.Response(
                 200,
@@ -287,22 +248,6 @@ async def test_setup_selected_wire_through_original_gateway(
                     "event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n"
                     for event in events
                 ),
-            )
-        if payload.get("stream"):
-            event = {
-                "id": "provider-id",
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {"content": '{"ok":true}'},
-                        "finish_reason": "stop",
-                    }
-                ],
-            }
-            return httpx.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                text="data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n",
             )
         action = any(
             "Return exactly one action" in message.get("content", "")
@@ -360,13 +305,9 @@ async def test_setup_selected_wire_through_original_gateway(
     before = request.model_dump()
     try:
         assert (await gateway.generate([])).model == MODELS[selected]
-        assert (await gateway.generate_structured([], json_mode=True)).data == {
-            "ok": True
-        }
-        assert [chunk async for chunk in gateway.generate_stream([])] == ['{"ok":true}']
         events = [event async for event in gateway.stream_turn_once(request)]
         assert events[-1].finish_reason == "stop"
-        assert len(calls) == 4
+        assert len(calls) == 2
         assert all(
             host
             == {

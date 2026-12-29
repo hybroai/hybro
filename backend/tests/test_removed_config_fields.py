@@ -84,6 +84,12 @@ RETIRED = {
     "eventing_enqueue_timeout_seconds",
     "eventing_shutdown_timeout_seconds",
     "eventing_dead_letter_memory_maxlen",
+    "embedding_model",
+    "llm_gateway_default_embedding_model",
+    "llm_gateway_stream_timeout_seconds",
+    "llm_gateway_supervisor_json_timeout_seconds",
+    "llm_gateway_supervisor_text_timeout_seconds",
+    "llm_gateway_supervisor_stream_timeout_seconds",
 }
 
 

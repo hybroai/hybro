@@ -30,7 +30,6 @@ class ModelInfo(FrozenDTO):
     model_id: str
     logical_name: str
     provider: str
-    capabilities: list[str]
     max_context_tokens: int
 
 
@@ -125,9 +124,6 @@ class ModelRegistryImpl:
     ) -> None:
         uses_deepseek = generation_provider == "deepseek"
         generation_model = self._settings.deepseek_model_name if uses_deepseek else None
-        generation_capabilities = (
-            ["json_schema"] if uses_deepseek else ["json_schema", "tool_use", "vision"]
-        )
         route_specs = (
             ("lead_ai_model", self._settings.lead_ai_model, 128000, 8192, 1),
             (
@@ -158,21 +154,10 @@ class ModelRegistryImpl:
                 logical_name=logical_name,
                 model_id=generation_model or fallback_model,
                 provider=generation_provider,
-                capabilities=generation_capabilities,
                 max_context_tokens=context_window,
                 max_output_tokens=output_tokens,
                 max_provider_retries=retries,
             )
-        self._register(
-            models,
-            routes,
-            logical_name="embedding_model",
-            model_id=self._settings.embedding_model,
-            provider="openai",
-            capabilities=["embedding"],
-            max_context_tokens=8192,
-            route_enabled=False,
-        )
 
     def _register(
         self,
@@ -182,15 +167,13 @@ class ModelRegistryImpl:
         logical_name: str,
         model_id: str,
         provider: Literal["openai", "deepseek"],
-        capabilities: list[str],
         max_context_tokens: int,
-        route_enabled: bool = True,
-        max_output_tokens: int = 8192,
-        max_provider_retries: int = 1,
+        max_output_tokens: int,
+        max_provider_retries: int,
         supported_thinking_levels: tuple[str, ...] | None = None,
     ) -> None:
         # Orchestrator model calls pass this timeout explicitly, so it — not the
-        # gateway's request/stream defaults — decides how long one model turn
+        # gateway's request default — decides how long one model turn
         # may take before it is abandoned and retried.
         route_timeout = getattr(
             self._settings, "llm_gateway_route_timeout_seconds", 300.0
@@ -204,32 +187,30 @@ class ModelRegistryImpl:
             model_id=model_id,
             logical_name=logical_name,
             provider=provider,
-            capabilities=capabilities,
             max_context_tokens=max_context_tokens,
         )
         models[logical_name] = model_info
         if model_id != logical_name and model_id not in models:
             models[model_id] = model_info
-        if route_enabled:
-            routes[logical_name] = ModelRouteInfo(
-                logical_name=logical_name,
-                provider=provider,
-                model_id=model_id,
-                api=(
-                    "responses"
-                    if provider == "openai" and resolved_thinking_levels
-                    else "chat_completions"
-                ),
-                supports_native_tools=provider == "openai",
-                supports_provider_strict_schema=provider == "openai",
-                supports_local_structured_action=provider == "deepseek",
-                context_window=max_context_tokens,
-                max_output_tokens=max_output_tokens,
-                default_temperature=None,
-                timeout_seconds=route_timeout,
-                max_provider_retries=max_provider_retries,
-                supported_thinking_levels=resolved_thinking_levels,
-            )
+        routes[logical_name] = ModelRouteInfo(
+            logical_name=logical_name,
+            provider=provider,
+            model_id=model_id,
+            api=(
+                "responses"
+                if provider == "openai" and resolved_thinking_levels
+                else "chat_completions"
+            ),
+            supports_native_tools=provider == "openai",
+            supports_provider_strict_schema=provider == "openai",
+            supports_local_structured_action=provider == "deepseek",
+            context_window=max_context_tokens,
+            max_output_tokens=max_output_tokens,
+            default_temperature=None,
+            timeout_seconds=route_timeout,
+            max_provider_retries=max_provider_retries,
+            supported_thinking_levels=resolved_thinking_levels,
+        )
 
 
 __all__ = ["ModelRegistryImpl", "ModelRouteInfo"]

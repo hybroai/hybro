@@ -1,18 +1,16 @@
 import asyncio
-import json
 from collections.abc import AsyncIterator
 from typing import Any
 
 from openai import APITimeoutError, AsyncOpenAI
 
-from common.dto import LLMResponse, LLMStructuredResponse
+from common.dto import LLMResponse
 from llm_gateway.errors import LLMModelRoutingError
 from llm_gateway.providers.openai_provider import OpenAIProvider, _gateway_messages
 from llm_gateway.structured_generation import (
     parse_structured_action,
     structured_action_instruction,
     with_json_object_instruction,
-    with_json_schema_instruction,
 )
 from llm_gateway.turn_types import GatewayTurnEvent, GatewayTurnRequest, GatewayUsage
 
@@ -27,10 +25,6 @@ class DeepSeekProvider(OpenAIProvider):
         client: Any | None = None,
         api_key: str | None = None,
     ) -> None:
-        if not client and not api_key:
-            from common.config.loader import settings
-
-            api_key = settings.deepseek_api_key or "missing"
         super().__init__(
             client=client
             or AsyncOpenAI(
@@ -51,49 +45,6 @@ class DeepSeekProvider(OpenAIProvider):
             model=model,
             **_with_default_thinking_disabled(kwargs),
         )
-
-    async def generate_structured(
-        self,
-        messages: list[dict[str, Any]],
-        model: str,
-        schema: dict[str, Any] | None = None,
-        json_mode: bool = False,
-        **kwargs: Any,
-    ) -> LLMStructuredResponse:
-        if schema is None and not json_mode:
-            raise LLMModelRoutingError(
-                "generate_structured requires schema or json_mode=True"
-            )
-        structured_messages = (
-            with_json_schema_instruction(messages, schema)
-            if schema is not None
-            else with_json_object_instruction(messages)
-        )
-        response = await self.generate(
-            structured_messages,
-            model=model,
-            response_format={"type": "json_object"},
-            **kwargs,
-        )
-        return LLMStructuredResponse(
-            data=json.loads(response.content),
-            model=response.model,
-            usage=response.usage,
-            raw_response=response.raw_response,
-        )
-
-    async def generate_stream(
-        self,
-        messages: list[dict[str, Any]],
-        model: str,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        async for chunk in super().generate_stream(
-            messages,
-            model=model,
-            **_with_default_thinking_disabled(kwargs),
-        ):
-            yield chunk
 
     async def stream_turn_once(
         self,
@@ -182,18 +133,6 @@ class DeepSeekProvider(OpenAIProvider):
             pass
         # Do not retain SDK request headers in a chained timeout exception.
         raise TimeoutError("Provider request timed out")
-
-    async def embed(self, text: str, model: str) -> list[float]:
-        del text, model
-        raise LLMModelRoutingError("DeepSeek does not provide an embeddings API")
-
-    async def embed_batch(
-        self,
-        texts: list[str],
-        model: str,
-    ) -> list[list[float]]:
-        del texts, model
-        raise LLMModelRoutingError("DeepSeek does not provide an embeddings API")
 
 
 def _with_selected_thinking(level: str | None) -> dict[str, Any]:

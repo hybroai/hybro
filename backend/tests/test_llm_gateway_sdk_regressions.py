@@ -98,21 +98,12 @@ async def test_installed_responses_error_event_keeps_retry_classification():
 
 
 @pytest.mark.parametrize("provider_id", ["openai", "deepseek"])
-async def test_installed_sdk_original_text_structured_embedding_wire(provider_id):
+async def test_installed_sdk_generate_wire(provider_id):
     calls = []
 
     def handle(request):
         body = json.loads(request.content)
         calls.append((request.url.path, body))
-        if request.url.path.endswith("embeddings"):
-            return httpx.Response(
-                200,
-                json={
-                    "data": [{"index": 0, "embedding": [0.25]}],
-                    "model": "embed",
-                    "usage": {"prompt_tokens": 1, "total_tokens": 1},
-                },
-            )
         return httpx.Response(
             200,
             json={
@@ -143,20 +134,10 @@ async def test_installed_sdk_original_text_structured_embedding_wire(provider_id
         )
         result = await provider.generate([], "test-model", top_p=0.8)
         assert result.usage.total_tokens == 5
-        structured = await provider.generate_structured(
-            [], model="test-model", json_mode=True
-        )
-        assert structured.data == {"ok": True}
+        assert result.content == '{"ok":true}'
+        assert len(calls) == 1
+        assert calls[0][0].endswith("/chat/completions")
         assert calls[0][1]["top_p"] == 0.8
-        if provider_id == "openai":
-            assert await provider.embed("one", "embed") == [0.25]
-            assert await provider.embed_batch(["two"], "embed") == [[0.25]]
-            assert await provider.embed_batch([], "embed") == []
-            assert len(calls) == 4
-        else:
-            with pytest.raises(RuntimeError, match="embeddings"):
-                await provider.embed("one", "embed")
-            assert len(calls) == 2
 
 
 async def test_deepseek_single_attempt_timeout_is_classifiable():

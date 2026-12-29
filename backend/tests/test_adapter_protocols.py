@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import get_type_hints
 from unittest.mock import MagicMock
 
-from common.protocols import AgentCardResolver, LLMGateway
+from common.protocols import AgentCardResolver, LLMTextGateway
 from llm_gateway.gateway import LLMProviderAdapter
 
 
@@ -19,7 +19,7 @@ def test_adapter_implementations_satisfy_runtime_protocols():
     assert isinstance(AgentCardResolverImpl(client=fake_client), AgentCardResolver)
     assert isinstance(
         LLMGatewayImpl(model_registry=registry, providers={"openai": MagicMock()}),
-        LLMGateway,
+        LLMTextGateway,
     )
 
 
@@ -56,7 +56,7 @@ def test_llm_gateway_impl_satisfies_public_gateway_protocol():
 
     assert isinstance(
         LLMGatewayImpl(model_registry=MagicMock(), providers={"openai": MagicMock()}),
-        LLMGateway,
+        LLMTextGateway,
     )
 
 

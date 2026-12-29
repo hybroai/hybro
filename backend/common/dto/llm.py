@@ -18,15 +18,7 @@ class LLMResponse(FrozenDTO):
     raw_response: dict[str, Any] = Field(default_factory=dict)
 
 
-class LLMStructuredResponse(FrozenDTO):
-    data: dict[str, Any]
-    model: str
-    usage: LLMUsage | None = None
-    raw_response: dict[str, Any] = Field(default_factory=dict)
-
-
 __all__ = [
     "LLMResponse",
-    "LLMStructuredResponse",
     "LLMUsage",
 ]

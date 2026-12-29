@@ -122,7 +122,6 @@ def test_common_dtos_can_be_instantiated():
         model_id="m1",
         logical_name="test",
         provider="openai",
-        capabilities=[],
         max_context_tokens=1,
     )
 

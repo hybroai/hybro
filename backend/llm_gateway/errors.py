@@ -12,7 +12,7 @@ class LLMGatewayError(RuntimeError):
 
 
 class LLMStreamingUnsupportedError(LLMGatewayError):
-    """Raised when a resolved provider cannot stream text chunks."""
+    """Raised when a resolved provider cannot stream turns."""
 
 
 class LLMModelRoutingError(LLMGatewayError):

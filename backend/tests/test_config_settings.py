@@ -204,7 +204,6 @@ def test_discovery_start_above_the_default_end_is_rejected() -> None:
         ("orchestrator_call_wait_ceiling_hours", 1e12),
         ("approval_deadline_hours", 1e8),
         ("llm_gateway_request_timeout_seconds", 0),
-        ("llm_gateway_stream_timeout_seconds", 0),
         ("orchestrator_fast_deadline_seconds", 1e12),
         ("orchestrator_ultimate_deadline_seconds", 1e12),
         ("orchestrator_passthrough_deadline_seconds", 1e12),
