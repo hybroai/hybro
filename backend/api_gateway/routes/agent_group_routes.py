@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from agent.protocols import AgentGroupStore
 from api_gateway.dependencies import get_agent_group_store
 from api_gateway.owner_session import get_current_user
-from common.auth import ClerkUser
+from common.auth import Owner
 from models.agent_group import (
     BUILTIN_GROUP_ALL_AGENTS,
     BUILTIN_GROUP_ROOM_TEAM,
@@ -26,7 +26,7 @@ router = APIRouter(
 )
 
 
-def _current_user_id(user: ClerkUser | None) -> str | None:
+def _current_user_id(user: Owner | None) -> str | None:
     return user.user_id if user else None
 
 
@@ -68,7 +68,7 @@ async def _prepare_preset_group(
 @router.post("/agentGroups")
 async def create_agent_group(
     request: Request,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     db: AgentGroupStore = Depends(get_agent_group_store),
 ):
     """
@@ -134,7 +134,7 @@ async def create_agent_group(
 @router.get("/agentGroups")
 async def list_agent_groups(
     owner_id: str | None = Query(default=None),
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     db: AgentGroupStore = Depends(get_agent_group_store),
 ):
     """
@@ -179,7 +179,7 @@ async def list_agent_groups(
 @router.get("/agentGroups/{group_id}")
 async def get_agent_group(
     group_id: str,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     db: AgentGroupStore = Depends(get_agent_group_store),
 ):
     """
@@ -234,7 +234,7 @@ async def get_agent_group(
 async def update_agent_group(
     group_id: str,
     request: Request,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     db: AgentGroupStore = Depends(get_agent_group_store),
 ):
     """
@@ -295,7 +295,7 @@ async def update_agent_group(
 @router.delete("/agentGroups/{group_id}")
 async def delete_agent_group(
     group_id: str,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     db: AgentGroupStore = Depends(get_agent_group_store),
 ):
     """

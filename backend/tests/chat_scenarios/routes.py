@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from api_gateway.dependencies import get_room_store
 from api_gateway.owner_session import get_current_user
 from api_gateway.routes.room_routes import _get_verified_room
-from common.auth import ClerkUser
+from common.auth import Owner
 
 router = APIRouter()
 
@@ -32,7 +32,7 @@ async def read_step_as_orchestrator(
     session_id: str,
     step_id: str,
     request: Request,
-    user: Annotated[ClerkUser, Depends(get_current_user)],
+    user: Annotated[Owner, Depends(get_current_user)],
 ) -> dict[str, Any]:
     """The Step as the bundled orchestrator's client reads it."""
 
@@ -53,7 +53,7 @@ async def expire_question(
     session_id: str,
     question_id: str,
     request: Request,
-    user: Annotated[ClerkUser, Depends(get_current_user)],
+    user: Annotated[Owner, Depends(get_current_user)],
 ) -> None:
     """The expiry of a Step's question, through the method its timer calls."""
 
@@ -75,7 +75,7 @@ async def expire_ask(
     room_id: str,
     interaction_id: str,
     request: Request,
-    user: Annotated[ClerkUser, Depends(get_current_user)],
+    user: Annotated[Owner, Depends(get_current_user)],
     store: Annotated[Any, Depends(get_room_store)],
 ) -> dict[str, Any]:
     """The expiry trigger for a ``request_user_input`` card: its expiry

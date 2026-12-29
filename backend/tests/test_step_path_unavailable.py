@@ -18,7 +18,7 @@ import pytest
 import main
 from api_gateway.owner_session import get_current_user
 from client import ClientService
-from common.auth import ClerkUser
+from common.auth import Owner
 from main import (
     SESSION_ANSWER_MAX_BYTES,
     SESSION_FILE_MAX_BODY_BYTES,
@@ -207,7 +207,7 @@ def hitl_app():
     app.state.api_gateway_deps = SimpleNamespace(room_ownership_reader=owners)
     port = _Port()
     app.state.chat_orchestrator = port
-    app.dependency_overrides[get_current_user] = lambda: ClerkUser(
+    app.dependency_overrides[get_current_user] = lambda: Owner(
         user_id="owner", session_id="s", claims={}
     )
     return app, port

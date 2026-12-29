@@ -24,7 +24,7 @@ from api_gateway.dependencies import (
 from api_gateway.owner_session import get_current_user
 from api_gateway.routes import room_routes
 from api_gateway.routes.room_routes import send_message
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.dto import ExecutionAck
 from models.request import INVALID_MESSAGE
 from tests.conftest import FakeChatOrchestrator
@@ -33,8 +33,8 @@ OWNER = "owner-1"
 ROOM = "room-1"
 
 
-def _user() -> ClerkUser:
-    return ClerkUser(user_id=OWNER, session_id="s", claims={"sub": OWNER})
+def _user() -> Owner:
+    return Owner(user_id=OWNER, session_id="s", claims={"sub": OWNER})
 
 
 def _store():

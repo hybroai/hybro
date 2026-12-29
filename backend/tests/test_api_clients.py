@@ -31,7 +31,7 @@ from api_gateway.owner_session import get_current_user
 from client import ClientService
 from client.models import ClientRecord
 from client.protocols import NO_TOKEN, token_digest
-from common.auth import ClerkUser
+from common.auth import Owner
 from main import (
     SESSION_FILE_MAX_BODY_BYTES,
     SESSION_FILE_MAX_CONCURRENT,
@@ -123,7 +123,7 @@ def make_app(
     store = store_with_owner(owner_id) if owner_id else None
     app.state.owner_account = build_service(store=store)
     app.dependency_overrides[get_agent_network] = network.dependency()
-    app.dependency_overrides[get_current_user] = lambda: ClerkUser(
+    app.dependency_overrides[get_current_user] = lambda: Owner(
         user_id=owner_id or OWNER_USER_ID, session_id="s", claims={"name": "Ada"}
     )
     return app, network, clients

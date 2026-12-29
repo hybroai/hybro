@@ -32,7 +32,7 @@ from common.types import (
 from tests.fakes import config_bootstrap as _config_bootstrap  # noqa: F401
 
 # isort: split
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.observability import events as _observability_events
 from common.utils.time import utcnow
 from models.agent import Agent, AgentStatus
@@ -113,9 +113,9 @@ def event_loop_policy():
 
 
 @pytest.fixture
-def mock_user() -> ClerkUser:
+def mock_user() -> Owner:
     """Create a mock authenticated user."""
-    return ClerkUser(
+    return Owner(
         user_id="user_test_123",
         session_id="session_test_456",
         claims={
@@ -127,9 +127,9 @@ def mock_user() -> ClerkUser:
 
 
 @pytest.fixture
-def mock_user_2() -> ClerkUser:
+def mock_user_2() -> Owner:
     """Create a second mock user for ownership tests."""
-    return ClerkUser(
+    return Owner(
         user_id="user_test_789",
         session_id="session_test_012",
         claims={
@@ -392,7 +392,7 @@ def sample_agent_message_with_task(
 # =============================================================================
 
 
-LOCAL_TEST_USER = ClerkUser(
+LOCAL_TEST_USER = Owner(
     user_id="user_local_developer",
     session_id="test_session",
     claims={"email": "owner@example.com", "name": "Test Owner"},

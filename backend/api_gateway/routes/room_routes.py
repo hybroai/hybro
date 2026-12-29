@@ -14,7 +14,7 @@ from api_gateway.dependencies import (
 from api_gateway.errors import require_chat_room
 from api_gateway.owner_session import get_current_user
 from chat.protocols import ChatOrchestratorPort, ChatRooms
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.dto import ExecutionRequest, RunInfo
 from common.idempotency import (
     MAX_CLIENT_REQUEST_ID_LENGTH,
@@ -160,7 +160,7 @@ def _extract_attachments(request_data: dict, message: dict | None):
 
 async def verify_room_ownership(
     conversation_id: str,
-    user: ClerkUser,
+    user: Owner,
     store: RoomRouteReader,
 ) -> None:
     """
@@ -172,7 +172,7 @@ async def verify_room_ownership(
 
 async def _get_verified_room(
     conversation_id: str,
-    user: ClerkUser,
+    user: Owner,
     store: RoomRouteReader,
 ):
     if not conversation_id:
@@ -219,7 +219,7 @@ async def _persist_room_mode_if_changed(
 @router.post("/rooms")
 async def create_new_room(
     payload: CreateRoomBody,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ):
     return await rooms.create_room(
@@ -237,7 +237,7 @@ async def create_new_room(
 @router.get("/rooms/{conversation_id}")
 async def inquiry_room_setting(
     conversation_id: str,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     rooms: ChatRooms = Depends(get_chat_rooms),
@@ -257,7 +257,7 @@ async def inquiry_room_setting(
 @router.get("/rooms/{conversation_id}/active-runs")
 async def inquiry_active_runs(
     conversation_id: str,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
 ):
@@ -275,7 +275,7 @@ async def inquiry_active_runs(
 
 @router.get("/rooms", response_model=RoomHistoryResponse)
 async def get_room_history(
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ):
@@ -320,7 +320,7 @@ async def get_room_history(
 async def update_room_history_item(
     conversation_id: str,
     payload: RoomHistoryUpdate,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ):
@@ -367,7 +367,7 @@ async def update_room_history_item(
 @router.put("/rooms/pinned-order")
 async def reorder_pinned_rooms(
     payload: PinnedRoomOrderUpdate,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ):
@@ -409,7 +409,7 @@ async def reorder_pinned_rooms(
 @router.delete("/rooms/{conversation_id}")
 async def delete_room_history_item(
     conversation_id: str,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ):
@@ -429,7 +429,7 @@ async def get_canonical_agent_call_detail(
     run_id: str,
     public_call_id: str,
     request: Request,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
 ):
     """Return authenticated private Tool output by opaque canonical identity."""
@@ -455,7 +455,7 @@ async def inquiry_room_messages(
     conversation_id: str,
     limit: int | None = None,
     cursor: str | None = None,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
     rooms: ChatRooms = Depends(get_chat_rooms),
 ):
@@ -473,7 +473,7 @@ async def inquiry_room_messages(
 async def send_message(
     conversation_id: str,
     request: Request,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     store: RoomRouteReader = Depends(get_room_store),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     rooms: ChatRooms = Depends(get_chat_rooms),
@@ -679,7 +679,7 @@ async def send_message(
 @router.post("/agent-suggestions")
 async def suggest_agents(
     payload: AgentSuggestionBody,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     selection_service: AgentSuggestionService = Depends(get_agent_selection_service),
 ):
     """

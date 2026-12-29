@@ -16,7 +16,7 @@ from pydantic import SecretStr
 from api_gateway.errors import settings_request_error_handler
 from api_gateway.owner_session import get_current_user
 from api_gateway.routes.settings_routes import router
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.config.loader import REMOVED_SECTION_FIELDS, Settings
 from common.config.runtime_config import (
     ApiKeyCredential,
@@ -59,7 +59,7 @@ class Harness:
         app.add_exception_handler(SettingsRequestError, settings_request_error_handler)
         if wired:
             app.state.instance_settings = self.settings
-        app.dependency_overrides[get_current_user] = lambda: ClerkUser(
+        app.dependency_overrides[get_current_user] = lambda: Owner(
             self.user, "session", {}
         )
         self.http = httpx.AsyncClient(

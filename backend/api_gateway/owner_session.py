@@ -29,7 +29,7 @@ from account.protocols import (
     SignedIn,
     TooManyAttempts,
 )
-from common.auth import ClerkUser
+from common.auth import Owner
 
 SESSION_COOKIE = "hybro_session"
 # The browser keeps the cookie as long as an unused session stays valid.
@@ -89,23 +89,23 @@ OptionalOwnerSessionDependency = Annotated[
 OwnerSessionDependency = Annotated[SignedIn, Depends(get_owner_session)]
 
 
-def _user(session: SignedIn) -> ClerkUser:
+def _user(session: SignedIn) -> Owner:
     owner: OwnerProfile = session.owner
-    return ClerkUser(
+    return Owner(
         user_id=owner.user_id,
         session_id=session.session_id,
         claims={"email": owner.email, "name": owner.name},
     )
 
 
-async def get_current_user(session: OwnerSessionDependency) -> ClerkUser:
+async def get_current_user(session: OwnerSessionDependency) -> Owner:
     """The signed-in owner; 401 ``not_signed_in`` for anyone else."""
     return _user(session)
 
 
 async def get_optional_user(
     session: OptionalOwnerSessionDependency,
-) -> ClerkUser | None:
+) -> Owner | None:
     """The signed-in owner, or ``None`` for a request without a valid sign-in."""
     return _user(session) if session is not None else None
 

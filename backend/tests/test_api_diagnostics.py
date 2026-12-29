@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from api_gateway.owner_session import get_optional_user
 from api_gateway.routes.diagnostics_routes import router
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.observability.logging import StructuredFormatter
 from common.observability.sinks import RingBufferSink, SinkHandler
 from diagnostics.models import (
@@ -94,7 +94,7 @@ def _client(
     app.include_router(router, prefix="/api/v1")
     app.state.diagnostics_access = access
     app.dependency_overrides[get_optional_user] = lambda: (
-        ClerkUser(user, "session", {}) if user is not None else None
+        Owner(user, "session", {}) if user is not None else None
     )
     return TestClient(app), app
 

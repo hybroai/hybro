@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime
 
 from api_gateway.owner_session import get_optional_user
-from common.auth import ClerkUser
+from common.auth import Owner
 from diagnostics.protocols import (
     ID_PATTERN,
     MAX_EVENTS,
@@ -41,7 +41,7 @@ def _unavailable(code: str, message: str) -> HTTPException:
 
 def get_diagnostics(
     request: Request,
-    user: Annotated[ClerkUser | None, Depends(get_optional_user)],
+    user: Annotated[Owner | None, Depends(get_optional_user)],
 ) -> DiagnosticsAccess:
     access: DiagnosticsAccess | None = getattr(
         request.app.state, "diagnostics_access", None

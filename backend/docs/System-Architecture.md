@@ -400,7 +400,7 @@ header (see [Owner account API](#owner-account-api)), and defines
 `get_owner_session`, the dependency that resolves both (401 `not_signed_in`
 when one is missing or they do not match), and
 `get_current_user` and `get_optional_user`, which every owner route takes: the
-signed-in owner as a `ClerkUser` (the name stays until Clerk mode is removed),
+signed-in owner as an `Owner`,
 with the owner record's id, email and name.
 `cross_site.py` is `CrossSiteCheckMiddleware`, which `main.create_app` installs
 inside the CORS middleware, and `trusted_host.py` is `TrustedHostMiddleware`,
@@ -1308,8 +1308,8 @@ Delivery never calls back into its producers.
 The instance's one account, the owner's. It imports only `common`;
 `container.create_owner_account` builds `account.service.AccountService` over
 `account.repository.mongo.MongoAccountRepository` and binds it on
-`app.state.owner_account`. Nothing enforces it yet: every route outside
-`/auth` and `/machine` still resolves its user through `common.auth`.
+`app.state.owner_account`. `api_gateway/owner_session.py` enforces the sign-in
+on the owner's routes.
 
 - Writes: `users` (the owner record: `user_id`, `role`, `name`, `email`, the
   password hash with its parameters, `password_id`, `created_at`,
