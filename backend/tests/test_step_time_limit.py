@@ -49,6 +49,14 @@ def _ended_lines(caplog) -> list[tuple[str, str | None]]:
     ]
 
 
+def _followed_lines(caplog) -> list[tuple[str | None, str | None]]:
+    return [
+        (r.code, r.error_class)
+        for r in caplog.records
+        if r.getMessage() == "step_call_followed"
+    ]
+
+
 async def _held_rig(make_rig, *, sends_task: bool = True, **kwargs):
     agent = HeldAgent(sends_task=sends_task)
     rig = await make_rig(stub=agent.stub, transport=agent.transport, **kwargs)
@@ -285,10 +293,15 @@ class _AnswersAtTheLimit(httpx.AsyncBaseTransport):
 
 
 async def _answers_at_the_limit(make_rig, agent, *, request_limit: float = 0.5):
+    async def nap(_seconds: float) -> None:
+        # A real wait: the loop closes a stream that was left during it.
+        await asyncio.sleep(0.001)
+
     return await make_rig(
         stub=getattr(agent, "stub", agent),
         transport=lambda: _AnswersAtTheLimit(agent),
         request_limit=request_limit,
+        sleep=nap,
     )
 
 
@@ -330,7 +343,35 @@ async def test_a_task_that_is_named_when_the_limit_fires_is_followed(
         assert (_reads(step), step["reply"]) == (COMPLETED, "done")
     assert agent.log == ["stream_closed"]
     assert len(agent.stub.reads) == 1
+    assert _followed_lines(caplog) == [("agent_task_unfinished", None)]
     assert _ended_lines(caplog) == [("done", None)]
+
+
+@pytest.mark.parametrize(
+    ("limit", "ended"),
+    [({}, ("failed", "agent_task_unfinished")), (LIMIT, EXCEEDED)],
+    ids=["owner", "client"],
+)
+async def test_a_task_that_is_named_when_the_limit_fires_and_cannot_be_read(
+    make_rig, caplog, limit, ended
+):
+    caplog.set_level(logging.INFO)
+    agent = HeldAgent()
+    agent.stub.task_answers["task-1"] = [
+        {"error": {"code": -32601, "message": "no such method"}}
+    ]
+    rig = await _answers_at_the_limit(
+        make_rig, agent, request_limit=300 if limit else 0.5
+    )
+    async with rig.client() as client:
+        session_id = await _sent(rig, client, **limit)
+        await rig.settle()
+        assert _reads(await rig.step(client, session_id, "req-1")) == ended
+    assert agent.log == ["stream_closed", "CancelTask task-1"]
+    assert _followed_lines(caplog) == [("agent_task_unfinished", None)]
+    (line,) = [r for r in caplog.records if r.getMessage() == "step_call_ended"]
+    assert (line.state, line.code) == ended
+    assert not hasattr(line, "error_stack")
 
 
 @pytest.mark.parametrize("stop", ["cancel", "shutdown"])

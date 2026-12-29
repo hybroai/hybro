@@ -3991,6 +3991,7 @@ silent.
 | How the exchange ended | The code when following gives up |
 |---|---|
 | A reply, or a stream's end, with the task still at work | `agent_task_unfinished` |
+| A stream that Hybro left at the frame that named its task, because its limit's cancellation got lost | `agent_task_unfinished` |
 | The connection broke, or an HTTP error other than 401 | `delivery_uncertain` |
 | The agent answered with an error, or with no task | `agent_error_response` |
 | Any other exception, as a frame that cannot be parsed | `agent_call_error` |
