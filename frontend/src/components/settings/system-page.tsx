@@ -47,7 +47,7 @@ function ThisHybro({ view: { system, restart }, restarting, onRestart }: { view:
     ['Runs as', system.deployment === 'image' ? 'Docker image' : 'Source checkout'],
     ...(system.port === null ? [] : [['Port', system.port] as [string, ReactNode]]),
     ...(system.listen === null ? [] : [['Reachable from', LISTEN[system.listen]] as [string, ReactNode]]),
-    ['Sign-in', system.auth_mode === 'account' ? 'Owner account' : 'Local user'],
+    ['Sign-in', 'Owner account'],
     ['Configuration file', system.config_location],
   ]
 

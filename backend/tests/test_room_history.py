@@ -11,7 +11,7 @@ from api_gateway.routes.room_routes import (
     get_room_history,
     reorder_pinned_rooms,
 )
-from common.auth import ClerkUser
+from common.auth import Owner
 from conversation.facade import ConversationFacade
 from conversation.repository.mongo import RoomMongoRepository
 from tests.conftest import FakeChatOrchestrator
@@ -126,8 +126,8 @@ async def test_saving_messages_touches_durable_room_activity():
     )
 
 
-def _user(user_id: str = "owner") -> ClerkUser:
-    return ClerkUser(user_id=user_id, session_id="session", claims={})
+def _user(user_id: str = "owner") -> Owner:
+    return Owner(user_id=user_id, session_id="session", claims={})
 
 
 def _room(

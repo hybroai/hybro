@@ -49,7 +49,7 @@ export interface SystemInfo {
   deployment: 'image' | 'checkout'
   port: number | null
   listen: 'loopback' | 'public' | null
-  auth_mode: 'mock' | 'clerk' | 'account'
+  auth_mode: 'account'
   mcp_available: boolean | null
   config_location: string
 }

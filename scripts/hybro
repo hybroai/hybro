@@ -96,7 +96,6 @@ Start options:
   --listen <address>    Address to listen on (default this machine only, on
                         127.0.0.1 and ::1); another address lets other
                         machines connect, and needs no flag
-  --insecure-no-auth    Deprecated; does nothing
   --fresh               Start with an empty volume even when 0.3 data exists
   --build               Rebuild the image (checkout only)
   --recreate            Recreate a running container (checkout only)
@@ -121,8 +120,6 @@ Owner commands (Hybro must be running):
   owner reset-password  Set a new password and sign out every browser
   --name <name>         The owner's name (create)
   --email <email>       The email address to sign in with (create)
-  --owner-id <id>       Which administrator the account takes over, when
-                        backend.auth_mode is clerk and several are listed
   The password is asked twice with echo off, or read from the first line of
   standard input when that is not a terminal; it is never an option.
   Exit status: 0 done, 1 refused (nothing was changed), 2 the command could
@@ -297,7 +294,6 @@ EOF
 
 PORT=
 LISTEN=127.0.0.1
-INSECURE=0
 DETACH=0
 FRESH=0
 RECREATE=0
@@ -344,7 +340,6 @@ run_container() {
         set -- "$@" -p "$BIND:$PORT:8080"
     fi
     set -- "$@" -e "HYBRO_LISTEN=$LISTEN_MODE" -e "HYBRO_PUBLIC_PORT=$PORT"
-    [ "$INSECURE" = 1 ] && set -- "$@" -e HYBRO_INSECURE_NO_AUTH=1
     [ "$oauth" = 1 ] && set -- "$@" -p 127.0.0.1:1455:1455
     set -- "$@" -v "$VOLUME:/data" -v "$HYBRO_HOME:/var/lib/hybro/runtime" \
         --add-host host.docker.internal:host-gateway --stop-timeout 60 "$IMAGE"
@@ -496,11 +491,6 @@ cmd_start() {
             shift
             ;;
         --listen=*) LISTEN=${1#*=} ;;
-        --insecure-no-auth)
-            # Kept on record (HYBRO_INSECURE_NO_AUTH, runtime.json) until removed.
-            [ "$INSECURE" = 1 ] || err "--insecure-no-auth is deprecated and does nothing: a public address needs no flag. It will be removed in a later release."
-            INSECURE=1
-            ;;
         --fresh) ;;
         --build) BUILD_FLAG=1 ;;
         --recreate) RECREATE=1 ;;
@@ -983,16 +973,16 @@ cmd_owner() {
     [ $# -eq 0 ] || shift
     case $action in
     create)
-        name="" email="" owner_id="" owner_id_given=0
+        name="" email=""
         while [ $# -gt 0 ]; do
             case $1 in
-            --name | --email | --owner-id)
+            --name | --email)
                 [ $# -ge 2 ] || owner_usage "$1 needs a value"
                 value=$2
                 flag=$1
                 shift
                 ;;
-            --name=* | --email=* | --owner-id=*)
+            --name=* | --email=*)
                 value=${1#*=}
                 flag=${1%%=*}
                 ;;
@@ -1006,16 +996,11 @@ cmd_owner() {
             case $flag in
             --name) name=$value ;;
             --email) email=$value ;;
-            --owner-id)
-                owner_id=$value
-                owner_id_given=1
-                ;;
             esac
             shift
         done
         [ -n "$name" ] && [ -n "$email" ] || owner_usage "owner create needs --name and --email"
         set -- create --name "$name" --email "$email"
-        [ "$owner_id_given" = 1 ] && set -- "$@" --owner-id "$owner_id"
         ;;
     reset-password)
         case ${1:-} in
@@ -1174,9 +1159,7 @@ recreate_if_running() {
     BIND=${binding%:*}
     environment=$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER")
     LISTEN_MODE=public
-    INSECURE=0
     printf '%s\n' "$environment" | grep -qx 'HYBRO_LISTEN=loopback' && LISTEN_MODE=loopback
-    printf '%s\n' "$environment" | grep -qx 'HYBRO_INSECURE_NO_AUTH=1' && INSECURE=1
     say "Restarting Hybro on $IMAGE..."
     docker stop "$CONTAINER" >/dev/null || die "cannot stop $CONTAINER"
     start_container

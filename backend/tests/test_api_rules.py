@@ -7,7 +7,7 @@ import pytest
 
 from account.protocols import OWNER_USER_ID
 from api_gateway.owner_session import get_current_user
-from common.auth import ClerkUser
+from common.auth import Owner
 from main import create_app
 from policy import PolicyService
 from tests.fakes.account import build_service, sign_out, store_with_owner
@@ -20,10 +20,8 @@ RULES = f"{API}/rules"
 def make_app():
     app = create_app()
     app.state.policy_rules = PolicyService(MemoryRuleStore())
-    app.state.owner_account = build_service(
-        store=store_with_owner(OWNER_USER_ID), auth_mode="mock"
-    )
-    app.dependency_overrides[get_current_user] = lambda: ClerkUser(
+    app.state.owner_account = build_service(store=store_with_owner(OWNER_USER_ID))
+    app.dependency_overrides[get_current_user] = lambda: Owner(
         user_id=OWNER_USER_ID, session_id="s", claims={"name": "Ada"}
     )
     return app

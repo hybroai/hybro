@@ -27,7 +27,6 @@ from client.protocols import (
     ClientNotFound,
     ClientRevoked,
     ClientStore,
-    TokenRequirementLocked,
     TokenRequirementUnset,
 )
 from common.observability import events as E
@@ -73,11 +72,9 @@ class ClientService:
         self,
         store: ClientStore,
         *,
-        auth_mode: Literal["mock", "clerk"],
         now: Callable[[], datetime] = utcnow,
     ) -> None:
         self._store = store
-        self._auth_mode = auth_mode
         self._now = now
 
     async def create(self, name: str) -> ClientWithToken:
@@ -286,11 +283,8 @@ class ClientService:
         """Whether a Client API request needs a token: the owner's switch.
 
         A switch that was never created requires one, so a failed startup
-        never leaves the Client API open. The deprecated Clerk mode always
-        requires one, whatever was stored before it was set.
+        never leaves the Client API open.
         """
-        if self._auth_mode == "clerk":
-            return True
         requirement = await self._store.get_requirement()
         return requirement is None or requirement.required
 
@@ -298,13 +292,9 @@ class ClientService:
         requirement = await self._store.get_requirement()
         if requirement is None:
             raise TokenRequirementUnset
-        if self._auth_mode == "clerk":
-            return requirement.model_copy(update={"required": True})
         return requirement
 
     async def set_token_required(self, required: bool) -> TokenRequirement:
-        if self._auth_mode == "clerk" and not required:
-            raise TokenRequirementLocked
         updated = await self._store.set_requirement(required, self._now())
         if updated is None:
             raise TokenRequirementUnset
@@ -316,11 +306,10 @@ class ClientService:
         """Create the switch once, at backend startup, before any request.
 
         It starts on for an install with no data yet, and off for one that
-        already has some, so its connected clients keep working. It always
-        starts on in Clerk mode, which required a credential before. A switch
+        already has some, so its connected clients keep working. A switch
         that exists is returned unchanged.
         """
-        required = self._auth_mode == "clerk" or not existing_install
+        required = not existing_install
         return await self._store.seed_requirement(
             TokenRequirement(
                 required=required, started_off=not required, updated_at=self._now()

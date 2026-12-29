@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from api_gateway.owner_session import get_current_user
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.config.runtime_config import AuthMethod, ProviderId
 from llm_gateway.setup_api import (
     ApiKeySetup,
@@ -68,7 +68,7 @@ def _setup_access(request: Request) -> SetupAccess:
 
 
 def get_setup(
-    request: Request, _user: Annotated[ClerkUser, Depends(get_current_user)]
+    request: Request, _user: Annotated[Owner, Depends(get_current_user)]
 ) -> SetupAccess:
     """The setup owner, for the signed-in owner, who alone may sign in."""
     return _setup_access(request)

@@ -30,7 +30,7 @@ HEALTHY: dict = {
         "environment": "production",
         "started_at": "2026-11-05T08:48:00Z",
         "uptime_seconds": 11520.0,
-        "auth_mode": "mock",
+        "auth_mode": "account",
         "log_level": "INFO",
         "log_format": "json",
     },

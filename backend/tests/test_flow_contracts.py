@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.dto import CancellationAck, ExecutionAck
 from common.dto.agent import AgentInfo
 from models.response import (
@@ -38,8 +38,8 @@ pytestmark = pytest.mark.core
 
 
 @pytest.fixture
-def flow_user() -> ClerkUser:
-    return ClerkUser(
+def flow_user() -> Owner:
+    return Owner(
         user_id="flow_user_001",
         session_id="flow_session_001",
         claims={"sub": "flow_user_001", "email": "flow@test.com"},
@@ -192,7 +192,7 @@ class TestRoomLifecycleFlow:
             send_message,
         )
 
-        other_user = ClerkUser(
+        other_user = Owner(
             user_id="other_user_999",
             session_id="s",
             claims={"sub": "other_user_999"},
@@ -324,7 +324,7 @@ class TestAgentLifecycleFlow:
             return_value=self._info(agent_id, flow_user.user_id, is_public=False)
         )
         catalog = self._catalog(facade)
-        stranger = ClerkUser(user_id="stranger", session_id="s", claims={})
+        stranger = Owner(user_id="stranger", session_id="s", claims={})
 
         owner_resp = await get_agent(agent_id, user=flow_user, catalog=catalog)
         stranger_resp = await get_agent(agent_id, user=stranger, catalog=catalog)
@@ -426,7 +426,7 @@ class TestErrorHandlingFlow:
 
         from api_gateway.routes.room_routes import verify_room_ownership
 
-        other_user = ClerkUser(
+        other_user = Owner(
             user_id="unauthorized",
             session_id="s",
             claims={},

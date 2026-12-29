@@ -6,7 +6,7 @@ from api_gateway.dependencies import (
     get_local_agent_discovery,
 )
 from api_gateway.owner_session import get_current_user
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.dto import AgentAddress, AgentRouteResponse
 from common.observability import events as E
 from common.observability import get_logger
@@ -29,7 +29,7 @@ _DISCOVERY_FAILED = "Hybro couldn't look for local agents. Try again."
 
 @router.post("/local-agents/discovery")
 async def discover_local_agents(
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     discovery: LocalAgentDiscovery | None = Depends(get_local_agent_discovery),
 ) -> LocalAgentDiscoveryResult:
     """Discover A2A agents running on the Docker host."""
@@ -51,13 +51,12 @@ async def discover_local_agents(
 @router.post("/agent/registerAgent")
 async def register_agent(
     request: Request,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     catalog: AgentCatalog = Depends(get_agent_catalog),
 ) -> AgentRouteResponse:
     """Register a new agent - PROTECTED"""
     request_data = await request.json()
     agent_url = request_data.get("agent_url")
-    # we should use current user's clerk id as provider_id
     provider_id = user.user_id
 
     if not agent_url:
@@ -78,7 +77,7 @@ async def register_agent(
 
 @router.get("/agent/getAgent/me")
 async def get_agent_by_provider(
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     catalog: AgentCatalog = Depends(get_agent_catalog),
 ) -> AgentRouteResponse:
     """Get agents by provider id - PROTECTED (requires authentication)"""
@@ -92,7 +91,7 @@ async def get_agent_by_provider(
 @router.post("/agent/deleteAgent")
 async def delete_agent(
     request: Request,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     catalog: AgentCatalog = Depends(get_agent_catalog),
 ) -> AgentRouteResponse:
     """Delete an agent - PROTECTED (requires authentication and ownership)"""
@@ -120,7 +119,7 @@ async def delete_agent(
 @router.post("/agent/getAgentCardFromUrl")
 async def get_agent_card_from_url(
     body: InspectionCenterRequest,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     catalog: AgentCatalog = Depends(get_agent_catalog),
 ) -> AgentRouteResponse:
     """Get the agent card at an owner-supplied URL - PROTECTED.
@@ -134,7 +133,7 @@ async def get_agent_card_from_url(
 @router.get("/agent/getAgent/{agent_id}")
 async def get_agent(
     agent_id: str,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     catalog: AgentCatalog = Depends(get_agent_catalog),
 ) -> AgentRouteResponse:
     """Get an agent the signed-in owner can see, by id."""
@@ -159,7 +158,7 @@ async def get_agent(
 async def get_agent_address(
     agent_id: str,
     response: Response,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     catalog: AgentCatalog = Depends(get_agent_catalog),
 ) -> AgentAddress:
     """Get the address the agent is registered under.
@@ -179,7 +178,7 @@ async def get_agent_list(
         False,
         description="Return only active agents when true",
     ),
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     catalog: AgentCatalog = Depends(get_agent_catalog),
 ) -> AgentRouteResponse:
     """Get visible agents, optionally filtering to active agents."""

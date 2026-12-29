@@ -191,7 +191,7 @@ def test_api_bindings_do_not_use_any_typed_dependency_seams():
     )
 
 
-def test_live_routes_do_not_duplicate_clerk_auth_dependency():
+def test_live_routes_do_not_duplicate_the_sign_in_dependency():
     from api_gateway.owner_session import get_current_user
     from main import app
 
@@ -214,7 +214,7 @@ def test_live_routes_do_not_duplicate_clerk_auth_dependency():
             )
             violations.append(f"{methods} {route.path} {route.name}")
 
-    assert not violations, "Routes duplicate Clerk auth dependency:\n" + "\n".join(
+    assert not violations, "Routes duplicate the sign-in dependency:\n" + "\n".join(
         violations
     )
 

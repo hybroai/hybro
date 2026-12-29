@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from api_gateway.owner_session import get_current_user
-from common.auth import ClerkUser
+from common.auth import Owner
 from instance_settings.models import (
     RestartAccepted,
     SettingsErrorBody,
@@ -51,7 +51,7 @@ router = APIRouter(prefix="/settings", responses=_ERRORS, route_class=_SettingsR
 
 
 def get_instance_settings(
-    request: Request, user: Annotated[ClerkUser, Depends(get_current_user)]
+    request: Request, user: Annotated[Owner, Depends(get_current_user)]
 ) -> SettingsAccess:
     """The settings owner, for the signed-in owner."""
     settings = getattr(request.app.state, "instance_settings", None)
@@ -85,7 +85,7 @@ async def restart_services(
 
     The body is ``{}``. Requiring a JSON content type makes the browser send a
     CORS preflight, so another site cannot trigger a restart with a simple
-    POST, which mock mode would otherwise accept from any page.
+    POST.
     """
     media_type = request.headers.get("content-type", "").split(";")[0].strip()
     if media_type.lower() != "application/json":

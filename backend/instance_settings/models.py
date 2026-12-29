@@ -18,7 +18,7 @@ from pydantic import (
     StringConstraints,
 )
 
-from common.config.loader import REMOVED_FIELDS
+from common.config.loader import REMOVED_SECTION_FIELDS
 from common.dto.base import FrozenDTO
 from instance_settings.registry import FIELDS
 
@@ -86,9 +86,8 @@ class SystemInfo(_SettingsDTO):
     deployment: Literal["image", "checkout"]
     port: int | None
     listen: Literal["loopback", "public"] | None
-    # How the Panel signs in. "account" is the built-in owner account, on
-    # every install; "mock" and "clerk" were reported by earlier releases.
-    auth_mode: Literal["mock", "clerk", "account"]
+    # How the Panel signs in: always the built-in owner account.
+    auth_mode: Literal["account"]
     mcp_available: bool | None
     config_location: str
 
@@ -110,7 +109,9 @@ class SettingsUpdate(_SettingsDTO):
     # Registry keys; null removes the key from config.json (back to default).
     # A retired key is dropped, so a body may also name every one of those.
     values: dict[str, SubmittedValue] = Field(
-        min_length=1, max_length=len(FIELDS) + len(REMOVED_FIELDS)
+        min_length=1,
+        max_length=len(FIELDS)
+        + sum(len(names) for names in REMOVED_SECTION_FIELDS.values()),
     )
 
 

@@ -3,12 +3,6 @@ export interface PublicConfig {
   api_base_url: string
   api_prefix: string
   server_url: string
-  clerk_publishable_key: string
-  clerk_sign_in_url: string
-  clerk_sign_up_url: string
-  clerk_sign_in_fallback_redirect_url: string
-  clerk_sign_up_fallback_redirect_url: string
-  enable_waitlist: boolean
   max_message_length: number
   inspection_timeout_ms: number
   /** Google Analytics 4 id; empty means no analytics script and no consent banner. */
@@ -16,13 +10,10 @@ export interface PublicConfig {
 }
 
 const stringKeys = [
-  'api_base_url', 'api_prefix', 'server_url', 'clerk_publishable_key',
-  'clerk_sign_in_url', 'clerk_sign_up_url',
-  'clerk_sign_in_fallback_redirect_url', 'clerk_sign_up_fallback_redirect_url',
-  'analytics_measurement_id',
+  'api_base_url', 'api_prefix', 'server_url', 'analytics_measurement_id',
 ] as const
 const numberKeys = ['max_message_length', 'inspection_timeout_ms'] as const
-const allowed = new Set<string>([...stringKeys, ...numberKeys, 'enable_waitlist'])
+const allowed = new Set<string>([...stringKeys, ...numberKeys])
 
 /** Only the CLI's public projection is accepted, never the full config/auth file. */
 export function parsePublicConfig(serialized: string | undefined): Readonly<PublicConfig> {
@@ -35,7 +26,6 @@ export function parsePublicConfig(serialized: string | undefined): Readonly<Publ
   if (Object.keys(record).some(key => !allowed.has(key))) throw failure()
   if (stringKeys.some(key => typeof record[key] !== 'string')) throw failure()
   if (numberKeys.some(key => typeof record[key] !== 'number' || !Number.isSafeInteger(record[key]) || (record[key] as number) <= 0)) throw failure()
-  if (typeof record.enable_waitlist !== 'boolean') throw failure()
   for (const key of ['api_base_url', 'server_url'] as const) {
     if (key === 'api_base_url' && record[key] === '') continue
     try {

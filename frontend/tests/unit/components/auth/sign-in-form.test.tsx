@@ -240,28 +240,6 @@ describe('SetupForm', () => {
     expect(screen.queryByRole('button', { name: 'Create account' })).not.toBeInTheDocument()
   })
 
-  it('with several administrators to choose from, points to hybro owner create', async () => {
-    const { ApiError } = await import('@/lib/api-client')
-    window.location.hash = '#fixture-code'
-    setupOwner.mockRejectedValue(new ApiError(409, 'conflict', {
-      detail: {
-        code: 'owner_id_required',
-        message: 'Choose which administrator the owner account takes over.',
-        choices: ['user_a', 'user_b'],
-      },
-    }))
-    await renderSetup()
-    fill(/^Name/, 'Ada')
-    fill(/^Email/, 'ada@example.com')
-    fill(/^Password/, 'fixture-password')
-    fill(/^Confirm password/, 'fixture-password')
-    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('hybro owner create --name <name> --email <email> --owner-id <id>')
-    expect(alert).toHaveTextContent('user_a, user_b')
-    expect(assign).not.toHaveBeenCalled()
-  })
-
   it('does not send mismatched passwords', async () => {
     window.location.hash = '#fixture-code'
     await renderSetup()

@@ -9,7 +9,7 @@ from api_gateway.dependencies import (
 from api_gateway.errors import require_chat_room
 from api_gateway.file_download import DOWNLOAD_CHUNK_BYTES, FileDownload
 from api_gateway.owner_session import get_current_user
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.errors import FileStoragePlatformError
 from common.protocols import (
     FileStorage,
@@ -28,7 +28,7 @@ MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 async def upload_file(
     file: UploadFile,
     conversation_id: str = Form(...),
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     storage: FileStorage = Depends(get_file_storage),
     room_ownership: RoomOwnershipReader = Depends(get_room_ownership_reader),
     store: RoomRouteReader = Depends(get_room_store),
@@ -83,7 +83,7 @@ async def upload_file(
 @router.get("/{file_id}/content")
 async def download_file(
     file_id: str,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     storage: FileStorage = Depends(get_file_storage),
     session_files: AnyFileReader = Depends(get_session_files),
 ):

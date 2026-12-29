@@ -9,7 +9,13 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from common.config import loader
-from common.config.loader import REMOVED_FIELDS, Settings, strip_removed_fields
+from common.config.loader import (
+    REMOVED_FIELDS,
+    REMOVED_FRONTEND_FIELDS,
+    FrontendSettings,
+    Settings,
+    strip_removed_fields,
+)
 from common.config.runtime_config import (
     ApiKeyCredential,
     RuntimeConfig,
@@ -112,6 +118,16 @@ RETIRED = {
     "orchestrator_canary_blocked_intent_max_age_seconds",
     "orchestrator_canary_recovery_cycle_max_age_seconds",
     "orchestrator_canary_observation_conflicts_max",
+    "auth_mode",
+    "admin_user_ids",
+}
+RETIRED_FRONTEND = {
+    "clerk_publishable_key",
+    "clerk_sign_in_url",
+    "clerk_sign_up_url",
+    "clerk_sign_in_fallback_redirect_url",
+    "clerk_sign_up_fallback_redirect_url",
+    "enable_waitlist",
 }
 
 
@@ -142,16 +158,24 @@ def store(tmp_path):
     return store
 
 
-def _write_backend(store: RuntimeConfigStore, backend: dict[str, object]) -> None:
+def _write_section(
+    store: RuntimeConfigStore, section: str, values: dict[str, object]
+) -> None:
     path = store.home / "config.json"
     document = json.loads(path.read_text())
-    document["backend"] = backend
+    document[section] = values
     path.write_text(json.dumps(document))
+
+
+def _write_backend(store: RuntimeConfigStore, backend: dict[str, object]) -> None:
+    _write_section(store, "backend", backend)
 
 
 def test_removed_fields_are_exactly_the_retired_settings():
     assert REMOVED_FIELDS == RETIRED
     assert not REMOVED_FIELDS & set(Settings.model_fields)
+    assert REMOVED_FRONTEND_FIELDS == RETIRED_FRONTEND
+    assert not REMOVED_FRONTEND_FIELDS & set(FrontendSettings.model_fields)
 
 
 @pytest.mark.parametrize("field", sorted(RETIRED))
@@ -244,7 +268,8 @@ def test_every_retired_key_of_a_file_is_named_in_one_warning(
     store, monkeypatch, caplog
 ):
     # Not their old types: a retired value is dropped before any validation.
-    _write_backend(store, {name: ["not valid"] for name in RETIRED})
+    _write_backend(store, {name: ["PLANTED"] for name in RETIRED})
+    _write_section(store, "frontend", {name: ["PLANTED"] for name in RETIRED_FRONTEND})
     monkeypatch.setenv("HYBRO_HOME", str(store.home))
     loader.get_settings.cache_clear()
     caplog.set_level(logging.WARNING, logger="common.config.loader")
@@ -258,7 +283,8 @@ def test_every_retired_key_of_a_file_is_named_in_one_warning(
         for record in caplog.records
         if record.getMessage() == "removed_config_fields_ignored"
     ]
-    assert warning.removed_fields == sorted(RETIRED)
+    assert warning.removed_fields == sorted(RETIRED | RETIRED_FRONTEND)
+    assert "PLANTED" not in str(vars(warning))
 
 
 @pytest.mark.parametrize(
@@ -269,6 +295,9 @@ def test_every_retired_key_of_a_file_is_named_in_one_warning(
         {"capability_issue_threshold": 3},
         {"capability_issue_threshold": -1.5},
         {"redis_url": "redis://user:pw@cache:6379/0", "redis_max_connections": -1},
+        {"auth_mode": "clerk", "admin_user_ids": ["user_a", "user_b"]},
+        {"auth_mode": "mock", "admin_user_ids": []},
+        {"auth_mode": 5, "admin_user_ids": "user_a"},
     ],
 )
 def test_a_file_of_0_5_2_starts_and_the_next_save_drops_the_setting(
@@ -288,6 +317,41 @@ def test_a_file_of_0_5_2_starts_and_the_next_save_drops_the_setting(
     assert written["backend"] == {"log_level": "INFO"}
 
 
+@pytest.mark.parametrize(
+    "retired",
+    [
+        {
+            "clerk_publishable_key": "pk_test_x",
+            "clerk_sign_in_url": "/sign-in",
+            "clerk_sign_up_url": "/sign-up",
+            "clerk_sign_in_fallback_redirect_url": "/",
+            "clerk_sign_up_fallback_redirect_url": "/",
+            "enable_waitlist": False,
+        },
+        {"clerk_publishable_key": 5, "enable_waitlist": "yes"},
+    ],
+)
+def test_retired_frontend_keys_are_ignored_and_the_next_save_drops_them(store, retired):
+    _write_section(store, "frontend", {**retired, "max_message_length": 9})
+
+    config = store.read_config()
+    assert config.frontend == {"max_message_length": 9}
+    assert config.removed_frontend_fields == tuple(sorted(retired))
+    assert config.removed_backend_fields == ()
+
+    store.update_config(["backend", "log_level"], "INFO")
+
+    written = json.loads((store.home / "config.json").read_text())
+    assert written["frontend"] == {"max_message_length": 9}
+
+
+def test_unknown_frontend_keys_are_still_rejected(store):
+    _write_section(store, "frontend", {"clerk_other": "x"})
+
+    with pytest.raises(RuntimeConfigurationError):
+        store.read_config()
+
+
 def test_update_config_drops_retired_keys_when_rewriting(store):
     _write_backend(store, {"mongodb_host": "db", "log_level": "INFO"})
 
@@ -297,17 +361,21 @@ def test_update_config_drops_retired_keys_when_rewriting(store):
     assert written["backend"] == {"log_level": "DEBUG"}
 
 
-def test_update_config_rejects_setting_a_retired_key(store):
-    with pytest.raises(RuntimeConfigurationError, match="mongodb_host"):
-        store.update_config(["backend", "mongodb_host"], "db")
+@pytest.mark.parametrize(
+    ("section", "name"), [("backend", "mongodb_host"), ("frontend", "enable_waitlist")]
+)
+def test_update_config_rejects_setting_a_retired_key(store, section, name):
+    with pytest.raises(RuntimeConfigurationError, match=f"{section}.{name}"):
+        store.update_config([section, name], "db")
 
     written = json.loads((store.home / "config.json").read_text())
-    assert "mongodb_host" not in written.get("backend", {})
+    assert name not in written.get(section, {})
 
 
 @pytest.mark.parametrize("model", ["gpt-test", "gpt-other"])
 def test_setup_save_does_not_carry_retired_keys_forward(store, model):
     _write_backend(store, {"mongodb_host": "db", "log_level": "INFO"})
+    _write_section(store, "frontend", {"enable_waitlist": True})
 
     store.save(
         RuntimeConfig.model_validate(
@@ -322,6 +390,7 @@ def test_setup_save_does_not_carry_retired_keys_forward(store, model):
 
     written = json.loads((store.home / "config.json").read_text())
     assert written["backend"] == {"log_level": "INFO"}
+    assert written["frontend"] == {}
 
 
 def test_update_config_drops_retired_keys_from_a_whole_backend_value(store):

@@ -32,9 +32,7 @@ def _client(service=None, *, token: str = TOKEN) -> TestClient:
     app.add_middleware(CrossSiteCheckMiddleware, api_prefix="/api/v1")
     app.include_router(machine_routes.router, prefix="/api/v1")
     app.state.owner_account = service if service is not None else build_service()
-    app.state.client_registry = ClientService(
-        store_with_requirement(required=False), auth_mode="mock"
-    )
+    app.state.client_registry = ClientService(store_with_requirement(required=False))
     app.state.machine_token = token
     return TestClient(app)
 
@@ -134,23 +132,6 @@ def test_the_first_two_work_only_while_no_account_exists():
     for response in (again, code):
         assert response.status_code == 409
         assert response.json()["detail"]["code"] == "account_exists"
-
-
-def test_create_the_owner_asks_which_admin_when_several_are_listed():
-    service = build_service(
-        auth_mode="clerk", admin_user_ids=frozenset({"user_a", "user_b"})
-    )
-    client = _client(service)
-
-    asked = client.post("/api/v1/machine/owner", json=OWNER, headers=AUTH)
-    chosen = client.post(
-        "/api/v1/machine/owner", json={**OWNER, "owner_id": "user_b"}, headers=AUTH
-    )
-
-    assert asked.status_code == 409
-    assert asked.json()["detail"]["code"] == "owner_id_required"
-    assert asked.json()["detail"]["choices"] == ["user_a", "user_b"]
-    assert chosen.json()["user_id"] == "user_b"
 
 
 def test_reset_the_password_needs_an_account():
@@ -277,9 +258,7 @@ def test_the_machine_route_cannot_change_the_switch():
 
 def test_an_unseeded_switch_is_unavailable_to_the_cli():
     client = _client()
-    client.app.state.client_registry = ClientService(
-        MemoryClientStore(), auth_mode="mock"
-    )
+    client.app.state.client_registry = ClientService(MemoryClientStore())
 
     response = client.get(REQUIREMENT, headers=AUTH)
 

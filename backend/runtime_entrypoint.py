@@ -167,9 +167,6 @@ def root_phase() -> None:
 class Listener:
     mode: Listen
     public_port: int
-    # Deprecated `--insecure-no-auth`: recorded in runtime.json until its
-    # removal, and changes nothing.
-    insecure_no_auth: bool
 
 
 def read_listener(environment: Mapping[str, str]) -> Listener:
@@ -183,7 +180,6 @@ def read_listener(environment: Mapping[str, str]) -> Listener:
     return Listener(
         mode=mode,
         public_port=int(raw_port),
-        insecure_no_auth=environment.get("HYBRO_INSECURE_NO_AUTH") == "1",
     )
 
 
@@ -1040,7 +1036,6 @@ def write_runtime_record(listener: Listener, plan: RuntimePlan) -> None:
             {
                 "listen": listener.mode,
                 "public_port": listener.public_port,
-                "insecure_no_auth": listener.insecure_no_auth,
                 "embedded_mongo": plan.embedded_mongo,
                 "services_revision": plan.services_revision,
             }
@@ -1144,16 +1139,13 @@ def read_runtime_record() -> tuple[Listener, dict[str, Any]]:
         listener = Listener(
             mode=record["listen"],
             public_port=record["public_port"],
-            insecure_no_auth=record["insecure_no_auth"],
         )
     except (OSError, ValueError, TypeError, KeyError):
         raise EntrypointError(
             f"Cannot read this start's runtime record. {FULL_RESTART}"
         ) from None
-    if (
-        listener.mode not in ("loopback", "public")
-        or not isinstance(listener.public_port, int)
-        or not isinstance(listener.insecure_no_auth, bool)
+    if listener.mode not in ("loopback", "public") or not isinstance(
+        listener.public_port, int
     ):
         raise EntrypointError(
             f"Cannot read this start's runtime record. {FULL_RESTART}"

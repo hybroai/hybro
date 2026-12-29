@@ -45,10 +45,6 @@ class TokenRequirementUnset(Exception):
     """The switch was not created at startup, so it cannot be read or changed."""
 
 
-class TokenRequirementLocked(Exception):
-    """The deprecated Clerk mode always requires a token; it cannot be turned off."""
-
-
 @runtime_checkable
 class ClientRegistry(Protocol):
     async def create(self, name: str) -> ClientWithToken: ...
@@ -106,7 +102,6 @@ __all__ = [
     "ClientWithToken",
     "TokenRequirement",
     "TokenRequirementChange",
-    "TokenRequirementLocked",
     "TokenRequirementUnset",
     "Via",
     "token_digest",

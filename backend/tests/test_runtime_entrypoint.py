@@ -27,17 +27,16 @@ AGENTS = (
 )
 SECRETS = {
     "default_agent_llm_token": "t" * 64,
-    "clerk_secret_key": "sk_test_secret",
-    "clerk_webhook_secret": "whsec_secret",
+    "mongodb_url": "mongodb://owner:pw-private@db:27017/hybro",
 }
 
 
 def loopback(port: int = 3000) -> entry.Listener:
-    return entry.Listener(mode="loopback", public_port=port, insecure_no_auth=False)
+    return entry.Listener(mode="loopback", public_port=port)
 
 
-def public(*, insecure: bool = False) -> entry.Listener:
-    return entry.Listener(mode="public", public_port=443, insecure_no_auth=insecure)
+def public() -> entry.Listener:
+    return entry.Listener(mode="public", public_port=443)
 
 
 def build(
@@ -64,7 +63,7 @@ def build(
 
 def test_missing_listen_variable_means_public():
     listener = entry.read_listener({})
-    assert listener == entry.Listener("public", 8080, False)
+    assert listener == entry.Listener("public", 8080)
 
 
 def test_listener_reads_the_transport_variables():
@@ -72,10 +71,11 @@ def test_listener_reads_the_transport_variables():
         {
             "HYBRO_LISTEN": "loopback",
             "HYBRO_PUBLIC_PORT": "3100",
+            # Of a container that an older `hybro` started; no longer read.
             "HYBRO_INSECURE_NO_AUTH": "1",
         }
     )
-    assert listener == entry.Listener("loopback", 3100, True)
+    assert listener == entry.Listener("loopback", 3100)
 
 
 @pytest.mark.parametrize(
@@ -95,29 +95,16 @@ def test_invalid_transport_variables_stop_the_container(environment):
 def test_a_public_listener_starts_without_a_flag(boot, monkeypatch, capsys):
     monkeypatch.setenv("HYBRO_LISTEN", "public")
     monkeypatch.setenv("HYBRO_PUBLIC_PORT", "8443")
+    # As in a container that an older `hybro` created with its old option.
+    monkeypatch.setenv("HYBRO_INSECURE_NO_AUTH", "1")
 
     entry.user_phase()
 
     record = json.loads((entry.RUN_DIR / "runtime.json").read_text())
     assert record["listen"] == "public"
-    assert record["insecure_no_auth"] is False
+    assert "insecure_no_auth" not in record
     err = capsys.readouterr().err
     assert "WARNING" not in err
-    assert "insecure-no-auth" not in err
-
-
-def test_the_deprecated_flag_changes_nothing_and_stays_on_record(boot, monkeypatch):
-    monkeypatch.setenv("HYBRO_LISTEN", "public")
-    monkeypatch.setenv("HYBRO_INSECURE_NO_AUTH", "1")
-    entry.user_phase()
-    with_flag = (entry.RUN_DIR / "Caddyfile").read_text()
-    record = json.loads((entry.RUN_DIR / "runtime.json").read_text())
-
-    monkeypatch.delenv("HYBRO_INSECURE_NO_AUTH")
-    entry.user_phase()
-
-    assert record["insecure_no_auth"] is True
-    assert (entry.RUN_DIR / "Caddyfile").read_text() == with_flag
 
 
 def test_the_public_listener_line_names_what_guards_it(boot, monkeypatch, capsys):
@@ -186,9 +173,7 @@ def test_public_projection_uses_the_configured_origin():
 def test_each_program_sees_only_its_own_credentials():
     programs = build(loopback())
     for name, program in programs.items():
-        # The Clerk secrets are ignored, so no program receives them.
-        assert "sk_test_secret" not in json.dumps(program.env), name
-        assert not any(key.startswith("CLERK_") for key in program.env), name
+        assert "pw-private" not in json.dumps(program.env), name
         if not name.startswith("agent-"):
             assert SECRETS["default_agent_llm_token"] not in json.dumps(program.env)
     agent = programs["agent-echo_agent"]
@@ -217,7 +202,7 @@ def test_mcp_runs_in_image_mode_with_the_api_prefix_and_listen_mode():
         "api_prefix": "/api/v1",
         "listen": "loopback",
     }
-    public_mcp = build(public(insecure=True))["mcp"]
+    public_mcp = build(public())["mcp"]
     assert json.loads(public_mcp.env["HYBRO_MCP_CONFIG"]) == {
         "api_prefix": "/api/v1",
         "listen": "public",
@@ -253,7 +238,7 @@ def test_backend_bounds_its_graceful_shutdown():
     assert command[index + 1] == str(entry.BACKEND_GRACEFUL_SHUTDOWN_SECONDS)
 
 
-@pytest.mark.parametrize("listener", [loopback(), public(insecure=True)])
+@pytest.mark.parametrize("listener", [loopback(), public()])
 def test_caddy_bounds_its_shutdown_grace_period(listener):
     text = entry.caddyfile(listener=listener, api_prefix="/api/v1")
     global_options = text.split("\n}\n", 1)[0]
@@ -1275,7 +1260,6 @@ def test_runtime_record_is_private_and_names_the_services_revision(started):
     assert json.loads(path.read_text()) == {
         "listen": "loopback",
         "public_port": 3000,
-        "insecure_no_auth": False,
         "embedded_mongo": True,
         "services_revision": RuntimeConfig().restart_revision,
     }
@@ -1384,6 +1368,18 @@ def test_restart_rewrites_the_services_and_restarts_exactly_them(started):
     assert record["listen"] == "loopback"
     line = entry.PID1_STDOUT.read_text().splitlines()[-1]
     assert line.startswith('restart | level=info msg="completed: restarted ')
+
+
+def test_restart_reads_the_record_of_an_older_release(started):
+    path = started / "runtime.json"
+    record = {**json.loads(path.read_text()), "insecure_no_auth": True}
+    path.write_text(json.dumps(record))
+
+    assert entry.restart(check=True, run=FakeSupervisor()) == 0
+    assert entry.restart(check=False, run=FakeSupervisor()) == 0
+
+    assert restart_status(started)["state"] == "completed"
+    assert json.loads(path.read_text())["listen"] == "loopback"
 
 
 def test_a_service_not_running_after_restart_fails(started):

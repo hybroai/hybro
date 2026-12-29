@@ -26,7 +26,7 @@ from api_gateway.routes.room_routes import (
     update_room_history_item,
 )
 from api_gateway.routes.sse_routes import cancel_message
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.dto import (
     CreateRoomRequest,
     RoomInfo,
@@ -40,8 +40,8 @@ from tests.test_room_facade import NOW, _facade, manual_members
 OWNER = "owner-1"
 
 
-def _user() -> ClerkUser:
-    return ClerkUser(user_id=OWNER, session_id="s-1", claims={})
+def _user() -> Owner:
+    return Owner(user_id=OWNER, session_id="s-1", claims={})
 
 
 def _room(owner_product: str = "session", **overrides) -> Room:

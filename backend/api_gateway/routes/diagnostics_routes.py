@@ -2,9 +2,8 @@
 
 ``hybro doctor`` authenticates with the per-start token in the
 ``X-Hybro-Diagnostics-Token`` header. The header is read from the request, not
-declared, so the schema does not advertise it; it is not ``Authorization``, so
-Clerk verification never sees it. Everyone else needs a signed-in user who may
-read diagnostics (an administrator, or anyone in mock mode).
+declared, so the schema does not advertise it. Everyone else needs the owner's
+sign-in.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime
 
 from api_gateway.owner_session import get_optional_user
-from common.auth import ClerkUser
+from common.auth import Owner
 from diagnostics.protocols import (
     ID_PATTERN,
     MAX_EVENTS,
@@ -42,7 +41,7 @@ def _unavailable(code: str, message: str) -> HTTPException:
 
 def get_diagnostics(
     request: Request,
-    user: Annotated[ClerkUser | None, Depends(get_optional_user)],
+    user: Annotated[Owner | None, Depends(get_optional_user)],
 ) -> DiagnosticsAccess:
     access: DiagnosticsAccess | None = getattr(
         request.app.state, "diagnostics_access", None

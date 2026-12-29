@@ -17,7 +17,7 @@ import main
 from account.protocols import OwnerCreate
 from api_gateway.owner_session import BROWSER_TOKEN_HEADER, SESSION_COOKIE
 from common.observability.logging import StructuredFormatter
-from tests.fakes.account import MemoryAccountStore, build_service
+from tests.fakes.account import MemoryAccountStore, build_service, store_with_owner
 from tests.fakes.client import store_with_requirement
 
 API = "/api/v1"
@@ -53,9 +53,7 @@ async def make_app(*, with_owner: bool = True, **account_kwargs):
     if with_owner:
         await account.create_owner(OwnerCreate(**OWNER))
     app.state.owner_account = account
-    app.state.client_registry = ClientService(
-        store_with_requirement(required=False), auth_mode="mock"
-    )
+    app.state.client_registry = ClientService(store_with_requirement(required=False))
     catalog = RecordingCatalog()
     app.state.api_gateway_deps = SimpleNamespace(agent_catalog=catalog)
     return app, account, catalog
@@ -232,13 +230,9 @@ async def test_the_event_stream_ignores_a_query_token():
     assert response.json()["detail"]["code"] == "not_signed_in"
 
 
-async def test_the_owner_keeps_an_identity_taken_over_in_clerk_mode():
-    """An account created in Clerk mode keeps working after a switch to mock."""
-    store = MemoryAccountStore()
-    clerk = build_service(
-        store=store, auth_mode="clerk", admin_user_ids=frozenset({"user_admin"})
-    )
-    await clerk.create_owner(OwnerCreate(**OWNER))
+async def test_the_owner_keeps_an_identity_of_an_earlier_release():
+    """An account created in the removed Clerk mode took another id."""
+    store = store_with_owner("user_admin")
     app, _, catalog = await make_app(with_owner=False, store=store)
     async with client_for(app) as client:
         await sign_in(client)
@@ -258,24 +252,6 @@ async def test_the_client_api_refuses_until_the_account_exists():
 
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "no_account"
-
-
-async def test_the_client_api_acts_for_the_owner_record():
-    from account.protocols import NoAccount
-
-    store = MemoryAccountStore()
-    account = build_service(
-        store=store, auth_mode="clerk", admin_user_ids=frozenset({"user_admin"})
-    )
-    with pytest.raises(NoAccount):
-        await account.acting_owner()
-    await account.create_owner(OwnerCreate(**OWNER))
-    # The record decides, whatever the mode says now.
-    mock = build_service(store=store)
-
-    owner = await mock.acting_owner()
-
-    assert (owner.user_id, owner.name) == ("user_admin", "Ada")
 
 
 # -- DNS rebinding -------------------------------------------------------------

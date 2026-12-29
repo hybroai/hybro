@@ -12,7 +12,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from api_gateway.owner_session import get_current_user, get_optional_user
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.dto import AgentRouteResponse
 from models.response import (
     RoomCenterRoomMessageResponse,
@@ -23,8 +23,8 @@ from tests.fakes.account import build_service
 
 
 @pytest.fixture
-def integration_user() -> ClerkUser:
-    return ClerkUser(
+def integration_user() -> Owner:
+    return Owner(
         user_id="integ_user_001",
         session_id="integ_session_001",
         claims={"sub": "integ_user_001", "email": "integ@test.com"},

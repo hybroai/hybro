@@ -74,7 +74,7 @@ class Agent(BaseModel):
     # The health check never reactivates a record while this is set.
     inactive_reason: str | None = None
 
-    # Derived at read time from Clerk — not persisted in MongoDB.
+    # Derived at read time from the owner account, not persisted in MongoDB.
     provider_name: str | None = None
 
     @field_serializer("agent_status")

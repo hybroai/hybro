@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from api_gateway.owner_session import get_optional_user
 from api_gateway.routes.diagnostics_routes import router
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.observability.logging import StructuredFormatter
 from common.observability.sinks import RingBufferSink, SinkHandler
 from diagnostics.models import (
@@ -50,7 +50,7 @@ class _Access:
                 environment="test",
                 started_at=T0,
                 uptime_seconds=1.0,
-                auth_mode="clerk",
+                auth_mode="account",
                 log_level="INFO",
                 log_format="json",
             ),
@@ -94,7 +94,7 @@ def _client(
     app.include_router(router, prefix="/api/v1")
     app.state.diagnostics_access = access
     app.dependency_overrides[get_optional_user] = lambda: (
-        ClerkUser(user, "session", {}) if user is not None else None
+        Owner(user, "session", {}) if user is not None else None
     )
     return TestClient(app), app
 
@@ -290,7 +290,6 @@ def test_a_written_entry_reads_without_secrets_or_addresses():
         repository=cast(DiagnosticsMongoRepository, None),
         ring=ring,
         token=TOKEN,
-        auth_mode="account",
         version="0.5.1",
         instance_id="ab12cd34",
         environment="test",

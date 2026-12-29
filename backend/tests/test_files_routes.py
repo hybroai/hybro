@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from api_gateway.routes.files_routes import download_file, upload_file
-from common.auth import ClerkUser
+from common.auth import Owner
 
 
 class UploadStub:
@@ -101,7 +101,7 @@ class NoSessionFiles:
 
 
 def _user():
-    return ClerkUser(user_id="user-1", session_id="session-1", claims={})
+    return Owner(user_id="user-1", session_id="session-1", claims={})
 
 
 async def test_upload_route_reads_only_one_byte_past_limit():

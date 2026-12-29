@@ -4700,7 +4700,7 @@
           "settings"
         ],
         "summary": "Restart Services",
-        "description": "Restart the backend, frontend, MCP and agents; Caddy and MongoDB stay up.\n\nThe body is ``{}``. Requiring a JSON content type makes the browser send a\nCORS preflight, so another site cannot trigger a restart with a simple\nPOST, which mock mode would otherwise accept from any page.",
+        "description": "Restart the backend, frontend, MCP and agents; Caddy and MongoDB stay up.\n\nThe body is ``{}``. Requiring a JSON content type makes the browser send a\nCORS preflight, so another site cannot trigger a restart with a simple\nPOST.",
         "operationId": "restart_services_api_v1_settings_restart_post",
         "responses": {
           "202": {
@@ -5743,9 +5743,6 @@
           },
           "503": {
             "description": "The owner is not known yet, or the switch is not set up"
-          },
-          "409": {
-            "description": "Clerk mode always requires a client token"
           },
           "422": {
             "description": "Validation Error",
@@ -9467,19 +9464,6 @@
             "format": "password",
             "title": "Password",
             "writeOnly": true
-          },
-          "owner_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 200,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Owner Id"
           }
         },
         "type": "object",
@@ -12874,7 +12858,7 @@
               ]
             },
             "type": "object",
-            "maxProperties": 118,
+            "maxProperties": 126,
             "minProperties": 1,
             "title": "Values"
           }
@@ -13061,19 +13045,6 @@
             "format": "password",
             "title": "Password",
             "writeOnly": true
-          },
-          "owner_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 200,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Owner Id"
           }
         },
         "type": "object",
@@ -13410,11 +13381,7 @@
           },
           "auth_mode": {
             "type": "string",
-            "enum": [
-              "mock",
-              "clerk",
-              "account"
-            ],
+            "const": "account",
             "title": "Auth Mode"
           },
           "mcp_available": {
