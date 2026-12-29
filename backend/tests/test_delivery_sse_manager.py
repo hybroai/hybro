@@ -310,14 +310,12 @@ async def test_draining_refusal_is_logged_at_info(caplog):
 
 
 @pytest.mark.asyncio
-async def test_room_status_counts_the_open_streams_of_that_room():
+async def test_the_open_streams_are_listed_under_their_room():
     transport = make_transport()
     await transport.open_connection("room-1")
     await transport.open_connection("room-2")
 
-    assert transport.get_room_status("room-1") == {
-        "conversation_id": "room-1",
-        "connection_count": 1,
-        "connections": ["conn-1"],
+    assert {room: len(open_) for room, open_ in transport.room_connections.items()} == {
+        "room-1": 1,
+        "room-2": 1,
     }
-    assert transport.get_room_status("room-3")["connection_count"] == 0

@@ -20,7 +20,6 @@ from api_gateway.trusted_host import (
     trusted_host,
     trusted_names,
 )
-from common.config.loader import Settings
 
 PUBLIC = "https://hybro.example.com"
 
@@ -278,24 +277,43 @@ def test_the_image_smoke_and_ci_reach_hybro_by_loopback_names():
     assert all(trusted_host(host, frozenset()) for host in hosts), hosts
 
 
-@pytest.mark.parametrize(
-    "callback", ["https://agents.example.com", "http://host.docker.internal:8000"]
-)
-def test_remote_agents_reach_the_push_callback_address(callback):
-    # The address remote Agents call back on is one this Hybro answers to.
-    from api_gateway.trusted_host import trusted_origins
+@pytest.fixture
+def image_app(tmp_path, monkeypatch):
+    """The real app as the image starts it on a public listener."""
+    import json
 
-    settings = Settings(a2a_push_callback_base_url=callback)
-    host = callback.split("://", 1)[1]
-    response = _get(_client(trusted_origins(settings)), "/api/v1/thing", Host=host)
-    assert response.status_code == 200
+    import main
+    from common.config import loader
+
+    def start(config: dict) -> TestClient:
+        (tmp_path / "config.json").write_text(json.dumps({"version": 1, **config}))
+        origins = _image_origins(
+            entry.Listener("public", 3100, True), config.get("frontend", {})
+        )
+        monkeypatch.setenv("HYBRO_HOME", str(tmp_path))
+        monkeypatch.setenv("HYBRO_CONTAINER", "image")
+        monkeypatch.setenv("HYBRO_FRONTEND_ORIGINS", ",".join(origins))
+        loader.get_settings.cache_clear()
+        monkeypatch.setattr(main, "settings", loader.get_settings())
+        return TestClient(main.create_app())
+
+    yield start
+    loader.get_settings.cache_clear()
 
 
-def test_the_app_trusts_the_configured_origins_and_nothing_else():
-    from api_gateway.trusted_host import trusted_origins
+def test_the_app_trusts_server_url_and_not_the_retired_push_callback(image_app):
+    client = image_app(
+        {
+            "backend": {"a2a_push_callback_base_url": "https://agents.example.com"},
+            "frontend": {"server_url": PUBLIC},
+        }
+    )
 
-    settings = Settings(frontend_origins=["http://localhost:3000", PUBLIC])
-    assert trusted_origins(settings) == ["http://localhost:3000", PUBLIC]
+    # No such route: the request passed the host check.
+    assert _get(client, Host="hybro.example.com").status_code == 404
+    refused = _get(client, Host="agents.example.com")
+    assert refused.status_code == 421
+    assert refused.json()["detail"]["code"] == "unknown_host"
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,5 @@
 """Typed defaults and JSON startup snapshot. No dotenv or import-time file I/O."""
 
-import ipaddress
 import math
 import os
 from functools import lru_cache
@@ -118,9 +117,6 @@ class Settings(BaseModel):
     # until this ceiling, counted from the last message to it.
     # Bounded (ten years) so deadline date math cannot overflow.
     orchestrator_call_wait_ceiling_hours: float = Field(default=168.0, gt=0, le=87600)
-    # Has no effect: Hybro reads each task to its end and registers no push
-    # notification. It stays valid for one release, and its host stays trusted.
-    a2a_push_callback_base_url: str = ""
     # Reverse proxies in front of the image, for example 1 for one nginx that
     # terminates TLS. With 0, Caddy believes no forwarded header; with a count,
     # it believes the forwarded scheme and host from any peer and takes the
@@ -206,9 +202,6 @@ class Settings(BaseModel):
     agent_health_check_enabled: bool = True  # enable/disable agent health check
     cloud_health_check_timeout: float = 5.0  # seconds for on-demand cloud agent probe
 
-    # Agent Capability Issue Tracking
-    capability_issue_threshold: int = 2  # Exclude agents with >= this many open issues
-
     # Delivery / SSE settings
     heartbeat_interval_seconds: float = 30.0
     sse_connection_queue_maxsize: int = 100
@@ -275,34 +268,6 @@ class Settings(BaseModel):
             return None
         return str(value).strip()
 
-    @field_validator("a2a_push_callback_base_url")
-    @classmethod
-    def validate_a2a_push_callback_base_url(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            return ""
-        parsed = urlsplit(value)
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.query
-            or parsed.fragment
-            or "\\" in value
-            or any(char.isspace() or ord(char) < 32 for char in value)
-        ):
-            raise ValueError(
-                "a2a_push_callback_base_url must be an HTTP(S) URL with a hostname "
-                "and no credentials, query, or fragment"
-            )
-        if parsed.scheme == "http" and not _is_private_push_host(parsed.hostname):
-            raise ValueError(
-                "a2a_push_callback_base_url must use https unless the host is "
-                "loopback, host.docker.internal, or a private RFC 1918 address"
-            )
-        return value.rstrip("/")
-
     @field_validator("log_level", mode="before")
     @classmethod
     def validate_log_level(cls, value):
@@ -361,25 +326,6 @@ class Settings(BaseModel):
     def is_gunicorn(self) -> bool:
         """Detect gunicorn from server-injected runtime metadata."""
         return os.environ.get("SERVER_SOFTWARE", "").startswith("gunicorn")
-
-
-_PRIVATE_PUSH_NETWORKS = tuple(
-    ipaddress.ip_network(network)
-    for network in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
-)
-
-
-def _is_private_push_host(host: str) -> bool:
-    """Hosts where a push token may travel over plain HTTP."""
-    if host.lower() in {"localhost", "host.docker.internal"}:
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    if address.version == 6:
-        return address.is_loopback
-    return any(address in network for network in _PRIVATE_PUSH_NETWORKS)
 
 
 # Credentials and legacy route hints are never user-editable backend JSON fields.
@@ -476,6 +422,8 @@ REMOVED_FIELDS = frozenset(
         "llm_gateway_supervisor_json_timeout_seconds",
         "llm_gateway_supervisor_text_timeout_seconds",
         "llm_gateway_supervisor_stream_timeout_seconds",
+        "a2a_push_callback_base_url",
+        "capability_issue_threshold",
     }
 )
 ROUTE_FIELDS = frozenset(

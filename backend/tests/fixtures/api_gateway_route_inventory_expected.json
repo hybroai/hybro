@@ -1,20 +1,5 @@
 [
   {
-    "path": "/api/v1/a2a/push/{call_record_id}",
-    "methods": [
-      "POST"
-    ],
-    "name": "receive_a2a_push",
-    "endpoint_module": "api_gateway.routes.a2a_push_routes",
-    "tags": [
-      "a2a_push"
-    ],
-    "status_code": 401,
-    "dependencies": [],
-    "auth_dependencies": [],
-    "include_in_schema": true
-  },
-  {
     "path": "/api/v1/agent-suggestions",
     "methods": [
       "POST"
@@ -27,27 +12,6 @@
     "status_code": null,
     "dependencies": [
       "get_agent_selection_service",
-      "get_current_user"
-    ],
-    "auth_dependencies": [
-      "get_current_user"
-    ],
-    "include_in_schema": true
-  },
-  {
-    "path": "/api/v1/agent/capability-issues/{issue_id}/resolve",
-    "methods": [
-      "POST"
-    ],
-    "name": "resolve_capability_issue",
-    "endpoint_module": "api_gateway.routes.agent_routes",
-    "tags": [
-      "agent"
-    ],
-    "status_code": null,
-    "dependencies": [
-      "get_agent_service",
-      "get_capability_issue_service",
       "get_current_user"
     ],
     "auth_dependencies": [
@@ -188,48 +152,6 @@
     "status_code": null,
     "dependencies": [
       "get_agent_catalog",
-      "get_current_user"
-    ],
-    "auth_dependencies": [
-      "get_current_user"
-    ],
-    "include_in_schema": true
-  },
-  {
-    "path": "/api/v1/agent/{agent_id}/capability-issues",
-    "methods": [
-      "GET"
-    ],
-    "name": "get_capability_issues",
-    "endpoint_module": "api_gateway.routes.agent_routes",
-    "tags": [
-      "agent"
-    ],
-    "status_code": null,
-    "dependencies": [
-      "get_agent_service",
-      "get_capability_issue_service",
-      "get_current_user"
-    ],
-    "auth_dependencies": [
-      "get_current_user"
-    ],
-    "include_in_schema": true
-  },
-  {
-    "path": "/api/v1/agent/{agent_id}/capability-issues/resolve-all",
-    "methods": [
-      "POST"
-    ],
-    "name": "resolve_all_capability_issues",
-    "endpoint_module": "api_gateway.routes.agent_routes",
-    "tags": [
-      "agent"
-    ],
-    "status_code": null,
-    "dependencies": [
-      "get_agent_service",
-      "get_capability_issue_service",
       "get_current_user"
     ],
     "auth_dependencies": [
@@ -1935,27 +1857,6 @@
     "dependencies": [
       "get_current_user",
       "get_sse_store"
-    ],
-    "auth_dependencies": [
-      "get_current_user"
-    ],
-    "include_in_schema": true
-  },
-  {
-    "path": "/api/v1/sse/room/{conversation_id}/status",
-    "methods": [
-      "GET"
-    ],
-    "name": "get_room_sse_status",
-    "endpoint_module": "api_gateway.routes.sse_routes",
-    "tags": [
-      "sse"
-    ],
-    "status_code": null,
-    "dependencies": [
-      "get_current_user",
-      "get_sse_store",
-      "get_sse_transport"
     ],
     "auth_dependencies": [
       "get_current_user"

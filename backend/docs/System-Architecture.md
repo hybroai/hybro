@@ -116,7 +116,7 @@ from them. Protocol owners and implementations are listed in the
 Owns the Agent directory: card resolution and registration, the `agents`
 registry and its weighted text index, lexical matching (Mongo text search plus an
 application fallback for Latin words and CJK ideographs), public-or-owner
-visibility, saved agent groups, capability issues, health and liveness probes,
+visibility, saved agent groups, health and liveness probes,
 card inspection, routing suggestions, and the caller-bound agent-network service.
 Registered Remote agents can be removed; Local agents stay under `local_agents`
 discovery.
@@ -174,8 +174,7 @@ reactivating write is conditional (`agent_status=inactive`, no
 
 - Main types: `AgentFacade` (registry), `AgentCatalogService` (the `/agent/*`
   routes), `AgentMatcher`, `AgentSelectionService`, `AgentHealthService`,
-  `AgentLivenessService`, `AgentInspectionService`,
-  `AgentCapabilityIssueService`, and `AgentNetworkService`. `agent.views` builds
+  `AgentLivenessService`, `AgentInspectionService`, and `AgentNetworkService`. `agent.views` builds
   the flat `AgentView` and `AgentCardView` route records from `AgentInfo` and the
   stored card; they never include transport URLs or security data. Only
   `GET /agent/{agent_id}/address` reads a registered agent's address (`AgentAddress`, the
@@ -185,18 +184,18 @@ reactivating write is conditional (`agent_status=inactive`, no
   signed-in owner. An agent the owner provides shows the owner record's name
   as `provider_name` (looked up once per response), unless its card names an
   organization.
-- Writes: `agents` (`agent.repository.mongo.AgentMongoRepository`),
+- Writes: `agents` (`agent.repository.mongo.AgentMongoRepository`) and
   `agent_groups` (`agent.repository.runtime_store.AgentRuntimeStore`, which also
-  counts agent calls and reads an agent's name), and `agent_capability_issues`
-  (`agent.repository.capability_issue_mongo.AgentCapabilityIssueMongoRepository`).
+  counts agent calls and reads an agent's name).
+- `agent.repository.drop_capability_issues`: drops `agent_capability_issues`, which
+  releases up to 0.2.14 filled and releases up to 0.5.2 read, at every start. A failed drop fails the startup.
 - Exposes: `agent.protocols` (`AgentCatalog`, `AgentNetworkAccess`,
-  `AgentGroupStore`, `AgentInspection`, `AgentSuggestionService`,
-  `AgentCapabilityIssueStore`) to `api_gateway`; implements `AgentRegistry`,
-  `AgentMatcher`, `AgentExclusionReader`, and `AgentNetworkTargetResolver`
+  `AgentGroupStore`, `AgentInspection`, `AgentSuggestionService`)
+  to `api_gateway`; implements `AgentRegistry`, `AgentMatcher`, and
+  `AgentNetworkTargetResolver`
   (`common.protocols.agent_protocols`), `AgentCallCounter` (`session`), and
   `LocalAgentWriter` (`local_agents`).
-- Consumes: `AgentCardResolver` (implemented by `a2a_adapter`), `MongoDAL`, and `AgentExclusionReader`, which the network service reads to
-  leave excluded agents out of discovery.
+- Consumes: `AgentCardResolver` (implemented by `a2a_adapter`) and `MongoDAL`.
 
 ### `approval`
 
@@ -353,19 +352,15 @@ dependency globals, or define `bind_*` functions.
   `instance_settings.protocols.SettingsAccess`, and from `common.protocols`
   `SSERouteTransport`, `RoomRouteReader`,
   `SSEStateReader`, `RoomOwnershipReader`, `AgentRegistry`, `AgentMatcher`,
-  `AgentExclusionReader`, `FileStorage`, and `PreparedFileStream`.
+  `FileStorage`, and `PreparedFileStream`.
 
 Route groups:
 
 - `room_routes.py`: `/rooms` create, history list, settings, rename/pin,
   pinned order, delete, active runs, timeline reads, sends, the canonical Agent
   call detail, and `POST /agent-suggestions`.
-- `agent_routes.py`: registration, lookup, deletion, capability issues, card
-  preview, and the local-agent discovery trigger. The three capability-issue
-  routes (`GET /agent/{agent_id}/capability-issues`,
-  `POST /agent/{agent_id}/capability-issues/resolve-all`, and
-  `POST /agent/capability-issues/{issue_id}/resolve`) are deprecated and will be
-  removed in a later release.
+- `agent_routes.py`: registration, lookup, deletion, card preview, and the
+  local-agent discovery trigger.
 - `agent_network_routes.py`: caller-visible discovery, groups, search, and
   profiles.
 - `agent_group_routes.py`: saved agent groups (`/agentGroups`).
@@ -374,9 +369,7 @@ Route groups:
   [`client`](#client)).
 - `rule_routes.py`: `/rules`, the owner's check rules (see
   [`policy`](#policy)).
-- `sse_routes.py`: room SSE stream, event replay, message cancellation, and
-  SSE status. `GET /sse/room/{conversation_id}/status` is deprecated and will be
-  removed in a later release.
+- `sse_routes.py`: room SSE stream, event replay, and message cancellation.
 - `hitl_routes.py`: `/rooms/{conversation_id}/hitl` pending reads, batch answers, and
   interaction cancellation.
 - `files_routes.py`: room file upload and content download. The download reads a
@@ -385,8 +378,6 @@ Route groups:
 - `inspection_routes.py`: Agent Card and A2A connection inspection.
 - `llm_proxy_routes.py`: the bundled-agent inference proxy under
   `/internal/llm`.
-- `a2a_push_routes.py`: the deprecated `POST /a2a/push/{call_record_id}`, which
-  rejects every request (see [Push notifications](#push-notifications)).
 - `setup_routes.py`: `/setup` browser model-provider setup (see
   [Browser setup API](#browser-setup-api)).
 - `settings_routes.py`: owner-only `/settings` instance settings and
@@ -1867,8 +1858,8 @@ Startup phases:
 2. Background services: start the background jobs, then the step path
    (`start_step_path`: refuse a MongoDB without transactions, copy released
    Sessions, run the start pass, watch the pending Questions); bind
-   `APIGatewayDeps`; resolve the chat profiles; drop the old room memory and delete
-   the old records of the released Sessions; build the chat orchestrator with a
+   `APIGatewayDeps`; resolve the chat profiles; drop the old room memory and
+   the old capability issues, and delete the old records of the released Sessions; build the chat orchestrator with a
    new token for its managed client; and, last, start its recovery pass. A failure
    aborts startup.
 3. Serving: `validate_runtime_bindings` checks the bindings before traffic is
@@ -1903,7 +1894,6 @@ before its replacement is created; `/health` returns 503 if recreation fails.
 |---|---|
 | `agents` | `agent.repository.mongo.AgentMongoRepository` |
 | `agent_groups` | `agent.repository.runtime_store.AgentRuntimeStore` |
-| `agent_capability_issues` | `agent.repository.capability_issue_mongo.AgentCapabilityIssueMongoRepository` |
 | `rooms` | `conversation.repository` (lease and deletion fields through `room_files.ports.RoomLifecycleStore`) |
 | `room_user_messages`, `room_agent_messages` | `conversation.repository.mongo.MessageMongoRepository`, `conversation.repository.messages.ConversationMessageStore` |
 | `room_quotes` | `conversation.repository.quote_mongo.RoomQuoteMongoRepository` |
@@ -1939,8 +1929,8 @@ Sessions with their rows (see
 [Sessions of 0.2.19 to 0.4.10](#sessions-of-0219-to-0410)). An install that has a
 Session of a Clerk user keeps all of these as the release left them, also when the
 Session or the room is deleted, and logs nothing about it. Room chat's `hitl_requests`,
-`clients`, `client_settings`, `migration_markers`, and
-`agent_capability_issues` are retained, with no deletion or TTL. A rule in
+`clients`, `client_settings`, and `migration_markers` are retained, with no
+deletion or TTL. A rule in
 `rules` is deleted only by the owner's `DELETE /rules/{rule_id}`, and the
 reorder counter there is kept. `diagnostic_system_events` and
 `diagnostic_log_records` are capped: MongoDB evicts their oldest documents by
@@ -1953,8 +1943,8 @@ it as `room_id` in every collection, including indexes, aggregation paths, and
 nested paths such as `route.room_id`; the key is mapped at the repository
 boundary. Persisted-only models (`chat.orchestrator.contracts.models`, `RoomEpoch`)
 declare `common.dto.base.stored_conversation_id` and dump `room_id`;
-models that are also returned on the wire (`Room`, room messages, quotes,
-capability issues) read either key through `accepts_stored_conversation_id`, and
+models that are also returned on the wire (`Room`, room messages,
+quotes) read either key through `accepts_stored_conversation_id`, and
 their writers rename the key with `to_stored_conversation_keys`. Persisted digests
 hash the literal key `room_id`.
 
@@ -1990,7 +1980,6 @@ port, or facade port, update the exact method inventory in
 | `AgentHealthRepositoryPort` | `agent.health` | `agent.repository.mongo.AgentMongoRepository` | internal to `agent` |
 | `AgentHealthProbe` | `agent.liveness` | `agent.health.AgentHealthService` | internal to `agent` |
 | `AgentMessageMatcher` | `agent.matcher` | `agent.facade.AgentFacade` | internal to `agent` |
-| `AgentCapabilityIssueStore` | `agent.protocols` | `agent.capability_issue.AgentCapabilityIssueService` | crosses to `api_gateway` |
 | `AgentCatalog` | `agent.protocols` | `agent.catalog.AgentCatalogService` | crosses to `api_gateway` |
 | `AgentGroupStore` | `agent.protocols` | `agent.repository.runtime_store.AgentRuntimeStore` | crosses to `api_gateway` |
 | `AgentInspection` | `agent.protocols` | `agent.inspection.AgentInspectionService` | crosses to `api_gateway` |
@@ -2017,7 +2006,6 @@ port, or facade port, update the exact method inventory in
 | `RoomRouteRecord` | `common.protocols.a2a_protocols` | attribute shape (records read by attribute) | internal to `common` |
 | `SSEStateReader` | `common.protocols.a2a_protocols` | SimpleNamespace port in `container` | crosses to `api_gateway`; composition root |
 | `SSEUserMessageRecord` | `common.protocols.a2a_protocols` | attribute shape (records read by attribute) | internal to `common` |
-| `AgentExclusionReader` | `common.protocols.agent_protocols` | `agent.capability_issue.CapabilityIssueExclusionReader` | crosses to `agent`; `api_gateway`; composition root |
 | `AgentMatcher` | `common.protocols.agent_protocols` | `agent.facade.AgentFacade` | crosses to `agent`; `api_gateway` |
 | `AgentNetworkTargetResolver` | `common.protocols.agent_protocols` | `agent.network.AgentNetworkService` | crosses to `agent`; `session` |
 | `AgentRegistry` | `common.protocols.agent_protocols` | `agent.facade.AgentFacade` | crosses to `agent`; `api_gateway`; composition root |
@@ -2807,7 +2795,7 @@ which compares the two, would pass:
 - Trusted are the loopback names Caddy's loopback listener accepts
   (`localhost`, `127.0.0.1`, `[::1]`; not names under `.localhost`, which not
   every resolver pins to loopback), any IP literal, which cannot be rebound,
-  and the hosts of `frontend_origins` and `a2a_push_callback_base_url`, in
+  and the hosts of `frontend_origins`, in
   their ASCII (IDNA) form. A Unicode name that Python's IDNA 2003 codec maps
   differently from browsers (such as one with `ß`) is not trusted; its
   punycode form can be configured. In the image the
@@ -3030,10 +3018,7 @@ skill's `name` falls back to its `skill_id`, and its `description` to the
 agent's description, then `""`. A
 step's `skill_id` takes a `skills[].skill_id`, and a step that names none calls
 the first; an empty `skills` means the step calls the whole agent. The catalog
-alone cuts labels and descriptions for the model. Discovery leaves out agents
-the `AgentExclusionReader` excludes, after the visibility and group reads; a
-failed exclusion read fails the request. Search also leaves them out; profile,
-group counts and a send's target resolution do not.
+alone cuts labels and descriptions for the model.
 
 - `GET /agents/groups` lists the caller's saved groups (groups in the UI, subnets in
   MCP) with `agent_count`, the number of active, visible members.
@@ -3041,8 +3026,7 @@ group counts and a send's target resolution do not.
   `AgentMatcher.match_agents` with visibility enforced and the selected group's
   members as `filter_ids`, using the same group scope rules as discovery. Ranking
   is lexical (Mongo text score with the application fallback) over the complete
-  visible active candidate set and excludes agents on the matcher's exclusion
-  list. `query` is 1-500 characters; `limit` is 1-20, default 5.
+  visible active candidate set. `query` is 1-500 characters; `limit` is 1-20, default 5.
 - `GET /agents/{agent_id}/profile` returns a consumer profile for any visible
   agent, including inactive ones with their `status`; missing or invisible agents
   return `404`.
@@ -3457,13 +3441,7 @@ timeline projection still reads `extend_info.public_task_label` and
 ### Push notifications
 
 Hybro asks no agent for push notifications: it reads each task to its end
-(see [Slow agents and restart](#slow-agents-and-restart)).
-`POST /a2a/push/{call_record_id}` is deprecated: it stays for one release and goes
-in the release after.
-It answers 401 `{"detail": "Push notification rejected"}` to every request, what
-v0.4.10 answers for an unknown or ended call, and reads and logs nothing of it.
-`backend.a2a_push_callback_base_url` is still validated by
-`common/config/loader.py`, and its host is still trusted; it has no other effect.
+(see [Slow agents and restart](#slow-agents-and-restart)), and has no route for them.
 
 ## Room Stream and Delivery
 

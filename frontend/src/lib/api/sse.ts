@@ -1,4 +1,4 @@
-import type { AnySSEFrame, SSEConnectionStatus } from '@/lib/types/sse'
+import type { AnySSEFrame } from '@/lib/types/sse'
 import { reportSignedOut } from '@/lib/session-events'
 import { hasSSEFrameEnvelope } from '@/lib/types/sse'
 import { getApiUrl } from '../utils'
@@ -307,28 +307,6 @@ export class SSEConnection {
   getConnectionState(): number {
     return this.connectionState
   }
-}
-
-/**
- * Get SSE connection status.
- *
- * @deprecated `GET /sse/room/{conversation_id}/status` is deprecated and will be
- * removed in a later release. Nothing in the app calls this function.
- */
-export async function getSSEStatus(
-  conversationId: string,
-  getToken?: () => Promise<string | null>
-): Promise<SSEConnectionStatus> {
-  const url = `${API_BASE_URL}/room/${conversationId}/status`
-  
-  const { headers } = requestHeaders(await getClientAuthHeaders(getToken))
-  const response = await fetch(url, { headers })
-  if (!response.ok) {
-    // Owner routes: a 401 means the session ended.
-    if (response.status === 401) reportSignedOut()
-    throw new Error(`HTTP error! status: ${response.status}`)
-  }
-  return await response.json() as SSEConnectionStatus
 }
 
 // Cancel message processing

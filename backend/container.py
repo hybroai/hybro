@@ -18,6 +18,7 @@ from account.protocols import NoAccount
 from agent import AgentFacade, AgentMongoRepository
 from agent.catalog import OwnerName
 from agent.facade import AgentRepository
+from agent.repository import drop_capability_issues
 from api_gateway.dependencies import (
     APIGatewayDeps,
     bind_api_gateway_deps,
@@ -54,7 +55,6 @@ from common.observability import events as E
 from common.observability.logging import current_log_level, release_version
 from common.protocols import (
     AgentCardResolver,
-    AgentExclusionReader,
     AgentMatcher,
     AgentRegistry,
     EventPublisher,
@@ -486,9 +486,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
 
         if await mongo_dal.ping():
             from a2a_adapter import AgentCardResolverImpl
-            from agent.capability_issue import (
-                CapabilityIssueExclusionReader,
-            )
             from agent.catalog import AgentCatalogService
             from agent.health import AgentHealthService
             from agent.inspection import AgentInspectionService
@@ -584,12 +581,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             app.state.delivery_facade = _delivery_facade
             app.state.delivery_deps = _delivery_deps
 
-            agent_capability_issue_repository = (
-                create_agent_capability_issue_repository(mongo_dal)
-            )
-            agent_capability_issue_service = create_agent_capability_issue_service(
-                repository=agent_capability_issue_repository
-            )
             from conversation.attachment_projection import (
                 AttachmentProjectionService,
             )
@@ -666,9 +657,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             _agent_deps = create_agent_deps(
                 mongo=mongo_dal,
                 card_resolver=agent_card_resolver,
-                exclusion_reader=CapabilityIssueExclusionReader(
-                    agent_capability_issue_service
-                ),
             )
             _agent_facade = _agent_deps.agent_registry
             local_agent_config = LocalAgentDiscoveryConfig(
@@ -905,7 +893,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 agent_catalog=agent_catalog,
                 agent_service=_agent_deps.agent_registry,
                 agent_matcher=_agent_deps.agent_matcher,
-                capability_issue_service=agent_capability_issue_service,
                 agent_group_store=agent_runtime_store,
                 file_storage=file_storage,
                 room_ownership_reader=_room_deps.room_registry,
@@ -915,9 +902,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 agent_selection_service=agent_selection_service,
                 sse_store=sse_state_reader,
                 sse_transport=_delivery_facade,
-                agent_exclusion_reader=CapabilityIssueExclusionReader(
-                    agent_capability_issue_service
-                ),
                 sessions=_step_path.sessions,
                 local_agent_discovery=(
                     _local_agent_service if local_agent_config.enabled else None
@@ -971,8 +955,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 ]
             return None
 
-        # Nothing reads or writes the room memory any more.
+        # Nothing reads or writes these any more.
         await drop_room_memory_collections(mongo_dal)
+        await drop_capability_issues(mongo_dal)
         # Not right after the copy: a start refused above must not have deleted.
         await delete_released_sessions(mongo_dal)
 
@@ -1310,7 +1295,6 @@ async def ensure_runtime_indexes(*, mongo: MongoDAL) -> dict[str, bool]:
         agent_groups=mongo.collection("agent_groups"),
         agent_repository=agent_repository,
     ).ensure_indexes()
-    await create_agent_capability_issue_repository(mongo).ensure_indexes()
     await ensure_room_epoch_indexes(mongo)
     await RoomQuoteMongoRepository(mongo).ensure_indexes()
     await RoomMongoRepository(mongo).ensure_indexes()
@@ -1520,20 +1504,6 @@ def warn_if_tokens_off_on_public_listener(
         logger.emit(E.CLIENT_TOKEN_NOT_REQUIRED_ON_PUBLIC_LISTENER)
 
 
-def create_agent_capability_issue_repository(mongo: MongoDAL) -> Any:
-    from agent.repository.capability_issue_mongo import (
-        AgentCapabilityIssueMongoRepository,
-    )
-
-    return AgentCapabilityIssueMongoRepository(mongo=mongo)
-
-
-def create_agent_capability_issue_service(*, repository: Any) -> Any:
-    from agent.capability_issue import AgentCapabilityIssueService
-
-    return AgentCapabilityIssueService(repository=repository)
-
-
 def _file_root(file_dir: str) -> Path:
     from platformdirs import user_data_path
 
@@ -1687,13 +1657,11 @@ def create_agent_deps(
     *,
     mongo: MongoDAL,
     card_resolver: AgentCardResolver,
-    exclusion_reader: AgentExclusionReader | None = None,
 ) -> AgentDeps:
     repository = AgentMongoRepository(mongo=mongo)
     facade = AgentFacade(
         repository=repository,
         card_resolver=card_resolver,
-        exclusion_reader=exclusion_reader,
         id_factory=lambda: uuid4().hex,
         now=utcnow,
     )

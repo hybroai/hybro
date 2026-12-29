@@ -79,11 +79,10 @@ class Resolver:
         return None
 
 
-def _facade(repo: Repository, exclusion_reader=None) -> AgentFacade:
+def _facade(repo: Repository) -> AgentFacade:
     return AgentFacade(
         repository=repo,
         card_resolver=Resolver(),
-        exclusion_reader=exclusion_reader,
         id_factory=lambda: "new",
         now=lambda: datetime.now(UTC),
     )

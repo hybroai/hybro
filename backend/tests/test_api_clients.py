@@ -549,7 +549,6 @@ def test_get_agent_network_acts_for_the_caller_owner():
         agent_service=object(),
         agent_group_store=object(),
         agent_matcher=object(),
-        agent_exclusion_reader=object(),
     )
     caller = ClientCaller(
         client=NO_TOKEN, owner=SessionOwner(user_id="user_abc", name="user_abc")

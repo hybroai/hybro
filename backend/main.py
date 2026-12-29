@@ -14,7 +14,7 @@ import api_gateway
 from agent.protocols import AgentGroupsUnavailable
 from api_gateway.client_token import client_token_refusal
 from api_gateway.cross_site import CrossSiteCheckMiddleware
-from api_gateway.trusted_host import TrustedHostMiddleware, trusted_origins
+from api_gateway.trusted_host import TrustedHostMiddleware
 from api_gateway.errors import (
     agent_groups_unavailable_handler,
     provider_not_configured_handler,
@@ -228,7 +228,7 @@ def create_app(
     # Added last, so the outermost added here (only the path check and the
     # request log wrap it): a request on a name this Hybro does not answer to
     # (DNS rebinding) is refused before anything reads it.
-    app.add_middleware(TrustedHostMiddleware, origins=trusted_origins(settings))
+    app.add_middleware(TrustedHostMiddleware, origins=settings.frontend_origins)
 
     @app.get("/health")
     async def health_check(

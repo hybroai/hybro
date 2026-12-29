@@ -1,13 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
-from agent.protocols import (
-    AgentCapabilityIssueStore,
-    AgentCatalog,
-)
+from agent.protocols import AgentCatalog
 from api_gateway.dependencies import (
     get_agent_catalog,
-    get_agent_service,
-    get_capability_issue_service,
     get_local_agent_discovery,
 )
 from api_gateway.owner_session import get_current_user
@@ -15,10 +10,8 @@ from common.auth import ClerkUser
 from common.dto import AgentAddress, AgentRouteResponse
 from common.observability import events as E
 from common.observability import get_logger
-from common.protocols import AgentRegistry
 from local_agents.models import DiscoveryTrigger, LocalAgentDiscoveryResult
 from local_agents.protocols import LocalAgentDiscovery
-from models.agent import IssueStatus
 from models.request import InspectionCenterRequest
 
 router = APIRouter()
@@ -122,95 +115,6 @@ async def delete_agent(
         )
 
     return response
-
-
-# ============= CAPABILITY ISSUE ENDPOINTS (Auth Required) =============
-
-
-@router.get("/agent/{agent_id}/capability-issues", deprecated=True)
-async def get_capability_issues(
-    agent_id: str,
-    status: str | None = Query(None, description="Filter by status: open or resolved"),
-    limit: int = Query(100, ge=1, le=500, description="Max issues to return"),
-    offset: int = Query(0, ge=0, description="Number of issues to skip"),
-    user: ClerkUser = Depends(get_current_user),
-    agent_lookup: AgentRegistry = Depends(get_agent_service),
-    issue_store: AgentCapabilityIssueStore = Depends(get_capability_issue_service),
-):
-    """Get capability issues for an agent - PROTECTED (requires ownership)"""
-    existing_agent = await agent_lookup.get_agent(agent_id)
-    if not existing_agent:
-        raise HTTPException(status_code=404, detail="Agent not found")
-    if existing_agent.provider_id != user.user_id:
-        raise HTTPException(
-            status_code=403,
-            detail="You do not have permission to view issues for this agent",
-        )
-
-    issue_status = None
-    if status:
-        try:
-            issue_status = IssueStatus(status)
-        except ValueError:
-            raise HTTPException(
-                status_code=400, detail="Invalid status. Use 'open' or 'resolved'."
-            ) from None
-
-    issues = await issue_store.get_issues_for_agent(
-        agent_id, status=issue_status, limit=limit, offset=offset
-    )
-    return {"issues": [issue.model_dump(mode="json") for issue in issues]}
-
-
-@router.post("/agent/{agent_id}/capability-issues/resolve-all", deprecated=True)
-async def resolve_all_capability_issues(
-    agent_id: str,
-    user: ClerkUser = Depends(get_current_user),
-    agent_lookup: AgentRegistry = Depends(get_agent_service),
-    issue_store: AgentCapabilityIssueStore = Depends(get_capability_issue_service),
-):
-    """Bulk resolve all open capability issues for an agent - PROTECTED"""
-    existing_agent = await agent_lookup.get_agent(agent_id)
-    if not existing_agent:
-        raise HTTPException(status_code=404, detail="Agent not found")
-    if existing_agent.provider_id != user.user_id:
-        raise HTTPException(
-            status_code=403,
-            detail="You do not have permission to resolve issues for this agent",
-        )
-
-    count = await issue_store.resolve_all_for_agent(agent_id, user.user_id)
-    return {"resolved_count": count}
-
-
-@router.post("/agent/capability-issues/{issue_id}/resolve", deprecated=True)
-async def resolve_capability_issue(
-    issue_id: str,
-    user: ClerkUser = Depends(get_current_user),
-    agent_lookup: AgentRegistry = Depends(get_agent_service),
-    issue_store: AgentCapabilityIssueStore = Depends(get_capability_issue_service),
-):
-    """Resolve a single capability issue - PROTECTED (requires ownership)"""
-    issue = await issue_store.get_issue_by_id(issue_id)
-    if not issue:
-        raise HTTPException(status_code=404, detail="Issue not found")
-
-    agent = await agent_lookup.get_agent(issue.agent_id)
-    if not agent or agent.provider_id != user.user_id:
-        raise HTTPException(
-            status_code=403,
-            detail="You do not have permission to resolve this issue",
-        )
-
-    result = await issue_store.resolve_issue(
-        issue_id,
-        user.user_id,
-    )
-    if not result:
-        raise HTTPException(
-            status_code=400, detail="Issue is already resolved or not found"
-        )
-    return {"issue": result.model_dump(mode="json")}
 
 
 @router.post("/agent/getAgentCardFromUrl")

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest'
-import { SSEConnection, cancelMessage, getSSEStatus, type SSEConnectionOptions } from '@/lib/api/sse'
+import { SSEConnection, cancelMessage, type SSEConnectionOptions } from '@/lib/api/sse'
 import { BROWSER_TOKEN_HEADER, saveBrowserToken } from '@/lib/browser-token'
 import { recentLogs } from '@/lib/log'
 import { MockSSEStream } from '../../setup/mock-fetch-sse'
@@ -469,21 +469,6 @@ describe('SSEConnection', () => {
       expect(events[0].level).toBe('warn')
       connection.disconnect()
       vi.mocked(console.warn).mockRestore()
-    })
-
-    it('getSSEStatus sends X-Request-ID and no Authorization header', async () => {
-      mockFetch.mockImplementationOnce(async (url, init) => {
-        MockSSEStream.recordFetchCall({ url: String(url), options: init ?? {} })
-        return Response.json({ conversation_id: 'room-1', active_connections: 1, status: 'active' })
-      })
-
-      await getSSEStatus('room-1', async () => 'status-token')
-
-      const call = MockSSEStream.getLastFetchCallOrFail()
-      const headers = call.options.headers as Record<string, string>
-      expect(call.url).toContain('/sse/room/room-1/status')
-      expect(headers['X-Request-ID']).toMatch(REQUEST_ID)
-      expect(headers['Authorization']).toBeUndefined()
     })
 
     it('cancelMessage sends X-Request-ID and no Authorization header', async () => {

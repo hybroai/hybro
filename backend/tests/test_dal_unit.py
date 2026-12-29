@@ -182,7 +182,6 @@ async def test_ensure_runtime_indexes_uses_mongo_dal_specs():
     await ensure_runtime_indexes(mongo=mongo)
 
     assert set(collections) >= {
-        "agent_capability_issues",
         "agent_groups",
         "agents",
         "migration_markers",

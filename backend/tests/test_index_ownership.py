@@ -15,9 +15,6 @@ def test_shared_index_helpers_live_in_common():
 def _owners():
     from account.repository import MongoAccountRepository
     from agent.repository import AgentMongoRepository, AgentRuntimeStore
-    from agent.repository.capability_issue_mongo import (
-        AgentCapabilityIssueMongoRepository,
-    )
     from approval import MongoQuestionRepository
     from chat.orchestrator.repository import (
         MongoChatTurnStore,
@@ -40,7 +37,6 @@ def _owners():
     return (
         AgentMongoRepository,
         AgentRuntimeStore,
-        AgentCapabilityIssueMongoRepository,
         RoomQuoteMongoRepository,
         RoomMongoRepository,
         MessageMongoRepository,
@@ -79,7 +75,7 @@ def test_container_only_calls_the_owners():
     source = inspect.getsource(container.ensure_runtime_indexes)
 
     assert "create_index(" not in source
-    assert source.count("ensure_indexes()") == 13
+    assert source.count("ensure_indexes()") == 12
     assert "ensure_room_epoch_indexes(" in source
     assert "ensure_room_file_indexes(" in source
     assert "ensure_step_path_indexes(" in source

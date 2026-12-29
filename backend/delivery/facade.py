@@ -38,9 +38,6 @@ class DeliveryFacade:
     async def remove_connection(self, conversation_id: str, connection_id: str) -> None:
         await self._sse_transport.remove_connection(conversation_id, connection_id)
 
-    def get_room_status(self, conversation_id: str) -> dict:
-        return self._sse_transport.get_room_status(conversation_id)
-
     @property
     def room_connections(self) -> dict:
         return self._sse_transport.room_connections

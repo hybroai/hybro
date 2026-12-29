@@ -1,7 +1,6 @@
 from typing import Protocol, runtime_checkable
 
 from common.dto import DeliveryEmitStatus, DeliveryEvent
-from common.protocols.json_types import JsonValue
 
 
 @runtime_checkable
@@ -30,7 +29,6 @@ class SSERouteTransport(Protocol):
     async def remove_connection(
         self, conversation_id: str, connection_id: str
     ) -> None: ...
-    def get_room_status(self, conversation_id: str) -> dict[str, JsonValue]: ...
 
 
 __all__ = [

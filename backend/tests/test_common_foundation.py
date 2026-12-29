@@ -481,7 +481,6 @@ def test_protocol_methods_match_design_doc():
         },
         protocols.AgentMatcher: {"match_agents"},
         protocols.AgentNetworkTargetResolver: {"resolve_target"},
-        protocols.AgentExclusionReader: {"get_excluded_agent_ids"},
         protocols.RoomOwnershipReader: {"get_room_owner"},
         protocols.RoomRouteReader: {"get_room_by_room_id"},
         protocols.SSEStateReader: {"get_room_user_message_by_message_id"},
@@ -490,7 +489,6 @@ def test_protocol_methods_match_design_doc():
         protocols.SSERouteTransport: {
             "add_connection",
             "remove_connection",
-            "get_room_status",
         },
         protocols.LLMTextGateway: {"generate"},
         protocols.FileStorage: {
@@ -585,10 +583,6 @@ def test_protocol_methods_match_design_doc():
     _assert_params(
         protocols.SSERouteTransport.remove_connection,
         ["self", "conversation_id", "connection_id"],
-    )
-    _assert_params(
-        protocols.SSERouteTransport.get_room_status,
-        ["self", "conversation_id"],
     )
     _assert_params(protocols.MongoCollection.find, ["self", "query", "kwargs"])
 

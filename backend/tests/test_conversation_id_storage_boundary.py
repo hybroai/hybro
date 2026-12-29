@@ -11,10 +11,6 @@ from typing import Any
 
 import pytest
 
-from agent.capability_issue import AgentCapabilityIssueService
-from agent.repository.capability_issue_mongo import (
-    AgentCapabilityIssueMongoRepository,
-)
 from common.dto import UserMessageInput
 from conversation.repository import (
     ConversationMessageStore,
@@ -24,7 +20,6 @@ from conversation.repository import (
 from conversation.repository.quote_mongo import RoomQuoteMongoRepository
 from conversation.repository.room_epochs import MongoRoomEpochStore
 from conversation.translators import create_room_doc, user_message_doc_from_input
-from models.agent import AgentCapabilityIssue
 from models.quote import QuotedSnippet
 from models.room import MessageContent, Room, RoomAgentMessage, RoomUserMessage
 from tests.test_room_repository import FakeCollection, FakeMongo
@@ -105,16 +100,12 @@ async def test_conversation_writes_store_room_id_key() -> None:
             source_kind="agent",
         )
     )
-    await AgentCapabilityIssueService(
-        repository=AgentCapabilityIssueMongoRepository(mongo), threshold=3
-    ).record_issue("agent-a", "boom", "query", conversation_id="room-1")
 
     for name in (
         "rooms",
         "room_user_messages",
         "room_agent_messages",
         "room_quotes",
-        "agent_capability_issues",
     ):
         _assert_stored(mongo.collections[name].docs)
     for _query, update, _kwargs in mongo.collections[
@@ -153,14 +144,3 @@ def test_wire_and_stored_models_load_room_id_documents() -> None:
         }
     )
     assert message.conversation_id == "room-1"
-    issue = AgentCapabilityIssue.model_validate(
-        {
-            "issue_id": "issue-1",
-            "agent_id": "agent-a",
-            "error_message": "boom",
-            "query_text": "query",
-            "room_id": "room-1",
-            "created_at": NOW,
-        }
-    )
-    assert issue.conversation_id == "room-1"

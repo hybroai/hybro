@@ -249,7 +249,6 @@ def test_streaming_routes_set_the_sse_media_type_and_headers():
 
 def test_route_owner_protocols_match_handler_calls():
     from agent.protocols import (
-        AgentCapabilityIssueStore,
         AgentCatalog,
         AgentGroupStore,
         AgentInspection,
@@ -257,7 +256,6 @@ def test_route_owner_protocols_match_handler_calls():
     )
     from client.protocols import ClientRegistry
     from common.protocols import (
-        AgentRegistry,
         HealthCheck,
         RoomRouteReader,
         SSEStateReader,
@@ -265,12 +263,6 @@ def test_route_owner_protocols_match_handler_calls():
     from policy.protocols import RuleRegistry
 
     expected_by_protocol = {
-        AgentCapabilityIssueStore: {
-            "get_issue_by_id",
-            "get_issues_for_agent",
-            "resolve_all_for_agent",
-            "resolve_issue",
-        },
         AgentCatalog: {
             "delete",
             "get_visible",
@@ -278,9 +270,6 @@ def test_route_owner_protocols_match_handler_calls():
             "list_visible",
             "register",
             "resolve_card",
-        },
-        AgentRegistry: {
-            "get_agent",
         },
         AgentInspection: {
             "inspect_a2a_connection",
@@ -353,16 +342,12 @@ def test_agent_routes_expose_typed_dependency_providers():
     from typing import get_type_hints
 
     from agent.protocols import (
-        AgentCapabilityIssueStore,
         AgentCatalog,
     )
     from api_gateway.routes import agent_routes as agent
-    from common.protocols import AgentRegistry
 
     provider_expectations = {
         agent.get_agent_catalog: AgentCatalog,
-        agent.get_agent_service: AgentRegistry,
-        agent.get_capability_issue_service: AgentCapabilityIssueStore,
     }
     for provider, expected_type in provider_expectations.items():
         assert get_type_hints(provider)["return"] is expected_type
@@ -371,18 +356,6 @@ def test_agent_routes_expose_typed_dependency_providers():
         agent.register_agent: {"catalog": AgentCatalog},
         agent.get_agent_by_provider: {"catalog": AgentCatalog},
         agent.delete_agent: {"catalog": AgentCatalog},
-        agent.get_capability_issues: {
-            "agent_lookup": AgentRegistry,
-            "issue_store": AgentCapabilityIssueStore,
-        },
-        agent.resolve_all_capability_issues: {
-            "agent_lookup": AgentRegistry,
-            "issue_store": AgentCapabilityIssueStore,
-        },
-        agent.resolve_capability_issue: {
-            "agent_lookup": AgentRegistry,
-            "issue_store": AgentCapabilityIssueStore,
-        },
         agent.get_agent_card_from_url: {"catalog": AgentCatalog},
         agent.get_agent: {"catalog": AgentCatalog},
         agent.get_agent_list: {"catalog": AgentCatalog},
