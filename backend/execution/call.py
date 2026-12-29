@@ -170,7 +170,8 @@ def failed(
 
 
 class CallFailed(Exception):
-    """The call ended before the send with this code."""
+    """The exchange ended with this code: before the send, or after it because Hybro
+    left the stream, whose task may go on."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -412,8 +413,10 @@ async def run_call(
             reply = await step_call.send(
                 card, agent_url=call.agent_url, message=message, progress=progress
             )
-    except CallFailed as before:
-        return CallEnd(failed(before.code, progress))
+    except CallFailed as ended:
+        # The mode is chosen last before the send.
+        sent = progress.mode is not None
+        return CallEnd(failed(ended.code, progress), left_open=sent)
     except step_call.REPLY_OVER_LIMIT as exc:
         return CallEnd(failed("agent_file_unusable", progress, task_open=True), exc)
     except AddressRefusedError:
@@ -426,10 +429,12 @@ async def run_call(
             return CallEnd(outcome, exc)
         uncertain = isinstance(exc, UNCERTAIN)
         code = "delivery_uncertain" if uncertain else "agent_call_error"
-        # The mode is chosen last before the send.
         sent = uncertain or progress.mode is not None
         return CallEnd(failed(code, progress), exc, left_open=sent)
-    timeout.reschedule(None)
+    if not timeout.expired():
+        # One that fired cannot be changed any more, and its cancellation got lost
+        # below, as anyio loses one while it connects. The reply is here, so it counts.
+        timeout.reschedule(None)
     return await _replied(reply, progress, secret_values)
 
 
@@ -497,6 +502,7 @@ async def follow(
 __all__ = [
     "MESSAGES",
     "CallEnd",
+    "CallFailed",
     "EndTime",
     "call_error",
     "canceled",
