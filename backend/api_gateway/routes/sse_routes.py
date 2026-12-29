@@ -175,34 +175,6 @@ async def stream_room_messages(  # noqa: C901
     )
 
 
-@router.get("/sse/room/{conversation_id}/status", deprecated=True)
-async def get_room_sse_status(
-    conversation_id: str = Path(..., description="room ID"),
-    user: ClerkUser = Depends(get_current_user),
-    transport: SSERouteTransport = Depends(get_sse_transport),
-    db: SSEStateReader = Depends(get_sse_store),
-):
-    """
-    get SSE connection status for specified room
-
-    Args:
-        conversation_id: room ID
-        user: Authenticated user (from header or query param token)
-
-    Returns:
-        dict: room connection status information
-    """
-    room = await db.get_room_by_room_id(conversation_id)
-    if not room:
-        raise HTTPException(status_code=404, detail="Room not found")
-    if room.room_owner_id != user.user_id:
-        raise HTTPException(
-            status_code=403,
-            detail="You do not have permission to inspect this room",
-        )
-    return transport.get_room_status(conversation_id)
-
-
 @router.get("/sse/room/{conversation_id}/events")
 async def get_room_events(
     conversation_id: str = Path(..., description="room ID"),

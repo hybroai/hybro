@@ -20,7 +20,6 @@ from fastapi.responses import StreamingResponse
 from api_gateway.routes.sse_routes import (
     cancel_message,
     get_room_events,
-    get_room_sse_status,
     stream_room_messages,
 )
 from common.dto import CancellationAck
@@ -244,58 +243,6 @@ class TestGetRoomEvents:
             )
 
         assert exc_info.value.status_code == 503
-
-
-# =============================================================================
-# Room SSE Status Tests
-# =============================================================================
-
-
-class TestGetRoomSseStatus:
-    """Tests for get_room_sse_status endpoint."""
-
-    @pytest.mark.asyncio
-    async def test_returns_room_status(
-        self, mock_user, mock_sse_transport, mock_db_service, sample_room
-    ):
-        """Should return SSE connection status for room."""
-        mock_db_service.get_room_by_room_id.return_value = sample_room
-        mock_sse_transport.get_room_status.return_value = {
-            "conversation_id": sample_room.conversation_id,
-            "connections": 2,
-            "active": True,
-        }
-
-        result = await get_room_sse_status(
-            sample_room.conversation_id,
-            mock_user,
-            transport=mock_sse_transport,
-            db=mock_db_service,
-        )
-
-        assert result["connections"] == 2
-        mock_sse_transport.get_room_status.assert_called_once_with(
-            sample_room.conversation_id
-        )
-
-    @pytest.mark.asyncio
-    async def test_raises_403_when_status_user_does_not_own_room(
-        self, mock_user_2, sample_room, patch_sse_deps
-    ):
-        """Should not disclose SSE status for a room owned by another user."""
-        deps = patch_sse_deps
-        deps["db_service"].get_room_by_room_id.return_value = sample_room
-
-        with pytest.raises(HTTPException) as exc_info:
-            await get_room_sse_status(
-                conversation_id=sample_room.conversation_id,
-                user=mock_user_2,
-                transport=deps["sse_transport"],
-                db=deps["db_service"],
-            )
-
-        assert exc_info.value.status_code == 403
-        deps["sse_transport"].get_room_status.assert_not_called()
 
 
 # =============================================================================

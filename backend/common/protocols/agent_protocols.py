@@ -43,13 +43,7 @@ class AgentMatcher(Protocol):
     ) -> list[AgentMatchResult]: ...
 
 
-@runtime_checkable
-class AgentExclusionReader(Protocol):
-    async def get_excluded_agent_ids(self) -> frozenset[str]: ...
-
-
 __all__ = [
-    "AgentExclusionReader",
     "AgentMatcher",
     "AgentNetworkTargetResolver",
     "AgentRegistry",

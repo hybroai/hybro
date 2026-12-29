@@ -175,8 +175,8 @@ def test_instance_runtime_file_is_private_and_image_only(monkeypatch) -> None:
     [
         ({"llm_gateway_max_attempts": -1}, "llm_gateway_max_attempts"),
         (
-            {"a2a_push_callback_base_url": "https://user:pw@example.org"},
-            "a2a_push_callback_base_url",
+            {"mongodb_url": "mongodb://user:pw@example.org"},
+            "mongodb_url",
         ),
         ({"some_port": 70000}, "some_port"),
     ],

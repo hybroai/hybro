@@ -48,12 +48,6 @@ EXPECTED_METHODS = {
         },
     },
     "agent.protocols": {
-        "AgentCapabilityIssueStore": {
-            "get_issue_by_id",
-            "get_issues_for_agent",
-            "resolve_all_for_agent",
-            "resolve_issue",
-        },
         "AgentCatalog": {
             "address",
             "delete",

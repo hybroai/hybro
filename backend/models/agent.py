@@ -1,9 +1,7 @@
-from datetime import datetime
 from enum import Enum
 
 from pydantic import BaseModel, field_serializer
 
-from common.dto.base import accepts_stored_conversation_id
 from common.types import AgentCard
 
 # ---------------------------------------------------------------------------
@@ -23,11 +21,6 @@ class AgentStatus(Enum):
     active = "active"
     inactive = "inactive"
     deleted = "deleted"
-
-
-class IssueStatus(str, Enum):
-    open = "open"
-    resolved = "resolved"
 
 
 class Agent(BaseModel):
@@ -90,16 +83,3 @@ class Agent(BaseModel):
         if value is None:
             return None
         return value.value if isinstance(value, AgentStatus) else value
-
-
-class AgentCapabilityIssue(BaseModel):
-    issue_id: str  # UUID
-    agent_id: str
-    error_message: str
-    query_text: str  # What was asked (for context)
-    conversation_id: str | None = accepts_stored_conversation_id(None)
-    message_id: str | None = None
-    status: IssueStatus = IssueStatus.open
-    created_at: datetime
-    resolved_at: datetime | None = None
-    resolved_by: str | None = None  # provider_id who resolved it

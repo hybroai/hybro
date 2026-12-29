@@ -130,14 +130,6 @@ class SSETransportImpl:
             connection.close()
         self._record_connection_gauge()
 
-    def get_room_status(self, conversation_id: str) -> dict[str, Any]:
-        room_connections = self.room_connections.get(conversation_id, {})
-        return {
-            "conversation_id": conversation_id,
-            "connection_count": len(room_connections),
-            "connections": list(room_connections),
-        }
-
     def set_draining(self, draining: bool) -> None:
         """While draining no stream is admitted."""
         self._draining = draining

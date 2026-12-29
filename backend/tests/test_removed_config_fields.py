@@ -90,6 +90,8 @@ RETIRED = {
     "llm_gateway_supervisor_json_timeout_seconds",
     "llm_gateway_supervisor_text_timeout_seconds",
     "llm_gateway_supervisor_stream_timeout_seconds",
+    "a2a_push_callback_base_url",
+    "capability_issue_threshold",
 }
 
 
@@ -237,6 +239,32 @@ def test_every_retired_key_of_a_file_is_named_in_one_warning(
         if record.getMessage() == "removed_config_fields_ignored"
     ]
     assert warning.removed_fields == sorted(RETIRED)
+
+
+@pytest.mark.parametrize(
+    "retired",
+    [
+        {"a2a_push_callback_base_url": "https://hybro.example.com"},
+        {"a2a_push_callback_base_url": "ftp://user:pw@example.org"},
+        {"capability_issue_threshold": 3},
+        {"capability_issue_threshold": -1.5},
+    ],
+)
+def test_a_file_of_0_5_2_starts_and_the_next_save_drops_the_setting(
+    store, monkeypatch, retired
+):
+    _write_backend(store, {**retired, "log_level": "DEBUG"})
+    monkeypatch.setenv("HYBRO_HOME", str(store.home))
+    loader.get_settings.cache_clear()
+    try:
+        assert loader.get_settings().log_level == "DEBUG"
+    finally:
+        loader.get_settings.cache_clear()
+
+    store.update_config(["backend", "log_level"], "INFO")
+
+    written = json.loads((store.home / "config.json").read_text())
+    assert written["backend"] == {"log_level": "INFO"}
 
 
 def test_update_config_drops_retired_keys_when_rewriting(store):

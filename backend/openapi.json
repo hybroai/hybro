@@ -109,177 +109,6 @@
         }
       }
     },
-    "/api/v1/agent/{agent_id}/capability-issues": {
-      "get": {
-        "tags": [
-          "agent"
-        ],
-        "summary": "Get Capability Issues",
-        "description": "Get capability issues for an agent - PROTECTED (requires ownership)",
-        "operationId": "get_capability_issues_api_v1_agent__agent_id__capability_issues_get",
-        "deprecated": true,
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Agent Id"
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Filter by status: open or resolved",
-              "title": "Status"
-            },
-            "description": "Filter by status: open or resolved"
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 500,
-              "minimum": 1,
-              "description": "Max issues to return",
-              "default": 100,
-              "title": "Limit"
-            },
-            "description": "Max issues to return"
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "Number of issues to skip",
-              "default": 0,
-              "title": "Offset"
-            },
-            "description": "Number of issues to skip"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/agent/{agent_id}/capability-issues/resolve-all": {
-      "post": {
-        "tags": [
-          "agent"
-        ],
-        "summary": "Resolve All Capability Issues",
-        "description": "Bulk resolve all open capability issues for an agent - PROTECTED",
-        "operationId": "resolve_all_capability_issues_api_v1_agent__agent_id__capability_issues_resolve_all_post",
-        "deprecated": true,
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Agent Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/agent/capability-issues/{issue_id}/resolve": {
-      "post": {
-        "tags": [
-          "agent"
-        ],
-        "summary": "Resolve Capability Issue",
-        "description": "Resolve a single capability issue - PROTECTED (requires ownership)",
-        "operationId": "resolve_capability_issue_api_v1_agent_capability_issues__issue_id__resolve_post",
-        "deprecated": true,
-        "parameters": [
-          {
-            "name": "issue_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Issue Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/agent/getAgentCardFromUrl": {
       "post": {
         "tags": [
@@ -463,7 +292,7 @@
           "agent"
         ],
         "summary": "Discover Agents",
-        "description": "Return the active agents a step can call, optionally scoped to a saved team.\n\nEach agent has its public card fields and the name, modes and skills Hybro\nreads from that card when it builds a step's catalog: a skill's\n``skill_id`` is what a step's ``skill_id`` takes. Agents the core excludes\nare left out. Cards omit endpoint URLs, interfaces, and security data;\nclients reach an agent through Hybro by ``agent_id``.\n\nOnly public agents and the caller's own private agents are visible. Saved\ngroups must belong to the caller. No network scan or card refresh is performed.\n`all_agents` selects all visible agents; `room_team` is not supported.",
+        "description": "Return the active agents a step can call, optionally scoped to a saved team.\n\nEach agent has its public card fields and the name, modes and skills Hybro\nreads from that card when it builds a step's catalog: a skill's\n``skill_id`` is what a step's ``skill_id`` takes. Cards omit endpoint URLs,\ninterfaces, and security data; clients reach an agent through Hybro by\n``agent_id``.\n\nOnly public agents and the caller's own private agents are visible. Saved\ngroups must belong to the caller. No network scan or card refresh is performed.\n`all_agents` selects all visible agents; `room_team` is not supported.",
         "operationId": "discover_agents_api_v1_agents_discovery_get",
         "parameters": [
           {
@@ -3416,50 +3245,6 @@
         }
       }
     },
-    "/api/v1/sse/room/{conversation_id}/status": {
-      "get": {
-        "tags": [
-          "sse"
-        ],
-        "summary": "Get Room Sse Status",
-        "description": "get SSE connection status for specified room\n\nArgs:\n    conversation_id: room ID\n    user: Authenticated user (from header or query param token)\n\nReturns:\n    dict: room connection status information",
-        "operationId": "get_room_sse_status_api_v1_sse_room__conversation_id__status_get",
-        "deprecated": true,
-        "parameters": [
-          {
-            "name": "conversation_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "description": "room ID",
-              "title": "Conversation Id"
-            },
-            "description": "room ID"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/sse/room/{conversation_id}/events": {
       "get": {
         "tags": [
@@ -3966,48 +3751,6 @@
             "HTTPBearer": []
           }
         ]
-      }
-    },
-    "/api/v1/a2a/push/{call_record_id}": {
-      "post": {
-        "tags": [
-          "a2a_push"
-        ],
-        "summary": "Receive A2A Push",
-        "description": "Reject every push notification: Hybro reads tasks instead.",
-        "operationId": "receive_a2a_push_api_v1_a2a_push__call_record_id__post",
-        "deprecated": true,
-        "parameters": [
-          {
-            "name": "call_record_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Call Record Id"
-            }
-          }
-        ],
-        "responses": {
-          "401": {
-            "description": "Every push notification is rejected.",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/api/v1/setup/status": {
@@ -13131,7 +12874,7 @@
               ]
             },
             "type": "object",
-            "maxProperties": 97,
+            "maxProperties": 98,
             "minProperties": 1,
             "title": "Values"
           }

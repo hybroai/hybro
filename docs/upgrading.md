@@ -73,6 +73,31 @@ to the address you open Hybro at, host and port:
 program already uses the port on `::1`, `hybro upgrade` stops, says so, and prints the
 command that starts Hybro again. Your data is not affected.
 
+**The push callback address.** Hybro no longer reads
+`backend.a2a_push_callback_base_url`. The file still loads, and the next save drops the
+setting. Until now Hybro also answered to the name in it. If you open Hybro by that
+name, set `frontend.server_url` to that address before the upgrade, or every request on
+it is refused with 421 `unknown_host`:
+
+```json
+{ "frontend": { "server_url": "https://hybro.example.com" } }
+```
+
+- On the default listener behind a reverse proxy, `backend.proxy_hops` must be set too.
+- An install answers to one name. If `frontend.server_url` already has another, choose one.
+- A checkout adds that address, with `https://` or `http://`, to
+  `backend.frontend_origins` instead, next to the ones it already uses.
+- Loopback names and IP addresses need no setting.
+
+**Agents that were left out.** Up to 0.5.2, an agent with old open capability issues was
+left out of chat and of the agents a client finds. The upgrade deletes those issues for
+good, so such an agent can be selected again. To stop calls to one, set it to
+**Deny** under **Permissions**.
+
+**Removed routes.** These were deprecated in 0.5.0 and now answer 404: the three
+`/agent/.../capability-issues` routes, `GET /sse/room/{conversation_id}/status` and
+`POST /a2a/push/{call_record_id}`.
+
 **Hybro in a frame.** A page of another address can no longer show Hybro in a
 frame, also when that page is yours or belongs to an editor's preview. Open Hybro
 in a browser tab instead.

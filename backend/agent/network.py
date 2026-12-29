@@ -5,7 +5,7 @@ from pydantic import JsonValue
 from agent.protocols import AgentGroupStore
 from common.dto import AgentInfo
 from common.errors import AppError, ConflictError, NotFoundError, ValidationError
-from common.protocols import AgentExclusionReader, AgentMatcher, AgentRegistry
+from common.protocols import AgentMatcher, AgentRegistry
 from common.utils.agent_card_skills import agent_card_skills
 from models.agent_group import (
     BUILTIN_GROUP_ALL_AGENTS,
@@ -34,13 +34,11 @@ class AgentNetworkService:
         groups: AgentGroupStore,
         matcher: AgentMatcher,
         *,
-        exclusion_reader: AgentExclusionReader,
         requesting_user_id: str,
     ) -> None:
         self._registry = registry
         self._groups = groups
         self._matcher = matcher
-        self._exclusion_reader = exclusion_reader
         self._requesting_user_id = requesting_user_id
 
     async def discover(self, group_id: str | None = None) -> AgentDiscoveryResponse:
@@ -50,14 +48,8 @@ class AgentNetworkService:
             active_only=True,
             query={"agent_id": {"$in": agent_ids}} if agent_ids is not None else None,
         )
-        # The core refuses a step to an excluded agent, so a client never sees one.
-        excluded = await self._exclusion_reader.get_excluded_agent_ids()
         return AgentDiscoveryResponse(
-            agents=[
-                _discovered_agent(agent)
-                for agent in agents
-                if agent.agent_id not in excluded
-            ]
+            agents=[_discovered_agent(agent) for agent in agents]
         )
 
     async def list_groups(self) -> AgentGroupListResponse:

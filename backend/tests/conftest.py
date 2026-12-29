@@ -429,7 +429,6 @@ def mock_sse_transport():
     transport.cancel_message = MagicMock()
     transport.cancel_message_and_broadcast = AsyncMock()
     transport.clear_cancellation = MagicMock()
-    transport.get_room_status = MagicMock(return_value={"connections": 0})
     return transport
 
 
@@ -590,12 +589,6 @@ def make_api_gateway_deps(
         agent_service = MagicMock()
         agent_service.get_agent = AsyncMock(return_value=None)
 
-        capability_issue_service = MagicMock()
-        capability_issue_service.get_issues_for_agent = AsyncMock(return_value=[])
-        capability_issue_service.get_issue_by_id = AsyncMock(return_value=None)
-        capability_issue_service.resolve_all_for_agent = AsyncMock(return_value=0)
-        capability_issue_service.resolve_issue = AsyncMock(return_value=None)
-
         room_ownership_reader = MagicMock()
         room_ownership_reader.get_room_owner = AsyncMock(return_value=None)
 
@@ -606,11 +599,7 @@ def make_api_gateway_deps(
             "agent_catalog": mock_agent_catalog,
             "agent_service": agent_service,
             "agent_matcher": MagicMock(),
-            "capability_issue_service": capability_issue_service,
             "agent_group_store": mock_db_service,
-            "agent_exclusion_reader": MagicMock(
-                get_excluded_agent_ids=AsyncMock(return_value=frozenset())
-            ),
             "file_storage": mock_s3_service,
             "room_ownership_reader": room_ownership_reader,
             "inspection_center": MagicMock(),

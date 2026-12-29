@@ -144,7 +144,7 @@ agent health check, local agent discovery, message length, log level and
 format, and the advanced orchestrator, passthrough, session and LLM gateway
 limits. Other keys, such as infrastructure URLs, internal tuning, and
 credentials, are never returned, and a write to one fails with
-`unknown_field`. The three fields that no longer have an effect are listed only
+`unknown_field`. The two fields that no longer have an effect are listed only
 while they have a value of their own; a write to them is still accepted. A write
 to a retired key is dropped instead, so a form an older release rendered still
 saves. If `config.json` itself held a retired key, that form is out of date and
@@ -205,8 +205,7 @@ The backend refuses with 421 `unknown_host` a request whose `Host` (or an
 entry of `X-Forwarded-Host`) is not one of its addresses, so a web
 page on a name pointed at this machine (DNS rebinding) reaches nothing.
 Trusted are `localhost`, `127.0.0.1`, `[::1]`, any IP address, and the hosts of
-`backend.frontend_origins` and `backend.a2a_push_callback_base_url` (a setting
-with no other effect), on any port. `/health` answers any name.
+`backend.frontend_origins`, on any port. `/health` answers any name.
 
 In the image the entrypoint sets `frontend_origins`: `localhost` and
 `127.0.0.1` on a loopback listener, `frontend.server_url` on a public one. A
@@ -256,7 +255,6 @@ Waits for the owner or for a remote Agent:
 |---|---|---|
 | `backend.approval_deadline_hours` | `168` (seven days) | Hours a question waits for its answer. A check rule's question that expires fails its Step with `question_expired`, and the agent is not called; an agent's question that expires fails its Step with `question_expired` too; a question card in Room chat that expires fails its turn. Must be greater than 0. `null` means no limit. A question keeps the limit it was asked with. |
 | `backend.orchestrator_call_wait_ceiling_hours` | `168` (seven days) | Hours an agent may work on a step, counted from the last message it was sent. When its task is still at work after them, the step fails with `agent_task_unfinished` and the agent is told to cancel it. A step may set a shorter limit with `time_limit_seconds` on `POST /sessions/messages`. Must be greater than 0. |
-| `backend.a2a_push_callback_base_url` | `""` | Has no effect, except that its host is one of the [addresses Hybro answers to](#addresses-hybro-answers-to): Hybro reads each task to its end and registers no push notification. A later release removes it. Still checked: it must be `https`, or plain `http` for loopback (`localhost`, `127.0.0.0/8`, `::1`), `host.docker.internal`, or a private RFC 1918 address. |
 
 ```json
 {

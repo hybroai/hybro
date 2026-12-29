@@ -26,7 +26,7 @@ import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, Literal
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import httpx
 
@@ -568,7 +568,6 @@ def _deps(*, sessions: Any, registry: FakeRegistry, groups: FakeGroups):
         agent_catalog=MagicMock(),
         agent_service=registry,
         agent_matcher=MagicMock(),
-        capability_issue_service=MagicMock(),
         agent_group_store=groups,
         file_storage=MagicMock(),
         room_ownership_reader=MagicMock(),
@@ -578,9 +577,6 @@ def _deps(*, sessions: Any, registry: FakeRegistry, groups: FakeGroups):
         agent_selection_service=MagicMock(),
         sse_store=MagicMock(),
         sse_transport=MagicMock(),
-        agent_exclusion_reader=MagicMock(
-            get_excluded_agent_ids=AsyncMock(return_value=frozenset())
-        ),
         sessions=sessions,
     )
 

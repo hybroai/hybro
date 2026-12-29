@@ -149,11 +149,6 @@ def field(body: dict, key: str) -> dict:
         ("backend.agent_health_check_enabled", False, False),
         ("frontend.max_message_length", 8000, 8000),
         ("backend.approval_deadline_hours", 48.5, 48.5),
-        (
-            "backend.a2a_push_callback_base_url",
-            "https://hybro.example.com/",
-            "https://hybro.example.com",
-        ),
         ("backend.log_format", "LOGFMT", "logfmt"),
         ("backend.local_agent_discovery_port_start", 9100, 9100),
         ("backend.proxy_hops", 1, 1),
@@ -290,16 +285,8 @@ def field_errors(response) -> list[tuple[str | None, str]]:
             [("backend.local_agent_discovery_port_end", "value_error")],
         ),
         (
-            {"backend.a2a_push_callback_base_url": "ftp://example.org"},
-            [("backend.a2a_push_callback_base_url", "value_error")],
-        ),
-        (
             {"backend.orchestrator_call_wait_ceiling_hours": -1},
             [("backend.orchestrator_call_wait_ceiling_hours", "value_error")],
-        ),
-        (
-            {"backend.a2a_push_callback_base_url": "https://user:pw@example.org"},
-            [("backend.a2a_push_callback_base_url", "value_error")],
         ),
     ],
 )
@@ -364,8 +351,6 @@ async def test_errors_never_echo_submitted_strings(harness):
     for values in (
         {"backend.log_level": "private-marker"},
         {"backend.log_format": "private-marker"},
-        {"backend.a2a_push_callback_base_url": "http://private-marker.example"},
-        {"backend.a2a_push_callback_base_url": "https://u:private-marker@x.org"},
         {"frontend.max_message_length": "private-marker"},
     ):
         response = await put(harness, values)

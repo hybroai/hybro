@@ -15,9 +15,7 @@ def _deps(**overrides):
         "agent_catalog": MagicMock(),
         "agent_service": MagicMock(),
         "agent_matcher": MagicMock(),
-        "capability_issue_service": MagicMock(),
         "agent_group_store": MagicMock(),
-        "agent_exclusion_reader": MagicMock(),
         "file_storage": MagicMock(),
         "room_ownership_reader": MagicMock(),
         "inspection_center": MagicMock(),
@@ -45,8 +43,6 @@ def _request_with_state(**state_values):
 
 PROVIDER_FIELD_NAMES = [
     ("get_agent_catalog", "agent_catalog"),
-    ("get_agent_service", "agent_service"),
-    ("get_capability_issue_service", "capability_issue_service"),
     ("get_agent_group_store", "agent_group_store"),
     ("get_file_storage", "file_storage"),
     ("get_room_ownership_reader", "room_ownership_reader"),
@@ -65,14 +61,6 @@ def test_api_gateway_deps_report_missing_required_fields():
     deps = _deps(file_storage=None, sse_store=None)
 
     assert missing_required_deps(deps) == ["file_storage", "sse_store"]
-
-
-def test_api_gateway_deps_require_the_agent_exclusion_reader():
-    from api_gateway.dependencies import missing_required_deps
-
-    assert missing_required_deps(_deps(agent_exclusion_reader=None)) == [
-        "agent_exclusion_reader"
-    ]
 
 
 def test_api_gateway_deps_require_the_sessions():
