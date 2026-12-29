@@ -20,7 +20,6 @@ _SUMMARY_KEYS = {
     "log_format",
     "local_agent_discovery_enabled",
     "agent_health_check_enabled",
-    "orchestrator_canary_enabled",
     "orchestrator_worker_interval_seconds",
     "bundled_agents_configured",
 }
@@ -31,7 +30,6 @@ def _secret_settings() -> Settings:
         clerk_secret_key="sk_test_PLANTEDCLERK",
         mongodb_url="mongodb://admin:pw-PLANTED@db.example:27017/hybro",
         default_agent_llm_token="tok-PLANTED",
-        redis_url="redis://:pw-PLANTED@cache:6379/0",
     )
 
 

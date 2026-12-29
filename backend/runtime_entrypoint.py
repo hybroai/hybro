@@ -977,7 +977,15 @@ def plan_runtime(
         if check_only:
             secrets = store.read_service_credentials()
         else:
+            retired = store.retired_service_keys()
             secrets = store.ensure_service_credentials()
+            if retired:
+                # The rewrite dropped them, so the backend cannot name them.
+                print(
+                    "WARNING: auth.json held settings Hybro no longer has; "
+                    f"removed: {', '.join(retired)}.",
+                    file=sys.stderr,
+                )
         settings = get_settings()
     except (RuntimeConfigurationError, ValueError) as exc:
         raise EntrypointError(f"Invalid configuration: {exc}") from None

@@ -119,16 +119,14 @@ does not change.
   - the marketing pages `/about` and `/pricing`, with `sitemap.ts` and
     `robots.ts`. They are not deprecated first: they are not part of the
     product, and hybro.ai is a separate site
-- Deprecated in the next release and removed in a later one, in its own
-  change: running several backend workers, which is not a supported setup.
-  This covers `gunicorn`, `Settings.is_gunicorn`, the Redis settings, and the
-  direct `sse-starlette` dependency. Phase 4's release refuses a
-  start under gunicorn (stage B's first turn change), without
-  a deprecated release: one process was always the supported setup, and the
-  orchestrator's per-start token needs it. The rest of this item stays.
-  Phase 5 removed the Redis clients, the cross-instance event bus and
-  `check_multi_worker_safety` with the old step path; the Redis settings stay
-  accepted, without effect, until the release that removes them.
+- Deprecated in one release and removed in a later one, in its own change:
+  what was left of running several backend workers, which is not a supported
+  setup. Done: the `gunicorn` and direct `sse-starlette` dependencies,
+  `Settings.is_gunicorn` and the check that refused a start under gunicorn are
+  gone, and the Redis, delivery and canary settings without effect are retired
+  keys. Phase 5 removed the Redis clients, the cross-instance event bus and
+  `check_multi_worker_safety` with the old step path. The Redis fields of
+  `GET /health` and of the diagnostics stay.
 - In the next major release. Open question: which version is the oldest
   supported upgrade.
   - `REMOVED_FIELDS`, `strip_removed_fields`, `RETIRED_SERVICE_KEYS` and the
@@ -693,7 +691,8 @@ An existing client or owner can notice these changes:
 - A step that waits for the owner's answer to a check rule has no Run until
   the owner approves. A call an unreleased build held for the owner ends at
   the upgrade, and its question closes.
-- The backend refuses to start under gunicorn.
+- The backend refuses to start under gunicorn. A later change removed the check
+  with the dependency.
 - The retired chat and event bus settings are ignored in `config.json` and on
   `PUT /settings`, with a startup warning.
 - `GET /health` and the diagnostics snapshot lose the event bus's fields.

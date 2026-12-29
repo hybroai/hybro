@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 
 import httpx
 import pytest
@@ -16,25 +15,15 @@ pytestmark = [
 ]
 
 
-async def test_a_configured_redis_url_is_accepted_and_not_used(tmp_path_factory):
-    received: list[bytes] = []
-
-    async def connected(reader, writer) -> None:
-        # Another program on the machine may connect and send nothing; a Redis
-        # client sends a command.
-        with suppress(TimeoutError):
-            received.append(await asyncio.wait_for(reader.read(100), 5))
-        writer.close()
-
-    redis = await asyncio.start_server(connected, "127.0.0.1", 0)
-    port = redis.sockets[0].getsockname()[1]
-    backend = {"redis_url": f"redis://127.0.0.1:{port}/0"}
-    async with redis, aclosing(_started(tmp_path_factory, backend)) as started:
+async def test_a_start_with_an_old_redis_url_reports_the_released_health(
+    tmp_path_factory,
+):
+    backend = {"redis_url": "redis://127.0.0.1:6379/0"}
+    async with aclosing(_started(tmp_path_factory, backend)) as started:
         rig = await anext(started)
         async with httpx.AsyncClient(trust_env=False) as http:
             response = await http.get(f"{rig.origin}/health")
 
-    assert b"".join(received) == b""
     assert response.status_code == 200
     assert response.json() == {
         "status": "ok",
