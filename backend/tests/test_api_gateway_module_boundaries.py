@@ -61,7 +61,6 @@ def test_gateway_route_modules_do_not_hold_business_dependency_globals():
         "agent_selection_service",
         "agent_service",
         "api_key_store",
-        "capability_issue_service",
         "chat_rooms",
         "discovery_default_limit",
         "discovery_rate_limit_service",

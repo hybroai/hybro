@@ -361,12 +361,6 @@ export function hasSSEFrameEnvelope(value: unknown): value is AnySSEFrame {
   )
 }
 
-export interface SSEConnectionStatus {
-  conversation_id: string
-  active_connections: number
-  status: 'active' | 'no_connections'
-}
-
 // All possible A2A task states — sourced from @a2a-js/sdk TaskState type.
 // The SDK uses kebab-case ("input-required", "auth-required") per the A2A spec.
 // Note: The SDK also includes "unknown" which we handle in our helper functions.

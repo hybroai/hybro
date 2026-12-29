@@ -111,16 +111,11 @@ does not change.
     `/network`, `/network/agents/[id]`, `/network/agents/new`, `/rules`, and the three of
     the old Access page, `/connect/clients`, `/connect/mcp` and `/connect/api`.
     `/agents` and `/agents/[id]` are pages again and stay
-  - the room SSE status route, `GET /sse/room/{conversation_id}/status`
+  - the room SSE status route, `GET /sse/room/{conversation_id}/status`. Done
   - the three agent capability-issue routes, with their service code and the
-    `capability_issue_threshold` setting; nothing records a capability issue
-    today. The same service backs `AgentExclusionReader`
-    (`CapabilityIssueExclusionReader`), through which open issues
-    stored by earlier versions still exclude their agents, and agent
-    discovery's filter (`APIGatewayDeps.agent_exclusion_reader`), which Room
-    chat uses too. That change
-    removes both, with the Protocol, and drops the `agent_capability_issues`
-    collection, so those agents become selectable again.
+    `capability_issue_threshold` setting. Done: the `agent_capability_issues`
+    collection is dropped at start, so agents that open issues of earlier
+    versions excluded can be selected again
   - the marketing pages `/about` and `/pricing`, with `sitemap.ts` and
     `robots.ts`. They are not deprecated first: they are not part of the
     product, and hybro.ai is a separate site
@@ -140,7 +135,8 @@ does not change.
     `instances` handling, with the `google_api_key` and `gemini_api_key`
     fields
   - the one-off operator scripts
-  - the droppers for obsolete indexes, and the fallbacks for old stored data,
+  - the droppers for obsolete indexes and collections, and the fallbacks for old
+    stored data,
     among them the startup step that ends chat Runs left open by 0.4.x, and
     the kernel's guard against a model-loop Run (Phase 4). Phase 4 removes
     `scripts/migrate_conversation_history.py` (stage B's removal change).
@@ -211,7 +207,7 @@ Nothing depends on an authentication mode or on how the instance was started.
      Client API, which takes a client token, and the routes that agents and
      probes call with their own credential or none: the model proxy
      (`/internal/llm`, the internal credential), `/a2a/push` (deprecated by
-     phase 5, which rejects every request) and `/health`.
+     phase 5, and since removed) and `/health`.
    - The sign-in is kept in a cookie. Sign-in and setup limit repeated
      attempts, and the cookie is `SameSite` with a check against cross-site
      request forgery on every route that changes something.
@@ -875,9 +871,10 @@ against a scripted A2A agent.
   step whose agent never named its task, or has lost it, fails `interrupted`.
 - Push notifications stop. `POST /a2a/push/{call_record_id}` is deprecated and
   answers 401 to every request, and the setting `a2a_push_callback_base_url`
-  has no effect, except that its host stays trusted. The result of a long task
-  can arrive up to 30 seconds later than with push. An agent that has push and
-  no `tasks/get`, against the A2A specification, gives no late result.
+  has no effect, except that its host stays trusted. Both are since removed.
+  The result of a long task can arrive up to 30 seconds later than with push. An
+  agent that has push and no `tasks/get`, against the A2A specification, gives no
+  late result.
 - In Room chat an agent's question still shows as a card, and the
   orchestrator answers it as the client. A check rule's ask has no card: the
   chat says that it waits for the owner's decision, with a link to the Inbox.
@@ -942,7 +939,7 @@ and what its client reads carries no question.
   stays for one release, deprecated, but already rejects every request. Its
   only callers are agents that Hybro gave the address to, for one call each,
   and this version gives it to none. The route and the setting
-  `a2a_push_callback_base_url` go in the release after
+  `a2a_push_callback_base_url` are since removed
 
 **Carried from earlier phases.**
 

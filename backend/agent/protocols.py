@@ -8,7 +8,6 @@ from pymongo.errors import PyMongoError
 from common.dto import AgentAddress, AgentRouteResponse
 from common.protocols import AgentNetworkTargetResolver
 from common.protocols.json_types import JsonValue
-from models.agent import AgentCapabilityIssue, IssueStatus
 from models.agent_group import AgentGroup
 from models.agent_network import (
     AgentDiscoveryResponse,
@@ -49,23 +48,6 @@ class AgentCatalog(Protocol):
     async def address(
         self, *, agent_id: str, user_id: str | None
     ) -> AgentAddress | None: ...
-
-
-@runtime_checkable
-class AgentCapabilityIssueStore(Protocol):
-    async def get_issues_for_agent(
-        self,
-        agent_id: str,
-        *,
-        status: IssueStatus | None = None,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> list[AgentCapabilityIssue]: ...
-    async def resolve_all_for_agent(self, agent_id: str, provider_id: str) -> int: ...
-    async def get_issue_by_id(self, issue_id: str) -> AgentCapabilityIssue | None: ...
-    async def resolve_issue(
-        self, issue_id: str, provider_id: str
-    ) -> AgentCapabilityIssue | None: ...
 
 
 class AgentGroupsUnavailable(PyMongoError):
@@ -152,7 +134,6 @@ class AgentInspection(Protocol):
 
 
 __all__ = [
-    "AgentCapabilityIssueStore",
     "AgentCatalog",
     "AgentGroupStore",
     "AgentGroupsUnavailable",

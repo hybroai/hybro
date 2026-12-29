@@ -9,7 +9,6 @@ from fastapi import Depends, HTTPException, Request
 
 from agent.network import AgentNetworkService
 from agent.protocols import (
-    AgentCapabilityIssueStore,
     AgentCatalog,
     AgentGroupStore,
     AgentInspection,
@@ -19,7 +18,6 @@ from agent.protocols import (
 from api_gateway.client_token import RequestClientDependency, SignedInOwnerDependency
 from chat.protocols import ChatOrchestratorPort, ChatRooms
 from common.protocols import (
-    AgentExclusionReader,
     AgentMatcher,
     AgentRegistry,
     FileStorage,
@@ -39,7 +37,6 @@ class APIGatewayDeps:
     agent_catalog: AgentCatalog
     agent_service: AgentRegistry
     agent_matcher: AgentMatcher
-    capability_issue_service: AgentCapabilityIssueStore
     agent_group_store: AgentGroupStore
     file_storage: FileStorage
     room_ownership_reader: RoomOwnershipReader
@@ -49,7 +46,6 @@ class APIGatewayDeps:
     agent_selection_service: AgentSuggestionService
     sse_store: SSEStateReader
     sse_transport: SSERouteTransport
-    agent_exclusion_reader: AgentExclusionReader
     sessions: SessionService
     local_agent_discovery: LocalAgentDiscovery | None = None
 
@@ -94,18 +90,6 @@ def get_agent_catalog(
     deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
 ) -> AgentCatalog:
     return deps.agent_catalog
-
-
-def get_agent_service(
-    deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
-) -> AgentRegistry:
-    return deps.agent_service
-
-
-def get_capability_issue_service(
-    deps: APIGatewayDeps = _API_GATEWAY_DEPS_DEPENDENCY,
-) -> AgentCapabilityIssueStore:
-    return deps.capability_issue_service
 
 
 def get_agent_group_store(
@@ -201,7 +185,6 @@ def _owners_agents(deps: APIGatewayDeps, user_id: str) -> AgentNetworkService:
         deps.agent_service,
         deps.agent_group_store,
         deps.agent_matcher,
-        exclusion_reader=deps.agent_exclusion_reader,
         requesting_user_id=user_id,
     )
 

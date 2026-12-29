@@ -68,21 +68,16 @@ def _docs() -> list[dict]:
         delta,
         _doc("inactive", "Inactive", active=False),
         _doc("foreign", "Foreign", public=False, provider_id="other"),
-        _doc("excluded", "Excluded"),
     ]
 
 
 async def discover() -> list[DiscoveredAgent]:
-    """Discovery over ``_docs``, with ``excluded`` excluded for the owner."""
+    """Discovery over ``_docs`` for the owner."""
 
     repository, _ = _repo(_docs())
-    exclusion = SimpleNamespace(
-        get_excluded_agent_ids=AsyncMock(return_value=frozenset({"excluded"}))
-    )
     registry = AgentFacade(
         repository=repository,
         card_resolver=Resolver(),
-        exclusion_reader=exclusion,
         id_factory=lambda: "unused",
         now=lambda: datetime.now(UTC),
     )
@@ -90,7 +85,6 @@ async def discover() -> list[DiscoveredAgent]:
         registry,
         AsyncMock(spec=AgentGroupStore),
         registry,
-        exclusion_reader=exclusion,
         requesting_user_id="owner",
     )
     return (await network.discover()).agents

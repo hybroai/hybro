@@ -34,7 +34,6 @@ from instance_settings.service import InstanceSettings
 EXPECTED_KEYS = {
     "backend.approval_deadline_hours",
     "backend.orchestrator_call_wait_ceiling_hours",
-    "backend.a2a_push_callback_base_url",
     "backend.agent_health_check_enabled",
     "backend.agent_health_check_interval",
     "backend.local_agent_discovery_enabled",
@@ -189,7 +188,6 @@ def test_defaults_with_and_without_image_mode():
 
 
 UNUSED = {
-    "backend.a2a_push_callback_base_url": "https://hybro.example.com",
     "backend.orchestrator_passthrough_max_transport_retries_per_call": 5,
     "backend.session_run_start_grace_seconds": 20,
 }
@@ -219,6 +217,9 @@ def test_the_words_of_the_page_are_plain():
         "Advanced",
     ]
     assert {spec.key for spec in FIELDS if spec.unused} == set(UNUSED)
+    assert all(
+        field_spec(key).description.startswith("Has no effect") for key in UNUSED
+    )
     for spec in FIELDS:
         assert spec.label, spec.key
         text = f"{spec.label} {spec.description}"

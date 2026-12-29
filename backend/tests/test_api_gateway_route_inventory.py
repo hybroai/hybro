@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import httpx
+import pytest
 from fastapi.routing import APIRoute
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
@@ -127,3 +129,25 @@ def test_all_api_routes_are_declared_by_api_gateway():
                 bad.append((row["path"], field, row[field], expected_row[field]))
 
     assert bad == []
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/a2a/push/call-1"),
+        ("GET", "/sse/room/room-1/status"),
+        ("GET", "/agent/agent-1/capability-issues"),
+        ("POST", "/agent/agent-1/capability-issues/resolve-all"),
+        ("POST", "/agent/capability-issues/issue-1/resolve"),
+    ],
+)
+async def test_a_route_deprecated_in_0_5_0_is_gone(method, path):
+    from main import create_app
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://localhost"
+    ) as client:
+        response = await client.request(method, f"/api/v1{path}")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}

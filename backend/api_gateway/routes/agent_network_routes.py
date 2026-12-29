@@ -58,9 +58,9 @@ async def discover_agents(
 
     Each agent has its public card fields and the name, modes and skills Hybro
     reads from that card when it builds a step's catalog: a skill's
-    ``skill_id`` is what a step's ``skill_id`` takes. Agents the core excludes
-    are left out. Cards omit endpoint URLs, interfaces, and security data;
-    clients reach an agent through Hybro by ``agent_id``.
+    ``skill_id`` is what a step's ``skill_id`` takes. Cards omit endpoint URLs,
+    interfaces, and security data; clients reach an agent through Hybro by
+    ``agent_id``.
 
     Only public agents and the caller's own private agents are visible. Saved
     groups must belong to the caller. No network scan or card refresh is performed.

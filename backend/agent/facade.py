@@ -27,10 +27,7 @@ from common.dto.agent import (
 )
 from common.observability import NoopTracingProvider, get_logger
 from common.observability import events as E
-from common.protocols import (
-    AgentCardResolver,
-    AgentExclusionReader,
-)
+from common.protocols import AgentCardResolver
 
 
 @runtime_checkable
@@ -123,7 +120,6 @@ class AgentFacade:
         *,
         repository: AgentRepository,
         card_resolver: AgentCardResolver,
-        exclusion_reader: AgentExclusionReader | None = None,
         public_url_base_domain: str = "hybro.ai",
         public_url_protocol: str = "https",
         id_factory: Callable[[], str],
@@ -132,7 +128,6 @@ class AgentFacade:
     ) -> None:
         self._repository = repository
         self._card_resolver = card_resolver
-        self._exclusion_reader = exclusion_reader
         self._public_url_base_domain = public_url_base_domain
         self._public_url_protocol = public_url_protocol
         self._id_factory = id_factory
@@ -401,11 +396,6 @@ class AgentFacade:
         )
         return [agent_info_from_doc(doc) for doc in docs]
 
-    async def _get_excluded_agent_ids(self) -> frozenset[str]:
-        if self._exclusion_reader is None:
-            return frozenset()
-        return frozenset(await self._exclusion_reader.get_excluded_agent_ids())
-
     def _public_url_generator(self) -> PublicUrlGenerator:
         return PublicUrlGenerator(
             exists=self._repository.public_url_exists,
@@ -438,16 +428,6 @@ class AgentFacade:
         )
         if not candidates:
             return []
-
-        excluded_agent_ids = await self._get_excluded_agent_ids()
-        if excluded_agent_ids:
-            candidates = [
-                doc
-                for doc in candidates
-                if doc.get("agent_id") not in excluded_agent_ids
-            ]
-            if not candidates:
-                return []
 
         if required_input_modes is not None:
             candidates = [

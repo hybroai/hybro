@@ -30,12 +30,7 @@ async def _unchecked(info):
 
 
 @pytest.fixture
-def exclusion_reader():
-    return SimpleNamespace(get_excluded_agent_ids=AsyncMock(return_value=frozenset()))
-
-
-@pytest.fixture
-async def network_api(monkeypatch, app, exclusion_reader):
+async def network_api(monkeypatch, app):
     card = MessageToDict(
         make_agent_card(
             url="http://agent.test/",
@@ -88,7 +83,6 @@ async def network_api(monkeypatch, app, exclusion_reader):
         agent_service=registry,
         agent_matcher=registry,
         agent_group_store=groups,
-        agent_exclusion_reader=exclusion_reader,
         agent_catalog=AgentCatalogService(registry, liveness_checker=_unchecked),
     )
     async with httpx.AsyncClient(
@@ -171,9 +165,7 @@ async def test_a_client_token_reads_no_address(network_api, monkeypatch, app):
     assert collection.find_one_calls == []
 
 
-async def test_discovery_returns_the_skills_and_modes_and_leaves_out_excluded(
-    network_api, exclusion_reader
-):
+async def test_discovery_returns_the_skills_and_modes(network_api):
     client, _, _ = network_api
 
     discovery = await client.get("/api/v1/agents/discovery")
@@ -187,12 +179,6 @@ async def test_discovery_returns_the_skills_and_modes_and_leaves_out_excluded(
     assert agent["skills"] == [
         {"skill_id": "review", "name": "Code review", "description": "Review code"}
     ]
-
-    exclusion_reader.get_excluded_agent_ids.return_value = frozenset({"reviewer"})
-    excluded = await client.get("/api/v1/agents/discovery")
-
-    assert excluded.status_code == 200
-    assert excluded.json() == {"agents": []}
 
 
 async def test_group_errors_do_not_expand_discovery_scope(network_api):

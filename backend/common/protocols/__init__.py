@@ -6,7 +6,6 @@ from common.protocols.a2a_protocols import (
     SSEUserMessageRecord,
 )
 from common.protocols.agent_protocols import (
-    AgentExclusionReader,
     AgentMatcher,
     AgentNetworkTargetResolver,
     AgentRegistry,
@@ -40,7 +39,6 @@ from common.protocols.room_protocols import (
 
 __all__ = [
     "AgentCardResolver",
-    "AgentExclusionReader",
     "AgentMatcher",
     "AgentNetworkTargetResolver",
     "AgentRegistry",

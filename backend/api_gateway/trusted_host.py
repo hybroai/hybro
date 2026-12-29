@@ -9,9 +9,7 @@ Trusted are the loopback names Caddy's loopback listener accepts
 (``localhost``, ``127.0.0.1``, ``[::1]``; not names under ``.localhost``, which
 not every resolver pins to loopback), any IP literal, which cannot be rebound, and the
 hosts of ``frontend_origins`` (in the image the entrypoint derives them from
-the listener and ``frontend.server_url``) and of
-``a2a_push_callback_base_url``, a setting with no other effect that a later release
-removes. Any port is allowed, so SSH and IDE port forwarding keep working. ``Host``
+the listener and ``frontend.server_url``). Any port is allowed, so SSH and IDE port forwarding keep working. ``Host``
 and every entry of ``X-Forwarded-Host`` must be trusted: a rebinding page cannot
 change ``Host`` but can add the other header. ``/health`` answers any name; it
 returns no data and probes call it by any address.
@@ -28,18 +26,9 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from api_gateway.cross_site import host_and_port
-from common.config.loader import Settings
 
 _EXEMPT_PATHS = frozenset({"/health"})
 _LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "[::1]"})
-
-
-def trusted_origins(settings: Settings) -> list[str]:
-    """The addresses this Hybro answers to besides loopback and IP literals."""
-    origins = list(settings.frontend_origins)
-    if settings.a2a_push_callback_base_url:
-        origins.append(settings.a2a_push_callback_base_url)
-    return origins
 
 
 def trusted_names(origins: Iterable[str]) -> frozenset[str]:
@@ -133,5 +122,4 @@ __all__ = [
     "TrustedHostMiddleware",
     "trusted_host",
     "trusted_names",
-    "trusted_origins",
 ]

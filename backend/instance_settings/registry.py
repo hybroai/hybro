@@ -188,17 +188,6 @@ FIELDS: tuple[FieldSpec, ...] = (
     ),
     _spec(
         "backend",
-        "a2a_push_callback_base_url",
-        "runs_agents",
-        "basic",
-        "url",
-        "Push callback address",
-        "Has no effect, except that Hybro still answers to its host name. A later "
-        "release removes it.",
-        unused=True,
-    ),
-    _spec(
-        "backend",
         "local_agent_discovery_enabled",
         "discovery",
         "basic",
