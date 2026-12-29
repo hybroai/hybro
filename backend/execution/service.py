@@ -23,6 +23,7 @@ from common.observability import get_logger, log_id
 from events import Change
 from execution.call import (
     CallEnd,
+    CallFailed,
     EndTime,
     Sleep,
     TaskNamed,
@@ -375,8 +376,10 @@ class Execution:
             # Before the write, which may be slow or fail.
             nonlocal limit
             limit = end_time
-            # Raises when the limit fired already: ``run_call`` then leaves the stream,
-            # which has no limit any more, and the task is followed.
+            if timeout.expired():
+                # Its cancellation got lost, so the stream has no limit any more: Hybro
+                # leaves it and follows the task.
+                raise CallFailed("agent_task_unfinished")
             timeout.reschedule(asyncio.get_running_loop().time() + limit.left())
             await task_named()
 
