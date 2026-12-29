@@ -293,7 +293,7 @@ Nothing depends on an authentication mode or on how the instance was started.
   - What other users stored stays in the database, unchanged and not shown.
     Nothing is deleted or rewritten.
 - No upgrade from a released version leaves an install more open than it was,
-  with two exceptions, which the maintainer accepted when Clerk mode was
+  with three exceptions, which the maintainer accepted when Clerk mode was
   removed. The first is an install that still runs 0.4.x with
   `auth_mode: clerk` and skips 0.5.x. Its
   database holds data, so the token requirement starts off, and its new account
@@ -306,6 +306,11 @@ Nothing depends on an authentication mode or on how the instance was started.
   no token is required until the owner turns it on. The upgrade notes tell it to
   turn the switch on before other machines reach it again, and the warning for
   an open listener (`--listen`) still shows.
+  The third is a 0.3 install with `auth_mode: clerk`: its migration copies the
+  data, so it ends like the first one, with no token required and the earlier
+  chats not shown. It cannot go to 0.5.x first, and
+  [the upgrade notes](upgrading.md#an-install-with-clerk-sign-in) tell it to turn
+  the switch on at once.
 - A fresh install starts with the token requirement on.
 
 **Done when.**
