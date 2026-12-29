@@ -32,38 +32,9 @@ from tests._chat_orchestrator_helpers import (  # noqa: F401
 from tests.fakes.client import MemoryClientStore
 from tests.fakes.mongo_collection import FakeMongo
 
-SEVERAL_WORKERS = (
-    "Hybro runs as one process: the bundled orchestrator holds a token for this "
-    "process only. Start one uvicorn worker."
-)
-
 
 def _lifespan() -> str:
     return inspect.getsource(container._runtime_lifespan)  # noqa: SLF001
-
-
-# -- N3: several workers --------------------------------------------------------------
-
-
-def test_several_workers_are_refused_with_a_fixed_text():
-    with pytest.raises(RuntimeError) as refused:
-        container.refuse_several_workers(is_gunicorn=True)
-
-    assert str(refused.value) == SEVERAL_WORKERS
-
-
-def test_one_worker_passes():
-    container.refuse_several_workers(is_gunicorn=False)
-
-
-def test_the_lifespan_refuses_several_workers_before_anything_is_written():
-    source = _lifespan()
-
-    refuse = source.index(
-        "refuse_several_workers(is_gunicorn=runtime.settings.is_gunicorn)"
-    )
-    assert refuse < source.index("await mongo_dal.connect()")
-    assert refuse < source.index(".ensure_managed_client()")
 
 
 # -- the managed client and its token ------------------------------------------------

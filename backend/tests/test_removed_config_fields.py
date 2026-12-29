@@ -92,6 +92,26 @@ RETIRED = {
     "llm_gateway_supervisor_stream_timeout_seconds",
     "a2a_push_callback_base_url",
     "capability_issue_threshold",
+    "redis_url",
+    "redis_max_connections",
+    "redis_reconnect_delay",
+    "redis_reconnect_max_delay",
+    "redis_sse_channel_prefix",
+    "redis_terminal_key_prefix",
+    "redis_dead_letter_channel",
+    "redis_subscription_reserved_connections",
+    "redis_room_subscription_production_limit",
+    "redis_room_subscription_ready_timeout_seconds",
+    "terminal_redis_io_timeout_seconds",
+    "dead_letter_memory_maxlen",
+    "delivery_started_ttl_seconds",
+    "delivery_started_cache_maxsize",
+    "orchestrator_canary_enabled",
+    "orchestrator_canary_run_failure_rate_max",
+    "orchestrator_canary_run_failure_window_seconds",
+    "orchestrator_canary_blocked_intent_max_age_seconds",
+    "orchestrator_canary_recovery_cycle_max_age_seconds",
+    "orchestrator_canary_observation_conflicts_max",
 }
 
 
@@ -248,6 +268,7 @@ def test_every_retired_key_of_a_file_is_named_in_one_warning(
         {"a2a_push_callback_base_url": "ftp://user:pw@example.org"},
         {"capability_issue_threshold": 3},
         {"capability_issue_threshold": -1.5},
+        {"redis_url": "redis://user:pw@cache:6379/0", "redis_max_connections": -1},
     ],
 )
 def test_a_file_of_0_5_2_starts_and_the_next_save_drops_the_setting(
@@ -284,14 +305,15 @@ def test_update_config_rejects_setting_a_retired_key(store):
     assert "mongodb_host" not in written.get("backend", {})
 
 
-def test_setup_save_does_not_carry_retired_keys_forward(store):
+@pytest.mark.parametrize("model", ["gpt-test", "gpt-other"])
+def test_setup_save_does_not_carry_retired_keys_forward(store, model):
     _write_backend(store, {"mongodb_host": "db", "log_level": "INFO"})
 
     store.save(
         RuntimeConfig.model_validate(
             {
                 "provider": {"id": "openai", "auth": "api_key"},
-                "models": {"text": "gpt-other"},
+                "models": {"text": model},
             }
         ),
         ApiKeyCredential(provider="openai", api_key=SecretStr("fixture-key")),

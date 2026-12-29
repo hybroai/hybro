@@ -224,9 +224,9 @@ A checkout reached by a name other than `localhost` lists it in
 `backend.frontend_origins`. A name with characters such as `ß` is configured
 in its punycode form (`xn--...`).
 
-Hybro runs as one process: the backend refuses to start under gunicorn,
-because the bundled orchestrator's client token is made for this process on
-each start. The bundled orchestrator calls the backend at
+Hybro runs as one process: start one uvicorn worker, because the bundled
+orchestrator's client token is made for this process on each start, and a
+second worker's token would replace the first's. The bundled orchestrator calls the backend at
 `http://127.0.0.1:8000`, so a checkout started on another port fails its chat
 turns.
 
@@ -316,8 +316,7 @@ configuration fields.
 ## Deprecated settings
 
 These settings are still accepted, so no configuration file fails to load, and
-are removed in a later release. The owner account is the only sign-in, one
-backend process is the supported setup, and Hybro connects to no Redis:
+are removed in a later release. The owner account is the only sign-in:
 
 | Field | Now |
 |---|---|
@@ -325,10 +324,17 @@ backend process is the supported setup, and Hybro connects to no Redis:
 | `backend.admin_user_ids` | Read only with `backend.auth_mode` set to `clerk`, as above. The admin rule is the signed-in owner. |
 | `clerk_secret_key`, `clerk_webhook_secret` (in `auth.json`) | Ignored. A Clerk token opens nothing. |
 | `frontend.clerk_*`, `frontend.enable_waitlist` | Ignored. |
-| `backend.redis_*`, `redis_url` (in `auth.json`) | Ignored. A `redis_url` in both files is still refused. |
-| `backend.terminal_redis_io_timeout_seconds`, `backend.dead_letter_memory_maxlen` | Ignored. |
-| `backend.delivery_started_ttl_seconds`, `backend.delivery_started_cache_maxsize` | Ignored. |
-| `backend.orchestrator_canary_*` | Ignored. |
+
+Settings that no longer exist do not stop a start either: Hybro ignores them,
+whatever their value, and a warning names them without the value. Among them are
+those below. In `config.json` they go with the next save. In `auth.json` the image
+removes them at the start, and a checkout with the next save of the model provider:
+
+- `redis_url`, in `config.json`, in `auth.json` or in both, and every other
+  `backend.redis_*`. Hybro connects to no Redis
+- `backend.terminal_redis_io_timeout_seconds`, `backend.dead_letter_memory_maxlen`
+  and `backend.delivery_started_*`
+- `backend.orchestrator_canary_*`
 
 `hybro --insecure-no-auth` is deprecated too: it prints a notice and changes
 nothing, because a public listener needs no flag. `frontend.server_url` is not

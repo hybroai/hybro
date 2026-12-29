@@ -209,18 +209,21 @@ SERVICE_KEYS = frozenset(
         "clerk_secret_key",
         "clerk_webhook_secret",
         "mongodb_url",
-        "redis_url",
         "default_agent_llm_token",
     }
 )
 
 
 # Retired service keys that existing auth.json files may still carry. They are
-# accepted on read, never offered by `config secret` or migration, and dropped
-# the next time ensure_service_credentials rewrites the file. Remove this set in
-# the next major release.
+# accepted on read whatever their value, named in one warning, and dropped the
+# next time the file is written. Remove this set in the next major release.
 RETIRED_SERVICE_KEYS = frozenset(
-    {"mongodb_password", "webhook_signing_key", "default_agent_registrar_token"}
+    {
+        "mongodb_password",
+        "webhook_signing_key",
+        "default_agent_registrar_token",
+        "redis_url",
+    }
 )
 
 
@@ -228,11 +231,17 @@ def _auth_object(data: bytes | None) -> dict[str, object]:
     value = _json_object(data) if data is not None else {}
     services = value.get("services", {})
     if not isinstance(services, dict) or any(
-        key not in SERVICE_KEYS | RETIRED_SERVICE_KEYS or not isinstance(secret, str)
+        key not in SERVICE_KEYS or not isinstance(secret, str)
         for key, secret in services.items()
+        if key not in RETIRED_SERVICE_KEYS
     ):
         raise RuntimeConfigurationError("Invalid auth.json service credentials.")
     return value
+
+
+def _live_services(data: bytes | None) -> dict[str, str]:
+    services = _auth_object(data).get("services", {})
+    return {k: v for k, v in services.items() if k in SERVICE_KEYS}
 
 
 def parse_credential(data: bytes) -> StoredCredential | None:
@@ -248,7 +257,7 @@ def _credential_bytes(
     credential: StoredCredential | None, previous: bytes | None = None
 ) -> bytes:
     # Preserve service secrets when setup or OAuth rotates the Provider identity.
-    services = _auth_object(previous).get("services", {})
+    services = _live_services(previous)
     data = credential.model_dump(mode="json") if credential is not None else {}
     if isinstance(credential, ApiKeyCredential):
         data["api_key"] = credential.api_key.get_secret_value()
@@ -572,19 +581,20 @@ class RuntimeConfigStore:
         with self._locked():
             data = self._read("auth.json")
             parse_credential(data) if data is not None else None
-            services = _auth_object(data).get("services", {})
-            return {k: v for k, v in services.items() if k in SERVICE_KEYS}
+            return _live_services(data)
+
+    def retired_service_keys(self) -> tuple[str, ...]:
+        """The retired keys auth.json still carries; never their values."""
+        with self._locked():
+            services = _auth_object(self._read("auth.json")).get("services", {})
+            return tuple(sorted(RETIRED_SERVICE_KEYS.intersection(services)))
 
     def ensure_service_credentials(self) -> dict[str, str]:
         with self._locked():
             data = self._read("auth.json")
             credential = parse_credential(data) if data is not None else None
             value = _auth_object(data)
-            services = {
-                k: v
-                for k, v in value.get("services", {}).items()
-                if k not in RETIRED_SERVICE_KEYS
-            }
+            services = _live_services(data)
             for key in ("default_agent_llm_token",):
                 if not services.get(key):
                     services[key] = secrets.token_hex(32)
@@ -719,7 +729,7 @@ class RuntimeConfigStore:
         | None
         | _ExpectedStored = _ExpectedStored.UNSET,
     ) -> bool:
-        """Persist an already-verified candidate; return False for semantic no-op.
+        """Persist an already-verified candidate; return False if nothing changed.
 
         The caller owns Provider/model eligibility and live authentication checks.
         Environment keys are setup inputs only; persist the verified credential.
@@ -776,7 +786,13 @@ class RuntimeConfigStore:
                 ).encode("utf-8")
                 parse_config(config_data)
                 auth_data = _credential_bytes(credential, old_auth)
-                if self._unchanged(config, credential, old_config, old_auth):
+                # Not equal either when the old file held retired keys: RuntimeConfig
+                # records them, and this save drops them.
+                if (
+                    auth_data == old_auth
+                    and old_config is not None
+                    and config == RuntimeConfig.model_validate(_json_object(old_config))
+                ):
                     return False
                 self._save_pair(config_data, auth_data, old_config, old_auth)
                 return True
@@ -784,29 +800,6 @@ class RuntimeConfigStore:
             raise RuntimeConfigurationError(
                 "Cannot write runtime configuration."
             ) from None
-
-    @staticmethod
-    def _unchanged(
-        config: RuntimeConfig,
-        credential: StoredCredential | None,
-        old_config: bytes | None,
-        old_auth: bytes | None,
-    ) -> bool:
-        if old_config is None:
-            return False
-        try:
-            raw_old = RuntimeConfig.model_validate(_json_object(old_config))
-            return config == raw_old and credential == (
-                parse_credential(old_auth) if old_auth is not None else None
-            )
-        except (
-            RuntimeConfigurationError,
-            ValidationError,
-            ValueError,
-            UnicodeError,
-            RecursionError,
-        ):
-            return False
 
     def _save_pair(
         self,

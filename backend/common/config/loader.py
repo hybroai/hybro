@@ -132,14 +132,6 @@ class Settings(BaseModel):
     # Accepted and without effect: a send and its call are stored in one commit.
     session_run_start_grace_seconds: float = Field(default=10.0, gt=0)
 
-    # Accepted and without effect: there is no canary job.
-    orchestrator_canary_enabled: bool = False
-    orchestrator_canary_run_failure_rate_max: float = Field(default=0.01, ge=0)
-    orchestrator_canary_run_failure_window_seconds: int = Field(default=300, gt=0)
-    orchestrator_canary_blocked_intent_max_age_seconds: int = Field(default=600, gt=0)
-    orchestrator_canary_recovery_cycle_max_age_seconds: int = Field(default=60, gt=0)
-    orchestrator_canary_observation_conflicts_max: int = Field(default=0, ge=0)
-
     log_level: str = "INFO"
     log_format: str = "auto"
 
@@ -207,16 +199,7 @@ class Settings(BaseModel):
     sse_connection_queue_maxsize: int = 100
     terminal_dedup_ttl_seconds: int = 300
     terminal_reservation_ttl_seconds: int = 30
-    terminal_redis_io_timeout_seconds: float = 1.0
     terminal_dedup_cache_maxsize: int = 10_000
-    delivery_started_ttl_seconds: int = 3600
-    delivery_started_cache_maxsize: int = 10_000
-    redis_dead_letter_channel: str = "delivery:dead_letter"
-    dead_letter_memory_maxlen: int = 1000
-
-    redis_subscription_reserved_connections: int = 10
-    redis_room_subscription_production_limit: int = 40
-    redis_room_subscription_ready_timeout_seconds: float = 5.0
     terminal_processing_statuses: frozenset[str] = frozenset(
         {
             "completed",
@@ -229,13 +212,6 @@ class Settings(BaseModel):
         }
     )
 
-    # Hybro uses no Redis: every redis_* setting is accepted and has no effect
-    redis_url: str = ""
-    redis_sse_channel_prefix: str = "sse:room:"
-    redis_reconnect_delay: float = 1.0
-    redis_reconnect_max_delay: float = 30.0
-    redis_terminal_key_prefix: str = "terminal:"
-
     # Local room file storage
     hybro_file_dir: str = ""
 
@@ -244,10 +220,9 @@ class Settings(BaseModel):
         5.0  # Drain period for SSE connections during shutdown
     )
 
-    # Connection pool tuning (per-worker; total = workers * value)
+    # Connection pool tuning
     mongodb_max_pool_size: int = 50
     mongodb_min_pool_size: int = 10
-    redis_max_connections: int = 50
 
     @field_validator("frontend_origins", mode="before")
     @classmethod
@@ -321,11 +296,6 @@ class Settings(BaseModel):
         if start is not None and value < start:
             raise ValueError("The last port cannot be below the first port.")
         return value
-
-    @property
-    def is_gunicorn(self) -> bool:
-        """Detect gunicorn from server-injected runtime metadata."""
-        return os.environ.get("SERVER_SOFTWARE", "").startswith("gunicorn")
 
 
 # Credentials and legacy route hints are never user-editable backend JSON fields.
@@ -424,6 +394,26 @@ REMOVED_FIELDS = frozenset(
         "llm_gateway_supervisor_stream_timeout_seconds",
         "a2a_push_callback_base_url",
         "capability_issue_threshold",
+        "redis_url",
+        "redis_max_connections",
+        "redis_reconnect_delay",
+        "redis_reconnect_max_delay",
+        "redis_sse_channel_prefix",
+        "redis_terminal_key_prefix",
+        "redis_dead_letter_channel",
+        "redis_subscription_reserved_connections",
+        "redis_room_subscription_production_limit",
+        "redis_room_subscription_ready_timeout_seconds",
+        "terminal_redis_io_timeout_seconds",
+        "dead_letter_memory_maxlen",
+        "delivery_started_ttl_seconds",
+        "delivery_started_cache_maxsize",
+        "orchestrator_canary_enabled",
+        "orchestrator_canary_run_failure_rate_max",
+        "orchestrator_canary_run_failure_window_seconds",
+        "orchestrator_canary_blocked_intent_max_age_seconds",
+        "orchestrator_canary_recovery_cycle_max_age_seconds",
+        "orchestrator_canary_observation_conflicts_max",
     }
 )
 ROUTE_FIELDS = frozenset(
@@ -580,7 +570,6 @@ def image_defaults() -> dict[str, object]:
     """
     return {
         "mongodb_url": "mongodb://127.0.0.1:27017/hybro?replicaSet=rs0",
-        "redis_url": "",
         "hybro_file_dir": "/data/files",
         "local_agent_discovery_enabled": True,
         "bundled_agents_manifest": "/app/bundled_agents.yaml",
@@ -616,19 +605,15 @@ def get_settings() -> Settings:
 
     store = RuntimeConfigStore(runtime_home(os.environ))
     document = store.load({}).config
-    if document.removed_backend_fields:
-        logger.emit(
-            E.REMOVED_CONFIG_FIELDS_IGNORED,
-            removed_fields=list(document.removed_backend_fields),
-        )
+    removed = {*document.removed_backend_fields, *store.retired_service_keys()}
+    if removed:
+        logger.emit(E.REMOVED_CONFIG_FIELDS_IGNORED, removed_fields=sorted(removed))
     if document.had_instances:
         logger.emit(E.CONFIG_INSTANCES_IGNORED)
     values = dict(document.backend)
     services = store.read_service_credentials()
-    if any(key in values and key in services for key in ("mongodb_url", "redis_url")):
-        raise ValueError(
-            "Specify each connection URL in config.json or auth.json, not both"
-        )
+    if "mongodb_url" in values and "mongodb_url" in services:
+        raise ValueError("Specify mongodb_url in config.json or auth.json, not both")
     values.update({k: v for k, v in services.items() if k in Settings.model_fields})
     # Fixed Docker topology is a deployment context, not another user config source.
     container = os.environ.get("HYBRO_CONTAINER")
