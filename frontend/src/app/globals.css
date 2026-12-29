@@ -135,7 +135,7 @@
   --color-sidebar-accent: var(--color-secondary);
   --color-sidebar-accent-foreground: var(--color-foreground);
 
-  /* Only for the logo, /about and /pricing */
+  /* Only for the logo */
   --color-hybro-hy: 192 85% 38%;
   --color-hybro-bro: 270 55% 50%;
 }
@@ -192,7 +192,7 @@
 
   --veil: hsl(0 0% 3.9% / .5);
 
-  /* Only for the logo, /about and /pricing */
+  /* Only for the logo */
   --color-hybro-hy: 186 62% 52%;
   --color-hybro-bro: 270 80% 70%;
 }
@@ -219,17 +219,6 @@
 @keyframes spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@keyframes fadeUp {
-  from {
-    opacity: 0;
-    transform: translateY(16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -356,14 +345,6 @@ pre code.hljs { display: block; overflow-x: auto; padding: 1em; }
 
 @layer components {
 
-/* Brand gradient text — inline gradient applied to text only */
-.text-brand-gradient {
-  background: linear-gradient(to right, hsl(var(--color-hybro-bro)), hsl(var(--color-hybro-hy)));
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
 /* Room Chat Input & Message Mention Styles */
 .room-mention {
   display: inline;
@@ -401,79 +382,6 @@ a.room-mention {
 
 .room-mention:hover {
   opacity: 0.7;
-}
-
-/* Entrance animation — use on sections/cards for scroll-triggered feel */
-.animate-fade-up {
-  animation: fadeUp 0.5s ease-out both;
-}
-.animate-fade-up-delay-1 { animation-delay: 100ms; }
-
-/* Dramatic scroll reveals — long, weighty entrances used to separate
-   marketing sections. Expo-out easing gives the big overshoot-free drop. */
-@keyframes revealRise {
-  from {
-    opacity: 0;
-    transform: translateY(72px) scale(0.94);
-    filter: blur(14px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    filter: blur(0);
-  }
-}
-
-@keyframes revealWipe {
-  from {
-    opacity: 0;
-    clip-path: inset(0 0 100% 0);
-    transform: translateY(40px);
-  }
-  to {
-    opacity: 1;
-    clip-path: inset(0 0 0 0);
-    transform: translateY(0);
-  }
-}
-
-@keyframes revealLeft {
-  from {
-    opacity: 0;
-    transform: translateX(-72px) scale(0.96);
-    filter: blur(12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0) scale(1);
-    filter: blur(0);
-  }
-}
-
-@keyframes revealRight {
-  from {
-    opacity: 0;
-    transform: translateX(72px) scale(0.96);
-    filter: blur(12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0) scale(1);
-    filter: blur(0);
-  }
-}
-
-.animate-reveal-rise {
-  animation: revealRise 1.15s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.animate-reveal-wipe {
-  animation: revealWipe 1.25s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.animate-reveal-left {
-  animation: revealLeft 1.15s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.animate-reveal-right {
-  animation: revealRight 1.15s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* Push page content above the cookie banner on mobile so it isn't obscured */

@@ -110,7 +110,7 @@ does not change.
     `/manage/agents/[id]`, `/manage/agents/new`, `/agents/new`,
     `/network`, `/network/agents/[id]`, `/network/agents/new`, `/rules`, and the three of
     the old Access page, `/connect/clients`, `/connect/mcp` and `/connect/api`.
-    `/agents` and `/agents/[id]` are pages again and stay
+    `/agents` and `/agents/[id]` are pages again and stay. Done
   - the room SSE status route, `GET /sse/room/{conversation_id}/status`. Done
   - the three agent capability-issue routes, with their service code and the
     `capability_issue_threshold` setting. Done: the `agent_capability_issues`
@@ -118,7 +118,7 @@ does not change.
     versions excluded can be selected again
   - the marketing pages `/about` and `/pricing`, with `sitemap.ts` and
     `robots.ts`. They are not deprecated first: they are not part of the
-    product, and hybro.ai is a separate site
+    product, and hybro.ai is a separate site. Done
 - Deprecated in one release and removed in a later one, in its own change:
   what was left of running several backend workers, which is not a supported
   setup. Done: the `gunicorn` and direct `sse-starlette` dependencies,

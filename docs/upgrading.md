@@ -98,6 +98,11 @@ good, so such an agent can be selected again. To stop calls to one, set it to
 `/agent/.../capability-issues` routes, `GET /sse/room/{conversation_id}/status` and
 `POST /a2a/push/{call_record_id}`.
 
+**Removed pages.** The old page addresses that led to the new ones are gone: those under
+`/manage` and `/network`, `/agents/new`, `/rules`, `/connect/clients`, `/connect/mcp` and
+`/connect/api`. Update bookmarks to `/agents`, `/groups`, `/permissions`, `/clients` or
+`/connect`. The pages `/about` and `/pricing` are gone too.
+
 **Hybro in a frame.** A page of another address can no longer show Hybro in a
 frame, also when that page is yours or belongs to an editor's preview. Open Hybro
 in a browser tab instead.

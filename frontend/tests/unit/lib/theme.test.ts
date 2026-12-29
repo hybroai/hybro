@@ -133,8 +133,8 @@ describe('color tokens', () => {
   })
 })
 
-/** Files that keep a look of their own: marketing pages, and the picture viewer, white on black in both themes. */
-const OWN_LOOK = ['app/(portal)/about/', 'app/(portal)/pricing/', 'components/portal/portal-footer.tsx', 'components/image-lightbox.tsx']
+/** The picture viewer keeps a look of its own: white on black in both themes. */
+const OWN_LOOK = 'components/image-lightbox.tsx'
 
 const PALETTE = 'slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose'
 const REMOVED = [
@@ -170,7 +170,7 @@ const OWN_BUTTON = /\bbg-primary(?![\w-]).*\btext-primary-foreground\b|\btext-pr
 function styleSources(): [file: string, text: string][] {
   const root = join(process.cwd(), 'src')
   return readdirSync(root, { recursive: true, encoding: 'utf8' })
-    .filter((file) => /\.(ts|tsx|css)$/.test(file) && !/\.test\.tsx?$/.test(file) && !OWN_LOOK.some((own) => file.startsWith(own)))
+    .filter((file) => /\.(ts|tsx|css)$/.test(file) && !/\.test\.tsx?$/.test(file) && file !== OWN_LOOK)
     .map((file) => [file, readFileSync(join(root, file), 'utf8')])
 }
 

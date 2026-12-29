@@ -2,8 +2,6 @@ const withId = (base: string, id: string) => `${base}/${encodeURIComponent(id)}`
 
 export const routes = {
   overview: '/',
-  about: '/about',
-  pricing: '/pricing',
   chat: '/chat',
   room: (id: string) => withId('/room', id),
   sessions: '/sessions',
@@ -21,7 +19,6 @@ export const routes = {
   agents: '/agents',
   agent: (id: string) => withId('/agents', id),
   groups: '/groups',
-  groupsMap: '/groups?view=map',
   group: (id: string) => withId('/groups', id),
   /** The agents list with the window "Add agent". */
   addAgent: '/agents?add=1',

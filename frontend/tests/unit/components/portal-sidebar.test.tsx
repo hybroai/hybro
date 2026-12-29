@@ -77,7 +77,7 @@ describe('PortalSidebar', () => {
   })
 
   it('marks nothing at a page without an entry', () => {
-    openAt('/about')
+    openAt('/account')
     expect(current()).toEqual([])
   })
 
