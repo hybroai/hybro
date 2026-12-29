@@ -320,6 +320,34 @@ class TurnMemory(_Record):
     _utc_times = field_validator("created_at")(_utc_milliseconds)
 
 
+# The fields that a released version stored in a turn and that its models no longer
+# have, each as its path from the turn with the stored names; a list on the path
+# means each of its items. A field that a release stored gets its path here in the
+# change that removes it: a stored turn is refused for any other unknown field.
+RETIRED_FIELDS: tuple[tuple[str, ...], ...] = ()
+
+
+def without_retired_fields(document: dict[str, Any]) -> dict[str, Any]:
+    """The stored turn ``document``, or a part of it at its place, with every
+    ``RETIRED_FIELDS`` path removed in place."""
+
+    for path in RETIRED_FIELDS:
+        _remove(document, path)
+    return document
+
+
+def _remove(value: Any, path: tuple[str, ...]) -> None:
+    if isinstance(value, list):
+        for item in value:
+            _remove(item, path)
+    elif isinstance(value, dict):
+        name, *rest = path
+        if rest:
+            _remove(value.get(name), tuple(rest))
+        else:
+            value.pop(name, None)
+
+
 TRANSCRIPT = TypeAdapter(list[AgentMessage])
 
 
@@ -395,6 +423,7 @@ __all__ = [
     "CHAT_FILE_ID",
     "OPEN_TURN_STATUSES",
     "PERSON_TEXT_LIMIT",
+    "RETIRED_FIELDS",
     "OPEN_QUESTION_STATUSES",
     "DecisionKind",
     "QuestionCause",
@@ -423,4 +452,5 @@ __all__ = [
     "new_turn_id",
     "step_id",
     "validate_transcript",
+    "without_retired_fields",
 ]
