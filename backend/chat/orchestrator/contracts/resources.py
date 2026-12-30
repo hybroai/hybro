@@ -1,9 +1,4 @@
-"""The files a turn may pass to an Agent.
-
-Copied from ``execution/resource_catalog.py`` and
-``execution/orchestrator/a2a_runtime/resources.py``;
-the package may not import them.
-"""
+"""The files a turn may pass to an Agent."""
 
 from __future__ import annotations
 
@@ -118,9 +113,11 @@ def resource_is_compatible(
 ) -> bool:
     """Whether an agent accepts a resource of ``kind``/``mime_type``.
 
-    Single source of truth for resource-to-agent compatibility, shared by the
-    catalog assembler (schema enum) and ``freeze_call_manifest`` (authorization)
-    so the model can never be offered a ref that would later be denied.
+    The rule for which files a tool's schema offers for its agent, and for
+    whether the agent takes text (``chat/orchestrator/catalog.py``). It must not
+    accept a file that the core refuses (``common/utils/a2a_file_modes.py``
+    ``mime_type_is_accepted``), or the call would fail with
+    ``file_not_accepted``.
     """
     modes = {mode.lower() for mode in input_modes}
     if kind == "context":

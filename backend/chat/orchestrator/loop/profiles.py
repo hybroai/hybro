@@ -4,8 +4,7 @@ Both run on one model loop and differ only in resolved parameters (system
 prompt, model route, token, tool and time budgets, tool-execution policy).
 This module reads those parameters from typed ``Settings`` fields
 (``orchestrator_fast_*`` / ``orchestrator_ultimate_*``) and resolves an
-immutable ``OrchestratorProfile`` snapshot. The core resolves ``passthrough``
-itself.
+immutable ``OrchestratorProfile`` snapshot.
 """
 
 from __future__ import annotations

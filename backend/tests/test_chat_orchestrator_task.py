@@ -418,7 +418,7 @@ async def test_run_fails_an_open_turn_after_a_lost_write(caplog):
 
 
 async def test_run_leaves_a_turn_with_a_loop_state_open_after_a_lost_write(caplog):
-    """O8: a lost write in the middle of a turn can leave an attempt, public
+    """A lost write in the middle of a turn can leave an attempt, public
     text or open tool entries, which only recovery closes; the turn is
     marked ``left_open_at`` so recovery closes it instead of resuming it."""
 
@@ -495,7 +495,7 @@ async def test_run_lets_another_exception_propagate():
     assert pending_tasks() == set()
 
 
-# -- the task with the HTTP client (old 9.1, PR 4c) --------------------------------
+# -- the task with the HTTP client -------------------------------------------------
 
 
 async def test_a_send_retry_applies_messages_during_the_backoff_and_the_attempt():

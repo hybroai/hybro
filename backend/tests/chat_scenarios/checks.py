@@ -1,4 +1,4 @@
-"""The checks every scenario makes (plan 14.2, re-plan 4.3).
+"""The checks every scenario makes.
 
 ``finished`` waits for the turn to end and returns what the scenario asserts
 on: the turn record, the room's frames for the send, the run events by type,
@@ -22,7 +22,7 @@ FINAL_AGENT_ID = "system:hybro"
 
 
 def with_message(task: str, message: str) -> str:
-    """A Step's text (D17): the task, then the person's message."""
+    """A Step's text: the task, then the person's message."""
 
     return f"{task}\n\n[The user's original message]\n{message}"
 

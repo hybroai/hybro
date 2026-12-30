@@ -1,7 +1,4 @@
-"""Types of a turn's loop state and model messages.
-
-Copied from ``execution/orchestrator/models.py``; the package may not import it.
-"""
+"""Types of a turn's loop state and model messages."""
 
 from __future__ import annotations
 
@@ -277,9 +274,11 @@ class ToolBatchEntry(ContractModel):
     # this mark. A restart before the call is decided goes on to acceptance
     # instead of reserving, and failing, a second unit.
     budget_reserved: bool = False
-    # Parent call a ``surface_agent_questions`` entry forwards to the user.
-    # Closed by ``observe_tool`` when that parent resolves, because the user's
-    # answer flows through the parent continuation, not the surface entry.
+    # The Step (its id) whose question a ``surface_agent_questions`` entry shows
+    # to the user. The entry closes when that Step asks the model another
+    # question or ends, because the user's answer goes to the Step, not to this
+    # entry. A permission or a sign-in the Step asks next leaves it open: its
+    # batch must not end before the Step.
     surface_for_call_record_id: str | None = None
     # Private interaction metadata for model-first presentation. The
     # presentation id is platform-owned and only appears in model context/tool
@@ -565,9 +564,8 @@ class RunRequestSnapshot(ContractModel):
     requesting_subject_id: str = Field(min_length=1, max_length=256)
     user_message_id: str
     attachment_refs: list[str] = Field(default_factory=list)
-    # The skill a passthrough Step names, chosen from the frozen catalog at
-    # dispatch. Left out of the dump when None, so a Run without one stores
-    # as before; a Run stored before this field loads with None.
+    # Nothing sets this, and it is left out of the dump when None, so no stored
+    # turn has it.
     skill_id: str | None = Field(default=None, exclude_if=_omitted_when_none)
 
 
@@ -683,8 +681,8 @@ class OrchestratorRunState(ContractModel):
     cancellation_command_id: str | None = None
     cancellation_requested_at: datetime | None = None
     cancellation_cause: CancellationCause | None = None
-    # The check rule that last refused a new Agent call in this Run. A
-    # passthrough Run settles with it as the reason it was denied.
+    # Nothing sets this; stored states have the field. A ``run_settled`` frame
+    # with the cause ``policy`` would name it (``public_projection.py``).
     denied_rule_id: str | None = None
     pending_termination: PendingTermination | None = None
     recovery_claim: RecoveryClaim

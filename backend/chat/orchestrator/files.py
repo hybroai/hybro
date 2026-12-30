@@ -1,4 +1,4 @@
-"""A call's files at send, and the Step's text (B6 3.5, 3.6).
+"""A call's files at send, and the Step's text.
 
 A call names refs: an attachment ref is the chat file's id, an artifact ref
 is ``/api/v1/files/{file_id}/content`` of a file a Step of the turn's
@@ -22,13 +22,13 @@ from room_files import FileTooLargeError
 if TYPE_CHECKING:
     from chat.orchestrator.host import ChatTurnHost
 
-# Precedes the person's message in a Step's text (D17).
+# Precedes the person's message in a Step's text.
 LABEL = "[The user's original message]"
 # A Step's text limit, as the core's and the tool's.
 STEP_TEXT_LIMIT = 10_000
 # The core's limit on a Step's files together (``models/session.py``).
 MAX_CALL_FILES_BYTES = 25 * 1024 * 1024
-# The largest chat file a copy reads (today's attachment limit).
+# The largest chat file a copy reads: the room's upload limit (``room_files``).
 MAX_COPY_BYTES = 5 * 1024 * 1024
 _SEPARATOR = "\n\n" + LABEL + "\n"
 
@@ -61,7 +61,7 @@ FILES_TOO_LARGE = FileFailure(
 
 
 def step_text(task: str, person_text: str, accepts_text: bool) -> str:
-    """The Step's text (D17): the task, then the person's message under
+    """The Step's text: the task, then the person's message under
     ``LABEL`` when the agent takes text, room is left and the task does not
     already say the same (white space and leading mentions aside). The message's
     mentions read ``@AgentName``. A history label the model copied from the
@@ -125,11 +125,11 @@ async def resolve_files(
 ) -> list[str] | FileFailure:
     """The file ids of the turn's Session for ``call``'s refs, in order.
 
-    Checks the stored sizes first (25 MiB together), then copies each
-    attachment the link's map has no copy of in the turn's Session, one
-    after another, and keeps each copy in the map. ``recopy`` copies every
-    attachment again. A storage or Mongo error propagates (Q6); a
-    ``SessionGone`` on a copy goes to the caller's close handler.
+    Checks the stored sizes first (25 MiB together), then copies each attachment
+    the link's map has no copy of in the turn's Session, one after another, and
+    keeps each copy in the map. ``recopy`` copies every attachment again. A
+    storage or Mongo error propagates; a ``SessionGone`` on a copy goes to the
+    caller's close handler.
     """
 
     turn = host.turn

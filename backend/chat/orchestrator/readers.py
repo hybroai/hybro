@@ -1,8 +1,8 @@
-"""The detail and quote readers of a turn's agent calls (old 5.9, D19).
+"""The detail and quote readers of a turn's agent calls.
 
-A turn's agent call shows in the room as a card whose run id is the turn's
-id (``turn_...``). ``TurnCallDetailReader`` answers the detail route and the
-quote check for those ids with the core's own rule
+A turn's agent call shows in the room as a card whose run id is the turn's id
+(``turn_...``). ``TurnCallDetailReader`` answers the detail route and the quote
+check for those ids with the rule of ``conversation``
 (``CanonicalAgentCallDetailService``) over the turn's loop state.
 """
 
@@ -16,7 +16,7 @@ from conversation import CanonicalAgentCallDetail, CanonicalAgentCallDetailServi
 
 
 class _TurnStates:
-    """The run store the core's rule reads: a turn's loop state by its id."""
+    """The run store the rule reads: a turn's loop state by its id."""
 
     def __init__(self, store: MongoChatTurnStore) -> None:
         self._store = store
@@ -34,9 +34,8 @@ class _TurnStates:
 
 class _LoadedTurn:
     """One turn already read: its loop state for the rule, and the files its
-    calls returned for the rule's metadata reader (B6 3.8). A Session file
-    is not a file of the chat room, so the core's own reader would not find
-    it."""
+    calls returned for the rule's metadata reader. A Session file is
+    not a file of the chat room, so the room's files do not hold it."""
 
     def __init__(self, turn: ChatTurn) -> None:
         self._turn = turn
@@ -63,9 +62,9 @@ class TurnCallDetailReader:
     """A turn's agent call: its detail, or whether the room holds it.
 
     ``None`` (and ``False``) for an unknown turn, another room's turn, or a
-    public id the turn does not hold, as the core answers for a ``run-`` id.
-    The detail lists the call's returned files with their names, MIME types
-    and sizes from the turn's record: one turn read serves both.
+    public id the turn does not hold. The detail lists the call's returned files
+    with their names, MIME types and sizes from the turn's record: one turn read
+    serves both.
     """
 
     def __init__(self, store: MongoChatTurnStore) -> None:

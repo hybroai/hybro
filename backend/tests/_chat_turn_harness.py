@@ -1,12 +1,11 @@
 """A fake core and one wired chat turn, for the driver, host and steps tests.
 
-``FakeCore`` answers the Client API calls a turn makes, in memory: the
-Session, discovery, Step sends, reads and cancels, and the Session event
-stream, whose items a test pushes (or the core pushes itself when a Step
-ends on its own). ``wire`` builds a turn as ``accept`` stores it, with a
-real store over ``FakeMongo``, the real frame writer over an in-memory room
-log, the scripted model of the kernel's tests and the model loop's context
-compiler.
+``FakeCore`` answers the Client API calls a turn makes, in memory: the Session,
+discovery, Step sends, reads and cancels, and the Session event stream, whose
+items a test pushes (or the core pushes itself when a Step ends on its own).
+``wire`` builds a turn as ``accept`` stores it, with a real store over
+``FakeMongo``, the real frame writer over an in-memory room log, the tests'
+scripted model and the model loop's context compiler.
 """
 
 from __future__ import annotations
@@ -169,7 +168,7 @@ class FakeCore:
         self.replies: list[tuple[str, dict[str, Any]]] = []
         self.reply_errors: list[Exception | None] = []
         self._ids = itertools.count(1)
-        # File adds (B6 3.5): each answers a new copy id.
+        # File adds: each answers a new copy id.
         self.adds: list[dict[str, Any]] = []
         self.add_errors: list[BaseException] = []
         self.adding = 0
@@ -613,7 +612,7 @@ async def wire(
     rooms = Rooms(room_agents if room_agents is not None else ["agent-a"])
     secret_list = secrets if isinstance(secrets, list) else []
     live = secrets if callable(secrets) else (lambda: tuple(secret_list))
-    # The rooms being deleted, shared by the writer and the turn (B4 2.8).
+    # The rooms being deleted, shared by the writer and the turn.
     deleting: set[str] = set()
     writer = FrameWriter(
         publisher=publisher,

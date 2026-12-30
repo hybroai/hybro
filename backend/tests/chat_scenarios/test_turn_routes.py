@@ -1,9 +1,9 @@
-"""The rooms routes on a chat turn, end to end (B7 plan 6.2).
+"""The rooms routes on a chat turn, end to end.
 
-Stop's route with a card shown and after the turn ended, the room list's
-badge and ``active-runs`` while a card waits, and a resend of a stored
-message that has no turn (as a message sent before the switch has none).
-Stop while a call runs is ``test_turn_cancel.py``'s.
+Stop's route with a card shown and after the turn ended, the room list's badge
+and ``active-runs`` while a card waits, and a resend of a stored message that
+has no turn (as a message of a release before the bundled orchestrator has
+none). Stop while a call runs is ``test_turn_cancel.py``'s.
 """
 
 from __future__ import annotations
@@ -110,8 +110,8 @@ async def test_stop_after_the_turn_ended_changes_nothing(rig):
 
 async def test_a_resend_of_a_message_with_no_turn_replays_its_ack(rig):
     """A stored user message with the request's fingerprint, and no turn: as
-    one the old path stored before the switch. The resend replays its ack and
-    starts nothing."""
+    a message stored by a release before the bundled orchestrator. The resend
+    replays its ack and starts nothing."""
 
     agent_id, _ = await rig.add_agent(name="ReplayAgent")
     room_id = await rig.create_room([agent_id])

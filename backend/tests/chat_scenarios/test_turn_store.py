@@ -59,7 +59,7 @@ async def test_a_full_loop_state_round_trips_equal_on_mongodb(mongo):
 
 
 async def test_the_cancel_request_round_trips_on_mongodb(mongo):
-    """S4: ``request_cancel`` matches a turn stored without the field, keeps
+    """``request_cancel`` matches a turn stored without the field, keeps
     its first cause, and a stale copy's write keeps it."""
 
     from chat.orchestrator.repository import MongoChatTurnStore

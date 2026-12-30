@@ -1,4 +1,4 @@
-"""The orchestrator's detail and quote readers (plan section 13)."""
+"""The orchestrator's detail and quote readers."""
 
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ async def test_agent_call_exists_for_a_turns_call():
     )
 
 
-# -- B6: returned files (3.8) --------------------------------------------------------
+# -- returned files ------------------------------------------------------------------
 
 
 async def test_the_detail_lists_a_calls_returned_files():

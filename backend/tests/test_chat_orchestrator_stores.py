@@ -361,13 +361,13 @@ async def test_link_replace_is_conditional_on_the_state_version():
     assert await store.get("room-1") == closed
 
 
-# -- B3: the turn's loop state, targets, settlement and reads ------------------------
+# -- the turn's loop state, targets, settlement and reads ----------------------------
 
 
 def _loop_state(**updates):
-    """A full run state whose datetimes carry microseconds, as
-    ``_run_user_message`` stamps them, with a frozen catalog holding the
-    ``$schema`` key (``catalog_assembler.py``)."""
+    """A full run state whose datetimes carry microseconds, which the turn must
+    cut to milliseconds, with a frozen catalog holding the
+    ``$schema`` key (``catalog.py`` ``task_input_schema``)."""
     from chat.orchestrator.contracts.models import (
         FrozenToolCatalogEntry,
         FrozenToolCatalogSnapshot,
@@ -583,7 +583,7 @@ async def test_transcripts_return_typed_messages_of_at_most_ten_turns():
         await store.transcripts(ids)
 
 
-# -- B4: recovery's reads and writes ------------------------------------------------
+# -- recovery's reads and writes ----------------------------------------------------
 
 
 async def _store() -> MongoChatTurnStore:
@@ -693,7 +693,7 @@ async def test_link_delete_removes_the_rooms_link():
 
 
 async def test_request_cancel_sets_the_first_cause_on_an_open_turn_only():
-    """S1: the field is set on an open turn, the first cause is kept, a
+    """The field is set on an open turn, the first cause is kept, a
     ``settling`` or ended turn refuses it, and the version is not moved."""
 
     store = await _store()
@@ -714,7 +714,7 @@ async def test_request_cancel_sets_the_first_cause_on_an_open_turn_only():
 
 
 async def test_a_stale_copys_replace_and_claim_keep_the_stored_request():
-    """S2: a copy read before the request still writes, and the request
+    """A copy read before the request still writes, and the request
     stays."""
 
     store = await _store()
@@ -735,8 +735,6 @@ async def test_a_stale_copys_replace_and_claim_keep_the_stored_request():
 
 
 async def test_cancel_requested_reads_the_cause_or_none():
-    """S3."""
-
     store = await _store()
     record = await store.insert(turn())
 
@@ -751,7 +749,7 @@ def test_cancel_requested_is_optional():
     assert turn(cancel_requested="room_closed").cancel_requested == "room_closed"
 
 
-# -- B6: files --------------------------------------------------------------------
+# -- files ------------------------------------------------------------------------
 
 CHAT_FILE = "0" * 31 + "a"
 OTHER_FILE = "0" * 31 + "b"
@@ -972,7 +970,7 @@ def _memory_projection():
 
 
 _MEMORY_PROJECTION_FOR_TEST = _memory_projection()
-# -- B5: cards and decisions -----------------------------------------------------------
+# -- cards and decisions ---------------------------------------------------------------
 
 from chat.orchestrator.repository import MongoQuestionDecisionStore  # noqa: E402
 from chat.orchestrator.turns import (  # noqa: E402

@@ -1,7 +1,4 @@
-"""What the model loop needs from its host.
-
-Copied from ``execution/orchestrator/ports.py``; the package may not import it.
-"""
+"""What the model loop needs from its host."""
 
 from __future__ import annotations
 

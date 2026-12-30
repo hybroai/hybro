@@ -39,7 +39,7 @@ CancelCause = Literal["user_requested", "room_closed"]
 # A chat file id (``room_files.normalize_file_id``): the key of a link's file
 # map, so it can never hold ``.`` or ``$``.
 CHAT_FILE_ID = re.compile(r"^[0-9a-f]{32}$")
-# The most of the person's text a Step can carry (A8 D4).
+# The most of the person's text a Step can carry.
 PERSON_TEXT_LIMIT = 10_000
 
 
@@ -258,7 +258,7 @@ class ChatTurn(_Record):
     loop_state: OrchestratorRunState | None = None
     tool_targets: list[ToolTarget] = Field(default_factory=list)
     settlement: TurnSettlement | None = None
-    # Set, best effort, when the turn's own task left it open (B3 O8, O10):
+    # Set, best effort, when the turn's own task left it open:
     # recovery then closes the turn instead of resuming it.
     left_open_at: datetime | None = None
     # A cancel request, stored before any task is told, and read by every

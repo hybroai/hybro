@@ -566,7 +566,7 @@ async def test_a_422_names_the_fields_and_never_the_input():
     ],
 )
 async def test_a_2xx_that_is_not_a_receipt_is_a_bad_event(response):
-    """A contract fault, as a bad event is (B4 2.1): not ``BadResponse``."""
+    """A contract fault, as a bad event is: not ``BadResponse``."""
 
     clock = ManualClock()
     server = Server(response)
@@ -784,7 +784,7 @@ async def test_a_call_whose_deadline_has_passed_sends_nothing(caplog):
     await api.aclose()
 
 
-# -- B3: the receipt's state, discovery, Step reads and cancels ----------------------
+# -- the receipt's state, discovery, Step reads and cancels --------------------------
 
 STEP = {
     "step_id": "turn_00:0",
@@ -919,7 +919,7 @@ async def test_cancel_step_posts_without_a_body_and_maps_a_404(caplog):
     await api.aclose()
 
 
-# -- B3: the event stream ------------------------------------------------------------
+# -- the event stream ----------------------------------------------------------------
 
 ENDED = {
     "session_id": "session-1",
@@ -1138,7 +1138,7 @@ async def test_events_yield_the_opened_item_only_after_a_2xx_head():
     await api.aclose()
 
 
-# -- B4: deleting a Session ---------------------------------------------------------
+# -- deleting a Session -------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -1218,7 +1218,7 @@ async def test_delete_session_on_a_closed_client_is_not_done(caplog):
     )
 
 
-# -- B6: a Session's files ----------------------------------------------------------
+# -- a Session's files --------------------------------------------------------------
 
 SESSION_FILE = {
     "file_id": "copy-1",

@@ -1,4 +1,4 @@
-"""Recovery of open chat turns across a restart, on the real app (B4 2.4).
+"""Recovery of open chat turns across a restart, on the real app.
 
 Each scenario leaves a turn open, by a SIGKILL while the model holds, by a
 fault that exits the app at a named point (``faults.py``), or by a state
@@ -316,7 +316,7 @@ async def test_a_waiting_turn_its_task_left_open_is_closed_after_a_restart(rig):
     assert len(rig.model_requests(tag)) == requests
 
 
-# -- the resume (commit 4) -------------------------------------------------------------
+# -- the resume ------------------------------------------------------------------------
 
 
 async def test_a_waiting_turn_killed_before_its_batch_end_resumes(rig):

@@ -1,7 +1,7 @@
 """A Session that closes under a turn, the reader's outcomes, and the rest of
-the old 5.10 failure table (B4 plan 2.1 row 4, 2.5, 2.6).
+the Client API's failures.
 
-Old 5.10's rows and where each is tested:
+The failures and where each is tested:
 
 | Row | Test |
 |---|---|
@@ -16,8 +16,8 @@ Old 5.10's rows and where each is tested:
 | 404 ``session_not_found`` | here (a deleted Session; the rig meets it in ``test_turn_delete``) |
 | 404 ``agent_not_found``, 409 ``agent_unavailable`` | steps: the refused-call tests; rig ``test_turn_close`` |
 | 409 ``request_conflict`` | here; rig ``test_turn_close`` |
-| Question rows (answer, pass-on) | B5 |
-| 413 | B6 (needs files) |
+| An answer that fails | ``test_chat_orchestrator_answers`` |
+| 413 | ``test_chat_orchestrator_files`` |
 | 422 | here; client: ``test_a_422_names_the_fields_and_never_the_input``; rig ``test_turn_close`` |
 | Stream drop, ``restart``, ``replaced`` | stream: ``test_reconnects_with_the_last_event_id_after_a_drop`` |
 | 409 ``cursor_ahead`` | here; rig ``test_turn_close`` |
@@ -139,7 +139,7 @@ async def test_a_send_meeting_a_closed_session_opens_the_next_and_sends_there(ca
 
 
 async def test_the_next_session_starts_with_an_empty_file_map():
-    # B6 3.1: the map names copies in the old Session only.
+    # The map names copies in the old Session only.
     core = FakeCore()
     wired = await wire(_two_turns(task_call("c1")), core=core)
     await _link(wired, files={"0" * 32: "copy-in-session-1"})
@@ -174,8 +174,7 @@ async def test_a_404_session_not_found_is_a_closed_session():
 
 
 async def test_a_closed_link_at_turn_start_opens_the_next_session():
-    """An idle close the core reported to an earlier turn costs no failure
-    (D26)."""
+    """An idle close the core reported to an earlier turn costs no failure."""
 
     core = FakeCore()
     wired = await wire([final_events("Hi.")], core=core)
@@ -260,10 +259,10 @@ async def test_a_close_from_the_reader_after_a_receipt_fails_the_turn():
 @pytest.mark.parametrize("note_after", [False, True])
 async def test_steps_the_close_ended_fail_the_turn_before_the_close_note(note_after):
     """The core sends the log's Step states before ``session_closed``
-    (session/events.py). Without the note (``False``), Steps a close ended
-    still end the turn ``failed`` ``session_closed``, not with the model
-    reading them as results (O1, D4). With the note queued behind them
-    (``True``), the note's own path gives the same end."""
+    (``session/stream.py``). Without the note (``False``), Steps a close ended still
+    end the turn ``failed`` ``session_closed``, not with the model reading them
+    as results. With the note queued behind them (``True``), the note's own path
+    gives the same end."""
 
     core = FakeCore()
     core.auto_end = None
@@ -442,8 +441,8 @@ class AheadClosedCore(AheadCore):
 
 
 async def test_a_closed_session_met_reading_after_cursor_ahead_goes_to_the_handler():
-    """Review round 1: the reads after ``cursor_ahead`` route ``SessionGone``
-    to the close handler, which marks the link closed."""
+    """The reads after ``cursor_ahead`` route ``SessionGone`` to the close
+    handler, which marks the link closed."""
 
     core = AheadClosedCore()
     core.auto_end = None
@@ -523,9 +522,9 @@ async def test_a_bad_event_on_the_stream_ends_internal_error_and_is_logged(caplo
 
 
 async def test_a_resume_repairs_the_room_log_before_a_closed_link_ends_the_turn():
-    """Review round 1: a waiting turn with a receipt, cut before its
-    ``tool_execution_started`` frame, whose Session closed meanwhile, gets
-    the missing start before the close handler's end."""
+    """A waiting turn with a receipt, cut before its ``tool_execution_started``
+    frame, whose Session closed meanwhile, gets the missing start before the
+    close handler's end."""
 
     from tests.test_chat_orchestrator_recovery import crash_at_frame, run_kinds
 
@@ -559,10 +558,9 @@ async def test_a_resume_repairs_the_room_log_before_a_closed_link_ends_the_turn(
 
 
 async def test_a_stored_cancel_of_a_waiting_turn_whose_session_closed_ends_canceled():
-    """C13 (cancel redesign): the recovery takes the cancel row; the open
-    Step's read is refused (the fake answers a closed Session's read
-    ``session_closed``), which stops the reads and marks the link closed;
-    the finish opens no Session."""
+    """The recovery takes the cancel row; the open Step's read is refused (the
+    fake answers a closed Session's read ``session_closed``), which stops the
+    reads and marks the link closed; the finish opens no Session."""
 
     core = FakeCore()
     core.auto_end = None
@@ -948,7 +946,7 @@ async def test_a_resumed_resend_with_no_answer_moves_after_the_close(
     was stored. The core closes the Session, the stream reports the Step
     ``closed``, and the resend gets no answer. The end is not stored: the
     next resend is refused, and the turn moves to Session ``n + 1`` and
-    completes there with every call sent again (comment 3, P1 and P2)."""
+    completes there with every call sent again (PR 330 comment 3)."""
 
     core = FakeCore()
     core.auto_end = None
@@ -980,7 +978,7 @@ async def test_a_resumed_resend_with_no_answer_moves_after_the_close(
 async def test_a_live_send_with_no_answer_does_not_store_the_close():
     """The core accepts a send whose answer is lost, then closes the
     Session; the stream reports the Step ``closed``. The turn ends with
-    the send's error, and the call has no result (comment 3, P4). The core
+    the send's error, and the call has no result (PR 330 comment 3). The core
     answers a closed Session's Step cancel with the Step's status, so the
     link stays open."""
 
@@ -1022,11 +1020,11 @@ async def test_a_live_send_with_no_answer_does_not_store_the_close():
 async def test_a_resumed_read_with_no_answer_leaves_the_unreceipted_call_open(
     monkeypatch,
 ):
-    """c1 has its receipt; c2 was accepted before the crash with none. The
-    core closes the Session, the stream reports both Steps ``closed``, and
-    c1's read gets no answer. Only c1's end is stored; c2's resend is
-    refused after c1's receipt, so the turn ends ``failed``
-    ``session_closed`` with no other Session (comment 3, P3)."""
+    """c1 has its receipt; c2 was accepted before the crash with none. The core
+    closes the Session, the stream reports both Steps ``closed``, and c1's read
+    gets no answer. Only c1's end is stored; c2's resend is refused after c1's
+    receipt, so the turn ends ``failed`` ``session_closed`` with no other
+    Session (PR 330 comment 3)."""
 
     core = FakeCore()
     core.auto_end = None
@@ -1078,7 +1076,7 @@ async def test_a_resumed_batch_all_ended_with_one_closed_goes_to_the_close_after
     the Step ``closed``, and c1's read gets no answer once the end is
     stored. The next resume finds every call ended, one ``closed``: the
     close handler ends the turn, and the model never reads the result
-    (comment 3, D2)."""
+    (PR 330 comment 3)."""
 
     core = FakeCore()
     core.auto_end = None
@@ -1102,7 +1100,7 @@ async def test_a_resumed_batch_all_ended_with_one_closed_goes_to_the_close_after
     """A crash at the close handler's own link write, after the batch's
     ``closed`` end was stored: the resume finds the link open and every
     call ended, one ``closed``. The close handler ends the turn, and the
-    model never reads the result (comment 3, D2)."""
+    model never reads the result (PR 330 comment 3)."""
 
     core = FakeCore()
     core.auto_end = None

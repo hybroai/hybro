@@ -1,4 +1,4 @@
-"""The cancel of a chat turn and the active-turns read (B4 plan 2.3, 2.9)."""
+"""The cancel of a chat turn and the active-turns read."""
 
 from __future__ import annotations
 
@@ -581,7 +581,7 @@ async def test_active_turns_maps_the_open_turns_of_the_rooms():
     assert await orchestrator.active_turns([]) == []
 
 
-# -- the windows without a task (review round 1) -------------------------------------
+# -- the windows without a task ------------------------------------------------------
 
 
 async def test_a_cancel_while_the_done_callback_reads_the_turn_reaches_the_recovery():
@@ -677,9 +677,9 @@ async def test_a_cancel_while_accept_reads_the_turn_before_the_start_cancels_it(
 
 
 async def test_a_cancel_that_a_recovery_leaves_pending_is_not_relaunched_at_once():
-    """Review round 2: a recovery that returns with the cause still pending
-    (here, the room is being deleted) hands over once from its end, then
-    leaves the turn to the next pass."""
+    """A recovery that returns with the cause still pending (here, the room is
+    being deleted) hands over once from its end, then leaves the turn to the
+    next pass."""
 
     from tests.test_chat_orchestrator_recovery import crashed_waiting
 
@@ -712,9 +712,9 @@ async def test_a_cancel_that_a_recovery_leaves_pending_is_not_relaunched_at_once
 async def test_a_cancel_recovery_that_raises_after_taking_the_cancel_keeps_its_cause(
     monkeypatch,
 ):
-    """Review round 3: the cancel row takes the cancel (``begin_cancel``),
-    then its repair fails once. The done-callback's recovery still runs the
-    cancel; the turn is not resumed."""
+    """The cancel row takes the cancel (``begin_cancel``), then its repair fails
+    once. The done-callback's recovery still runs the cancel; the turn is not
+    resumed."""
 
     monkeypatch.setattr(facade_module, "CANCEL_WAIT_SECONDS", 1.0)
     core = _held_core()
@@ -742,10 +742,9 @@ async def test_a_cancel_recovery_that_raises_after_taking_the_cancel_keeps_its_c
 
 
 async def test_a_live_runners_failed_cancel_write_is_finished_by_the_cancels_launch():
-    """Review round 3: a live runner whose cancel write fails, on a turn an
-    earlier runner already ended open in this process: the done-callback
-    does not relaunch, and the cancel's own launch finishes the stored
-    request."""
+    """A live runner whose cancel write fails, on a turn an earlier runner
+    already ended open in this process: the done-callback does not relaunch, and
+    the cancel's own launch finishes the stored request."""
 
     model = HeldModel()
     wired = await wire([])
@@ -774,9 +773,9 @@ async def test_a_live_runners_failed_cancel_write_is_finished_by_the_cancels_lau
 
 
 async def test_a_cancel_recovery_that_fails_twice_is_canceled_by_the_pass(monkeypatch):
-    """Review round 3: when neither recovery can apply the cancel, the
-    stored request stays, so the next pass cancels the turn and never
-    resumes it. No left-open mark is needed."""
+    """When neither recovery can apply the cancel, the stored request stays, so
+    the next pass cancels the turn and never resumes it. No left-open mark is
+    needed."""
 
     monkeypatch.setattr(facade_module, "CANCEL_WAIT_SECONDS", 1.0)
     core = _held_core()
@@ -816,8 +815,8 @@ async def test_a_cancel_recovery_that_fails_twice_is_canceled_by_the_pass(monkey
 async def test_a_finalizing_recovery_that_fails_once_still_completes(
     monkeypatch, with_cancel
 ):
-    """Review round 4: a cancel does not apply to a ``finalizing`` turn, so
-    a failed recovery of one leaves no left-open mark, cancel or not."""
+    """A cancel does not apply to a ``finalizing`` turn, so a failed recovery of
+    one leaves no left-open mark, cancel or not."""
 
     from tests.test_chat_orchestrator_recovery import crash_at_frame
 
@@ -851,7 +850,7 @@ async def test_a_finalizing_recovery_that_fails_once_still_completes(
     assert stored.left_open_at is None
 
 
-# -- the stored request (the cancel redesign) ----------------------------------------
+# -- the stored request --------------------------------------------------------------
 
 
 async def _crashed_waiting_open() -> tuple[Wired, FakeCore]:
@@ -872,9 +871,9 @@ def _in_runner() -> bool:
 async def test_a_cancel_recovery_failing_twice_in_its_first_read_is_canceled_later(
     monkeypatch,
 ):
-    """C1, review round 5's P2: both recoveries fail at their first read;
-    the request stays stored, no left-open mark is written, and the next
-    pass cancels the turn instead of resuming it."""
+    """Both recoveries fail at their first read; the request stays stored, no
+    left-open mark is written, and the next pass cancels the turn instead of
+    resuming it."""
 
     monkeypatch.setattr(facade_module, "CANCEL_WAIT_SECONDS", 1.0)
     wired, _core = await _crashed_waiting_open()
@@ -910,7 +909,7 @@ async def test_a_cancel_recovery_failing_twice_in_its_first_read_is_canceled_lat
 
 @pytest.mark.parametrize("status", ["waiting", "accepted"])
 async def test_a_stored_request_is_applied_by_the_next_starts_pass(status):
-    """C2: a cancel stored before a restart; a new orchestrator with empty
+    """A cancel stored before a restart; a new orchestrator with empty
     memory cancels the turn on its first pass."""
 
     if status == "waiting":
@@ -930,8 +929,6 @@ async def test_a_stored_request_is_applied_by_the_next_starts_pass(status):
 
 
 async def test_a_cancel_while_closing_stores_the_request_and_starts_nothing():
-    """C3."""
-
     wired, _core = await _crashed_waiting_open()
     orchestrator = await _orchestrator(wired)
     await orchestrator.recoveries.stop()
@@ -947,7 +944,7 @@ async def test_a_cancel_while_closing_stores_the_request_and_starts_nothing():
 
 
 async def test_a_request_stored_after_the_runners_read_reaches_its_task():
-    """C4, one order: the pass's runner has read no request; the cancel's
+    """One order: the pass's runner has read no request; the cancel's
     write lands after, and the registered task is told."""
 
     wired, _core = await _crashed_waiting_open()
@@ -990,7 +987,7 @@ async def test_a_request_stored_after_the_runners_read_reaches_its_task():
 
 
 async def test_a_runners_read_after_the_request_sees_it():
-    """C4, the other order: the runner's read waits until the request is
+    """The other order: the runner's read waits until the request is
     stored, and reads it."""
 
     wired, _core = await _crashed_waiting_open()
@@ -1019,8 +1016,6 @@ async def test_a_runners_read_after_the_request_sees_it():
 
 
 async def test_a_runner_whose_read_fails_runs_no_body_and_counts_the_attempt(caplog):
-    """C5."""
-
     from tests.test_chat_orchestrator_recovery import crashed_waiting
 
     caplog.set_level(logging.INFO)
@@ -1058,7 +1053,7 @@ async def test_a_runner_whose_read_fails_runs_no_body_and_counts_the_attempt(cap
 async def test_a_cancel_during_a_recoverys_first_reads_cancels_the_turn(
     monkeypatch, status
 ):
-    """C6: the recovery reads the cause where it chooses its row, so a
+    """The recovery reads the cause where it chooses its row, so a
     cancel that reached its task during the first reads applies; a
     ``waiting`` turn is not resumed."""
 
@@ -1112,8 +1107,6 @@ async def test_a_cancel_during_a_recoverys_first_reads_cancels_the_turn(
 
 
 async def test_a_cancel_whose_request_cannot_be_stored_raises_and_asks_no_task():
-    """C7 (Q3)."""
-
     model = HeldModel()
     wired = await wire([])
     wired.deps = dataclasses.replace(wired.deps, model_runtime=model)
@@ -1140,8 +1133,6 @@ async def test_a_cancel_whose_request_cannot_be_stored_raises_and_asks_no_task()
 async def test_a_failed_claim_of_the_cancels_launch_leaves_the_request_to_the_pass(
     caplog,
 ):
-    """C8."""
-
     caplog.set_level(logging.INFO)
     wired, _core = await _crashed_waiting_open()
     orchestrator = await _orchestrator(wired)
@@ -1171,7 +1162,7 @@ async def test_a_failed_claim_of_the_cancels_launch_leaves_the_request_to_the_pa
 
 @pytest.mark.parametrize("raised", ["repair", "room_deleting"])
 async def test_a_failed_cancel_close_writes_no_left_open_mark(monkeypatch, raised):
-    """C9: the request is stored, so a failed close needs no mark."""
+    """The request is stored, so a failed close needs no mark."""
 
     from chat.orchestrator.frames import RoomDeleting
     from chat.orchestrator.host import ChatTurnHost
@@ -1198,8 +1189,8 @@ async def test_a_failed_cancel_close_writes_no_left_open_mark(monkeypatch, raise
 async def test_one_cancel_of_a_recovery_that_always_fails_makes_two_claims(
     monkeypatch,
 ):
-    """C10, review round 2's loop guard: the cancel's launch and the
-    done-callback's one, then none until the pass."""
+    """No endless loop: the cancel's launch and the done-callback's one, then
+    none until the pass."""
 
     monkeypatch.setattr(facade_module, "CANCEL_WAIT_SECONDS", 1.0)
     wired, _core = await _crashed_waiting_open()
@@ -1228,7 +1219,7 @@ async def test_one_cancel_of_a_recovery_that_always_fails_makes_two_claims(
 
 
 async def test_a_request_after_accepts_read_ends_the_started_task_canceled():
-    """C11: ``accept`` read the turn before the request and starts it; the
+    """``accept`` read the turn before the request and starts it; the
     runner reads the request and the live path ends the turn canceled,
     with its run frames."""
 
@@ -1280,7 +1271,7 @@ async def test_a_request_after_accepts_read_ends_the_started_task_canceled():
 
 
 async def test_a_stored_request_at_the_cap_ends_failed_interrupted():
-    """C12 (Q2): the frameless end does not read the request."""
+    """The frameless end does not read the request."""
 
     from datetime import timedelta
 
@@ -1303,8 +1294,8 @@ async def test_a_stored_request_at_the_cap_ends_failed_interrupted():
 
 
 async def test_a_stored_request_tells_the_live_task_before_any_other_await():
-    """Plan 3.2 rule 1: the task is told right after the write, so a cancel
-    whose next read fails has still reached the live task."""
+    """The task is told right after the write, so a cancel whose next read fails
+    has still reached the live task."""
 
     model = HeldModel()
     wired = await wire([])

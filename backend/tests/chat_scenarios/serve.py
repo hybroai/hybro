@@ -2,12 +2,11 @@
 --port N --script-module M --record PATH [--orchestrator-origin URL]``, run
 with cwd ``backend/``.
 
-The app's bundled orchestrator gets the scripted model as its gateway (the
-kernel keeps the real one), calls its own port (through the rig's fault
-proxy when ``--orchestrator-origin`` names it), and the test-only routes are
-mounted. It imports nothing from ``tests.fakes``: the app
-reads the rig's own ``HYBRO_HOME``, not the test suite's synthetic
-configuration.
+The app's bundled orchestrator gets the scripted model as its gateway, calls its
+own port (through the rig's fault proxy when ``--orchestrator-origin`` names
+it), and the test-only routes are mounted. It imports nothing from
+``tests.fakes``: the app reads the rig's own ``HYBRO_HOME``, not the test
+suite's synthetic configuration.
 """
 
 from __future__ import annotations

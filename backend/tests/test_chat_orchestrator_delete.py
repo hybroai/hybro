@@ -1,4 +1,4 @@
-"""Deleting a chat room's orchestrator state (B4 plan 2.8, O3)."""
+"""Deleting a chat room's orchestrator state."""
 
 from __future__ import annotations
 
@@ -153,8 +153,8 @@ async def test_the_link_is_read_after_the_runner_stops():
 
 
 async def test_a_lost_link_write_is_read_again_and_the_deletion_goes_on():
-    """Review round 1: a batch's cursor write between the deletion's read
-    of the link and its mark does not stop the deletion."""
+    """A batch's cursor write between the deletion's read of the link and its
+    mark does not stop the deletion."""
 
     wired, core, orchestrator, runner = await _waiting()
     replace = wired.links.replace
@@ -530,9 +530,9 @@ async def test_turn_deps_share_the_writers_deleting_set():
 
 
 async def test_a_next_session_opened_for_a_room_now_deleting_is_deleted():
-    """Review round 1: the close handler's next Session loses its link write
-    to the deletion's mark; the Session it opened is deleted and the turn
-    gets the frameless end."""
+    """The close handler's next Session loses its link write to the deletion's
+    mark; the Session it opened is deleted and the turn gets the frameless
+    end."""
 
     core = FakeCore()
     wired = await wire([final_events("Hi.")], core=core)
@@ -564,8 +564,8 @@ async def test_a_next_session_opened_for_a_room_now_deleting_is_deleted():
 
 
 async def test_a_stored_cancel_in_a_deleting_room_is_left_to_the_deletion():
-    """C14 (cancel redesign): the recovery returns at the deleting row
-    whatever the cause; the deletion removes the turn."""
+    """The recovery returns at the deleting row whatever the cause; the deletion
+    removes the turn."""
 
     core = FakeCore()
     core.auto_end = None

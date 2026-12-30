@@ -1,7 +1,4 @@
-"""The loop's lifecycle event.
-
-Copied from ``execution/orchestrator/lifecycle.py``; the package may not import it.
-"""
+"""The loop's lifecycle event."""
 
 from __future__ import annotations
 

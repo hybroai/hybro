@@ -1,5 +1,5 @@
-"""The model's choices on an agent's question (piece 5; B5 plan 4.4, 4.11):
-surface it, answer it, drop it, and ask the person."""
+"""The model's choices on an agent's question: surface it, answer it, drop it,
+and ask the person."""
 
 from __future__ import annotations
 
@@ -87,7 +87,7 @@ def tool_names(wired: Wired, index: int = -1) -> list[str]:
     return [tool.name for tool in wired.runtime.requests[index].tools]
 
 
-# -- decide (4.4) --------------------------------------------------------------------
+# -- decide --------------------------------------------------------------------------
 
 
 async def test_a_held_question_with_nothing_working_is_presented_to_the_model():
@@ -123,7 +123,7 @@ async def test_a_held_question_waits_while_a_sibling_works():
     runner.cancel()
 
 
-# -- drop (4.5.3) --------------------------------------------------------------------
+# -- drop ----------------------------------------------------------------------------
 
 
 async def test_a_final_answer_drops_the_held_question():
@@ -433,7 +433,7 @@ async def test_the_fifth_join_in_a_row_is_refused(monkeypatch):
     await runner
 
 
-# -- ask the person (4.11) -----------------------------------------------------------
+# -- ask the person ------------------------------------------------------------------
 
 
 async def test_request_user_input_shows_a_card_and_its_answer_is_the_result():
@@ -527,7 +527,7 @@ async def test_a_refused_request_user_input_skips_no_call_placed_before_it():
     )
     await wired.run()
 
-    # The kernel skips only the calls the model placed after the refusal.
+    # Only the calls the model placed after the refusal are skipped.
     assert entry_of(wired, "u1").buffered_terminal_result.error_code == (
         "invalid_tool_call"
     )
@@ -585,7 +585,7 @@ async def test_a_request_user_input_cards_pending_entry_carries_its_times():
     runner.cancel()
 
 
-# -- more of 4.4, 4.5 and 4.10 -------------------------------------------------------
+# -- model retries, follow-up questions and crashes ----------------------------------
 
 
 def provider_error():
@@ -891,7 +891,7 @@ async def test_a_crash_at_a_surfaced_steps_end_ends_the_surface_and_call_on_reco
     assert core.cancels == []
 
 
-# -- the active-turns read (4.13) ----------------------------------------------------
+# -- the active-turns read -----------------------------------------------------------
 
 
 async def _active_state(wired: Wired):
@@ -993,7 +993,7 @@ async def test_a_shown_card_while_another_step_works_reads_processing():
     await asyncio.gather(runner, return_exceptions=True)
 
 
-# -- recovery (4.12) -----------------------------------------------------------------
+# -- recovery ------------------------------------------------------------------------
 
 
 async def _recovering(wired: Wired) -> asyncio.Task[None]:
@@ -1332,7 +1332,7 @@ async def test_a_restart_after_a_follow_up_resumes_the_batch_that_runs(monkeypat
     await until(lambda: len(core.sends) == 3)
     third = core.sends[2]["client_request_id"]
     # The first batch waits only on the replied question (c1's), which j1
-    # stands for: a resume passes it by, as the kernel passes a parked one.
+    # stands for: a resume passes it by.
     from types import SimpleNamespace
 
     from chat.orchestrator import choices
@@ -1375,8 +1375,8 @@ async def test_a_cancel_while_a_reply_is_out_abandons_the_replied_question():
     wired.task.cancel()
     await runner
 
-    # The replied question closes as a held one does (K three-way
-    # consumption keeps it parked): abandoned, not failed with the turn.
+    # The replied question closes as a held one does: abandoned, not failed with
+    # the turn.
     parent = entry_of(wired, "c1").buffered_terminal_result
     assert parent.status == "canceled"
     assert parent.error_code == "interaction_abandoned"

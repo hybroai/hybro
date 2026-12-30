@@ -38,7 +38,7 @@ _MEMORY_PROJECTION = {
     "memory_answer_text": 1,
     "room_epoch": 1,
     "created_at": 1,
-    # B6's earlier files: what the turn offered, what its calls returned and
+    # The earlier files: what the turn offered, what its calls returned and
     # who returned them; never the transcript, a task or a send body.
     "session_id": 1,
     "files": 1,
@@ -434,7 +434,7 @@ class MongoRoomSessionLinkStore:
 
 
 class MongoQuestionDecisionStore:
-    """The decisions of ``request_user_input`` cards (plan 4.2, 4.11)."""
+    """The decisions of ``request_user_input`` cards."""
 
     def __init__(self, mongo: MongoDAL) -> None:
         self._decisions = mongo.collection(CHAT_QUESTION_DECISIONS_COLLECTION)

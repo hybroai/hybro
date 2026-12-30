@@ -1,5 +1,5 @@
-"""Scenarios on the second configuration (plan 14.1): a 10-s ``fast``
-deadline and sequential ``ultimate`` calls, in their own app subprocess.
+"""Scenarios on the second configuration: a 10-s ``fast`` deadline and
+sequential ``ultimate`` calls, in their own app subprocess.
 
 The empty scope runs first: it needs an owner with no agent.
 """
@@ -35,7 +35,7 @@ async def test_an_empty_scope_after_run_started_fails_the_turn(limits_rig):
     request_id = secrets.token_hex(8)
     tag = marker("text")
 
-    # O3's example: an all_agents send when the owner has no agent.
+    # An all_agents send when the owner has no agent.
     ack = await rig.send(
         room_id,
         f"anyone {tag}",
@@ -45,7 +45,7 @@ async def test_an_empty_scope_after_run_started_fails_the_turn(limits_rig):
     assert ack["success"] is True, ack
     done = await finished(rig, room_id, request_id, tag)
 
-    # O3 (a): the generic frames.
+    # The generic frames.
     assert done.types() == ["run_started", "run_settled"]
     (settled,) = done.of_type("run_settled")
     assert settled["status"] == "failed"

@@ -1,4 +1,4 @@
-"""Agent questions on a chat turn, end to end (B5).
+"""Agent questions on a chat turn, end to end.
 
 The fake agent asks (``ScenarioAgent(asks=...)``); the Step is read as the
 bundled orchestrator's client reads it, through the rig's test route.

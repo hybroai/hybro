@@ -1,4 +1,4 @@
-"""The chat turn's model-loop host (plan sections 8 and 10)."""
+"""The chat turn's model-loop host."""
 
 from __future__ import annotations
 
@@ -58,9 +58,9 @@ def _save_api_key(store: RuntimeConfigStore, provider: str, key: str) -> None:
     )
 
 
-# -- the kernel's small rules (re-plan 4.2) -----------------------------------------
-# The expected values were recorded from the kernel at ``c4946d881``, the last
-# commit whose kernel ran a model loop.
+# -- the loop's small rules ---------------------------------------------------------
+# The expected values were recorded at ``c4946d881`` from the model loop that
+# this package replaced.
 
 
 async def _host_with_state(run=None):
@@ -138,7 +138,7 @@ async def test_append_assistant_stores_what_the_kernels_did(with_tools):
 
 
 async def test_sequential_dispatch_starts_and_sends_one_call_before_the_next():
-    """The kernel's sequential path did the same; the Steps then end."""
+    """One call is started and sent before the next; the Steps then end."""
 
     host_log: list[str] = []
     wired = await wire(
@@ -232,8 +232,8 @@ async def test_the_clock_stops_while_the_batch_waits():
 
 
 async def test_a_model_turn_after_the_deadline_ends_budget_exhausted():
-    """O11's inherited close: a tool turn closed ``completed``, then the
-    deadline, then the settle; the room folds."""
+    """A tool turn closed ``completed``, then the deadline, then the settle; the
+    room folds."""
 
     wired = await wire([tool_events(task_call("c1")), final_events("never")])
     run_event = wired.writer.run_event
@@ -466,7 +466,7 @@ async def test_the_reader_is_stopped_after_a_lost_write(caplog):
 
     assert pending_tasks() == set()
     assert events(caplog, "chat_turn_write_conflict")
-    # O8: a turn with a loop state is left open.
+    # A turn with a loop state is left open.
     assert (await wired.stored()).status == "waiting"
 
 
@@ -488,7 +488,7 @@ async def test_the_reader_is_stopped_after_an_exception(caplog):
     assert (await wired.stored()).status == "waiting"
 
 
-# -- B4: cancel and the stored canceling (plan 2.3) ----------------------------------
+# -- cancel and the stored canceling -------------------------------------------------
 
 
 async def _waiting_host():
@@ -623,7 +623,7 @@ async def test_the_settling_write_begins_the_cancel():
     assert (await wired.stored()).status == "failed"
 
 
-# -- B4: the frameless end (plan 2.2) -------------------------------------------------
+# -- the frameless end ----------------------------------------------------------------
 
 
 @pytest.mark.parametrize("logged", [False, True])
