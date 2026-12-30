@@ -6,7 +6,7 @@
 
 ## 1. Overview
 
-Hybro Frontend is a Next.js App Router application for the Hybro multi-agent platform. A single unified portal provides an Overview, the list and pages of the agents, their Groups as a list and a map, Rooms (chat, room timelines, HITL replies, file attachments), the Sessions of all clients, the Clients that send work and how to Connect one over MCP or the HTTP API, pricing, and public information pages.
+Hybro Frontend is a Next.js App Router application for the Hybro multi-agent platform. A single unified portal provides an Overview, the list and pages of the agents, their Groups as a list and a map, Rooms (chat, room timelines, HITL replies, file attachments), the Sessions of all clients, the Clients that send work and how to Connect one over MCP or the HTTP API, the Permissions that decide what may run, and the Settings. The public Privacy page is outside the portal.
 
 The app talks to the backend through REST APIs and room-scoped Server-Sent Events (SSE). The room UI uses normalized message state, transient streaming buffers, selector-driven view models, and a conversation renderer built around turns rather than raw message rows.
 
@@ -145,8 +145,6 @@ src/app/
 |-- layout.tsx
 |-- globals.css
 |-- favicon.ico
-|-- robots.ts
-|-- sitemap.ts
 |-- hybro-mcp/route.ts         # public read-only MCP status
 |-- privacy/page.tsx
 |-- (auth)/
@@ -156,38 +154,23 @@ src/app/
 `-- (portal)/
     |-- layout.tsx
     |-- page.tsx                 # Overview
-    |-- about/page.tsx
     |-- agents/page.tsx          # Agents: the list, a side pane, the window "Add agent"
     |-- agents/[id]/page.tsx     # one agent
-    |-- agents/new/page.tsx      # deprecated redirect -> /agents?add=1
     |-- groups/page.tsx          # Groups: the list and the map, with side panes
     |-- groups/[id]/page.tsx     # one group
-    |-- network/page.tsx         # deprecated redirect -> /groups?view=map, or the group or agent it chose
-    |-- network/agents/[id]/page.tsx  # deprecated redirect -> /agents/[id]
-    |-- network/agents/new/page.tsx   # deprecated redirect -> /agents?add=1
     |-- permissions/page.tsx     # Permissions: the owner's check rules
-    |-- rules/page.tsx           # deprecated redirect -> /permissions, with its query
     |-- clients/page.tsx         # Clients: the list, with a side pane
     |-- clients/[id]/page.tsx    # one client
     |-- connect/page.tsx         # how a client connects
-    |-- connect/clients/page.tsx # deprecated redirect -> /clients
-    |-- connect/mcp/page.tsx     # deprecated redirect -> /connect
-    |-- connect/api/page.tsx     # deprecated redirect -> /connect?with=http
     |-- settings/layout.tsx      # page content, restart banner, Settings sections
     |-- settings/page.tsx        # redirect -> /settings/model-provider
     |-- settings/model-provider/page.tsx
     |-- settings/configuration/page.tsx
     |-- settings/system/page.tsx
     |-- chat/page.tsx
-    |-- pricing/page.tsx
     |-- room/[id]/page.tsx
     |-- sessions/page.tsx        # Sessions: the list, with filters and a side pane
-    |-- sessions/[id]/page.tsx   # one session as a conversation
-    `-- manage/                  # deprecated redirects -> /agents, /agents/[id], /agents?add=1
-        |-- page.tsx
-        |-- agents/page.tsx
-        |-- agents/[id]/page.tsx
-        `-- agents/new/page.tsx
+    `-- sessions/[id]/page.tsx   # one session as a conversation
 ```
 
 ### Unified routing
@@ -214,12 +197,8 @@ The application exposes one unprefixed route tree with these destinations:
 - `/account`: the owner's name, email, password and signed-in browsers, reached
   from the user menu.
 
-There is no host-based route rewrite. `/manage`, `/manage/agents*`, `/agents/new`,
-`/network`, `/network/agents/*`, `/rules`, `/connect/clients`, `/connect/mcp` and `/connect/api` are
-page-level `redirect()` routes that go to their canonical equivalents in one
-step. They are
-deprecated and will be removed in a later release. `src/lib/routes.ts` is the canonical route vocabulary
-(`overview`, `agents`, `agent(id)`, `addAgent`, `groups`, `groupsMap`,
+There is no host-based route rewrite. `src/lib/routes.ts` is the canonical route
+vocabulary (`overview`, `agents`, `agent(id)`, `addAgent`, `groups`,
 `group(id)`, `sessionsWith(filters)`, `clients`, `addClient`, `client(id)`, `connect`,
 `connectWith(client)`, `account`, `settings`,
 `settingsModelProvider`, `settingsConfiguration`, `settingsSystem`, `logs`, `chat`,
@@ -246,8 +225,8 @@ Sonner `toast` from the root `Toaster`. Errors that must stay visible inside a
 page or dialog use the `Alert` primitive. Agent task failures and rejections are
 not toasted; they render in the conversation as part of the agent's turn.
 
-Every portal route, `/about` and `/pricing` included, is drawn inside
-`PortalFrame` (`src/components/portal/portal-frame.tsx`):
+Every portal route is drawn inside `PortalFrame`
+(`src/components/portal/portal-frame.tsx`):
 
 - A fixed top bar, `--topbar-height` (54px) high, with the logo, which opens the
   Overview, the search, and the Notifications bell. It is fixed and not sticky because `html` has a `scroll-padding-top`
@@ -294,7 +273,7 @@ src/components/
 |-- ui/                       # shadcn/ui primitives
 |-- conversation/             # turn/timeline rendering system
 |-- composer/                 # chat composer shell and HITL response bar
-|-- portal/                   # frame (top bar and menu), ConsoleSearch, footer, ChatHistory
+|-- portal/                   # frame (top bar and menu), ConsoleSearch, ChatHistory
 |-- agents/                   # agents list, page of one agent, their side pane, the window "Add agent"
 |-- overview/                 # Overview page and its chart
 |-- sessions/                 # Sessions list (SessionsPage, MessageDots), its side pane (SessionPane) and session page (SessionPage)
@@ -326,7 +305,6 @@ src/components/
 |-- nav-user.tsx              # user menu: Account, Theme, Sign out
 |-- auth/                       # sign-in form, setup form, plain-HTTP warning
 |-- use-case-card.tsx
-|-- fade-in-section.tsx
 |-- cookie-banner.tsx
 |-- logo.tsx                  # "HYBRO" in its two colors: top bar, Chat start page
 |-- theme-provider.tsx
@@ -1276,7 +1254,6 @@ segment.
   the backend history filters them out.
 - `/groups`, `/groups/[id]`: see Groups and the map.
 - `/clients`, `/clients/[id]`, `/connect`: see Clients and Connect.
-- `/about`, `/pricing`: public pages.
 
 Agent API responses use the backend `AgentRouteResponse` shape (flat
 `AgentView` fields such as `name`, `icon_url`, `status`, `source`, and
@@ -1859,7 +1836,6 @@ do not add their own, except where the focused element is invisible (a
 questionnaire choice) or is the map or a ball on it; menu rows show a fill and the
 Chat box a stronger border instead. `SegmentedControl` is a `radiogroup` with roving focus and optional icons, and
 `PageHeader` renders the page title and one-line description.
-`/about` and `/pricing` keep a look of their own, with the two brand colors.
 
 ## 14. Testing Layout
 
@@ -1909,7 +1885,7 @@ component test that lets MSW answer real API-client requests calls
 `stubFetchWithoutSignal()` in `beforeEach` and `vi.unstubAllGlobals()` in
 `afterEach`.
 
-Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and redirects, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), the Permissions page (`rules.spec.ts`), the Clients and Connect pages, and the search (`search.spec.ts`), and the owner's sign-in next to a server on another port (`owner-session.spec.ts`).
+Unit coverage is broad across components, hooks, API clients, room timeline logic, selectors, and stores, including status mapping, the agents list, the groups and their map, the Overview, and the HTTP examples of Connect. Playwright coverage is organized around auth, chat, room, room timeline, authenticated flows, error handling, portal routing and retired addresses, the Agents pages and the Overview (`agents.spec.ts`), the Groups pages and the map (`groups.spec.ts`), the Permissions page (`rules.spec.ts`), the Clients and Connect pages, and the search (`search.spec.ts`), and the owner's sign-in next to a server on another port (`owner-session.spec.ts`).
 
 ## 15. Current Directory Inventory
 

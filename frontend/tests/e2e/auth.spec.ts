@@ -22,6 +22,13 @@ test.describe('Signed out', () => {
     await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
   })
 
+  test('the privacy policy needs no sign-in', async ({ page }) => {
+    await page.goto('/privacy')
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible()
+    await expect(page).toHaveURL(/\/privacy$/)
+  })
+
   test('there is no sign-up page', async ({ page }) => {
     const response = await page.goto('/sign-up')
 
@@ -29,17 +36,7 @@ test.describe('Signed out', () => {
   })
 })
 
-test.describe('Public Pages', () => {
-  test('should load the about page', async ({ page }) => {
-    await page.goto('/about')
-    await expect(page.getByRole('heading', { name: /One network. Every agent./i })).toBeVisible()
-  })
-
-  test('should load the pricing page', async ({ page }) => {
-    await page.goto('/pricing')
-    await expect(page.getByRole('heading', { name: /Simple, Transparent Pricing Plans/i })).toBeVisible()
-  })
-
+test.describe('Pages', () => {
   test('should load the groups page', async ({ page }) => {
     await page.goto('/groups')
     await expect(page.getByRole('heading', { name: 'Groups' })).toBeVisible()
@@ -67,7 +64,7 @@ test.describe('Owner in the menu', () => {
 
 test.describe('Agent registration', () => {
   test('the window opens for the signed-in owner', async ({ page }) => {
-    await page.goto('/network/agents/new')
+    await page.goto('/agents?add=1')
 
     const dialog = page.getByRole('dialog', { name: 'Add agent' })
     await expect(dialog).toBeVisible({ timeout: 15000 })

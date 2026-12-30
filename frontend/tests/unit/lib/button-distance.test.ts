@@ -44,7 +44,7 @@ function ownRows(file: string, text: string): string[] {
 describe('text buttons beside each other', () => {
   it('stand in a ButtonRow, which keeps them apart', () => {
     const root = join(process.cwd(), 'src')
-    const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.tsx') && !file.startsWith('app/(portal)/pricing/'))
+    const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.tsx'))
     expect(files.length).toBeGreaterThan(100)
     expect(files.flatMap(file => ownRows(file, readFileSync(join(root, file), 'utf8')))).toEqual([])
   })
