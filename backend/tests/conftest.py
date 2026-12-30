@@ -633,6 +633,14 @@ async def make_rig(monkeypatch):
 
 
 @pytest.fixture
+async def step_clock(monkeypatch):
+    """The step path's clock, which only the test moves."""
+    from tests._step_rig import StepClock
+
+    return StepClock(monkeypatch)
+
+
+@pytest.fixture
 def pass_the_limit(monkeypatch):
     """Move the clock of the Questions' timers two hours on. A limit of real time
     could pass during a test's own steps on a slow machine."""

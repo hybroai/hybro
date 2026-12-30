@@ -25,6 +25,7 @@ import tempfile
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from unittest.mock import MagicMock
 
@@ -220,6 +221,36 @@ class HeldSleep:
 
     def release(self) -> None:
         self._released.release()
+
+
+class StepClock:
+    """The clock of the commits and of the Agent calls: it stands still until ``move``.
+
+    The event loop's own clock goes on in real time, and ``move`` moves it too. So a
+    limit that ``move`` passes ends its call at once, and so does every other timer
+    that is running: do not call ``move`` during a timed wait of the test. A limit
+    needs seconds of room, because its timer also counts real time."""
+
+    def __init__(self, monkeypatch) -> None:
+        # The store keeps whole milliseconds.
+        self._now = datetime.now(UTC).replace(microsecond=0)
+        self._moved = 0.0
+        clock = self
+
+        class Now(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock._now
+
+        for module in ("events.log", "execution.call", "execution.service"):
+            monkeypatch.setattr(f"{module}.datetime", Now)
+        loop = asyncio.get_running_loop()
+        real = loop.time
+        monkeypatch.setattr(loop, "time", lambda: real() + self._moved)
+
+    def move(self, seconds: float) -> None:
+        self._now += timedelta(seconds=seconds)
+        self._moved += seconds
 
 
 class CommitHold:
