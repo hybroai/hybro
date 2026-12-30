@@ -84,8 +84,8 @@ test('seven hidden chat tabs leave room for another page, and a shown one connec
   await expect.poll(() => streams.size, { timeout: 15_000 }).toBe(0)
 
   const other = await context.newPage()
-  await other.goto(`${origin}/about`)
-  await expect(other.getByRole('heading', { level: 1 })).toBeVisible()
+  await other.goto(`${origin}/privacy`)
+  await expect(other.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible()
 
   await setHidden(tabs[0], false)
   await expect.poll(() => streams.size).toBe(1)
