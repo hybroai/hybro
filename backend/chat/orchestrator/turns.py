@@ -324,7 +324,10 @@ class TurnMemory(_Record):
 # have, each as its path from the turn with the stored names; a list on the path
 # means each of its items. A field that a release stored gets its path here in the
 # change that removes it: a stored turn is refused for any other unknown field.
-RETIRED_FIELDS: tuple[tuple[str, ...], ...] = ()
+RETIRED_FIELDS: tuple[tuple[str, ...], ...] = (
+    ("loop_state", "projection_outbox"),
+    ("loop_state", "projection_state"),
+)
 
 
 def without_retired_fields(document: dict[str, Any]) -> dict[str, Any]:

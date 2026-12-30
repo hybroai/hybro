@@ -64,11 +64,8 @@ from chat.orchestrator.contracts.run_state import (
     _TurnClosureFacts,
 )
 from chat.orchestrator.contracts.settlement import (
-    TerminalCommitRequest,
-    TerminalDecisionFacts,
-    TerminalStatusCommitRequest,
-    commit_terminal_decision,
-    commit_terminal_status,
+    completion_refusal,
+    end_run,
 )
 from chat.orchestrator.contracts.transcript import unresolved_call_ids
 from chat.orchestrator.core_reads import ClientRequestIdResolver
@@ -1309,42 +1306,30 @@ class ChatTurnHost:
         )
         if not _terminal_closure_is_complete(run):
             raise KernelConflict("terminal Tool closure invariant is incomplete")
-        sequence = (
-            max((item.event_sequence for item in run.projection_outbox), default=0) + 1
-        )
-        request = TerminalStatusCommitRequest(
-            expected_state_version=run.state_version,
-            command_id=f"terminate:{status}:{run.run_id}:{run.state_version}",
-            event_id=self.id_factory.new_id("event"),
-            event_sequence=sequence,
-            event_intent_id=self.id_factory.new_id("intent-event"),
-            public_run_intent_id=self.id_factory.new_id("intent-run"),
-            public_run_target=run.run_id,
+        now = self.clock.now()
+        ended = end_run(
+            run,
             status=status,
-            terminal_reason=reason,
+            reason=reason,
             cancellation_cause=(
                 (cancellation_cause or "user_requested")
                 if status == "canceled"
                 else None
             ),
-            created_at=self.clock.now(),
+            command_id=f"terminate:{status}:{run.run_id}:{run.state_version}",
+            now=now,
         )
-        committed = commit_terminal_status(run, request=request)
-        if committed.outcome == "replayed":
-            return run
-        if committed.outcome != "accepted":
-            raise KernelConflict("terminal status commit refused")
         await self._write(
             {
-                "loop_state": committed.run,
+                "loop_state": ended,
                 "status": "settling",
                 "settlement": TurnSettlement(),
-                "updated_at": self.clock.now(),
+                "updated_at": now,
             }
         )
         # A later cancel note is ignored: the turn's end is decided.
         self.task.begin_cancel()
-        return committed.run
+        return ended
 
     async def settle_frames(self, settled: OrchestratorRunState) -> None:
         """``run_settled`` and the terminal status, then the turn's terminal
@@ -1561,44 +1546,30 @@ class ChatTurnHost:
     async def _complete(
         self, run: OrchestratorRunState, assistant: AssistantMessage
     ) -> KernelRunResult:
-        sequence = (
-            max((item.event_sequence for item in run.projection_outbox), default=0) + 1
-        )
-        request = TerminalCommitRequest(
-            expected_state_version=run.state_version,
-            command_id=f"complete:{run.run_id}:{assistant.message_id}",
-            event_id=self.id_factory.new_id("event"),
-            event_sequence=sequence,
-            event_intent_id=self.id_factory.new_id("intent-event"),
-            final_message_intent_id=self.id_factory.new_id("intent-message"),
-            public_run_intent_id=self.id_factory.new_id("intent-run"),
-            final_message_target=run.conversation_id,
-            public_run_target=run.run_id,
-            created_at=self.clock.now(),
-        )
-        committed = commit_terminal_decision(
-            run,
-            facts=TerminalDecisionFacts(final_message_id=assistant.message_id),
-            request=request,
-        )
-        if committed.outcome == "replayed":
-            return KernelRunResult("final_answer", run)
-        if committed.outcome != "accepted":
-            # A fixed code: the gate's reason can hold an artifact ref.
-            self.gate_decision = committed.evaluation.decision
+        refusal = completion_refusal(run, assistant.message_id)
+        if refusal is not None:
+            self.gate_decision = refusal
             return await self._terminate(
                 run, status="failed", reason="completion_gate_refused"
             )
+        now = self.clock.now()
+        ended = end_run(
+            run,
+            status="completed",
+            reason="completed",
+            command_id=f"complete:{run.run_id}:{assistant.message_id}",
+            now=now,
+        )
         await self._write(
             {
-                "loop_state": committed.run,
+                "loop_state": ended,
                 "status": "settling",
                 "settlement": TurnSettlement(final_message_id=assistant.message_id),
-                "updated_at": self.clock.now(),
+                "updated_at": now,
             }
         )
         self.task.begin_cancel()
-        return KernelRunResult("final_answer", committed.run)
+        return KernelRunResult("final_answer", ended)
 
     # -- cancel --------------------------------------------------------------------
 
