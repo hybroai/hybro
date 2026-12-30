@@ -1,5 +1,5 @@
-"""A Session that the owner closes or deletes under a turn, and the Client API's refusals, on the
-real app (B4 plan 2.5, 2.6)."""
+"""A Session that the owner closes or deletes under a turn, and the Client API's
+refusals, on the real app."""
 
 from __future__ import annotations
 

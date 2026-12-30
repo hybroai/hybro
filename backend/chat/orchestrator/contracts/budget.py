@@ -1,7 +1,4 @@
-"""A turn's budget rules.
-
-Copied from ``execution/orchestrator/budget.py``; the package may not import it.
-"""
+"""A turn's budget rules."""
 
 from __future__ import annotations
 

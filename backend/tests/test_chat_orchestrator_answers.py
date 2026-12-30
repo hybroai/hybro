@@ -1,4 +1,4 @@
-"""The person's answer and cancel on a card (B5 plan 4.8): the port's checks,
+"""The person's answer and cancel on a card: the port's checks,
 the text mapping, the core call and its outcomes, and the task's side."""
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ async def refused(awaitable) -> ChatQuestionRefused:
     return caught.value
 
 
-# -- the text mapping (4.7, 4.8) -----------------------------------------------------
+# -- the text mapping ----------------------------------------------------------------
 
 
 def _card(kind: str, *requests: QuestionRequest) -> TurnQuestion:
@@ -759,7 +759,7 @@ async def test_a_card_cancel_cancels_the_turn_before_run_settled():
     assert core.answers == []
 
 
-# -- failures around the answer (review round 1) -------------------------------------
+# -- failures around the answer ------------------------------------------------------
 
 
 async def test_a_failed_answer_frame_write_still_lets_the_card_close():
@@ -920,7 +920,7 @@ async def test_a_recovered_cards_answer_stores_the_text_its_frames_show():
     await asyncio.gather(runner, return_exceptions=True)
 
 
-# -- the rooms routes' reads and the switch's changes (B7 3.6) -----------------------
+# -- what the rooms routes read ------------------------------------------------------
 
 
 async def test_holds_question_finds_only_this_rooms_card():

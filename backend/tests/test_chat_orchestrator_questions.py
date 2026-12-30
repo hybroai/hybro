@@ -1,8 +1,8 @@
-"""An agent's question on a Step of the turn (piece 5).
+"""An agent's question on a Step of the turn.
 
 A Step that waits for its client shows one question. One for information parks
-its call's entry, as the kernel's ``_observe_tool`` parks a call that asked; a
-permission or a sign-in becomes a card at once.
+its call's entry until the model has decided; a permission or a sign-in becomes
+a card at once.
 """
 
 from __future__ import annotations
@@ -394,7 +394,7 @@ async def test_a_failed_cancel_of_a_long_question_is_tried_again_at_the_turns_en
     assert [step for step, _ in core.cancels] == [step_id, step_id]
 
 
-# -- the open-Step limit (Q6) --------------------------------------------------------
+# -- the open-Step limit -------------------------------------------------------------
 
 
 async def test_a_step_held_for_the_model_releases_its_slot():
@@ -441,7 +441,7 @@ async def test_a_step_waiting_on_the_owner_keeps_its_slot():
     runner.cancel()
 
 
-# -- 4.10 step 3: Stop with a held question ------------------------------------------
+# -- Stop with a held question -------------------------------------------------------
 
 
 async def test_stop_with_a_held_question_closes_the_entry_abandoned():

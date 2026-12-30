@@ -234,7 +234,7 @@ def test_list_and_resolve_check_the_turn_and_its_catalog():
         catalog.resolve(_run(other), name)
 
 
-# -- B6: the per-run schema --------------------------------------------------------
+# -- the per-run schema ------------------------------------------------------------
 
 
 def _modes_agent(agent_id, modes):
@@ -275,9 +275,9 @@ _R2 = "/api/v1/files/r2/content"
 
 
 # The refs the core's ``FrozenToolCatalog`` offered for each agent's input modes,
-# frozen before the old step path was removed. The chat's schema differs as B6
-# decided: no ``context_refs``, the task keeps the new path's limit and pattern,
-# and each ref field holds at most 10.
+# frozen before the old step path was removed. The chat's schema differs in three
+# ways: no ``context_refs``, the task has the limit and the pattern of a Step's
+# text, and each ref field holds at most 10.
 @pytest.mark.parametrize(
     ("modes", "refs"),
     [

@@ -1,4 +1,4 @@
-"""The card queue: an agent's question shown to the person (piece 5).
+"""The card queue: an agent's question shown to the person.
 
 A permission or a sign-in becomes a card at once; a question for information
 only when the model surfaces it (``test_chat_orchestrator_choices``). A rule's
@@ -225,7 +225,7 @@ async def test_a_step_waiting_on_the_owner_has_no_card():
     assert stored.calls[0].result["error_code"] == AGENT_CALL_REFUSED
 
 
-# -- the queue (4.7) -----------------------------------------------------------------
+# -- the queue -----------------------------------------------------------------------
 
 
 async def test_two_questions_show_one_card_and_queue_the_other():
@@ -358,7 +358,7 @@ async def test_a_question_that_expires_after_an_answered_card_fails_only_its_cal
     assert [question.status for question in stored.questions] == ["answered"]
 
 
-# -- 4.10: Stop with a card shown ----------------------------------------------------
+# -- Stop with a card shown ----------------------------------------------------------
 
 
 async def test_stop_with_a_card_shown_cancels_it_before_run_settled():

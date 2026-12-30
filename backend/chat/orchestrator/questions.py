@@ -1,4 +1,4 @@
-"""The agent's question on a Step of the turn (piece 5).
+"""The agent's question on a Step of the turn.
 
 The orchestrator is the client of its Session, so it alone answers. A Step
 read shows at most one question, the one the Step waits for; this module turns
@@ -322,7 +322,7 @@ __all__ = [
 ]
 
 
-# -- the card queue and its frames (4.7, 4.9, 4.10) ----------------------------------
+# -- the card queue and its frames ---------------------------------------------------
 
 
 def open_cards(host: ChatTurnHost, step_id: str | None = None) -> list[TurnQuestion]:
@@ -344,7 +344,8 @@ def carded(host: ChatTurnHost, step_id: str) -> frozenset[str]:
 async def _store(
     host: ChatTurnHost, card: TurnQuestion, replace: TurnQuestion | None = None
 ) -> TurnQuestion:
-    """Checkpoint one card before any of its frames (I3)."""
+    """Checkpoint one card. Its frames come after, so that a restart between the
+    two can write the missing ones from the stored card (``repair_frames``)."""
 
     cards = list(host.turn.questions)
     if replace is None:
@@ -369,7 +370,7 @@ def _index(cards: list[TurnQuestion], card: TurnQuestion) -> int:
 
 
 async def show_next(host: ChatTurnHost) -> None:
-    """Show the queue's head when no card is shown (4.7): checkpoint it,
+    """Show the queue's head when no card is shown: checkpoint it,
     then its ``hitl_request`` rows, then ``run_waiting_input``."""
 
     if host.task.cancel_signal.cancelled or host.question_end is not None:
@@ -433,7 +434,7 @@ async def _show_frames(
 
 
 async def repair_frames(host: ChatTurnHost) -> None:
-    """Recovery (4.12, I3): the frames a card's checkpointed show or close
+    """Recovery: write the frames a card's checkpointed show or close
     is missing, found by reading the room log.
 
     A shown card gets its missing ``hitl_request`` rows and
@@ -450,7 +451,7 @@ async def repair_frames(host: ChatTurnHost) -> None:
         requested, responded, resumed = _logged(rows, card)
         if card.status == "shown" and card.source != "user_input":
             # An answer may have reached the core before the restart: its
-            # attempt is unclear, so a 409 is decided by a read (4.8).
+            # attempt is unclear, so a 409 is decided by a read.
             host.task.card(card.interaction_id).pin_unknown = True
         if card.status == "shown":
             await _show_frames(host, card, requested, waited=_waited(rows, card))
@@ -511,7 +512,7 @@ def _waited(rows: list[dict[str, Any]], card: TurnQuestion) -> bool:
 async def close_card(
     host: ChatTurnHost, card: TurnQuestion, action: CardAction, *, cause: str
 ) -> None:
-    """Apply one card action: checkpoint, then the frames (I3).
+    """Apply one card action: checkpoint, then the frames.
 
     A shown card answered closes with a responded ``hitl_response`` and
     ``run_resumed``; canceled or expired, with that response and no
@@ -588,9 +589,13 @@ async def settle_answers(host: ChatTurnHost) -> bool:
 
 
 async def apply_answer(host: ChatTurnHost, note: AnswerNote) -> None:
-    """The task's side of a port answer (4.8): an accepted one is
-    checkpointed ``answered`` (its frames are the port's); any other only
-    leaves the card's Step due for a read once no answer is in flight."""
+    """The task's side of a port answer.
+
+    ``accepted``: the card is checkpointed ``answered`` (its frames are the
+    port's; the task writes them only if the port's write failed). ``decided``:
+    the decisions store has the answer, and ``choices.apply_decisions`` applies
+    it. Any other outcome leaves the card's Step due for a read once no answer
+    is in flight."""
 
     if note.outcome == "decided":
         # The decisions store has it; ``choices.apply_decisions`` applies it.
@@ -685,7 +690,7 @@ async def write_close(
 
 
 async def close_all(host: ChatTurnHost, *, expired: bool) -> None:
-    """Close every open card before ``run_settled`` (4.10).
+    """Close every open card before ``run_settled``.
 
     A shown card: its closing flag is set and the answer in flight, if any,
     awaited; then, if the port wrote every response, it closes answered,

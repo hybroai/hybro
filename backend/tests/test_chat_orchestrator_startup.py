@@ -1,4 +1,4 @@
-"""The bundled orchestrator at startup and shutdown (plan section 5).
+"""The bundled orchestrator at startup and shutdown.
 
 No unit test runs the real lifespan: as ``tests/test_container_clients.py``
 does, the lifespan's order is read from its source.
@@ -132,8 +132,8 @@ def _built(asked: list[httpx.Request]) -> ChatOrchestrator:
 
 
 def test_the_build_gives_each_turn_the_chat_files_and_the_attachment_text():
-    # B6 3.9: copies read the chat room's files; the first user message
-    # carries today's attachment text.
+    # Copies read the chat room's files; the first user message
+    # carries the attachment text.
     deps = _built([])._turn_deps
 
     assert deps.chat_files is _CHAT_FILES
@@ -327,7 +327,7 @@ def test_the_ready_event_names_the_client_state(caplog):
     assert record.managed_client == "kept"
 
 
-# -- B4: the recovery pass (plan 2.7) -------------------------------------------------
+# -- the recovery pass ----------------------------------------------------------------
 
 
 def test_start_is_the_last_startup_step():

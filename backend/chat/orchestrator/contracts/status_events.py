@@ -1,9 +1,4 @@
-"""A send's acknowledgement and its processing status.
-
-Copied from ``execution/events.py`` and
-``execution/translators.py``;
-the package may not import them.
-"""
+"""A send's acknowledgement and its processing status."""
 
 from __future__ import annotations
 

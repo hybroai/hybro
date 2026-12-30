@@ -1,8 +1,4 @@
-"""A room message as a turn's first input.
-
-The resource manifest, the candidate scope and the addressed-agents note are
-copied from ``execution/orchestrator_routing.py``; the package may not import it.
-"""
+"""A room message as a turn's first input."""
 
 from __future__ import annotations
 
@@ -46,7 +42,7 @@ class RoomMessageEnvelope:
     candidate_agent_ids: list[str]
     attachments: list[AttachmentEnvelope] | None = None
     # Extracted attachment text (PDF/text projections) rendered into the
-    # kernel's user message so the LLM can carry attachment facts into agent
+    # turn's first user message so the LLM can carry attachment facts into agent
     # tasks instead of losing them during task decomposition.
     attachment_texts: list[str] = field(default_factory=list)
     requesting_subject_id: str | None = None

@@ -1,5 +1,5 @@
-"""Deleting a chat room on the real app (B4 plan 2.8, O3): its turns, its
-Session link and its Sessions go with it."""
+"""Deleting a chat room on the real app: its turns, its Session link and its
+Sessions go with it."""
 
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ async def test_deleting_a_room_while_its_first_turn_opens_its_session(rig):
         held.set()
 
     assert status == 200, rig.log_tail()
-    # The open was cancelled before the link was written (plan 2.8: such a
+    # The open was cancelled before the link was written (such a
     # Session holds no Step and outlives the room).
     await _gone(rig, room_id, [])
 

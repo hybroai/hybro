@@ -1,17 +1,14 @@
 """The bundled orchestrator's room frame writer.
 
-The expected values are the room spike's twelve frame rules (spike findings
-section 2, `phase-4-room-spike-findings.md`) and its test,
-``git show 71b6def1a:backend/tests/test_spike_room_turn.py`` (branch
-``Jerome/phase-4-room-spike``, never merged), with two changes the owner
-made: rule 9 is replaced by D19 (``detail_available`` from the translator,
-true for a completed agent call), and the question frames keep today's rows
-(O6): ``hitl_request`` and ``hitl_response`` have no parent of their own and
-move the chain, so ``run_waiting_input`` and ``run_resumed`` take them as
-parents. This test, not the spike's, is the reference from now on.
+This test is the reference for a turn's frames: their order, ids and parents.
+``detail_available`` comes from the translator and is true for a completed
+agent call. ``hitl_request`` and ``hitl_response`` have no parent of their own
+and move the chain, so ``run_waiting_input`` and ``run_resumed`` take them as
+parents.
 
-Rules 1, 3, 5, 6 and 7 hold here because the test calls the writer in the
-right order with the right ids; PR 3's driver owns that order.
+The test calls the writer in the right order with the right ids; in a turn, the
+driver and the host own that order. The rule numbers in the test names are only
+labels.
 """
 
 from __future__ import annotations
@@ -311,10 +308,10 @@ def run_payload(row) -> dict:
     return row["payload_public"]["payload"]
 
 
-# -- the twelve rules on a spike-shaped turn ---------------------------------------
+# -- the rows of a whole turn ------------------------------------------------------
 
-# The kernel's 19 rows for the turn without a question or progress updates
-# (the spike's ``real_run_log``, ``test_spike_room_log_kinds_match_a_real_run``).
+# The 19 rows of a turn without a question or progress updates, as the removed
+# step path wrote them.
 KERNEL_ROWS = [
     "run_started",
     "processing_status:processing",
@@ -744,7 +741,7 @@ async def test_after_a_restart_the_next_parent_is_read_back_from_the_log():
     )
 
     # A restart between agent_response and run_settled: the read-back skips
-    # the agent_response row, which has no run_id, as today's does.
+    # the agent_response row, which has no run_id.
     last = writer_for(room_events, rooms=rooms)
     await last.settle(turn, run_state())
     all_rows = await rows(room_events)
@@ -1036,7 +1033,7 @@ async def test_a_turn_without_its_user_message_is_refused_before_any_write():
     assert await rows(room_events) == []
 
 
-# -- B4: seq and the parent survive a new process ----------------------------------
+# -- seq and the parent survive a new process --------------------------------------
 
 
 class CountingEvents(InMemoryRoomEventStore):

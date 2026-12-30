@@ -45,15 +45,15 @@ logger = get_logger(__name__)
 # The stream ends that mean the Session closed or is gone.
 _CLOSED_ENDS = frozenset({"closed", "deleted", "session_closed"})
 
-# The ended states of a Step (``models/session.py``, ``session/projection.py``).
+# The ended states of a Step (``models/session.py``, ``session/state.py``).
 ENDED_STATES = frozenset({"completed", "failed", "denied", "rejected", "closed"})
 # The states of a Step that waits on someone: a note of one marks the Step
-# due for a read (B5 plan 4.3.2).
+# due for a read.
 _WAITING = frozenset({"waiting_on_client", "waiting_on_owner"})
 _FIRST_BACKOFF = 0.5
 _MAX_BACKOFF = 8.0
-# Continuous failure this long ends the turn (old 5.10's bound while the
-# turn's clock is stopped).
+# Continuous failure this long ends the turn, also while the turn's clock is
+# stopped.
 FAILING_LIMIT_SECONDS = 600.0
 # A connection open this long was alive, though it delivered nothing: the
 # core's 15-s heartbeats (which the client skips) kept it open, and the
@@ -72,12 +72,12 @@ class StepNote:
 
 @dataclass(frozen=True, slots=True)
 class AnswerNote:
-    """The port's outcome for a card answer (B5 plan 4.8): ``accepted``
-    with its texts, ``refused`` (a 409), ``uncertain`` (a 503) or ``failed``;
-    ``decided`` for a ``request_user_input`` card's stored decision (4.11).
-    Enqueued on every exit, before the in-flight count drops.
-    ``frames_failed``: the port's frames for an accepted answer did not all
-    get written, so the task writes the missing ones."""
+    """The port's outcome for a card answer: ``accepted`` with its texts,
+    ``refused`` (a 409), ``uncertain`` (a 503) or ``failed``; ``decided`` for a
+    ``request_user_input`` card's stored decision. Enqueued on every exit,
+    before the in-flight count drops. ``frames_failed``: the port's frames for
+    an accepted answer did not all get written, so the task writes the missing
+    ones."""
 
     interaction_id: str
     outcome: str
@@ -87,9 +87,9 @@ class AnswerNote:
 
 @dataclass(frozen=True, slots=True)
 class StreamFailed:
-    """The reader ended; ``reason`` is a fixed code. ``session_closed`` goes
-    to the close handler and ``cursor_ahead`` to the cursor reset (B4 2.5,
-    2.6); any other reason is the one the turn ends with."""
+    """The reader ended; ``reason`` is a fixed code. ``session_closed`` goes to
+    the close handler and ``cursor_ahead`` to the cursor reset; any other reason
+    is the one the turn ends with."""
 
     generation: int
     reason: str
@@ -102,9 +102,9 @@ class TurnNotes:
         self.generation = 0
         self.watch: set[str] = set()
         self.steps: dict[str, SessionStepEvent] = {}
-        # The Steps due for a read (B5 plan 4.3.2), and the Steps whose call
-        # is in a question state, read on a ``working`` note too. The task
-        # sets ``questioned``; a note only marks a Step due (I4).
+        # The Steps due for a read, and the Steps whose call is in a question
+        # state, read on a ``working`` note too. The task sets ``questioned``; a
+        # note only marks a Step due: the read decides.
         self.due: set[str] = set()
         self.questioned: set[str] = set()
         # The port's answer outcomes, in order, not yet applied by the task.

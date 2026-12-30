@@ -1,4 +1,4 @@
-"""Startup and shutdown with turns open, on the real app (B4 plan 2.7)."""
+"""Startup and shutdown with turns open, on the real app."""
 
 from __future__ import annotations
 

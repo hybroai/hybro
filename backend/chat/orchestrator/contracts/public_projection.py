@@ -1,7 +1,4 @@
-"""Loop events as public room frames.
-
-Copied from ``execution/orchestrator/public_projection.py``; the package may not import it.
-"""
+"""Loop events as public room frames."""
 
 from __future__ import annotations
 
@@ -29,8 +26,7 @@ _DEFAULT_SUMMARY_LIMIT = 240
 class PublicRunEvent:
     """A ready-to-emit public decision-visibility event.
 
-    ``kind`` is one of :data:`PUBLIC_RUN_EVENT_KINDS` and becomes the
-    ``RunEventNotification.run_event_type`` over the wire.
+    ``kind`` becomes the ``RunEventNotification.run_event_type`` over the wire.
     """
 
     kind: str

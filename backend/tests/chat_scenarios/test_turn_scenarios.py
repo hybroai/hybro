@@ -1,4 +1,4 @@
-"""One turn as Steps, end to end through ``accept`` (plan section 14.2).
+"""One turn as Steps, end to end through ``accept``.
 
 Each scenario sends through the rig's test route into the app's bundled
 orchestrator, which calls the app's own client routes; the model is the
@@ -28,7 +28,7 @@ pytestmark = [
     pytest.mark.asyncio(loop_scope="module"),
 ]
 
-# The profiles' limits (execution/orchestrator/profiles.py): ``fast`` runs at
+# The profiles' limits (chat/orchestrator/loop/profiles.py): ``fast`` runs at
 # most 3 calls at once and 10 calls a turn, ``ultimate`` 4 at once.
 PARALLEL = {"direct": 3, "supervisor": 4}
 FAST_MAX_AGENT_CALLS = 10
@@ -129,7 +129,7 @@ async def test_one_call_stores_its_step_and_shows_the_reply(rig):
     assert "the reply" in response.text
 
     first, second = done.requests
-    # The agent's tool, and the host's request_user_input (B5 plan 4.11).
+    # The agent's tool, and the host's request_user_input.
     assert [tool["name"] for tool in first["tools"]] == [
         call["tool_name"],
         "request_user_input",
@@ -231,7 +231,7 @@ async def test_an_unknown_tool_is_rejected_and_the_model_asked_again(rig):
 
 def _codes(request) -> list[str | None]:
     """Each tool result's ``[agent error code: ...]`` line, as the model sees it
-    (``execution/model_loop/transcript.py``)."""
+    (``chat/orchestrator/contracts/transcript.py``)."""
 
     codes: list[str | None] = []
     for result in tool_results(request):
@@ -327,7 +327,7 @@ async def test_a_deny_rule_fails_the_call_with_no_retry(rig):
     assert done.of_type("tool_execution_start")
     (end,) = done.of_type("tool_execution_end")
     assert end["outcome"] == "failed"
-    # execution/orchestrator/run_state.py's AGENT_CALL_DENIED.
+    # chat/orchestrator/contracts/run_state.py's AGENT_CALL_DENIED.
     assert end["error_code"] == "agent_call_denied"
     # No declaration retry: one model turn for the call, one for the answer.
     assert "retry_scheduled" not in done.types()
@@ -486,7 +486,7 @@ async def test_the_four_scopes_give_the_model_their_agents(rig):
         text=f"<@{second_id}|Second> scope",
     )
     assert offered == called == {second_id}
-    # orchestrator_routing.py's _addressed_agents_note.
+    # contracts/envelopes.py's _addressed_agents_note.
     assert "[Explicitly addressed by the user: Second]" in user_texts(request)[0]
 
     offered, called, request = await run({"source": "room_default"}, "call_each")
@@ -517,8 +517,8 @@ async def test_a_scope_with_no_listed_agent_runs_the_model_with_no_tools(rig):
     request_id, _ack = await _send(rig, room_id, f"gone {tag}")
     done = await finished(rig, room_id, request_id, tag)
 
-    # Plan 7.1: a non-empty scope whose agents give no tool still runs,
-    # with only the host's request_user_input (B5 plan 4.11).
+    # A non-empty scope whose agents give no tool still runs, with only the
+    # host's request_user_input.
     assert done.turn["status"] == "completed"
     (request,) = done.requests
     assert [tool["name"] for tool in request["tools"]] == ["request_user_input"]
@@ -744,7 +744,7 @@ async def test_an_acknowledged_step_holds_its_slot_with_the_clock_stopped(rig):
     turn, _step_read = await _until(working)
     await asyncio.sleep(1.0)
     turn = await rig.turn(room_id, request_id)
-    # The turn waits on the open Step with its clock stopped (section 10).
+    # The turn waits on the open Step with its clock stopped.
     assert turn["status"] == "waiting"
     assert turn["calls"][0]["step_state"] == "working"
     assert turn["loop_state"]["budget"]["suspended_at"] is not None

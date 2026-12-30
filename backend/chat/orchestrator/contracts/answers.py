@@ -1,7 +1,4 @@
-"""A card's text as a typed answer.
-
-Copied from ``execution/orchestrator_routing.py``; the package may not import it.
-"""
+"""A card's text as a typed answer."""
 
 from __future__ import annotations
 

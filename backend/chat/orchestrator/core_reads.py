@@ -1,4 +1,4 @@
-"""What the bundled orchestrator reads from the core in process (O2).
+"""What the bundled orchestrator reads from the core in process.
 
 Each read is injected by the composition root and typed by a Protocol this
 package declares, so nothing here imports a core facade, store or service.

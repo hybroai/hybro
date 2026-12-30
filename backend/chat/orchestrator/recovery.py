@@ -1,14 +1,13 @@
 """Recovery of open chat turns: the table, its triggers and the cap.
 
 A turn found open with no task in this process is recovered by one body,
-``recover_turn``, which reads the stored turn and takes the first row of
-the table that matches (plan 2.4). Three triggers select a turn: the
-done-callback of a runner that ended with its turn open, the periodic pass
-over every open turn, and a cancel of a turn not held here. ``Recoveries``
-holds what they share: the closing flag, the attempt counts and the pass.
-A cancel is stored on the turn (``cancel_requested``); the runner reads it
-before the body and asks it of the task, and the table reads
-``task.cancel_cause`` where a row uses it.
+``recover_turn``, which reads the stored turn and takes the first row of the
+table that matches. Three triggers select a turn: the done-callback of a runner
+that ended with its turn open, the periodic pass over every open turn, and a
+cancel of a turn not held here. ``Recoveries`` holds what they share: the
+closing flag, the attempt counts and the pass. A cancel is stored on the turn
+(``cancel_requested``); the runner reads it before the body and asks it of the
+task, and the table reads ``task.cancel_cause`` where a row uses it.
 
 This module imports only ``chat`` and ``common``.
 """
@@ -55,7 +54,7 @@ logger = get_logger(__name__)
 
 # The processing statuses that end a send, in the order they are asked.
 TERMINAL_MESSAGE_STATUSES = ("completed", "canceled", "failed")
-# Old 5.7's cap: six failed attempts and at least 10 minutes since the first.
+# The cap: six failed attempts and at least 10 minutes since the first.
 CAP_ATTEMPTS = 6
 CAP_SECONDS = 600.0
 PAGE_SIZE = 100
@@ -118,7 +117,7 @@ async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa:
     deps = host.deps
     room = await deps.get_room(host.turn.room_id)
     if await _room_deleting(host, recovery, room_exists=room is not None):
-        # Its owner deletes the turn (plan 2.8).
+        # The deletion removes the turn (``delete_room_state``).
         return
     if room is None:
         await end_frameless(host, recovery, cause="room_gone", room_exists=False)
@@ -136,7 +135,7 @@ async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa:
     if run is None:
         raise RuntimeError("an open turn past accepted has no loop state")
     # Before anything else: a card's checkpointed show or close whose frames
-    # are missing (B5 plan 4.12, I3).
+    # are missing.
     await questions.repair_frames(host)
     if turn.status == "canceling":
         host.task.begin_cancel()
@@ -181,7 +180,7 @@ async def _recover(host: ChatTurnHost, recovery: RecoveryDeps) -> None:  # noqa:
     if turn.status == "waiting" and not left_open and host.task.cancel_cause is None:
         await resume_turn(host)
         return
-    # running, or left open by its own task (B3 O8, O10), or a waiting turn
+    # running, or left open by its own task, or a waiting turn
     # with a cancel intent.
     await _close(host)
 
@@ -263,7 +262,9 @@ async def _run_started(host: ChatTurnHost) -> bool:
 
 async def _terminal_status(host: ChatTurnHost, recovery: RecoveryDeps) -> str | None:
     """The terminal processing status the room log holds for the turn's
-    message, if any (``UnstartedSendSweep`` may have written one)."""
+    message, if any. A failed or canceled start, ``FrameWriter.settle`` and
+    ``end_frameless`` write it before the turn's end is stored, so a stop
+    between the two leaves it there, and no second one may follow."""
 
     turn = host.turn
     if turn.user_message_id is None:
@@ -304,7 +305,7 @@ async def _end_unstarted(host: ChatTurnHost, recovery: RecoveryDeps) -> None:
 async def end_frameless(
     host: ChatTurnHost, recovery: RecoveryDeps, *, cause: str, room_exists: bool
 ) -> None:
-    """End the turn ``failed`` ``interrupted`` with no run frame (2.2, O4).
+    """End the turn ``failed`` ``interrupted`` with no run frame.
 
     Where the room exists and its log has no terminal processing status
     for the message, one ``failed`` status is tried first, best effort, so
@@ -333,7 +334,7 @@ async def end_at_cap(
     task: TurnTask, notes: TurnNotes, deps: TurnDeps, recovery: RecoveryDeps
 ) -> None:
     """The attempt after the cap: cancel the open Steps, best effort, then
-    the frameless end, so the room accepts its next send (O4)."""
+    the frameless end, so the room accepts its next send."""
 
     host = ChatTurnHost(task, notes, deps)
     task.begin_cancel()
