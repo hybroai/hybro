@@ -401,7 +401,7 @@ src/hooks/room/
 - Reads the `[id]` route param as `conversationId`.
 - Reads the signed-in owner from `useUser` (the portal gate has already signed in).
 - Calls `useRoomWebhook`.
-- Manages local chat mode, quote state, and prefilled input handoff.
+- Manages local chat mode and quote state.
 - Uses `useGroupManagement` for saved groups and room-team defaults.
 - Consumes pending room handoff data from `room-ui-store`.
 - Persists chat-mode changes lazily before sending.
@@ -439,7 +439,6 @@ Main responsibilities:
 - Convert backend messages into `IncomingMessage`.
 - Filter hydration data.
 - Detect stale tasks.
-- Resolve display type for renderer consumers.
 
 Key files:
 
@@ -449,7 +448,6 @@ Key files:
 - `convert-api-message.ts`
 - `hydration-filter.ts`
 - `stale-detection.ts`
-- `resolve-display-type.ts`
 
 Other stores: `turn-store.ts` (the server-owned canonical Turn projection),
 `turn-presentation-store.ts` (per-Turn Trace disclosure and scroll-follow
@@ -613,7 +611,7 @@ snapshot, or database hydration. For old records only, the exact opaque-call
 Tool activity label is the final safe fallback. Live and snapshot guards require
 `run_id + opaque_public_call_id` and
 the exact derived `orchestrator:{run_id}:{opaque_public_call_id}` message
-identity. Any `task_*`, partial-agent, raw artifact, or `processing_status` frame is excluded from canonical lifecycle state only when it matches an exact
+identity. A `processing_status` frame is excluded from canonical lifecycle state only when it matches an exact
 canonical User/client root; canonical capability elsewhere in the same room does
 not suppress unrelated message-store activity. Malformed duplicate status owners
 trigger snapshot recovery. Before `run_started`, the latest User message renders
@@ -665,7 +663,6 @@ Trace disclosure and scroll-follow state lives separately in
 
 
 - sending / processing / cancelling flags
-- SSE enabled / connected / error state
 - initial hydration marker
 - pending room handoff data
 - selected agent-response detail state
@@ -682,8 +679,8 @@ its version-fenced request, optimistically closes only the interaction after
 success, then performs best-effort DB reconciliation and a forced canonical
 snapshot request. Recovery failure does not turn an accepted cancellation into a
 request failure, and no second Stop request is sent. A rejected HITL cancellation
-clears `cancelling` after any conflict reconciliation. The HTTP response and
-child-task updates cannot otherwise clear that state. Durable terminal
+clears `cancelling` after any conflict reconciliation. The HTTP response
+cannot otherwise clear that state. Durable terminal
 `run_settled` or an accepted exact-root terminal snapshot (canonical turns), or terminal `processing_status` (turns without a canonical
 root), owns cleanup. After
 refresh, the existing room `active_runs` response restores `canceling` and
@@ -692,19 +689,19 @@ message.
 
 ### `src/stores/streaming-store/`
 
-The streaming store contains transient live artifact/text buffers. It is intentionally separate from `message-store`: streaming artifacts are displayed live, then cleared after DB reconcile or task checkpoint persistence.
+The streaming store contains transient artifact/text buffers of messages that are not finished. Only a room `snapshot` fills it, from the partial output that 0.4.x stored for a chat; no live frame does. It is intentionally separate from `message-store`: a buffer is displayed until the final message or a DB reconcile replaces it.
 
 Live buffer text is derived via `extractStreamTextFromArtifacts`, which concatenates all text-only artifacts in emission order (matching backend final assembly).
 
 **Streaming invariants:**
 
-- **I1** — One live ingest pipeline. All live streaming text flows through `streaming-store.append(message_id, …)`. `agent_response_partial` first creates a correlation-preserving message shell, then maps `content_delta` to a synthetic artifact and calls the same append; a live buffer is never left without a renderable turn entity.
+- **I1** — One ingest path. The snapshot fold (`applySnapshotStreaming` in `src/lib/room-sync/room-reducer.ts`) is the only caller of `streaming-store.append(message_id, …)`; it maps a record's text to a synthetic artifact and then appends the record's artifacts.
 - **I2** — Live buffer key is always `message_id`. `client_request_id` is correlation/cleanup metadata, never a buffer key or display merge dimension.
 - **I3** — Live text equals persisted text. `extractStreamTextFromArtifacts` over the live artifact list equals the text of the persisted artifact list at terminal.
 - **I4** — Detail pane content for terminal entities comes from `message-store`, never from the live buffer (strict terminal guard in `selectAgentResponseDetail`).
-- **I5** — Per-agent terminal SSE clears that message's buffer only. For turns without a canonical root, turn-level clear is owned by terminal `processing_status`; canonical Turns do not use that frame for lifecycle or content.
-- **I6** — `streaming-store/append` does not import `mergeArtifacts` from `message-store/upsert`. Live merge is `mergeStreamArtifacts` (disjoint-segment push, prefix-relation replace).
-- **I7** — Streaming UI (badge, cursor, Streamdown caret) is driven only by an incomplete live buffer while the agent view-model status is `working`. Terminal agent status always wins over a stale buffer. Late `artifact_update` frames after terminal `task_update` are ignored and any leftover buffer for that `message_id` is cleared.
+- **I5** — A final `agent_response` clears that message's buffer only. For turns without a canonical root, turn-level clear is owned by terminal `processing_status`; canonical Turns do not use that frame for lifecycle or content.
+- **I6** — The live merge is `mergeStreamArtifacts` (disjoint-segment push, prefix-relation replace).
+- **I7** — Streaming UI (badge, cursor, Streamdown caret) is driven only by an incomplete live buffer while the agent view-model status is `working`. Terminal agent status always wins over a stale buffer.
 
 **Conversation markdown normalization** (`src/lib/markdown/`, applied in `MarkdownContent` when `className` includes `conversation-markdown-body`):
 
@@ -730,29 +727,23 @@ SSE handling is split into small handlers under `src/hooks/room/sse-handlers/`.
 src/hooks/room/sse-handlers/
 |-- dispatch.ts
 |-- client-request.ts           # client_request_id extraction and user-message lookup
-|-- apply-commands.ts
 |-- artifacts.ts
 |-- types.ts
 `-- handlers/
     |-- agent-response.ts
     |-- processing-status.ts
-    |-- task-submitted.ts
-    |-- task-update.ts
-    |-- artifact-update.ts
     |-- hitl.ts
-    `-- misc.ts
+    `-- run-event.ts
 ```
 
-`src/lib/types/sse.ts` defines the final room SSE frame envelope as `{ type, conversation_id, timestamp, data }`. The handled room frame types are:
+`src/lib/types/sse.ts` defines the final room SSE frame envelope as `{ type, conversation_id, timestamp, data }`. `ROOM_SSE_TYPES` in the same file is the list of frames the page handles, which are exactly the frames the backend sends:
 
-- Connection/system: `connected`, `heartbeat`, `error`, `run_event`, `cancellation`.
-- Turn and task updates: `processing_status`, `task_submitted`, `task_update`, `artifact_update`.
-- Agent output: `agent_response_partial`, `agent_response`.
-- HITL and orchestration: `hitl_request`, `hitl_response`.
+- Connection: `connected`, `heartbeat`, `snapshot`.
+- Run and turn: `run_event`, `processing_status`.
+- Agent output: `agent_response`.
+- Questions: `hitl_request`, `hitl_response`.
 
-Of these the backend now emits `connected`, `heartbeat`, `run_event`, `processing_status`, `agent_response`, `hitl_request` and `hitl_response`. The others are handled for the rows that older builds stored.
-
-`user_message`, `turn_event`, `hitl_input_requested`, and `hitl_status_update` frames are not part of the handled room SSE contract. Unknown frame types are ignored after a debug log.
+`tests/unit/lib/sse-types.test.ts` reads the backend code that builds the frames and fails when the two lists differ. A frame of any other type is ignored after a debug log. If it carried a `room_seq`, the page sees a gap and closes it with a new snapshot. The older event types that 0.4.x stored (`task_submitted`, `task_update`, `artifact_update`, `agent_response_partial`, `error`, `cancellation`) reach the page only as the state the backend folds from them into a `snapshot`.
 
 `createSSEDispatcher` first offers ordered deltas to the canonical fold. Known
 canonical `run_event` payloads are closed runtime-validated unions; unknown subtypes are tolerated
@@ -760,8 +751,8 @@ and only clear the matching pending send acknowledgement. Canonical `processing_
 after their allowlisted status, exact nonempty User/client roots,
 `details: null`, and absence of Agent/free-text fields validate; malformed
 adapters request snapshot recovery.
-Matching final responses and Agent-card task IDs enter the Turn projection by
-exact durable identity before their normalized message entities are updated.
+Matching final responses enter the Turn projection by exact durable identity
+before their normalized message entities are updated.
 
 Canonical `hitl_request` and `hitl_response` require exact `run_id`,
 `client_request_id`, related User-message roots, the opaque public Tool message
@@ -825,16 +816,16 @@ owns processing and that no new send or pending run-event acknowledgement has
 started. This preserves the send-race guard while allowing backend-confirmed
 failures with zero agent tasks to recover without a page refresh.
 
-**Live streaming checkpoints:** `artifact_update` is the primary path into
-`streaming-store.append(message_id, …)`, and `agent_response_partial` shims into
-the same message-keyed append. Terminal `task_update` and final `agent_response`
-write to `message-store`, read the message-scoped buffer for fallback text, then
-clear that message's buffer.
+**Final answers and buffers:** a final `agent_response` writes to `message-store`
+and clears that message's buffer in `streaming-store`. A terminal
+`processing_status` of the current turn clears the buffers with its
+`client_request_id`.
 
-SSE artifact conversion is defensive at the client boundary. `task_update`
-`parts` and `artifact_update` payloads drop inline `file.bytes`; file
-parts are renderable when they carry a durable `file_id` or a URI. Canonical
-artifact events and synthetic terminal `${messageId}-parts` projections are
+SSE artifact conversion is defensive at the client boundary.
+`partsToReplacementArtifacts` drops inline `file.bytes` from `agent_response`
+`parts`; file
+parts are renderable when they carry a durable `file_id` or a URI. Stored
+artifacts and synthetic terminal `${messageId}-parts` projections are
 reconciled by stable part identity (`file_id`, then SHA-256, URI, or canonical
 data), so live detail matches post-refresh hydration without collapsing distinct
 same-name files. `ArtifactList` numbers repeated display names within one list
@@ -853,7 +844,6 @@ Room DB synchronization lives under `src/lib/room-sync/`:
 
 `useRoomSSEConnection` handles reconnect behavior:
 
-- Mirrors SSE connection state into `room-ui-store`.
 - Rehydrates pending HITL requests on reconnect.
 - Reconciles with DB after reconnect gaps.
 - On reconnect while a turn is processing, checks whether the backend still has
@@ -867,8 +857,8 @@ Room DB synchronization lives under `src/lib/room-sync/`:
 **Hidden tabs.** Over HTTP/1.1 a browser opens six connections to one site, and
 every open chat tab holds one for its stream. `useRoomSSE` therefore closes the
 stream of a tab that has been hidden for `HIDDEN_PAUSE_MS` (5 s), and does not
-connect a tab opened in the background until it is shown. A pause is the same as
-`enabled: false`: it clears the error and the reconnect timers, and a late
+connect a tab opened in the background until it is shown. A pause closes
+the stream and clears the reconnect timers, and a late
 `reconnectWithSnapshot` waits until the tab is shown. When the tab is shown it
 connects at once. The snapshot restores the Turns and questions, live deltas after
 its `room_seq` go on from there, and the DB reconcile loads User messages sent
@@ -950,8 +940,7 @@ a snake_case string literal event.
   characters, or `{type}` for objects.
 - Fields never carry message text, tokens, or response bodies. `apiClient`
   and `sse_frame_failed` log only `error_name` for non-HTTP failures.
-  Wire-supplied identifiers (an unknown frame `type`, an error frame's
-  `error_type`) pass through `logToken`, which keeps a string matching
+  Wire-supplied identifiers (an unknown frame `type`) pass through `logToken`, which keeps a string matching
   `^[a-z0-9_.-]{1,64}$` (case-insensitive) and otherwise logs `invalid`.
   Room-flow events include `conversation_id` and, when known,
   `client_request_id`; `agents_load_failed` carries a `source` naming the
@@ -1385,8 +1374,7 @@ polls every ten seconds while an active state is present, else every 30 seconds,
 because a chat in another window can start and then wait for the owner. Room creation
 cancels any in-flight history read and immediately upserts the new unpinned room
 with an activity value newer than the current cache. Auto-send navigation keeps
-that optimistic order until the first message succeeds; prefill-only creation
-invalidates the authenticated user-scoped query immediately. Sending a message
+that optimistic order until the first message succeeds. Sending a message
 similarly cancels an in-flight history read before optimistically advancing that
 room's activity and status, then invalidates the query after a successful
 acknowledgement. These paths share the user-scoped `ROOM_HISTORY_QUERY_KEY`

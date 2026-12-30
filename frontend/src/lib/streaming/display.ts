@@ -35,7 +35,7 @@ export function resolveNonTextArtifacts(
   )
 }
 
-/** True when an active stream buffer has not received last_chunk. */
+/** True when the buffer holds output that is not complete. */
 export function isBufferStreaming(buffer: StreamBuffer | undefined): boolean {
   return buffer != null && !buffer.isComplete
 }

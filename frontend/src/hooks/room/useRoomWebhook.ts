@@ -5,7 +5,6 @@ import {
   useRoomProcessing,
   useRoomSending,
   useRoomCancelling,
-  useRoomSseEnabled,
 } from '@/stores/room-ui-store'
 import { useMessageStore } from '@/stores/message-store'
 import { useAgentCatalog } from './useAgentCatalog'
@@ -25,7 +24,6 @@ export function useRoomWebhook({ conversationId, userId, userName, getToken }: U
   // Read per-room flags reactively through narrow selectors.
   const sending = useRoomSending(conversationId)
   const cancelling = useRoomCancelling(conversationId)
-  const sseEnabled = useRoomSseEnabled(conversationId)
   const processing = useRoomProcessing(conversationId)
 
   // Bind stable action refs to current conversationId
@@ -37,15 +35,6 @@ export function useRoomWebhook({ conversationId, userId, userName, getToken }: U
 
   const setRoomCancelling = useRoomUiStore(s => s.setCancelling)
   const setCancelling = useCallback((v: boolean) => setRoomCancelling(conversationId, v), [conversationId, setRoomCancelling])
-
-  const setRoomSseEnabled = useRoomUiStore(s => s.setSseEnabled)
-  const setSseEnabled = useCallback((v: boolean) => setRoomSseEnabled(conversationId, v), [conversationId, setRoomSseEnabled])
-
-  const setRoomSseConnected = useRoomUiStore(s => s.setSseConnected)
-  const setSseConnected = useCallback((v: boolean) => setRoomSseConnected(conversationId, v), [conversationId, setRoomSseConnected])
-
-  const setRoomSseError = useRoomUiStore(s => s.setSseError)
-  const setSseError = useCallback((v: string | null) => setRoomSseError(conversationId, v), [conversationId, setRoomSseError])
 
   const {
     availableAgents,
@@ -111,7 +100,7 @@ export function useRoomWebhook({ conversationId, userId, userName, getToken }: U
   )
 
   // Room reset effect
-  useRoomReset(conversationId, lifecycle, hitlRequestIndex, resetAgentNameCache, setSending, setCancelling, setSseConnected, setSseError)
+  useRoomReset(conversationId, lifecycle, hitlRequestIndex, resetAgentNameCache, setSending, setCancelling)
 
   // DB hydration
   const { reconcileWithDb } = useRoomHydration(
@@ -163,13 +152,13 @@ export function useRoomWebhook({ conversationId, userId, userName, getToken }: U
   // built once per conversation. Callbacks that change identity (e.g. when
   // the agent catalog loads) are read through a ref instead of rebuilding it.
   const dispatcherCallbacksRef = useRef({
-    getAgentName, getAgentSource, getToken, reconcileWithDb, setCancelling,
+    getAgentName, getAgentSource, setCancelling,
   })
   useLayoutEffect(() => {
     dispatcherCallbacksRef.current = {
-      getAgentName, getAgentSource, getToken, reconcileWithDb, setCancelling,
+      getAgentName, getAgentSource, setCancelling,
     }
-  }, [getAgentName, getAgentSource, getToken, reconcileWithDb, setCancelling])
+  }, [getAgentName, getAgentSource, setCancelling])
 
   // Created in an effect so a disposed dispatcher is never reused: Strict
   // Mode's remount and a room switch each get a fresh one. The SSE connection
@@ -181,8 +170,6 @@ export function useRoomWebhook({ conversationId, userId, userName, getToken }: U
       lifecycle,
       getAgentName: (agentId) => dispatcherCallbacksRef.current.getAgentName(agentId),
       getAgentSource: (agentId) => dispatcherCallbacksRef.current.getAgentSource(agentId),
-      getToken: async () => (await dispatcherCallbacksRef.current.getToken?.()) ?? null,
-      reconcileWithDb: (id) => dispatcherCallbacksRef.current.reconcileWithDb(id),
       setCancelling: (v) => dispatcherCallbacksRef.current.setCancelling(v),
       hitlRequestIndex,
       requestSnapshotRef,
@@ -199,15 +186,15 @@ export function useRoomWebhook({ conversationId, userId, userName, getToken }: U
   )
 
   // SSE connection
-  const { sseConnected: sseConnectedFromSSE, sseConnecting, sseError: sseErrorFromSSE } = useRoomSSEConnection(
-    conversationId, getToken, sseEnabled, processing, lifecycle, handleSSEMessage,
+  const { sseConnected } = useRoomSSEConnection(
+    conversationId, getToken, lifecycle, handleSSEMessage,
     getAgentName, getAgentSource, hitlRequestIndex, reconcileWithDb,
-    setSseConnected, setSseError, requestSnapshotRef,
+    requestSnapshotRef,
   )
 
   // Send message
   const { sendUserMessage } = useSendMessage(
-    conversationId, userId, userName, room, getToken, sending, sseConnectedFromSSE,
+    conversationId, userId, userName, room, getToken, sending,
     lifecycle, setSending, setCancelling, reconcileWithDb,
   )
 
@@ -217,11 +204,9 @@ export function useRoomWebhook({ conversationId, userId, userName, getToken }: U
     respondToHitlBatch,
     cancelHitlRequest,
     refreshMessages,
-    toggleSSE,
   } = useRoomActions(
     conversationId, getToken, lifecycle, hitlRequestIndex,
     reconcileWithDb, setCancelling,
-    sseEnabled, setSseEnabled,
     getAgentName, getAgentSource,
     requestCanonicalSnapshot,
   )
@@ -233,12 +218,7 @@ export function useRoomWebhook({ conversationId, userId, userName, getToken }: U
     sending,
     processing,
     cancelling,
-
-    // SSE State
-    sseConnected: sseConnectedFromSSE,
-    sseConnecting,
-    sseError: sseErrorFromSSE,
-    sseEnabled,
+    sseConnected,
 
     // Supervisor Mode
     supervisorMode: getSupervisorMode(),
@@ -249,7 +229,6 @@ export function useRoomWebhook({ conversationId, userId, userName, getToken }: U
     respondToHitlBatch,
     cancelHitlRequest,
     refreshMessages,
-    toggleSSE,
     availableAgents,
   }
 }

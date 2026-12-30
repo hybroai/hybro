@@ -230,82 +230,10 @@ describe('useMessageStore', () => {
   })
 
   describe('markDbSynced', () => {
-    it('sets hydratedFromDb and lastDbSyncAt', () => {
+    it('sets hydratedFromDb', () => {
       const store = useMessageStore.getState()
       store.markDbSynced()
-      const state = useMessageStore.getState()
-      expect(state.hydratedFromDb).toBe(true)
-      expect(state.lastDbSyncAt).toBeGreaterThan(0)
-    })
-  })
-
-  describe('replaceMessageId', () => {
-    it('renames an optimistic id to the real server id', () => {
-      const store = useMessageStore.getState()
-      store.upsertMessage(makeIncoming({ id: 'cr:opt-1', messageType: 'user' }), 'optimistic')
-
-      store.replaceMessageId('cr:opt-1', 'srv-1')
-      const state = useMessageStore.getState()
-      expect(state.entities['cr:opt-1']).toBeUndefined()
-      expect(state.entities['srv-1']).toBeDefined()
-      expect(state.entities['srv-1'].id).toBe('srv-1')
-      expect(state.orderedIds).toEqual(['srv-1'])
-    })
-
-    it('merges with an SSE entity already at the new id (SSE wins)', () => {
-      const store = useMessageStore.getState()
-      store.upsertMessage(
-        makeIncoming({ id: 'cr:opt-1', messageType: 'user', content: 'optimistic' }),
-        'optimistic',
-      )
-      store.upsertMessage(
-        makeIncoming({ id: 'srv-1', messageType: 'user', content: 'sse-version' }),
-        'sse',
-      )
-
-      store.replaceMessageId('cr:opt-1', 'srv-1')
-      const state = useMessageStore.getState()
-      expect(state.entities['cr:opt-1']).toBeUndefined()
-      expect(state.entities['srv-1'].content).toBe('sse-version')
-      // No duplicate id in orderedIds
-      expect(state.orderedIds.filter(id => id === 'srv-1')).toHaveLength(1)
-    })
-
-    it('is a no-op when old id does not exist', () => {
-      const store = useMessageStore.getState()
-      store.upsertMessage(makeIncoming({ id: 'msg-1' }), 'sse')
-      const v1 = useMessageStore.getState().version
-
-      store.replaceMessageId('does-not-exist', 'srv-1')
-      expect(useMessageStore.getState().version).toBe(v1)
-    })
-
-    it('is a no-op when old id equals new id', () => {
-      const store = useMessageStore.getState()
-      store.upsertMessage(makeIncoming({ id: 'msg-1' }), 'sse')
-      const v1 = useMessageStore.getState().version
-
-      store.replaceMessageId('msg-1', 'msg-1')
-      expect(useMessageStore.getState().version).toBe(v1)
-    })
-
-    it('rewires relatedMessageId links pointing at the old id', () => {
-      const store = useMessageStore.getState()
-      store.upsertMessage(makeIncoming({ id: 'cr:opt-1', messageType: 'user' }), 'optimistic')
-      store.upsertMessage(
-        makeIncoming({
-          id: 'agent-reply', messageType: 'agent',
-          timestamp: '2026-02-17T10:01:00Z',
-        }),
-        'sse',
-      )
-      // Manually set the relation to simulate a processing placeholder
-      const s = useMessageStore.getState()
-      s.entities['agent-reply'] = { ...s.entities['agent-reply'], relatedMessageId: 'cr:opt-1' }
-
-      store.replaceMessageId('cr:opt-1', 'srv-1')
-      const state = useMessageStore.getState()
-      expect(state.entities['agent-reply'].relatedMessageId).toBe('srv-1')
+      expect(useMessageStore.getState().hydratedFromDb).toBe(true)
     })
   })
 

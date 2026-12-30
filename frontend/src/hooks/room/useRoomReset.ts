@@ -14,8 +14,6 @@ export function useRoomReset(
   resetAgentNameCache: () => void,
   setSending: (v: boolean) => void,
   setCancelling: (v: boolean) => void,
-  setSseConnected: (v: boolean) => void,
-  setSseError: (v: string | null) => void,
 ) {
   useEffect(() => {
     resetAgentNameCache()
@@ -25,8 +23,6 @@ export function useRoomReset(
     // Reset UI flags so the new room starts with clean state.
     setSending(false)
     setCancelling(false)
-    setSseConnected(false)
-    setSseError(null)
 
     // Initialize normalized store for this room.
     useMessageStore.getState().setRoom(conversationId)
@@ -46,5 +42,5 @@ export function useRoomReset(
       useTurnStore.getState().clearRoom(conversationId)
       useTurnPresentationStore.getState().clear()
     }
-  }, [conversationId, lifecycle, hitlRequestIndex, setSending, setCancelling, setSseConnected, setSseError, resetAgentNameCache])
+  }, [conversationId, lifecycle, hitlRequestIndex, setSending, setCancelling, resetAgentNameCache])
 }

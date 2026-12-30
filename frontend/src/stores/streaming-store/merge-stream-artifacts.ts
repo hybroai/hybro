@@ -72,9 +72,8 @@ function mergeTextParts(
 
 /**
  * Merge an incoming artifact into a live streaming buffer list.
- * Differs from persisted mergeArtifacts: disjoint same-name text segments are
- * pushed (Hermes multi-paragraph), while prefix-related same-name segments
- * replace (legacy token-per-id agents).
+ * Disjoint same-name text segments are pushed (Hermes multi-paragraph), while
+ * prefix-related same-name segments replace (legacy token-per-id agents).
  */
 export function mergeStreamArtifacts(
   existing: ArtifactData[] | undefined,

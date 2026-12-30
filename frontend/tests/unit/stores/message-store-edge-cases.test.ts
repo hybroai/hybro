@@ -322,7 +322,7 @@ describe('useMessageStore - Edge Cases', () => {
       )
 
       const beforeVersion = useMessageStore.getState().version
-      store.replaceMessageId('cr:req-1', 'msg-real-1')
+      store.replaceAndPatchMessageId('cr:req-1', 'msg-real-1', {})
 
       const state = useMessageStore.getState()
       expect(state.entities['cr:req-1']).toBeUndefined()
@@ -357,7 +357,7 @@ describe('useMessageStore - Edge Cases', () => {
         'sse'
       )
 
-      store.replaceMessageId('cr:req-2', 'msg-real-2')
+      store.replaceAndPatchMessageId('cr:req-2', 'msg-real-2', {})
 
       const state = useMessageStore.getState()
       expect(state.entities['cr:req-2']).toBeUndefined()
@@ -406,7 +406,6 @@ describe('useMessageStore - Edge Cases', () => {
       store.markDbSynced()
 
       expect(useMessageStore.getState().hydratedFromDb).toBe(true)
-      expect(useMessageStore.getState().lastDbSyncAt).toBeGreaterThan(0)
     })
 
     it('should reset hydration state on room change', () => {

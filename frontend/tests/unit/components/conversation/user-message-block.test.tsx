@@ -12,11 +12,8 @@ function makeUserMessage(content = 'Hello'): MessageEntity {
     senderName: 'User',
     timestamp: '2026-04-30T00:00:00.000Z',
     source: 'db',
-    sourceVersion: 1,
-    displayType: 'user-bubble',
     isEphemeral: false,
     createdAt: 0,
-    updatedAt: 0,
   }
 }
 

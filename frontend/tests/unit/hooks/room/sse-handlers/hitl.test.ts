@@ -57,7 +57,6 @@ describe('handleHitlRequest', () => {
         lifecycle,
         getAgentName: async () => 'Agent',
         getAgentSource: () => undefined,
-        reconcileWithDb: async () => {},
         hitlRequestIndex: { current: new Map() },
         setCancelling: () => {},
       },
@@ -104,7 +103,6 @@ describe('handleHitlRequest', () => {
       lifecycle,
       getAgentName: async () => 'Cyber Broker Agent',
       getAgentSource: () => undefined,
-      reconcileWithDb: async () => {},
       hitlRequestIndex: index,
       setCancelling: () => {},
     }
@@ -211,7 +209,7 @@ describe('handleHitlRequest', () => {
     const ctx = {
       conversationId: 'room-1', lifecycle,
       getAgentName: async () => 'Agent', getAgentSource: () => undefined,
-      reconcileWithDb: async () => {}, hitlRequestIndex: index, setCancelling: () => {},
+      hitlRequestIndex: index, setCancelling: () => {},
     }
     for (const interactionId of ['interaction-1', 'interaction-2']) {
       await handleHitlRequest(ctx, {
@@ -256,7 +254,7 @@ describe('handleHitlRequest', () => {
     const ctx = {
       conversationId: 'room-1', lifecycle,
       getAgentName: async () => 'Agent', getAgentSource: () => undefined,
-      reconcileWithDb: async () => {}, hitlRequestIndex: index, setCancelling: () => {},
+      hitlRequestIndex: index, setCancelling: () => {},
     }
     for (const requestId of ['round-1', 'round-2']) {
       await handleHitlRequest(ctx, {
@@ -294,7 +292,7 @@ describe('handleHitlRequest', () => {
     const ctx = {
       conversationId: 'room-1', lifecycle,
       getAgentName: async () => 'Agent', getAgentSource: () => undefined,
-      reconcileWithDb: async () => {}, hitlRequestIndex: index, setCancelling: () => {},
+      hitlRequestIndex: index, setCancelling: () => {},
     }
     await handleHitlRequest(ctx, {
       type: 'hitl_request', conversation_id: 'room-1', timestamp,
@@ -338,7 +336,6 @@ describe('handleHitlRequest', () => {
       lifecycle,
       getAgentName: async () => 'Auth Agent',
       getAgentSource: () => undefined,
-      reconcileWithDb: async () => {},
       hitlRequestIndex: index,
       setCancelling: () => {},
     }

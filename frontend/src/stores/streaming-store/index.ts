@@ -4,27 +4,26 @@ import { extractStreamTextFromArtifacts } from '@/stores/message-store/upsert'
 import { mergeStreamArtifacts } from './merge-stream-artifacts'
 import { log } from '@/lib/log'
 
-// Buffers not updated within this window are considered orphaned (backend crash
-// before task_update was sent). They are evicted on the next append() call.
-// 5 minutes is generous enough to cover slow streaming agents.
+// Buffers not updated within this window are considered orphaned (the message
+// never ended). They are evicted on the next append() call.
 const STALE_BUFFER_TTL_MS = 5 * 60_000
 
 export type StreamBufferMetadata = {
   clientRequestId?: string
-  userMessageId?: string
 }
 
 /**
- * Ephemeral display buffer for a single streaming message.
+ * Ephemeral display buffer for a single streaming message. Only a room
+ * snapshot fills it, for unfinished messages of chats that 0.4.x stored.
  * Lives only in this store — never written to messageStore.
- * Discarded when task_update (checkpoint) or DB reconcile fires.
+ * Discarded when the message ends or its stored copy is applied.
  */
 export interface StreamBuffer {
   /** Accumulated text for live render, derived from artifacts via extractStreamTextFromArtifacts. */
   text: string
   /** Accumulated artifacts for live render (non-text artifact cards). */
   artifacts: ArtifactData[]
-  /** True after last_chunk=true is received. Render uses this for isStreaming flag. */
+  /** True when the snapshot record is complete. Render uses this for isStreaming flag. */
   isComplete: boolean
   /**
    * Room this buffer belongs to. Set on first append and used by clearRoom()
@@ -33,11 +32,9 @@ export interface StreamBuffer {
    */
   conversationId: string
   clientRequestId?: string
-  userMessageId?: string
   /**
    * Monotonic timestamp (Date.now()) updated on every append and markComplete.
-   * Used for TTL-based eviction of orphaned buffers (backend crash before
-   * task_update was delivered).
+   * Used for TTL-based eviction of orphaned buffers.
    */
   lastUpdatedAt: number
 }
@@ -59,7 +56,7 @@ interface StreamingState {
    * Uses mergeStreamArtifacts + extractStreamTextFromArtifacts for live display.
    *
    * Also evicts stale buffers (older than STALE_BUFFER_TTL_MS) whose
-   * task_update was never received (e.g. backend crash mid-stream).
+   * message never ended.
    */
   append: (
     id: string,
@@ -69,12 +66,12 @@ interface StreamingState {
     metadata?: StreamBufferMetadata,
   ) => void
 
-  /** Mark the buffer complete after last_chunk=true arrives. */
+  /** Mark the buffer complete. */
   markComplete: (id: string) => void
 
   /**
    * Clear the buffer for a single message_id.
-   * Called by the task_update SSE handler after writing the checkpoint to messageStore.
+   * Called once the final message is in messageStore.
    */
   clear: (id: string) => void
 
@@ -106,7 +103,6 @@ export const useStreamingStore = create<StreamingState>()((set) => ({
     const now = Date.now()
 
     // Evict orphaned buffers — those not updated within STALE_BUFFER_TTL_MS.
-    // These are left over from backend crashes that never sent task_update.
     // Eviction happens passively on each append so no separate timer is needed.
     let evicted = false
     const afterEviction: Record<string, StreamBuffer> = {}
@@ -137,7 +133,6 @@ export const useStreamingStore = create<StreamingState>()((set) => ({
           isComplete: existing?.isComplete ?? false,
           conversationId,
           clientRequestId: metadata?.clientRequestId ?? existing?.clientRequestId,
-          userMessageId: metadata?.userMessageId ?? existing?.userMessageId,
           lastUpdatedAt: now,
         },
       },

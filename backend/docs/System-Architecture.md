@@ -3658,8 +3658,8 @@ and `allow_other`.
 The frontend treats `hitl_request` and `hitl_response` as durable lifecycle
 events keyed by `conversation_id`, `request_id`, and `message_id`. `client_request_id` is
 included when resolvable and stored on the request as best-effort metadata, but
-it is not required to apply a HITL request, unlike turn-correlated frames such as
-`processing_status`, `task_update`, and `agent_response_partial`.
+it is not required to apply a HITL request, unlike the turn-correlated frames
+`processing_status` and `agent_response`.
 
 ## Sessions
 

@@ -56,7 +56,6 @@ function createLifecycle(): ProcessingLifecycle {
     setMessageId: vi.fn(),
     isProcessingResolved: vi.fn(() => false),
     setCancelTimedOut: vi.fn(),
-    clearSseDisconnection: vi.fn(),
     disarmCancelTimeout: vi.fn(),
   } as unknown as ProcessingLifecycle
 }
@@ -106,7 +105,6 @@ describe('useSendMessage room-history rollback', () => {
       { conversation_id: 'room-1' },
       async () => 'token',
       false,
-      true,
       lifecycle,
       vi.fn(),
       vi.fn(),

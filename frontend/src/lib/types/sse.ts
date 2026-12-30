@@ -24,38 +24,19 @@ export type SSEFrame<T extends string, D> = {
   data: D
 }
 
-export type RoomSSEType =
-  | 'connected'
-  | 'heartbeat'
-  | 'snapshot'
-  | 'processing_status'
-  | 'run_event'
-  | 'task_submitted'
-  | 'task_update'
-  | 'artifact_update'
-  | 'agent_response'
-  | 'agent_response_partial'
-  | 'error'
-  | 'hitl_request'
-  | 'hitl_response'
-  | 'cancellation'
-
+/** The live room protocol: every frame type the backend sends. */
 export const ROOM_SSE_TYPES = [
   'connected',
   'heartbeat',
   'snapshot',
   'processing_status',
   'run_event',
-  'task_submitted',
-  'task_update',
-  'artifact_update',
   'agent_response',
-  'agent_response_partial',
-  'error',
   'hitl_request',
   'hitl_response',
-  'cancellation',
-] as const satisfies readonly RoomSSEType[]
+] as const
+
+export type RoomSSEType = (typeof ROOM_SSE_TYPES)[number]
 
 const ROOM_SSE_TYPE_SET = new Set<string>(ROOM_SSE_TYPES)
 
@@ -176,50 +157,6 @@ export type LegacyRunEventData = RoomEventMeta & {
  * unknown legacy/private subtypes remain tolerated without entering the Turn fold. */
 export type RunEventData = CanonicalRunEventData | LegacyRunEventData
 
-export type TaskSubmittedData = RoomEventMeta & {
-  run_id?: string | null
-  opaque_public_call_id?: string | null
-  message_id: string
-  task_id: string
-  agent_name: string
-  agent_id: string | null
-  status: string
-  related_message_id: string | null
-  step_number?: number | null
-  total_steps?: number | null
-  task_content?: string | null
-  client_request_id: string
-}
-
-export type TaskUpdateData = RoomEventMeta & {
-  run_id?: string | null
-  opaque_public_call_id?: string | null
-  message_id: string
-  status: string
-  content?: string | null
-  error?: string | null
-  requires_input?: boolean
-  requires_auth?: boolean
-  status_message?: string | null
-  agent_name?: string | null
-  agent_id?: string | null
-  related_message_id?: string | null
-  step_number?: number | null
-  total_steps?: number | null
-  task_content?: string | null
-  parts?: Array<Record<string, unknown>>
-  client_request_id: string
-}
-
-export type ArtifactUpdateData = RoomEventMeta & {
-  message_id: string
-  agent_id: string
-  artifact: unknown
-  append: boolean
-  last_chunk: boolean
-  client_request_id: string
-}
-
 export type AgentResponseData = RoomEventMeta & {
   message_id: string
   agent_id: string
@@ -228,42 +165,6 @@ export type AgentResponseData = RoomEventMeta & {
   parts?: Array<Record<string, unknown>>
   client_request_id: string
 }
-
-export type AgentResponsePartialData = RoomEventMeta & {
-  message_id: string
-  agent_id: string
-  related_message_id?: string | null
-  content_delta: string
-  client_request_id: string
-}
-
-export type GlobalErrorData = {
-  error: string
-  error_type?: string
-  retry_after_seconds?: number | null
-  user_requests_used?: number
-  user_requests_limit?: number
-  system_requests_used?: number
-  system_requests_limit?: number
-  message_id?: never
-  agent_id?: never
-  client_request_id?: never
-}
-
-export type TurnErrorData = RoomEventMeta & {
-  error: string
-  error_type?: string
-  message_id?: string | null
-  agent_id?: string | null
-  retry_after_seconds?: number | null
-  user_requests_used?: number
-  user_requests_limit?: number
-  system_requests_used?: number
-  system_requests_limit?: number
-  client_request_id: string
-}
-
-export type ErrorData = GlobalErrorData | TurnErrorData
 
 export type HITLInputRequestedData = RoomEventMeta & {
   run_id?: string | null
@@ -317,28 +218,19 @@ export type HITLStatusUpdateData = RoomEventMeta & {
   client_request_id?: string | null
 }
 
-export type GenericRoomEventData = RoomEventMeta & Record<string, unknown>
-
 export type RoomSSEFrameMap = {
   connected: SSEFrame<'connected', ConnectedData>
   heartbeat: SSEFrame<'heartbeat', HeartbeatData>
   snapshot: SSEFrame<'snapshot', SnapshotData>
   processing_status: SSEFrame<'processing_status', ProcessingStatusData>
   run_event: SSEFrame<'run_event', RunEventData>
-  task_submitted: SSEFrame<'task_submitted', TaskSubmittedData>
-  task_update: SSEFrame<'task_update', TaskUpdateData>
-  artifact_update: SSEFrame<'artifact_update', ArtifactUpdateData>
   agent_response: SSEFrame<'agent_response', AgentResponseData>
-  agent_response_partial: SSEFrame<'agent_response_partial', AgentResponsePartialData>
-  error: SSEFrame<'error', ErrorData>
   hitl_request: SSEFrame<'hitl_request', HITLInputRequestedData>
   hitl_response: SSEFrame<'hitl_response', HITLStatusUpdateData>
-  cancellation: SSEFrame<'cancellation', GenericRoomEventData>
 }
 
 export type RoomSSEMessage = RoomSSEFrameMap[RoomSSEType]
 export type AnySSEFrame = SSEFrame<string, unknown>
-export type SSEMessage = RoomSSEMessage
 
 export function isRoomSSEType(value: string): value is RoomSSEType {
   return ROOM_SSE_TYPE_SET.has(value)

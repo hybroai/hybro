@@ -26,11 +26,6 @@ vi.mock("@/hooks/useRoomWebhook", () => ({
     cancelling: false,
     sendUserMessage: mockSendUserMessage,
     cancelProcessing: vi.fn(),
-    sseConnected: true,
-    sseConnecting: false,
-    sseEnabled: true,
-    toggleSSE: vi.fn(),
-    debateMode: false,
     supervisorMode: false,
   }),
 }))
@@ -66,11 +61,10 @@ vi.mock("@/hooks/useGroupManagement", () => ({
 vi.mock("@/components/room-page-shell", () => ({
   RoomPageShell: ({ adapter }: {
     adapter: {
-      externalValue?: string
       onSendMessage: (message: string, dispatch: { message_target_mode: 'saved_group', target_group_id: string }) => void
     }
   }) => (
-    <div data-testid="shell" data-external-value={adapter.externalValue ?? ""}>
+    <div data-testid="shell">
       <button
         type="button"
         data-testid="send-literal-mention"
@@ -97,7 +91,7 @@ beforeEach(async () => {
   RoomChatPage = mod.default
 })
 
-describe("Room page — prefill handoff consumer", () => {
+describe("Room page — first message handoff", () => {
   it("shows the window that its group picker opens", async () => {
     action.current = { type: "create" }
     const { findByText } = render(<RoomChatPage />)
@@ -118,28 +112,7 @@ describe("Room page — prefill handoff consumer", () => {
     })
   })
 
-  it("prefills input (externalValue) instead of auto-sending when handoffMode is 'prefill'", async () => {
-    // Seed Zustand store with prefill pending data
-    useRoomUiStore.getState().setPendingRoomData("room-abc", {
-      initialMessage: "Find top AI YouTubers",
-      handoffMode: "prefill",
-    })
-
-    const { getByTestId } = render(<RoomChatPage />)
-
-    await waitFor(() => {
-      // Verify externalValue is passed through to the shell
-      expect(getByTestId("shell").dataset.externalValue).toBe("Find top AI YouTubers")
-    })
-
-    // sendUserMessage should NOT have been called (prefill, not autosend)
-    expect(mockSendUserMessage).not.toHaveBeenCalled()
-
-    // Pending data should be consumed from the store
-    expect(useRoomUiStore.getState().pendingRoomData["room-abc"]).toBeUndefined()
-  })
-
-  it("auto-sends when handoffMode is not set and final dispatch is persisted", async () => {
+  it("auto-sends when the final dispatch is persisted", async () => {
     useRoomUiStore.getState().setPendingRoomData("room-abc", {
       initialMessage: "Hello agents",
       mode: 'direct',

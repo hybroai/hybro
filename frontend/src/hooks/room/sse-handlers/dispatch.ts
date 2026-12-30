@@ -1,17 +1,10 @@
-import type { AnySSEFrame, RoomSSEFrameMap, RoomSSEMessage, RoomSSEType } from '@/lib/types/sse'
+import type { AnySSEFrame, RoomSSEFrameMap, RoomSSEMessage } from '@/lib/types/sse'
 import { isRoomSSEType } from '@/lib/types/sse'
 import { clientRequestIdOf, TURN_CORRELATED_EVENT_TYPES } from './client-request'
 import type { SSEHandlerDeps } from './types'
-import { handleAgentResponse, handleAgentResponsePartial } from './handlers/agent-response'
+import { handleAgentResponse } from './handlers/agent-response'
 import { handleProcessingStatus } from './handlers/processing-status'
-import {
-  handleCancellation,
-  handleError,
-  handleRunEvent,
-} from './handlers/misc'
-import { handleTaskSubmitted } from './handlers/task-submitted'
-import { handleTaskUpdate } from './handlers/task-update'
-import { handleArtifactUpdate } from './handlers/artifact-update'
+import { handleRunEvent } from './handlers/run-event'
 import { handleHitlRequest, handleHitlResponse } from './handlers/hitl'
 import { RoomReducer } from '@/lib/room-sync/room-reducer'
 import {
@@ -22,23 +15,6 @@ import {
 import { useMessageStore } from '@/stores/message-store'
 import { isCanonicalRoot, useTurnStore } from '@/stores/turn-store'
 import { log, logToken } from '@/lib/log'
-
-export const HANDLED_ROOM_SSE_TYPES = {
-  connected: true,
-  heartbeat: true,
-  snapshot: true,
-  processing_status: true,
-  run_event: true,
-  task_submitted: true,
-  task_update: true,
-  artifact_update: true,
-  agent_response: true,
-  agent_response_partial: true,
-  error: true,
-  hitl_request: true,
-  hitl_response: true,
-  cancellation: true,
-} satisfies Record<RoomSSEType, true>
 
 /** Frames the reducer routes as deltas (ordering is reducer-owned). */
 type DeltaMessage = Exclude<
@@ -129,21 +105,6 @@ function foldCanonicalDelta(deps: SSEHandlerDeps, roomMessage: DeltaMessage): 'c
     result = store.applyEvent(deps.conversationId, { kind: 'hitl_response', data: roomMessage.data })
   } else if (roomMessage.type === 'agent_response') {
     result = store.applyEvent(deps.conversationId, { kind: 'agent_response', data: roomMessage.data })
-  } else if (roomMessage.type === 'task_submitted' || roomMessage.type === 'task_update') {
-    // Canonical Runs never emit task_* cards. Legacy-shaped frames may still
-    // hydrate MessageStore, but the product renderer never consumes them as
-    // Trace/Card lifecycle authority.
-    if (roomMessage.data.run_id) {
-      requestProtocolRecovery(deps, 'Deprecated canonical task card frame')
-      return 'stop'
-    }
-    if (isCanonicalRoot(
-      deps.conversationId,
-      roomMessage.data.client_request_id,
-      roomMessage.data.related_message_id,
-    )) {
-      return 'stop'
-    }
   } else if (roomMessage.type === 'processing_status'
     && isCanonicalRoot(deps.conversationId, roomMessage.data.client_request_id, roomMessage.data.message_id)) {
     return 'stop'
@@ -173,23 +134,8 @@ async function foldDelta(deps: SSEHandlerDeps, roomMessage: DeltaMessage): Promi
     case 'agent_response':
       await handleAgentResponse(deps, roomMessage)
       break
-    case 'agent_response_partial':
-      handleAgentResponsePartial(deps, roomMessage, clientReqId)
-      break
     case 'processing_status':
       handleProcessingStatus(deps, roomMessage, clientReqId)
-      break
-    case 'error':
-      handleError(deps, roomMessage)
-      break
-    case 'task_submitted':
-      await handleTaskSubmitted(deps, roomMessage, clientReqId)
-      break
-    case 'task_update':
-      await handleTaskUpdate(deps, roomMessage, clientReqId)
-      break
-    case 'artifact_update':
-      handleArtifactUpdate({ conversationId: deps.conversationId, lifecycle: deps.lifecycle }, roomMessage, clientReqId)
       break
     case 'hitl_request':
       await handleHitlRequest(deps, roomMessage, clientReqId)
@@ -199,9 +145,6 @@ async function foldDelta(deps: SSEHandlerDeps, roomMessage: DeltaMessage): Promi
       break
     case 'run_event':
       handleRunEvent(deps.lifecycle, roomMessage)
-      break
-    case 'cancellation':
-      handleCancellation(deps, roomMessage)
       break
     default:
       roomMessage satisfies never

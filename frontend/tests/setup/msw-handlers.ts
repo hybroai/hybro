@@ -127,21 +127,6 @@ export const handlers = [
     })
   }),
 
-  http.post(getApiUrl('agent-suggestions'), async () => {
-    return HttpResponse.json({
-      success: true,
-      routing_strategy: 'single',
-      reasoning: 'Test reasoning',
-      suggested_agents: [
-        {
-          agent_id: 'agent-1',
-          name: 'Test Agent',
-          reason: 'Best match for the query',
-        },
-      ],
-    })
-  }),
-
   // SSE API handlers
   http.get(`${sseBase}/room/:conversationId/status`, async () => {
     return HttpResponse.json({

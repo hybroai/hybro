@@ -34,28 +34,21 @@ function hasTerminalEvidenceForCurrentTurn(conversationId: string, lifecycle: Pr
 export function useRoomSSEConnection(
   conversationId: string,
   getToken: (() => Promise<string | null>) | undefined,
-  sseEnabled: boolean,
-  processing: boolean,
   lifecycle: ProcessingLifecycle,
   handleSSEMessage: (message: AnySSEFrame) => void,
   getAgentName: (agentId: string) => Promise<string>,
   getAgentSource: (agentId: string | undefined) => 'cloud' | 'local' | 'hub' | undefined,
   hitlRequestIndex: MutableRefObject<Map<string, string>>,
   reconcileWithDb: (conversationId: string) => Promise<void>,
-  setSseConnected: (v: boolean) => void,
-  setSseError: (v: string | null) => void,
   requestSnapshotRef?: MutableRefObject<(() => void) | null>,
 ) {
   // Initialize SSE connection
   const {
     connected: sseConnected,
-    connecting: sseConnecting,
     paused: ssePaused,
-    error: sseError,
     reconnectWithSnapshot,
   } = useRoomSSE({
     conversationId,
-    enabled: sseEnabled && !!conversationId,
     getToken,
     onMessage: handleSSEMessage,
   })
@@ -73,15 +66,6 @@ export function useRoomSSEConnection(
     }
   }, [requestSnapshotRef, reconnectWithSnapshot])
 
-  // Sync SSE state to zustand
-  useEffect(() => {
-    setSseConnected(!!sseConnected)
-    setSseError(sseError ? String(sseError) : null)
-  }, [sseConnected, sseError, setSseConnected, setSseError])
-
-  // Track SSE disconnections during active processing.
-  // If SSE drops while agents are working, we may have missed events and need
-  // to reconcile with DB after processing completes.
   // On reconnect, restore any pending HITL requests and reconcile messages.
   const prevSseConnectedRef = useRef(false)
   // The next connection follows a gap: the stream was open before, or the tab
@@ -97,10 +81,6 @@ export function useRoomSSEConnection(
       } catch {
         return null
       }
-    }
-
-    if (!sseConnected && processing) {
-      lifecycle.markSseDisconnection()
     }
 
     const justReconnected = sseConnected && !prevSseConnectedRef.current && conversationId
@@ -143,7 +123,6 @@ export function useRoomSSEConnection(
             return
           }
           lifecycle.stopProcessing()
-          lifecycle.clearSseDisconnection()
         }
       }).catch(() => { /* ignore — safety-net, not critical */ })
     }
@@ -153,7 +132,7 @@ export function useRoomSSEConnection(
     // (snapshot re-request) — the only recovery path.
 
     prevSseConnectedRef.current = sseConnected
-  }, [sseConnected, ssePaused, processing, conversationId, getToken, getAgentName, getAgentSource, hitlRequestIndex, lifecycle, reconcileWithDb])
+  }, [sseConnected, ssePaused, conversationId, getToken, getAgentName, getAgentSource, hitlRequestIndex, lifecycle, reconcileWithDb])
 
-  return { sseConnected, sseConnecting, sseError }
+  return { sseConnected }
 }

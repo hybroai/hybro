@@ -514,10 +514,10 @@ describe('canonical Turn contract and fold', () => {
   it('derives the canonical composer gate only from valid unsettled Turn state', () => {
     const active = finalReadyProjection()['run-1']
     expect(selectCanonicalComposerAuthority({ turns: { 'run-1': active }, order: ['run-1'] }))
-      .toMatchObject({ authoritative: true, normalComposerBlocked: true, processing: true })
+      .toMatchObject({ normalComposerBlocked: true, processing: true })
     const completed = { ...active, state: 'completed' as const, finalCommitted: true }
     expect(selectCanonicalComposerAuthority({ turns: { 'run-1': completed }, order: ['run-1'] }))
-      .toMatchObject({ authoritative: true, normalComposerBlocked: false, processing: false })
+      .toMatchObject({ normalComposerBlocked: false, processing: false })
   })
 })
 
@@ -878,7 +878,6 @@ describe('a late event for a settled Turn', () => {
       expect(store.applyEvent('room-late', { kind: 'run_event', data }).ok).toBe(true)
     }
     const room = useTurnStore.getState().rooms['room-late']
-    expect(room.protocolViolation).toBeUndefined()
     expect(room.turns['run-1'].state).toBe('canceled')
   })
 

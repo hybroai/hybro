@@ -12,13 +12,12 @@ import { useTurnPresentationStore } from './turn-presentation-store'
 interface CanonicalRoomState {
   turns: TurnProjectionMap
   order: string[]
-  protocolViolation?: string
 }
 
 interface TurnStore {
   rooms: Record<string, CanonicalRoomState>
   replaceSnapshot: (conversationId: string, turns: RoomSnapshotTurn[]) => { ok: true } | { ok: false; violation: string }
-  applyEvent: (conversationId: string, event: CanonicalFoldEvent) => { handled: true; ok: boolean; violation?: string }
+  applyEvent: (conversationId: string, event: CanonicalFoldEvent) => { ok: boolean; violation?: string }
   clearRoom: (conversationId: string) => void
   clear: () => void
 }
@@ -50,16 +49,8 @@ export const useTurnStore = create<TurnStore>((set, get) => ({
   applyEvent: (conversationId, event) => {
     const current = get().rooms[conversationId] ?? emptyRoom()
     const result = foldCanonicalEvent(current.turns, conversationId, event)
-    if (!result.ok) {
-      set((state) => ({
-        rooms: {
-          ...state.rooms,
-          [conversationId]: { ...current, protocolViolation: result.violation },
-        },
-      }))
-      return { handled: true as const, ok: false, violation: result.violation }
-    }
-    if (!result.changed) return { handled: true as const, ok: true }
+    if (!result.ok) return { ok: false, violation: result.violation }
+    if (!result.changed) return { ok: true }
     const nextIds = Object.keys(result.turns)
     const order = [
       ...current.order.filter((id) => nextIds.includes(id)),
@@ -77,7 +68,7 @@ export const useTurnStore = create<TurnStore>((set, get) => ({
     for (const id of order) {
       if (!current.turns[id]) useTurnPresentationStore.getState().ensure(result.turns[id], false)
     }
-    return { handled: true as const, ok: true }
+    return { ok: true }
   },
   clearRoom: (conversationId) => set((state) => {
     const rooms = { ...state.rooms }
@@ -96,7 +87,6 @@ export function useCanonicalTurns(conversationId: string): TurnProjection[] {
 }
 
 export interface CanonicalComposerAuthority {
-  authoritative: boolean
   normalComposerBlocked: boolean
   awaitingInput: boolean
   processing: boolean
@@ -109,7 +99,6 @@ export function selectCanonicalComposerAuthority(room: CanonicalRoomState | unde
   ))
   const awaitingInput = unsettled.some((turn) => turn.state === 'awaiting_input')
   return {
-    authoritative: true,
     normalComposerBlocked: unsettled.length > 0,
     awaitingInput,
     processing: unsettled.some((turn) => turn.state === 'active'),

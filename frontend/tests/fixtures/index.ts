@@ -1,6 +1,5 @@
 import type { Agent } from '@/lib/types/agent'
 import type { IncomingMessage } from '@/stores/message-store/types'
-import type { SSEMessage } from '@/lib/types/sse'
 import { TASK_STATE } from '@/lib/types/sse'
 
 let messageCounter = 0
@@ -95,18 +94,6 @@ export function createAgent(overrides: Partial<Agent> = {}): Agent {
     call_count: 0,
     ...overrides,
   }
-}
-
-export function createSSEMessage(
-  type: SSEMessage['type'],
-  data: unknown = {}
-): SSEMessage {
-  return {
-    type,
-    conversation_id: 'room-1',
-    timestamp: new Date().toISOString(),
-    data,
-  } as SSEMessage
 }
 
 export function createMessageBatch(count: number, baseOverrides: Partial<IncomingMessage> = {}): IncomingMessage[] {

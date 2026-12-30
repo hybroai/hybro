@@ -111,8 +111,6 @@ export interface TimelineAdapter {
   groupManagement: GroupManagementAdapter
   quoteState: QuoteState
   chatMode: ChatMode
-  externalValue?: string
-  onExternalValueConsumed?: () => void
 }
 
 interface RoomPageShellProps {
