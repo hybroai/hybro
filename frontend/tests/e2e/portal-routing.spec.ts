@@ -3,11 +3,9 @@ import { settingsView } from '../fixtures/instance-settings'
 import { mockApi } from './fixtures/mock-api'
 
 test.describe('Unified portal routing', () => {
-  test('serves canonical routes and redirects legacy management paths', async ({ page, request }) => {
+  test('serves canonical routes', async ({ request }) => {
     for (const path of [
       '/',
-      '/about',
-      '/pricing',
       '/chat',
       '/groups',
       '/groups/group-1',
@@ -19,45 +17,7 @@ test.describe('Unified portal routing', () => {
       const response = await request.get(path)
       expect(response.status(), `${path} should resolve`).toBe(200)
     }
-
   })
-
-  // One step to an address that redirects no more, so nothing can loop, and Back skips the old one.
-  for (const [from, to] of [
-    ['/manage', '/agents'],
-    ['/manage/agents', '/agents'],
-    ['/agents/new', '/agents?add=1'],
-    ['/manage/agents/new', '/agents?add=1'],
-    ['/network', '/groups?view=map'],
-    ['/network?view=structure&scope=subnet%3Ag1&q=x', '/groups?view=map'],
-    ['/network?select=subnet%3Ag%2F1&view=structure', '/groups/g%2F1'],
-    ['/network?select=agent%3Aa%3Ab', '/agents/a%3Ab'],
-    ['/network/agents/new', '/agents?add=1'],
-    ['/network/agents/a%3Ab', '/agents/a%3Ab'],
-    ['/manage/agents/a%3Ab', '/agents/a%3Ab'],
-    ['/connect/clients', '/clients'],
-    ['/rules', '/permissions'],
-    ['/rules?add=a%26b', '/permissions?add=a%26b'],
-    ['/connect/mcp', '/connect'],
-    ['/connect/api', '/connect?with=http'],
-  ]) {
-    test(`redirects ${from}`, async ({ page }) => {
-      const visited: string[] = []
-      page.on('framenavigated', frame => {
-        const at = frame.url().replace(/^https?:\/\/[^/]+/, '')
-        if (at !== visited.at(-1)) visited.push(at)
-      })
-      await mockApi(page, {})
-      await page.goto('/about')
-      await page.goto(from)
-      await expect(page).toHaveURL(to)
-      // An open window hides the menu from the roles.
-      await expect(page.getByRole('link', { name: 'Agents', includeHidden: true }).first()).toBeVisible()
-      expect(visited).toEqual(['/about', from, to])
-      await page.goBack()
-      await expect(page).toHaveURL('/about')
-    })
-  }
 
   test('opens the Overview at the root', async ({ page }) => {
     await mockApi(page, {})
@@ -75,21 +35,44 @@ test.describe('Unified portal routing', () => {
   test('does not retain retired routes', async ({ request }) => {
     for (const path of [
       '/access/api',
+      '/about',
       '/access/mcp',
       '/c',
       '/c/chat',
+      '/connect/api',
+      '/connect/clients',
+      '/connect/mcp',
       '/core',
       '/d',
       '/d/agents',
       '/hub',
+      '/manage',
+      '/manage/agents',
+      '/manage/agents/agent-1',
+      '/manage/agents/new',
       '/manage/api-keys',
       '/manage/inspector',
+      '/network',
       '/network/agents',
+      '/network/agents/agent-1',
+      '/network/agents/new',
       '/networks',
+      '/pricing',
+      '/robots.txt',
+      '/rules',
+      '/sitemap.xml',
     ]) {
       const response = await request.get(path)
       expect(response.status(), `${path} should be retired`).toBe(404)
     }
+  })
+
+  // No page of its own anymore, so it reads as the id of an agent that is not there.
+  test('/agents/new is like any unknown agent', async ({ page }) => {
+    await mockApi(page, {})
+    await page.goto('/agents/new')
+    await expect(page.getByRole('heading', { level: 1, name: "This agent isn't here anymore." })).toBeVisible()
+    await expect(page.getByRole('main').getByRole('link', { name: 'All agents' })).toHaveAttribute('href', '/agents')
   })
 
   test("Chat's menu has the places of the drawing", async ({ page }) => {
@@ -158,11 +141,12 @@ test.describe('Unified portal routing', () => {
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       }
 
-      await page.goto('/about')
+      // The user menu opens this page; the menu has no entry for it.
+      await page.goto('/account')
       await expect(page.getByRole('main')).toHaveCount(1)
       await openMenu()
       await expect(menu).toHaveCount(1)
-      await expect(menu.locator('[aria-current]')).toHaveCount(0)
+      await expect(menu.locator('a[aria-current]')).toHaveCount(0)
       await expect(page.getByRole('button', { name: /sidebar/i })).toHaveCount(0)
 
       for (const [name, url] of [

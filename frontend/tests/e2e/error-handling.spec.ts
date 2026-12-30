@@ -41,12 +41,6 @@ test.describe('Loading States', () => {
 })
 
 test.describe('Accessibility', () => {
-  test('should have an h1 heading on about page', async ({ page }) => {
-    await page.goto('/about')
-
-    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
-  })
-
   test('should have alt text on images', async ({ page }) => {
     await page.goto('/chat')
 

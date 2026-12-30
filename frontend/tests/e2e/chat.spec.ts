@@ -69,14 +69,6 @@ test.describe('Chat Page for the signed-in owner', () => {
   })
 })
 
-test.describe('Page Content', () => {
-  test('should render about page with main content area', async ({ page }) => {
-    await page.goto('/about')
-
-    await expect(page.getByRole('main')).toBeVisible()
-  })
-})
-
 test.describe('Theme Toggle', () => {
   test('should toggle between light and dark themes', async ({ page }) => {
     await page.goto('/chat')
