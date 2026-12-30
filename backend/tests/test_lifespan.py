@@ -295,7 +295,7 @@ async def test_a_refused_start_deleted_nothing_and_kept_the_old_token(rig, refus
     for name, rows in kept.items():
         await rig.mongo.stored(name).raw_collection.insert_many(rows)
     names = [*kept, "sessions", "rooms", "room_user_messages", "orchestrator_runs"]
-    before = {name: list(rig.mongo.rows(name)) for name in names}
+    before = {name: rig.mongo.rows(name) for name in names}
     assert all(before.values())
 
     with pytest.raises(RuntimeError, match=message):

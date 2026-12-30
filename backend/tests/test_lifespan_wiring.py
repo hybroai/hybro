@@ -45,10 +45,12 @@ async def test_the_orchestrators_token_is_known_only_to_its_client(rig, caplog):
     await rig.start()
     token = orchestrator_parts(rig).client._token  # noqa: SLF001
     client = await rig.state.client_registry.resolve(token)
+    # Before the stop, which clears some of them.
+    held = list(map(str, vars(rig.state).values()))
     await rig.stop()
 
     assert client.client_id == MANAGED_CLIENT_ID
-    assert token not in map(str, vars(rig.state).values())
+    assert token not in held
     assert token not in str({n: rig.mongo.rows(n) for n in rig.mongo.collections})
     logged = [vars(record) for record in caplog.records]
     assert "chat_orchestrator_ready" in str(logged)

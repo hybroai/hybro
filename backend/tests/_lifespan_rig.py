@@ -22,6 +22,7 @@ import inspect
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
@@ -128,9 +129,10 @@ class LifespanMongo(FakeMongo):
         return super().collection(name)
 
     def rows(self, name: str) -> list[dict[str, Any]]:
-        """The stored rows, also after ``close``."""
+        """A copy of the stored rows, which an update changes in place; also after
+        ``close``."""
         stored = self.collections.get(name)
-        return stored.rows if stored is not None else []
+        return deepcopy(stored.rows) if stored is not None else []
 
 
 class _Collection:
