@@ -14,11 +14,6 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/api/room', () => ({
   createNewRoom: vi.fn(),
-  suggestAgents: vi.fn(),
-}))
-
-vi.mock('@/lib/api/agent', () => ({
-  getAllAgents: vi.fn(),
 }))
 
 vi.mock('sonner', () => ({
@@ -61,15 +56,15 @@ describe('useChatRoomCreation — Supervisor Toggle', () => {
     const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
     await act(async () => {
-      await result.current.createRoomWithMessage('Hello', {
+      await result.current.createAndNavigate('Hello', {
+        dispatch: { message_target_mode: 'all_agents' },
         selectedAgents: [mockAgent],
         useSupervisor: true,
-        roomName: 'Supervisor Room',
       })
     })
 
     expect(mockCreateNewRoom).toHaveBeenCalledWith(
-      'Supervisor Room',
+      'Hello',
       'Test User',
       defaultProps.getToken,
       expect.objectContaining({
@@ -92,7 +87,8 @@ describe('useChatRoomCreation — Supervisor Toggle', () => {
     const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
     await act(async () => {
-      await result.current.createRoomWithMessage('Hello', {
+      await result.current.createAndNavigate('Hello', {
+        dispatch: { message_target_mode: 'all_agents' },
         useSupervisor: false,
       })
     })
@@ -110,7 +106,8 @@ describe('useChatRoomCreation — Supervisor Toggle', () => {
     const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
     await act(async () => {
-      await result.current.createRoomWithMessage('Hello', {
+      await result.current.createAndNavigate('Hello', {
+        dispatch: { message_target_mode: 'all_agents' },
       })
     })
 
@@ -128,7 +125,8 @@ describe('useChatRoomCreation — Supervisor Toggle', () => {
     const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
     await act(async () => {
-      await result.current.createRoomWithMessage('Hello', {
+      await result.current.createAndNavigate('Hello', {
+        dispatch: { message_target_mode: 'all_agents' },
         selectedAgents: [mockAgent],
         useSupervisor: true,
       })
@@ -151,6 +149,7 @@ describe('useChatRoomCreation — Supervisor Toggle', () => {
 
     await act(async () => {
       await result.current.createAndNavigate('Navigate test', {
+        dispatch: { message_target_mode: 'all_agents' },
         useSupervisor: true,
       })
     })
@@ -158,24 +157,5 @@ describe('useChatRoomCreation — Supervisor Toggle', () => {
     const extendInfoArg = mockCreateNewRoom.mock.calls[0][3]
     expect(extendInfoArg).toHaveProperty('use_supervisor', true)
     expect(mockPush).toHaveBeenCalledWith('/room/room-sv-5')
-  })
-
-  it('should pass use_supervisor through createWithAgentsAndNavigate', async () => {
-    mockCreateNewRoom.mockResolvedValue({
-      success: true,
-      room: { conversation_id: 'room-sv-6' },
-    })
-
-    const { result } = renderHook(() => useChatRoomCreation(defaultProps))
-
-    await act(async () => {
-      await result.current.createWithAgentsAndNavigate('With agents', [mockAgent], {
-        useSupervisor: true,
-      })
-    })
-
-    const extendInfoArg = mockCreateNewRoom.mock.calls[0][3]
-    expect(extendInfoArg).toHaveProperty('use_supervisor', true)
-    expect(mockPush).toHaveBeenCalledWith('/room/room-sv-6')
   })
 })

@@ -38,19 +38,11 @@ export function useProcessingRestore(
     if (lifecycle.isProcessingResolved()) return
 
     const activeRuns = room.active_runs ?? []
-    const activeRunTriggerMessageIds = activeRuns
-      .map(run => run.trigger_message_id)
-      .filter((id): id is string => typeof id === 'string' && id.length > 0)
     const activeRun = activeRuns[0]
     const activeRunTriggerMessageId = activeRun?.trigger_message_id ?? null
     const lifecycleMessageId = activeRunTriggerMessageId
     const hasActiveLifecycle = activeRuns.length > 0
     const cancellationPending = activeRun?.state === 'canceling'
-
-    useRoomUiStore.getState().setActiveRunTriggerMessageIds(
-      conversationId,
-      activeRunTriggerMessageIds,
-    )
 
     const finishStaleActiveRunIfTerminal = async () => {
       if (!lifecycleMessageId) return

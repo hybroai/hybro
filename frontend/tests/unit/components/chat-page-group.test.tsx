@@ -53,8 +53,8 @@ async function pick(name: string) {
 
 describe('a chat that could not start', () => {
   it.each([
-    ['the agent', 'Billing Agent', { selectedAgents: [BILLING], targetGroup: undefined }],
-    ['the group', 'Travel', { selectedAgents: undefined, targetGroup: 'g2' }],
+    ['the agent', 'Billing Agent', { selectedAgents: [BILLING], dispatch: { message_target_mode: 'room_default' } }],
+    ['the group', 'Travel', { selectedAgents: undefined, dispatch: { message_target_mode: 'saved_group', target_group_id: 'g2' } }],
   ])('keeps the page with the text, the attachment and %s, and sends them again', async (kind, name, target) => {
     serveGroups()
     const revoke = vi.fn()
@@ -92,12 +92,12 @@ describe('a chat with a group', () => {
     render(<ChatPage />)
     await waitFor(() => expect(picker()).toHaveTextContent('Finance'))
     expect(useRoomUiStore.getState().pendingChatHandoff).toBeNull()
-    expect(await send()).toMatchObject({ targetGroup: 'g 1', selectedAgents: undefined, dispatch: { message_target_mode: 'saved_group', target_group_id: 'g 1' } })
+    expect(await send()).toMatchObject({ selectedAgents: undefined, dispatch: { message_target_mode: 'saved_group', target_group_id: 'g 1' } })
     await pick('All agents')
     expect(picker()).toHaveTextContent('All agents')
     await pick('Finance')
     expect(picker()).toHaveTextContent('Finance')
-    expect(await send()).toMatchObject({ targetGroup: 'g 1' })
+    expect(await send()).toMatchObject({ dispatch: { message_target_mode: 'saved_group', target_group_id: 'g 1' } })
   })
 
   it('goes to all agents when the group is gone', async () => {
@@ -121,7 +121,7 @@ describe('a chat with a group', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(picker()).toHaveTextContent('Money')
     expect(picker()).toHaveFocus()
-    expect(await send()).toMatchObject({ targetGroup: 'new', selectedAgents: undefined })
+    expect(await send()).toMatchObject({ dispatch: { message_target_mode: 'saved_group', target_group_id: 'new' }, selectedAgents: undefined })
   })
 
   it('finds a group whose answer got lost', async () => {

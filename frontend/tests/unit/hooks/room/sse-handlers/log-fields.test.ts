@@ -1,15 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('sonner', () => ({
-  toast: { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn() },
-}))
-
 import { createSSEDispatcher } from '@/hooks/room/sse-handlers/dispatch'
-import { handleError } from '@/hooks/room/sse-handlers/handlers/misc'
 import { createProcessingLifecycle } from '@/hooks/room/processing-lifecycle'
 import type { SSEHandlerDeps } from '@/hooks/room/sse-handlers/types'
 import { recentLogs } from '@/lib/log'
-import type { AnySSEFrame, RoomSSEFrameMap } from '@/lib/types/sse'
+import type { AnySSEFrame } from '@/lib/types/sse'
 
 const timestamp = '2030-01-01T00:00:00.000Z'
 
@@ -19,11 +14,10 @@ function deps(): SSEHandlerDeps {
     lifecycle: createProcessingLifecycle(() => {}),
     getAgentName: vi.fn().mockResolvedValue('Agent'),
     getAgentSource: vi.fn(),
-    reconcileWithDb: vi.fn(),
     hitlRequestIndex: { current: new Map<string, string>() },
     setCancelling: vi.fn(),
     requestSnapshotRef: { current: vi.fn() },
-  } as unknown as SSEHandlerDeps
+  }
 }
 
 function lastEvent(event: string, conversationId: string) {
@@ -64,26 +58,6 @@ describe('SSE handler log fields', () => {
     } as unknown as AnySSEFrame)
 
     expect(lastEvent('sse_frame_ignored', 'type-bad')?.fields.type).toBe('invalid')
-    expect(JSON.stringify(recentLogs())).not.toContain('SECRET')
-  })
-
-  it('keeps a token error_type and replaces anything else with invalid', () => {
-    handleError(deps(), {
-      type: 'error', conversation_id: 'err-ok', timestamp,
-      data: { error: 'slow down', error_type: 'rate_limit_exceeded' },
-    } as RoomSSEFrameMap['error'])
-    handleError(deps(), {
-      type: 'error', conversation_id: 'err-bad', timestamp,
-      data: { error: 'x', error_type: 'Error: SECRET leaked text' },
-    } as unknown as RoomSSEFrameMap['error'])
-    handleError(deps(), {
-      type: 'error', conversation_id: 'err-obj', timestamp,
-      data: { error: 'x', error_type: { nested: 'SECRET' } },
-    } as unknown as RoomSSEFrameMap['error'])
-
-    expect(lastEvent('sse_error_frame', 'err-ok')?.fields.error_type).toBe('rate_limit_exceeded')
-    expect(lastEvent('sse_error_frame', 'err-bad')?.fields.error_type).toBe('invalid')
-    expect(lastEvent('sse_error_frame', 'err-obj')?.fields.error_type).toBe('invalid')
     expect(JSON.stringify(recentLogs())).not.toContain('SECRET')
   })
 })

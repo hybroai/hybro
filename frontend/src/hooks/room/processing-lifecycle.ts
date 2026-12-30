@@ -1,5 +1,4 @@
 export interface ProcessingLifecycle {
-  setProcessing(active: boolean): void
   startProcessing(messageId?: string | null, clientRequestId?: string | null): void
   stopProcessing(options?: { clearMessageId?: boolean; clearSendGuard?: boolean }): void
   setPendingRunEventAck(clientRequestId: string | null): void
@@ -21,9 +20,6 @@ export interface ProcessingLifecycle {
   disarmCancelTimeout(): void
   hasCancelTimedOut(): boolean
   setCancelTimedOut(v: boolean): void
-  markSseDisconnection(): void
-  clearSseDisconnection(): void
-  hadSseDisconnection(): boolean
   reset(): void
   dispose(): void
   revive(): void
@@ -41,17 +37,8 @@ export function createProcessingLifecycle(
   let pendingRunEventAckClientRequestId: string | null = null
   let cancelTimeout: ReturnType<typeof setTimeout> | null = null
   let cancelTimedOut = false
-  let sseHadDisconnection = false
 
   return {
-    setProcessing(active: boolean) {
-      if (disposed) return
-      setZustandProcessing(active)
-      if (!active) {
-        isProcessingGuard = false
-      }
-    },
-
     startProcessing(messageId, clientRequestId) {
       if (disposed) return
       if (messageId !== undefined) {
@@ -178,21 +165,6 @@ export function createProcessingLifecycle(
       cancelTimedOut = v
     },
 
-    markSseDisconnection() {
-      if (disposed) return
-      sseHadDisconnection = true
-    },
-
-    clearSseDisconnection() {
-      if (disposed) return
-      sseHadDisconnection = false
-    },
-
-    hadSseDisconnection() {
-      if (disposed) return false
-      return sseHadDisconnection
-    },
-
     reset() {
       if (disposed) return
       setZustandProcessing(false)
@@ -203,7 +175,6 @@ export function createProcessingLifecycle(
       isProcessingGuard = false
       pendingRunEventAckClientRequestId = null
       cancelTimedOut = false
-      sseHadDisconnection = false
       if (cancelTimeout) {
         clearTimeout(cancelTimeout)
         cancelTimeout = null

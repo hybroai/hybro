@@ -11,11 +11,10 @@ import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useMessageStore } from '@/stores/message-store'
 import { useRoomUiStore } from '@/stores/room-ui-store'
-import type { SSEMessage } from '@/lib/types/sse'
 
 vi.mock('@/hooks/useRoomSSE', () => ({
-  useRoomSSE: vi.fn((opts: { onMessage?: (msg: SSEMessage) => void }) => {
-    return { connected: true, connecting: false, error: null }
+  useRoomSSE: vi.fn(() => {
+    return { connected: true, paused: false, reconnectWithSnapshot: vi.fn() }
   }),
 }))
 
@@ -98,11 +97,7 @@ describe('useRoomWebhook consumer contract', () => {
       'sendUserMessage',
       'sending',
       'sseConnected',
-      'sseConnecting',
-      'sseEnabled',
-      'sseError',
       'supervisorMode',
-      'toggleSSE',
     ])
   })
 
@@ -126,7 +121,6 @@ describe('useRoomWebhook consumer contract', () => {
       'sendUserMessage',
       'cancelProcessing',
       'refreshMessages',
-      'toggleSSE',
     ] as const
 
     for (const key of functionKeys) {
@@ -154,18 +148,12 @@ describe('useRoomWebhook consumer contract', () => {
     expect(typeof result.current.sending).toBe('boolean')
     expect(typeof result.current.processing).toBe('boolean')
     expect(typeof result.current.cancelling).toBe('boolean')
-    expect(typeof result.current.sseEnabled).toBe('boolean')
     expect(typeof result.current.supervisorMode).toBe('boolean')
 
     // Loading can be boolean
     expect(typeof result.current.loading).toBe('boolean')
 
-    // SSE state
     expect(typeof result.current.sseConnected).toBe('boolean')
-    expect(typeof result.current.sseConnecting).toBe('boolean')
-
-    // sseError is string | null, not a boolean
-    expect(result.current.sseError === null || typeof result.current.sseError === 'string').toBe(true)
 
     // Room should be an object (loaded)
     expect(result.current.room).toBeTruthy()

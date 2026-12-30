@@ -4,12 +4,12 @@ import { PROCESSING_STATUS, isProcessingDone, TASK_STATE } from '@/lib/types/sse
 import { useMessageStore } from '@/stores/message-store'
 import type { MessageEntity } from '@/stores/message-store/types'
 import { useRoomUiStore } from '@/stores/room-ui-store'
+import { useStreamingStore } from '@/stores/streaming-store'
 import {
   findProcessingStatusUserEntity,
   processingDetailsToLogMessage,
 } from '../../processing-status-log'
 import { resolveUserMessageId } from '../client-request'
-import { applyRoomCommands } from '../apply-commands'
 import type { SSEHandlerDeps } from '../types'
 import { log } from '@/lib/log'
 
@@ -222,9 +222,7 @@ export function handleProcessingStatus(
 
     const turnClientRequestId = clientReqId ?? sseMessage.data.client_request_id
     if (turnClientRequestId) {
-      applyRoomCommands([
-        { type: 'stream_clear_client_request', clientRequestId: turnClientRequestId },
-      ])
+      useStreamingStore.getState().clearByClientRequestId(turnClientRequestId)
     }
 
     if (sseMessage.data.message_id === lifecycleMessageId) {

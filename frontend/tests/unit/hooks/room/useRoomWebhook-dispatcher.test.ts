@@ -14,7 +14,6 @@ import { getAllAgents } from '@/lib/api/agent'
 import { SendMessage } from '@/lib/api/room'
 import { createSSEDispatcher } from '@/hooks/room/sse-handlers/dispatch'
 import { createProcessingLifecycle } from '@/hooks/room/processing-lifecycle'
-import type { SSEHandlerDeps } from '@/hooks/room/sse-handlers/types'
 import type { AnySSEFrame } from '@/lib/types/sse'
 
 const onMessageCalls: Array<((frame: AnySSEFrame) => void | Promise<void>) | undefined> = []
@@ -22,7 +21,7 @@ const onMessageCalls: Array<((frame: AnySSEFrame) => void | Promise<void>) | und
 vi.mock('@/hooks/useRoomSSE', () => ({
   useRoomSSE: vi.fn((opts: { onMessage?: (frame: AnySSEFrame) => void | Promise<void> }) => {
     onMessageCalls.push(opts.onMessage)
-    return { connected: true, connecting: false, error: null, reconnectWithSnapshot: vi.fn() }
+    return { connected: true, paused: false, reconnectWithSnapshot: vi.fn() }
   }),
 }))
 
@@ -57,6 +56,17 @@ const timestamp = '2030-01-01T00:00:00.000Z'
 
 function frame(type: string, data: Record<string, unknown>): AnySSEFrame {
   return { type, conversation_id: 'room-1', timestamp, data } as unknown as AnySSEFrame
+}
+
+// The page shows one toast for each failed turn, in the order it handles them.
+function failed(roomSeq: number, message: string): AnySSEFrame {
+  return frame('processing_status', {
+    room_seq: roomSeq,
+    message_id: `user-${message}`,
+    client_request_id: `request-${message}`,
+    status: 'failed',
+    details: { message },
+  })
 }
 
 function snapshot(roomSeq: number): AnySSEFrame {
@@ -142,14 +152,17 @@ describe('useRoomWebhook stream dispatcher', () => {
 
     await act(async () => {
       // Already covered by the snapshot: discarded.
-      await handler!(frame('error', { room_seq: 5, error: 'stale' }))
+      await handler!(failed(5, 'stale'))
       // Out of order: held in the reorder window until 6 arrives.
-      await handler!(frame('error', { room_seq: 7, error: 'seven' }))
+      await handler!(failed(7, 'seven'))
       expect(toast.error).not.toHaveBeenCalled()
-      await handler!(frame('error', { room_seq: 6, error: 'six' }))
+      await handler!(failed(6, 'six'))
     })
 
-    expect(vi.mocked(toast.error).mock.calls.map((call) => call[0])).toEqual(['six', 'seven'])
+    expect(vi.mocked(toast.error).mock.calls.map((call) => call[0])).toEqual([
+      'Processing failed: six',
+      'Processing failed: seven',
+    ])
   })
 
   // Strict Mode runs each effect's cleanup once after mount. That cleanup must
@@ -225,11 +238,10 @@ describe('createSSEDispatcher dispose', () => {
       lifecycle: createProcessingLifecycle(() => {}),
       getAgentName: vi.fn().mockResolvedValue('Agent'),
       getAgentSource: vi.fn(),
-      reconcileWithDb: vi.fn(),
       hitlRequestIndex: { current: new Map<string, string>() },
       setCancelling: vi.fn(),
       requestSnapshotRef: { current: requestSnapshot },
-    } as unknown as SSEHandlerDeps)
+    })
   }
 
   it('ignores a frame that arrives after dispose', async () => {
@@ -242,8 +254,8 @@ describe('createSSEDispatcher dispose', () => {
     await dispatch(snapshot(1))
     dispatch.dispose()
     // Out of order: a live reducer would hold it and request a snapshot.
-    await dispatch(frame('error', { room_seq: 3, error: 'late' }))
-    await dispatch(frame('error', { room_seq: 2, error: 'late-in-order' }))
+    await dispatch(failed(3, 'late'))
+    await dispatch(failed(2, 'late-in-order'))
     await vi.advanceTimersByTimeAsync(1000)
 
     expect(requestSnapshot).not.toHaveBeenCalled()

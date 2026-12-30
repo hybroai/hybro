@@ -8,9 +8,6 @@ import { log, requestHeaders } from '../log'
 
 const API_BASE_URL = getApiUrl('sse')
 
-// Re-export parsed frame type for convenience
-export type { AnySSEFrame as SSEMessage }
-
 export type SSECloseReason = 'manual' | 'permanent-failure'
 
 export interface SSEConnectionOptions {

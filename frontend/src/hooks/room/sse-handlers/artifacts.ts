@@ -1,13 +1,8 @@
-import type { ArtifactPart, ArtifactData, MessageEntity } from '@/stores/message-store/types'
-import {
-  artifactPartIdentities,
-  artifactPartIdentity,
-  deduplicateArtifactsByPart,
-} from '@/lib/artifacts/artifact-identity'
-import { mergeArtifacts } from '@/stores/message-store/upsert'
+import type { ArtifactPart, ArtifactData } from '@/stores/message-store/types'
+import { deduplicateArtifactsByPart } from '@/lib/artifacts/artifact-identity'
 
-/** Non-text parts from task_update / agent_response payloads. */
-export function isRenderableArtifactPart(part: ArtifactPart): boolean {
+/** Non-text parts from an agent_response payload. */
+function isRenderableArtifactPart(part: ArtifactPart): boolean {
   if (part.kind === 'file') return !!(part.file?.fileId || part.file?.uri)
   if (part.kind === 'data') return !!part.data && Object.keys(part.data).length > 0
   return false
@@ -67,33 +62,6 @@ function syntheticArtifactId(
   }
 }
 
-export function partsToArtifacts(
-  rawParts: Record<string, unknown>[] | undefined,
-  messageId: string,
-  existing: MessageEntity | undefined,
-): ArtifactData[] | undefined {
-  if (!rawParts || rawParts.length === 0) return existing?.artifacts
-  const nonTextParts = rawParts
-    .map(artifactPartFromRaw)
-    .filter((part): part is ArtifactPart => part !== undefined)
-    .filter((part) => part.kind !== 'text' && isRenderableArtifactPart(part))
-  if (nonTextParts.length === 0) return existing?.artifacts
-  const existingPartIds = artifactPartIdentities(existing?.artifacts)
-  const uniqueParts = nonTextParts.filter(
-    part => !existingPartIds.has(artifactPartIdentity(part)),
-  )
-  if (uniqueParts.length === 0) return existing?.artifacts
-  const inline: ArtifactData = {
-    artifactId: syntheticArtifactId(messageId, existing?.artifacts),
-    name: 'Response files',
-    parts: uniqueParts,
-    isSynthetic: true,
-  }
-  return deduplicateArtifactsByPart(
-    mergeArtifacts(existing?.artifacts, inline, false),
-  )
-}
-
 export function partsToReplacementArtifacts(
   rawParts: Record<string, unknown>[] | undefined,
   messageId: string,
@@ -117,27 +85,4 @@ export function partsToReplacementArtifacts(
       isSynthetic: true,
     },
   ]) ?? []
-}
-
-export function sseArtifactDataFromPayload(
-  artifact: Record<string, unknown>,
-  isAppend: boolean,
-  lastChunk: boolean | undefined,
-): ArtifactData {
-  const rawParts = Array.isArray(artifact.parts)
-    ? (artifact.parts as Record<string, unknown>[])
-    : []
-
-  const normalized: ArtifactData = {
-    artifactId: (artifact.artifact_id || artifact.artifactId) as string,
-    name: artifact.name as string | undefined,
-    parts: rawParts
-      .map(artifactPartFromRaw)
-      .filter((part): part is ArtifactPart => part !== undefined),
-    isStreaming: isAppend ? !lastChunk : false,
-  }
-  return deduplicateArtifactsByPart([normalized])?.[0] ?? {
-    ...normalized,
-    parts: [],
-  }
 }

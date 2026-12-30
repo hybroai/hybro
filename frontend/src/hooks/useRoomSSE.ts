@@ -6,10 +6,8 @@ import { log } from '@/lib/log'
 
 interface UseRoomSSEOptions {
   conversationId: string
-  enabled?: boolean
   getToken?: () => Promise<string | null>
   onMessage?: (message: AnySSEFrame) => void | Promise<void>
-  onConnectionChange?: (connected: boolean) => void
 }
 
 const RESURRECT_DELAY_MS = 45_000
@@ -41,22 +39,18 @@ function useHiddenTabPause(): boolean {
   return paused
 }
 
-export function useRoomSSE({ conversationId, enabled: wanted = true, getToken, onMessage, onConnectionChange }: UseRoomSSEOptions) {
+export function useRoomSSE({ conversationId, getToken, onMessage }: UseRoomSSEOptions) {
   // Over HTTP/1.1 a browser opens six connections to one site, so hidden chat
   // tabs give theirs up. Every connect starts with a snapshot, which holds what
   // the tab missed.
   const paused = useHiddenTabPause()
-  const enabled = wanted && !paused
   const [connected, setConnected] = useState(false)
-  const [connecting, setConnecting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const connectionRef = useRef<SSEConnection | null>(null)
   const resurrectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // ?snapshot=1 forced on the next connect (gap recovery, plan §4 rule 3).
   const snapshotRef = useRef(false)
   
   const onMessageRef = useRef(onMessage)
-  const onConnectionChangeRef = useRef(onConnectionChange)
   const getTokenRef = useRef(getToken)
   
   useEffect(() => {
@@ -64,20 +58,11 @@ export function useRoomSSE({ conversationId, enabled: wanted = true, getToken, o
   }, [onMessage])
   
   useEffect(() => {
-    onConnectionChangeRef.current = onConnectionChange
-  }, [onConnectionChange])
-  
-  useEffect(() => {
     getTokenRef.current = getToken
   }, [getToken])
 
   const handleMessage = useCallback((message: AnySSEFrame) => {
     return onMessageRef.current?.(message)
-  }, [])
-
-  const handleConnectionChange = useCallback((isConnected: boolean) => {
-    setConnected(isConnected)
-    onConnectionChangeRef.current?.(isConnected)
   }, [])
 
   const clearResurrectTimer = useCallback(() => {
@@ -88,16 +73,13 @@ export function useRoomSSE({ conversationId, enabled: wanted = true, getToken, o
   }, [])
 
   const connect = useCallback(async () => {
-    if (!enabled || !conversationId || connectionRef.current?.isConnected()) {
+    if (paused || !conversationId || connectionRef.current?.isConnected()) {
       return
     }
 
     clearResurrectTimer()
 
     try {
-      setConnecting(true)
-      setError(null)
-
       if (connectionRef.current) {
         connectionRef.current.disconnect()
       }
@@ -109,23 +91,19 @@ export function useRoomSSE({ conversationId, enabled: wanted = true, getToken, o
         snapshot: snapshotRef.current,
         onOpen: () => {
           clearResurrectTimer()
-          handleConnectionChange(true)
-          setConnecting(false)
+          setConnected(true)
         },
         onError: () => {
-          setError('Connection error')
-          handleConnectionChange(false)
-          setConnecting(false)
+          setConnected(false)
         },
         onClose: (reason: SSECloseReason) => {
-          handleConnectionChange(false)
-          setConnecting(false)
+          setConnected(false)
 
           if (reason === 'permanent-failure') {
             connectionRef.current = null
             clearResurrectTimer()
             resurrectTimerRef.current = setTimeout(() => {
-              // Re-read enabled/conversationId from the closure at timer-fire time.
+              // Re-read paused/conversationId from the closure at timer-fire time.
               // connect() has its own guards, so stale calls are harmless.
               connectRef.current()
             }, RESURRECT_DELAY_MS)
@@ -138,11 +116,9 @@ export function useRoomSSE({ conversationId, enabled: wanted = true, getToken, o
       // Any rejected connect (token, network, HTTP); SSEConnection logs the
       // HTTP status itself as sse_connect_failed.
       log.error('room_sse_connect_failed', { conversation_id: conversationId, error })
-      setError(error instanceof Error ? error.message : 'Connection failed')
-      setConnecting(false)
-      handleConnectionChange(false)
+      setConnected(false)
     }
-  }, [conversationId, enabled, handleMessage, handleConnectionChange, clearResurrectTimer])
+  }, [conversationId, paused, handleMessage, clearResurrectTimer])
 
   // Stable ref to `connect` so the resurrect timer can call the latest version
   const connectRef = useRef(connect)
@@ -156,10 +132,8 @@ export function useRoomSSE({ conversationId, enabled: wanted = true, getToken, o
       connectionRef.current.disconnect()
       connectionRef.current = null
     }
-    handleConnectionChange(false)
-    setConnecting(false)
-    setError(null)
-  }, [handleConnectionChange, clearResurrectTimer])
+    setConnected(false)
+  }, [clearResurrectTimer])
 
   // Gap-recovery surface (plan §4 rule 3): close the stream and reconnect
   // to the same endpoint with ?snapshot=1 for a fresh fold.
@@ -170,7 +144,7 @@ export function useRoomSSE({ conversationId, enabled: wanted = true, getToken, o
   }, [disconnect])
 
   useEffect(() => {
-    if (enabled && conversationId) {
+    if (!paused && conversationId) {
       if (connectionRef.current) {
         connectionRef.current.disconnect()
         connectionRef.current = null
@@ -188,16 +162,7 @@ export function useRoomSSE({ conversationId, enabled: wanted = true, getToken, o
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId, enabled])
+  }, [conversationId, paused])
 
-  return {
-    connected,
-    connecting,
-    paused,
-    error,
-    connect,
-    disconnect,
-    reconnectWithSnapshot,
-    isConnected: () => connectionRef.current?.isConnected() ?? false
-  }
+  return { connected, paused, reconnectWithSnapshot }
 }

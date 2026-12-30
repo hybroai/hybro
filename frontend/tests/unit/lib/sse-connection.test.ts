@@ -111,7 +111,7 @@ describe('SSEConnection', () => {
       const { instance } = await connectAndOpen({ onMessage })
 
       const testMessage = {
-        type: 'task_update',
+        type: 'processing_status',
         conversation_id: 'test-room',
         timestamp: new Date().toISOString(),
         data: { message_id: 'msg-1', status: 'completed' },
@@ -171,7 +171,7 @@ describe('SSEConnection', () => {
       const { instance } = await connectAndOpen({ onMessage: onMessage as never })
 
       const base = {
-        type: 'task_update', conversation_id: 'test-room', timestamp: new Date().toISOString(),
+        type: 'processing_status', conversation_id: 'test-room', timestamp: new Date().toISOString(),
       }
       const first = { ...base, data: { message_id: 'first', status: 'working' } }
       const second = { ...base, data: { message_id: 'second', status: 'completed' } }

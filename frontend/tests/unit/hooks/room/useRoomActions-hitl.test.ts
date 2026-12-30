@@ -68,7 +68,7 @@ function renderActions(
     setCancelling,
     hook: renderHook(() => useRoomActions(
       'room-1', async () => null, lifecycle as never,
-      hitlRequestIndex, reconcile, setCancelling, true, vi.fn(),
+      hitlRequestIndex, reconcile, setCancelling,
       async () => 'Agent', () => 'local', requestSnapshot,
     )),
     requestSnapshot,
@@ -269,7 +269,7 @@ describe('useRoomActions Reject on a live card', () => {
       conversationId: 'room-1', lifecycle: createProcessingLifecycle(vi.fn()),
       hitlRequestIndex: { current: new Map<string, string>() }, setCancelling: vi.fn(),
       getAgentName: async () => 'Agent', getAgentSource: () => 'local',
-      reconcileWithDb: vi.fn(), requestSnapshotRef: { current: requestSnapshot },
+      requestSnapshotRef: { current: requestSnapshot },
     })
     const frame = async (type: string, data: Record<string, unknown>) => {
       await dispatch({ type, conversation_id: 'room-1', timestamp, data } as AnySSEFrame)
@@ -318,7 +318,7 @@ async function setupDeferredAck(canonical = true) {
   const dispatch = createSSEDispatcher({
     conversationId: 'room-1', lifecycle, hitlRequestIndex, setCancelling,
     getAgentName: async () => 'Agent', getAgentSource: () => 'local',
-    reconcileWithDb: vi.fn(), requestSnapshotRef: { current: requestSnapshot },
+    requestSnapshotRef: { current: requestSnapshot },
   })
   let seq = 0
   const frame = async (type: string, data: Record<string, unknown>) => {
@@ -378,7 +378,7 @@ async function setupDeferredAck(canonical = true) {
   const response = new Promise<HitlRespondResponse>(resolve => { resolveAck = resolve })
   mocks.submit.mockReturnValue(response)
   const hook = renderHook(() => useRoomActions(
-    'room-1', async () => null, lifecycle, hitlRequestIndex, vi.fn(), setCancelling, true, vi.fn(),
+    'room-1', async () => null, lifecycle, hitlRequestIndex, vi.fn(), setCancelling,
   ))
   const submission = hook.result.current.respondToHitlBatch(
     'interaction-1', [{ requestId: 'request-1', answer: 'A' }], 'client-1',

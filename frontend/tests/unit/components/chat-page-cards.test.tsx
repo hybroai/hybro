@@ -38,11 +38,6 @@ vi.mock("@/hooks/useChatRoomCreation", () => ({
   useChatRoomCreation: () => ({
     creating: false,
     createAndNavigate: mockCreateAndNavigate,
-    loadDefaultAgents: vi.fn(),
-    getAgentSuggestions: vi.fn(),
-    createRoomWithMessage: vi.fn(),
-    createWithAgentsAndNavigate: vi.fn(),
-    defaultAgents: [],
   }),
 }))
 
@@ -303,6 +298,7 @@ describe("Chat page — Use Case Cards integration", () => {
         ...gmState,
         selectedGroup: team.group_id,
         selectedGroupName: team.name,
+        resolvedTargetMode: { message_target_mode: 'saved_group', target_group_id: team.group_id },
       }
     })
     gmState = { ...gmState, handleGroupCreated }
@@ -332,7 +328,7 @@ describe("Chat page — Use Case Cards integration", () => {
         'Plan my trip',
         expect.objectContaining({
           selectedAgents: undefined,
-          targetGroup: 'travel-team',
+          dispatch: { message_target_mode: 'saved_group', target_group_id: 'travel-team' },
         }),
       )
     })

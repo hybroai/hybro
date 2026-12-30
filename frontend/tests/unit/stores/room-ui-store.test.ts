@@ -14,9 +14,6 @@ describe('RoomUiStore', () => {
       expect(f.sending).toBe(false)
       expect(f.processing).toBe(false)
       expect(f.cancelling).toBe(false)
-      expect(f.sseEnabled).toBe(true)
-      expect(f.sseConnected).toBe(false)
-      expect(f.sseError).toBeNull()
     })
 
     it('should update sending flag', () => {
@@ -34,17 +31,6 @@ describe('RoomUiStore', () => {
     it('should update cancelling flag', () => {
       useRoomUiStore.getState().setCancelling('room-1', true)
       expect(flags().cancelling).toBe(true)
-    })
-
-    it('should update SSE flags', () => {
-      useRoomUiStore.getState().setSseEnabled('room-1', false)
-      expect(flags().sseEnabled).toBe(false)
-
-      useRoomUiStore.getState().setSseConnected('room-1', true)
-      expect(flags().sseConnected).toBe(true)
-
-      useRoomUiStore.getState().setSseError('room-1', 'Connection failed')
-      expect(flags().sseError).toBe('Connection failed')
     })
   })
 
@@ -79,9 +65,6 @@ describe('RoomUiStore', () => {
       store.setSending('room-1', true)
       store.setProcessing('room-1', true)
       store.setCancelling('room-1', true)
-      store.setSseEnabled('room-1', false)
-      store.setSseConnected('room-1', true)
-      store.setSseError('room-1', 'error')
       store.setPendingRoomData('room-1', { initialMessage: 'hi' })
 
       store.resetAll()
@@ -90,9 +73,6 @@ describe('RoomUiStore', () => {
       expect(f.sending).toBe(false)
       expect(f.processing).toBe(false)
       expect(f.cancelling).toBe(false)
-      expect(f.sseEnabled).toBe(true)
-      expect(f.sseConnected).toBe(false)
-      expect(f.sseError).toBeNull()
       expect(useRoomUiStore.getState().pendingRoomData).toEqual({})
       expect(useRoomUiStore.getState().rooms).toEqual({})
     })

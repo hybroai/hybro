@@ -9,11 +9,8 @@ function entity(overrides: Partial<MessageEntity> & Pick<MessageEntity, 'id' | '
     senderName: overrides.messageType === 'user' ? 'You' : 'Agent',
     timestamp: '2030-01-01T00:00:00.000Z',
     source: 'db',
-    sourceVersion: 1,
-    displayType: overrides.messageType === 'user' ? 'user-bubble' : 'agent-bubble',
     isEphemeral: false,
     createdAt: 0,
-    updatedAt: 0,
     ...overrides,
   }
 }

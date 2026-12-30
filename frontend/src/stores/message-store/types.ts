@@ -33,12 +33,6 @@ export interface ArtifactData {
 export type MessageSource = 'db' | 'sse' | 'optimistic'
 
 /**
- * Display type — resolved once at write time.
- * Determines which React component renders this message.
- */
-export type DisplayType = 'user-bubble' | 'agent-bubble'
-
-/**
  * The normalized entity stored in the message store.
  * Carries provenance metadata for conflict resolution.
  */
@@ -95,11 +89,8 @@ export interface MessageEntity {
 
   // ── Provenance & conflict resolution ──────────────────────
   source: MessageSource
-  sourceVersion: number
-  displayType: DisplayType
   isEphemeral: boolean
   createdAt: number
-  updatedAt: number
 
   // ── Multimodal artifacts ──────────────────────────────────
   artifacts?: ArtifactData[]

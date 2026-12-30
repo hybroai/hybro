@@ -12,7 +12,7 @@ function canonicalJson(value: unknown): string {
 }
 
 /** Stable payload identity used to reconcile canonical and synthetic SSE artifacts. */
-export function artifactPartIdentity(part: ArtifactPart): string {
+function artifactPartIdentity(part: ArtifactPart): string {
   if (part.kind === 'file') {
     if (part.file?.fileId) return `file-id:${part.file.fileId}`
     if (part.file?.sha256) return `sha256:${part.file.sha256}`
@@ -20,14 +20,6 @@ export function artifactPartIdentity(part: ArtifactPart): string {
   }
   if (part.kind === 'data') return `data:${canonicalJson(part.data ?? null)}`
   return `text:${part.text ?? ''}`
-}
-
-export function artifactPartIdentities(
-  artifacts: ArtifactData[] | undefined,
-): Set<string> {
-  return new Set(
-    artifacts?.flatMap(artifact => artifact.parts.map(artifactPartIdentity)) ?? [],
-  )
 }
 
 function deduplicateParts(parts: ArtifactPart[]): ArtifactPart[] {

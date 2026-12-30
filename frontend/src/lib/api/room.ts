@@ -222,31 +222,3 @@ export async function SendMessage(params: SendMessageParams): Promise<RoomCenter
     throw error
   }
 }
-
-// Agent suggestion response type
-export interface SuggestAgentsResponse {
-  success: boolean
-  routing_strategy?: "single" | "parallel" | "sequential"
-  reasoning?: string
-  needs_debate?: boolean
-  suggested_agents?: Array<{
-    agent_id: string
-    name: string
-    reason: string
-  }>
-  error?: string
-  status_code?: number
-}
-
-// Suggest agents for a message (preview for "All Agents" group)
-export async function suggestAgents(
-  message_text: string,
-  top_k: number = 3,
-  getToken?: () => Promise<string | null>
-): Promise<SuggestAgentsResponse> {
-  return apiPost<SuggestAgentsResponse>(
-    getApiUrl('agent-suggestions'),
-    { message_text, top_k },
-    getToken
-  )
-}

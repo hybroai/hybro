@@ -11,7 +11,6 @@ import {
   inquiryRoomSetting,
   SendMessage,
   inquiryRoomMessagesByConversationId,
-  suggestAgents,
   listRoomHistory,
   updateRoomHistoryItem,
   reorderPinnedRooms,
@@ -426,31 +425,6 @@ describe('Room API', () => {
 
       const params = (capturedUrl as unknown as URL).searchParams
       expect(Object.fromEntries(params)).toEqual({ limit: '10' })
-    })
-  })
-
-  describe('suggestAgents', () => {
-    it('should send message_text and top_k in request body', async () => {
-      let capturedBody: Record<string, unknown> | null = null
-      server.use(
-        http.post(getApiUrl('agent-suggestions'), async ({ request }) => {
-          capturedBody = await request.json() as Record<string, unknown>
-          return HttpResponse.json({
-            success: true,
-            routing_strategy: 'single',
-            suggested_agents: [{ agent_id: 'a-1', name: 'Agent', reason: 'Best' }],
-          })
-        })
-      )
-
-      const result = await suggestAgents('Help me with coding', 5)
-
-      expect(result.success).toBe(true)
-      expect(result.suggested_agents).toHaveLength(1)
-      expect(capturedBody).toMatchObject({
-        message_text: 'Help me with coding',
-        top_k: 5,
-      })
     })
   })
 

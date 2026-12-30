@@ -11,11 +11,7 @@ import { findProcessingStatusUserEntity } from '../processing-status-log'
 /** Frame types that require a client_request_id to apply. */
 export const TURN_CORRELATED_EVENT_TYPES = new Set<RoomSSEType>([
   'processing_status',
-  'task_submitted',
-  'task_update',
-  'artifact_update',
   'agent_response',
-  'agent_response_partial',
 ])
 
 export function clientRequestIdOf(frame: RoomSSEMessage): string | null {

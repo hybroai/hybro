@@ -8,22 +8,6 @@ import { isSummarySystemAgent } from '@/lib/system-agents'
 import { isDeterministicDigestContent, type SummaryOrigin } from '@/lib/conversation/transcript'
 import { partsToReplacementArtifacts } from '../artifacts'
 import type { SSEHandlerDeps } from '../types'
-import { resolveUserMessageId } from '../client-request'
-
-const PARTIAL_STREAM_ARTIFACT_SUFFIX = '-partial-stream'
-
-function partialStreamArtifactId(messageId: string): string {
-  return `${messageId}${PARTIAL_STREAM_ARTIFACT_SUFFIX}`
-}
-
-function textPartialToArtifact(messageId: string, content: string): ArtifactData {
-  return {
-    artifactId: partialStreamArtifactId(messageId),
-    name: 'response',
-    parts: [{ kind: 'text', text: content }],
-    isStreaming: true,
-  }
-}
 
 function inferSummaryOriginFromAgentResponse(
   agentId: string | undefined,
@@ -43,50 +27,6 @@ function artifactsEqual(a: ArtifactData[] | undefined, b: ArtifactData[] | undef
   const right = b ?? []
   if (left.length !== right.length) return false
   return JSON.stringify(left) === JSON.stringify(right)
-}
-
-export function handleAgentResponsePartial(
-  ctx: SSEHandlerDeps,
-  sseMessage: RoomSSEFrameMap['agent_response_partial'],
-  clientReqId: string | null,
-): void {
-  const { message_id, content_delta } = sseMessage.data
-  if (!message_id || typeof content_delta !== 'string') return
-
-  const store = useMessageStore.getState()
-  const streaming = useStreamingStore.getState()
-  if (!store.entities[message_id]) {
-    const agentId = sseMessage.data.agent_id
-    const userMessageId = resolveUserMessageId(ctx.conversationId, clientReqId)
-    store.upsertMessage({
-      id: message_id,
-      conversationId: ctx.conversationId,
-      messageType: 'agent',
-      content: '',
-      senderName: agentId || 'Agent',
-      agentId,
-      agentSource: agentId ? ctx.getAgentSource?.(agentId) : undefined,
-      clientRequestId: clientReqId ?? undefined,
-      relatedMessageId: userMessageId ?? undefined,
-      timestamp: normalizeTimestampOrNow(sseMessage.timestamp),
-      taskStatus: TASK_STATE.WORKING,
-      taskContent: '',
-      isEphemeral: false,
-    }, 'sse')
-  }
-  const hasPartialArtifact = (streaming.buffers[message_id]?.artifacts ?? [])
-    .some(a => a.artifactId === partialStreamArtifactId(message_id))
-
-  streaming.append(
-    message_id,
-    ctx.conversationId,
-    textPartialToArtifact(message_id, content_delta),
-    hasPartialArtifact,
-    {
-      clientRequestId: clientReqId ?? undefined,
-      userMessageId: resolveUserMessageId(ctx.conversationId, clientReqId),
-    },
-  )
 }
 
 export async function handleAgentResponse(

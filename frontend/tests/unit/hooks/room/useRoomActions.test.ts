@@ -18,7 +18,6 @@ vi.mock('sonner', () => ({
 
 function createLifecycle(): ProcessingLifecycle {
   return {
-    setProcessing: vi.fn(),
     startProcessing: vi.fn(),
     stopProcessing: vi.fn(),
     setPendingRunEventAck: vi.fn(),
@@ -40,9 +39,6 @@ function createLifecycle(): ProcessingLifecycle {
     disarmCancelTimeout: vi.fn(),
     hasCancelTimedOut: vi.fn(() => false),
     setCancelTimedOut: vi.fn(),
-    markSseDisconnection: vi.fn(),
-    clearSseDisconnection: vi.fn(),
-    hadSseDisconnection: vi.fn(() => false),
     reset: vi.fn(),
     dispose: vi.fn(),
     revive: vi.fn(),
@@ -62,8 +58,6 @@ function setup(reconcileWithDb = vi.fn().mockResolvedValue(undefined)) {
     { current: new Map() },
     reconcileWithDb,
     setCancelling,
-    true,
-    vi.fn(),
     undefined,
     undefined,
     requestSnapshot,

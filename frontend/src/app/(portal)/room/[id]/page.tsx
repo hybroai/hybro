@@ -28,9 +28,6 @@ export default function RoomChatPage() {
   // Ref to track if initial message has been sent
   const initialMessageSentRef = useRef(false)
 
-  // Prefill state
-  const [prefillValue, setPrefillValue] = useState("")
-
   // Quote state
   const [quote, setQuote] = useState<QuoteData | null>(null)
   const handleQuote = useCallback((data: QuoteData) => setQuote(data), [])
@@ -46,6 +43,7 @@ export default function RoomChatPage() {
     sending,
     processing,
     cancelling,
+    sseConnected,
     sendUserMessage,
     cancelProcessing,
     respondToHitlBatch,
@@ -117,7 +115,9 @@ export default function RoomChatPage() {
     }
   }, [room, conversationId]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Check for and send initial message from chat page (via Zustand store)
+  // Check for and send initial message from chat page (via Zustand store).
+  // `sseConnected` is a dependency so that a first message whose send failed is
+  // sent again when the stream drops or comes back.
   useEffect(() => {
     if (!room || loading || initialMessageSentRef.current || !user?.id) {
       return
@@ -125,13 +125,6 @@ export default function RoomChatPage() {
 
     const pendingData = useRoomUiStore.getState().consumePendingRoomData(conversationId)
     if (!pendingData) {
-      return
-    }
-
-    // Prefill mode: inject into input, don't auto-send
-    if (pendingData.handoffMode === "prefill") {
-      setPrefillValue(pendingData.initialMessage)
-      initialMessageSentRef.current = true
       return
     }
 
@@ -154,7 +147,7 @@ export default function RoomChatPage() {
         initialMessageSentRef.current = false
       }
     })
-  }, [room, loading, conversationId, user?.id, sendUserMessage])
+  }, [room, loading, conversationId, user?.id, sendUserMessage, sseConnected])
 
   // Called when the user sends. The result tells the composer whether to
   // restore the draft after a failed send.
@@ -216,8 +209,6 @@ export default function RoomChatPage() {
       clearQuote,
     },
     chatMode: effectiveChatMode,
-    externalValue: prefillValue,
-    onExternalValueConsumed: () => setPrefillValue(""),
   }
 
   if (!isLoaded || loading) {
