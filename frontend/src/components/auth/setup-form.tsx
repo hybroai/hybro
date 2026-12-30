@@ -10,8 +10,7 @@ import { FormGroup } from '@/components/settings/form-group'
 import { LoadingButton } from '@/components/settings/loading-button'
 import { PasswordInput } from '@/components/settings/password-input'
 import { PlainHttpWarning } from '@/components/auth/plain-http-warning'
-import { accountErrorMessage, getAuthStatus, setupOwner } from '@/lib/api/account'
-import { ApiError } from '@/lib/api-client'
+import { accountErrorCode, accountErrorMessage, getAuthStatus, setupOwner } from '@/lib/api/account'
 import { goTo } from '@/lib/navigation'
 
 const MIN_PASSWORD_LENGTH = 8
@@ -74,26 +73,6 @@ function clearSetupCode() {
   replaceLocation(`${window.location.pathname}${window.location.search}`)
 }
 
-function accountDetail(err: unknown): { code?: string; choices?: unknown } | undefined {
-  if (!(err instanceof ApiError)) return undefined
-  const detail = (err.details as { detail?: { code?: unknown; choices?: unknown } } | undefined)?.detail
-  if (typeof detail !== 'object' || detail === null) return undefined
-  return { code: typeof detail.code === 'string' ? detail.code : undefined, choices: detail.choices }
-}
-
-/**
- * The refusal to show. With several administrators listed, the browser cannot
- * choose one; `hybro owner create --owner-id` on the machine can.
- */
-function setupErrorMessage(err: unknown): string {
-  const message = accountErrorMessage(err, 'Setup failed. Check that Hybro is running, then try again.')
-  const detail = accountDetail(err)
-  if (detail?.code !== 'owner_id_required') return message
-  const choices = Array.isArray(detail.choices) ? detail.choices.map(String).join(', ') : ''
-  return `${message} Run on Hybro's machine: hybro owner create --name <name> --email <email> --owner-id <id>`
-    + (choices ? `, with one of: ${choices}.` : '.')
-}
-
 export function SetupForm() {
   // Null while rendering on the server, which never sees the fragment.
   const code = useSyncExternalStore<string | null>(subscribeToHash, readSetupCode, () => null)
@@ -152,14 +131,14 @@ export function SetupForm() {
       window.history.replaceState(null, '', window.location.pathname)
       goTo('/')
     } catch (err: unknown) {
-      if (accountDetail(err)?.code === 'account_exists') {
+      if (accountErrorCode(err) === 'account_exists') {
         setAccountExists(true)
         return
       }
-      setError(setupErrorMessage(err))
+      setError(accountErrorMessage(err, 'Setup failed. Check that Hybro is running, then try again.'))
       setBusy(false)
       // A dead code cannot be retried. Drop it so the recovery screen can take a new link.
-      if (accountDetail(err)?.code === 'invalid_setup_code') clearSetupCode()
+      if (accountErrorCode(err) === 'invalid_setup_code') clearSetupCode()
     }
   }
 

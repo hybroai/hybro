@@ -29,6 +29,8 @@ CANCELED = ("failed", "canceled:client_canceled")
 MESSAGE = "The Step ran over its time limit."
 # The smallest limit a client can set.
 LIMIT = {"time_limit_seconds": 1}
+# Long enough that in a test only ``step_clock.move`` passes it.
+MINUTE = {"time_limit_seconds": 60}
 
 
 def _reads(step: dict) -> tuple[str, str | None]:
@@ -72,13 +74,17 @@ async def _sent(rig, client, **body) -> str:
 # -- the client's limit ----------------------------------------------------------
 
 
-async def test_a_stream_over_the_limit_fails_and_tells_the_agent_once(make_rig, caplog):
+async def test_a_stream_over_the_limit_fails_and_tells_the_agent_once(
+    make_rig, step_clock, caplog
+):
     caplog.set_level(logging.INFO)
     rig, agent = await _held_rig(make_rig)
     # The limit's end commit is the third, after the send's and the task id's.
     end = CommitHold(rig.mongo, at="start", skip=2)
     async with rig.client() as client:
-        session_id = await _sent(rig, client, **LIMIT)
+        session_id = await _sent(rig, client, **MINUTE)
+        await until(lambda: agent.held == 1)
+        step_clock.move(60)
         await end.wait()
         # The stream is closed, and the agent is told only after the write.
         assert agent.log == ["stream_closed"]
@@ -116,15 +122,17 @@ async def test_the_limit_of_a_request_that_names_no_task(make_rig):
     assert rig.stub.canceled_task_ids == []
 
 
-async def test_a_result_before_the_limit_stays(make_rig):
+async def test_a_result_before_the_limit_stays(make_rig, step_clock):
     """The limit passes while the result is being stored, and changes nothing."""
     rig, agent = await _held_rig(make_rig)
     agent.release.set()
     end = CommitHold(rig.mongo, at="start", skip=2)
     async with rig.client() as client:
-        session_id = await _sent(rig, client, **LIMIT)
+        session_id = await _sent(rig, client, **MINUTE)
         await end.wait()
-        await asyncio.sleep(1.05)
+        step_clock.move(60)
+        # The due timers run while the commit is still held.
+        await asyncio.sleep(0.001)
         end.release.set()
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")
@@ -203,11 +211,13 @@ async def test_a_limit_during_the_cards_retry_wait_sends_nothing(make_rig):
 
 
 @pytest.mark.parametrize("limit", [{}, {"time_limit_seconds": 3600}])
-async def test_a_stream_at_the_ceiling_ends(make_rig, limit):
+async def test_a_stream_at_the_ceiling_ends(make_rig, step_clock, limit):
     """It is not followed: a read could only show the task at work."""
-    rig, agent = await _held_rig(make_rig, wait_ceiling_hours=0.3 / 3600)
+    rig, agent = await _held_rig(make_rig, wait_ceiling_hours=0.5)
     async with rig.client() as client:
         session_id = await _sent(rig, client, **limit)
+        await until(lambda: agent.held == 1)
+        step_clock.move(1800)
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")
         assert _reads(step) == ("failed", "agent_task_unfinished")
@@ -224,11 +234,15 @@ async def _cancel(client, session_id: str) -> dict:
     return response.json()
 
 
-async def test_a_cancel_that_commits_before_the_limit_wins(make_rig, caplog):
+async def test_a_cancel_that_commits_before_the_limit_wins(
+    make_rig, step_clock, caplog
+):
     rig, agent = await _held_rig(make_rig)
     end = CommitHold(rig.mongo, at="start", skip=2)
     async with rig.client() as client:
-        session_id = await _sent(rig, client, **LIMIT)
+        session_id = await _sent(rig, client, **MINUTE)
+        await until(lambda: agent.held == 1)
+        step_clock.move(60)
         await end.wait()
         step = await _cancel(client, session_id)
         assert _reads(step) == CANCELED
@@ -240,11 +254,15 @@ async def test_a_cancel_that_commits_before_the_limit_wins(make_rig, caplog):
     assert agent.log == ["stream_closed", "CancelTask task-1"]
 
 
-async def test_a_limit_that_commits_before_the_cancel_wins(make_rig, caplog):
+async def test_a_limit_that_commits_before_the_cancel_wins(
+    make_rig, step_clock, caplog
+):
     rig, agent = await _held_rig(make_rig)
     end = CommitHold(rig.mongo, at="start", skip=2)
     async with rig.client() as client:
-        session_id = await _sent(rig, client, **LIMIT)
+        session_id = await _sent(rig, client, **MINUTE)
+        await until(lambda: agent.held == 1)
+        step_clock.move(60)
         await end.wait()
         # The cancel has read a running Step, and its commit has not started.
         cancel = CommitHold(rig.mongo, at="start")
@@ -262,13 +280,15 @@ async def test_a_limit_that_commits_before_the_cancel_wins(make_rig, caplog):
     assert agent.log == ["stream_closed", "CancelTask task-1"]
 
 
-async def test_a_shutdown_before_the_limit_writes_nothing(make_rig):
+async def test_a_shutdown_before_the_limit_writes_nothing(make_rig, step_clock):
     rig, agent = await _held_rig(make_rig)
     async with rig.client() as client:
-        session_id = await _sent(rig, client, **LIMIT)
+        session_id = await _sent(rig, client, **MINUTE)
         await until(lambda: agent.held == 1)
         await rig.step_path.execution.stop()
-        await asyncio.sleep(1.05)
+        step_clock.move(60)
+        # Time for a write that must not come.
+        await asyncio.sleep(0.05)
         step = await rig.step(client, session_id, "req-1")
         assert step["state"] == "working"
     assert agent.log == ["stream_closed"]
@@ -281,42 +301,50 @@ class _AnswersAtTheLimit(httpx.AsyncBaseTransport):
     A2A library's server when it runs inside the call's task, as in
     ``test_step_real_agent``."""
 
-    def __init__(self, agent) -> None:
+    def __init__(self, agent, held: asyncio.Event) -> None:
         self._inner = agent.transport()
         self._stub = getattr(agent, "stub", agent)
+        self._held = held
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and self._stub.send_count == 0:
+            self._held.set()
             with suppress(asyncio.CancelledError):
                 await asyncio.Event().wait()
         return await self._inner.handle_async_request(request)
 
 
-async def _answers_at_the_limit(make_rig, agent, *, request_limit: float = 0.5):
-    async def nap(_seconds: float) -> None:
-        # A real wait: the loop closes a stream that was left during it.
-        await asyncio.sleep(0.001)
+async def _answers_at_the_limit(make_rig, agent, *, request_limit: float = 60):
+    """The rig, and an event that is set while the message is held."""
+    held = asyncio.Event()
 
-    return await make_rig(
+    async def nap(_seconds: float) -> None:
+        # The loop closes a stream that was left, some rounds later.
+        await until(lambda: "stream_closed" in agent.log)
+
+    rig = await make_rig(
         stub=getattr(agent, "stub", agent),
-        transport=lambda: _AnswersAtTheLimit(agent),
+        transport=lambda: _AnswersAtTheLimit(agent, held),
         request_limit=request_limit,
         sleep=nap,
     )
+    return rig, held
 
 
 @pytest.mark.parametrize("make_stub", [streaming_stub, blocking_stub])
-@pytest.mark.parametrize("limit", [{}, LIMIT], ids=["owner", "client"])
+@pytest.mark.parametrize("limit", [{}, MINUTE], ids=["owner", "client"])
 async def test_an_answer_that_is_there_when_the_limit_fires_counts(
-    make_rig, caplog, make_stub, limit
+    make_rig, step_clock, caplog, make_stub, limit
 ):
     caplog.set_level(logging.INFO)
     # The client's limit is the one that fires when there is one.
-    rig = await _answers_at_the_limit(
-        make_rig, make_stub(), request_limit=300 if limit else 0.5
+    rig, held = await _answers_at_the_limit(
+        make_rig, make_stub(), request_limit=300 if limit else 60
     )
     async with rig.client() as client:
         session_id = await _sent(rig, client, **limit)
+        await until(held.is_set)
+        step_clock.move(60)
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")
         assert (_reads(step), step["reply"]) == (COMPLETED, "done")
@@ -324,20 +352,22 @@ async def test_an_answer_that_is_there_when_the_limit_fires_counts(
     assert rig.stub.canceled_task_ids == []
 
 
-@pytest.mark.parametrize("limit", [{}, LIMIT], ids=["owner", "client"])
+@pytest.mark.parametrize("limit", [{}, MINUTE], ids=["owner", "client"])
 async def test_a_task_that_is_named_when_the_limit_fires_is_followed(
-    make_rig, caplog, limit
+    make_rig, step_clock, caplog, limit
 ):
     """The stream has no limit any more, so Hybro leaves it, open as it is, and reads
     the task."""
     caplog.set_level(logging.INFO)
     agent = HeldAgent()
     agent.stub.task_payload = completed_task_payload()
-    rig = await _answers_at_the_limit(
-        make_rig, agent, request_limit=300 if limit else 0.5
+    rig, held = await _answers_at_the_limit(
+        make_rig, agent, request_limit=300 if limit else 60
     )
     async with rig.client() as client:
         session_id = await _sent(rig, client, **limit)
+        await until(held.is_set)
+        step_clock.move(60)
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")
         assert (_reads(step), step["reply"]) == (COMPLETED, "done")
@@ -349,22 +379,24 @@ async def test_a_task_that_is_named_when_the_limit_fires_is_followed(
 
 @pytest.mark.parametrize(
     ("limit", "ended"),
-    [({}, ("failed", "agent_task_unfinished")), (LIMIT, EXCEEDED)],
+    [({}, ("failed", "agent_task_unfinished")), (MINUTE, EXCEEDED)],
     ids=["owner", "client"],
 )
 async def test_a_task_that_is_named_when_the_limit_fires_and_cannot_be_read(
-    make_rig, caplog, limit, ended
+    make_rig, step_clock, caplog, limit, ended
 ):
     caplog.set_level(logging.INFO)
     agent = HeldAgent()
     agent.stub.task_answers["task-1"] = [
         {"error": {"code": -32601, "message": "no such method"}}
     ]
-    rig = await _answers_at_the_limit(
-        make_rig, agent, request_limit=300 if limit else 0.5
+    rig, held = await _answers_at_the_limit(
+        make_rig, agent, request_limit=300 if limit else 60
     )
     async with rig.client() as client:
         session_id = await _sent(rig, client, **limit)
+        await until(held.is_set)
+        step_clock.move(60)
         await rig.settle()
         assert _reads(await rig.step(client, session_id, "req-1")) == ended
     assert agent.log == ["stream_closed", "CancelTask task-1"]
@@ -375,19 +407,23 @@ async def test_a_task_that_is_named_when_the_limit_fires_and_cannot_be_read(
 
 
 @pytest.mark.parametrize("stop", ["cancel", "shutdown"])
-async def test_a_stop_after_an_answer_at_the_limit(make_rig, monkeypatch, caplog, stop):
+async def test_a_stop_after_an_answer_at_the_limit(
+    make_rig, step_clock, monkeypatch, caplog, stop
+):
     """The files of the reply are being fetched."""
     caplog.set_level(logging.INFO)
     fetching = asyncio.Event()
 
-    async def held(_files) -> list:
+    async def held_fetch(_files) -> list:
         fetching.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(execution_call, "read_files", held)
-    rig = await _answers_at_the_limit(make_rig, blocking_stub())
+    monkeypatch.setattr(execution_call, "read_files", held_fetch)
+    rig, held = await _answers_at_the_limit(make_rig, blocking_stub())
     async with rig.client() as client:
         session_id = await _sent(rig, client)
+        await until(held.is_set)
+        step_clock.move(60)
         await asyncio.wait_for(fetching.wait(), 5)
         if stop == "cancel":
             assert _reads(await _cancel(client, session_id)) == CANCELED

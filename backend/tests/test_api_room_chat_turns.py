@@ -19,7 +19,7 @@ from api_gateway.routes.room_routes import (
     inquiry_active_runs,
     inquiry_room_setting,
 )
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.dto import RunInfo
 from tests.conftest import FakeChatOrchestrator
 
@@ -28,8 +28,8 @@ ROOM = "room-1"
 WHEN = datetime(2030, 1, 1, tzinfo=UTC)
 
 
-def _user() -> ClerkUser:
-    return ClerkUser(user_id=OWNER, session_id="s", claims={"sub": OWNER})
+def _user() -> Owner:
+    return Owner(user_id=OWNER, session_id="s", claims={"sub": OWNER})
 
 
 def _store():

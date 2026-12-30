@@ -128,24 +128,6 @@ def test_setup_fails_once_an_account_exists():
     assert response.json()["detail"]["code"] == "account_exists"
 
 
-def test_setup_asks_which_admin_when_several_are_listed():
-    import asyncio
-
-    service = build_service(
-        auth_mode="clerk", admin_user_ids=frozenset({"user_a", "user_b"})
-    )
-    code = asyncio.run(service.issue_setup_code()).code
-
-    response = _client(service).post("/api/v1/auth/setup", json={"code": code, **OWNER})
-
-    assert response.status_code == 409
-    assert response.json()["detail"] == {
-        "code": "owner_id_required",
-        "message": "Choose which administrator the owner account takes over.",
-        "choices": ["user_a", "user_b"],
-    }
-
-
 def test_an_invalid_body_is_refused_without_echoing_the_password():
     response = _client().post(
         "/api/v1/auth/setup",

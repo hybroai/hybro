@@ -174,7 +174,7 @@ def _image_origins(
 
 
 def test_the_image_on_loopback_through_caddy():
-    origins = _image_origins(entry.Listener("loopback", 3100, False), {})
+    origins = _image_origins(entry.Listener("loopback", 3100), {})
     client = _client(origins)
     for host in ("localhost:3100", "127.0.0.1:3100"):
         response = _get(client, Host=host, **{"X-Forwarded-Host": host})
@@ -182,7 +182,7 @@ def test_the_image_on_loopback_through_caddy():
 
 
 def test_the_image_on_a_public_listener_reached_by_ip():
-    origins = _image_origins(entry.Listener("public", 3100, True), {})
+    origins = _image_origins(entry.Listener("public", 3100), {})
     response = _get(
         _client(origins),
         Host="192.168.1.20:3100",
@@ -193,9 +193,7 @@ def test_the_image_on_a_public_listener_reached_by_ip():
 
 @pytest.mark.parametrize("forwarded", [True, False])
 def test_a_reverse_proxy_with_a_domain_and_server_url(forwarded):
-    origins = _image_origins(
-        entry.Listener("public", 3100, True), {"server_url": PUBLIC}
-    )
+    origins = _image_origins(entry.Listener("public", 3100), {"server_url": PUBLIC})
     headers = {"Host": "hybro.example.com"}
     if forwarded:
         headers["X-Forwarded-Host"] = "hybro.example.com"
@@ -204,7 +202,7 @@ def test_a_reverse_proxy_with_a_domain_and_server_url(forwarded):
 
 def test_a_domain_install_without_server_url_is_refused():
     # The one setup that changes: it sets frontend.server_url to its address.
-    origins = _image_origins(entry.Listener("public", 3100, True), {})
+    origins = _image_origins(entry.Listener("public", 3100), {})
     response = _get(
         _client(origins),
         Host="hybro.example.com",
@@ -216,7 +214,7 @@ def test_a_domain_install_without_server_url_is_refused():
 @pytest.mark.parametrize(("hops", "admitted"), [(1, True), (0, False)])
 def test_loopback_behind_a_proxy_admits_only_the_configured_name(hops, admitted):
     origins = _image_origins(
-        entry.Listener("loopback", 3100, False),
+        entry.Listener("loopback", 3100),
         {"server_url": PUBLIC},
         proxy_hops=hops,
     )
@@ -288,7 +286,7 @@ def image_app(tmp_path, monkeypatch):
     def start(config: dict) -> TestClient:
         (tmp_path / "config.json").write_text(json.dumps({"version": 1, **config}))
         origins = _image_origins(
-            entry.Listener("public", 3100, True), config.get("frontend", {})
+            entry.Listener("public", 3100), config.get("frontend", {})
         )
         monkeypatch.setenv("HYBRO_HOME", str(tmp_path))
         monkeypatch.setenv("HYBRO_CONTAINER", "image")

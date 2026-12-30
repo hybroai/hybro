@@ -21,7 +21,7 @@ from fastapi import FastAPI
 from api_gateway.errors import setup_request_error_handler
 from api_gateway.owner_session import get_current_user
 from api_gateway.routes.setup_routes import router
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.config.runtime_config import RuntimeConfigurationError
 from common.config.runtime_store import RuntimeConfigStore
 from llm_gateway import openai_oauth
@@ -89,7 +89,7 @@ class Harness:
         app.include_router(router, prefix="/api/v1")
         app.add_exception_handler(SetupRequestError, setup_request_error_handler)
         app.state.setup_access = self.setup
-        app.dependency_overrides[get_current_user] = lambda: ClerkUser(
+        app.dependency_overrides[get_current_user] = lambda: Owner(
             self.user, "session", {}
         )
         self.http = httpx.AsyncClient(

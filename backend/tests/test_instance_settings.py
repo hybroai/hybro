@@ -291,6 +291,8 @@ async def test_view_values_sources_and_notices(tmp_path):
             "frontend": {
                 "max_message_length": 5000,
                 "clerk_publishable_key": "pk_private_marker",
+                "inspection_timeout_ms": 9000,
+                "api_prefix": "/api/v1",
             },
         },
     )
@@ -314,11 +316,12 @@ async def test_view_values_sources_and_notices(tmp_path):
     assert notices["removed_fields"].fields == (
         "backend.eventing_shutdown_timeout_seconds",
         "backend.mongodb_host",
+        "frontend.clerk_publishable_key",
     )
     assert notices["instances_ignored"].fields == ()
     assert notices["unlisted_fields"].fields == (
         "backend.mongodb_url",
-        "frontend.clerk_publishable_key",
+        "frontend.api_prefix",
     )
     body = view.model_dump_json()
     for marker in ("private-host-marker", "pk_private_marker", "retired-marker"):
@@ -409,7 +412,7 @@ async def test_system_info_in_a_checkout(tmp_path):
     assert system.version == "9.9.9"
     assert system.deployment == "checkout"
     assert (system.port, system.listen, system.mcp_available) == (None, None, None)
-    # The owner account signs in on every install, whatever auth_mode says.
+    # The owner account signs in on every install.
     assert system.auth_mode == "account"
     assert str(tmp_path) not in view.model_dump_json()
 
@@ -424,7 +427,6 @@ async def test_system_info_and_services_revision_in_the_image(tmp_path):
             {
                 "listen": "loopback",
                 "public_port": 3100,
-                "insecure_no_auth": False,
                 "embedded_mongo": True,
                 "services_revision": startup.restart_revision,
             }
@@ -579,6 +581,7 @@ def test_update_settings_gives_up_when_the_lock_stays_held(tmp_path, monkeypatch
     [
         ({"listen": "public"}, "public"),
         ({"listen": "loopback"}, "loopback"),
+        ({"listen": "public", "insecure_no_auth": True}, "public"),
         ({"listen": "everywhere"}, None),
         (None, None),
     ],

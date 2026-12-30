@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from api_gateway.routes.room_routes import get_canonical_agent_call_detail
 from chat.orchestrator.contracts.models import DataPart, TextPart, ToolResult
-from common.auth import ClerkUser
+from common.auth import Owner
 from conversation.agent_call_detail import CanonicalAgentCallDetailService
 
 
@@ -205,7 +205,7 @@ async def test_private_detail_does_not_remap_external_artifact_urls_to_room_file
 
 @pytest.mark.asyncio
 async def test_private_detail_route_authorizes_room_and_handles_missing_output():
-    user = ClerkUser(user_id="owner", session_id="session-1", claims={})
+    user = Owner(user_id="owner", session_id="session-1", claims={})
     request = SimpleNamespace(
         app=SimpleNamespace(
             state=SimpleNamespace(

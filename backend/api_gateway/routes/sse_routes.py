@@ -13,7 +13,7 @@ from api_gateway.dependencies import (
 from api_gateway.errors import require_chat_room
 from api_gateway.owner_session import get_current_user
 from chat.protocols import ChatOrchestratorPort
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.dto import CancellationAck
 from common.errors import NotFoundError
 from common.observability import events as E
@@ -49,7 +49,7 @@ async def _fetch_connect_snapshot(
 @router.get("/sse/room/{conversation_id}/stream")
 async def stream_room_messages(  # noqa: C901
     conversation_id: str = Path(..., description="room ID"),
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     transport: SSERouteTransport = Depends(get_sse_transport),
     db: SSEStateReader = Depends(get_sse_store),
     request: Request = None,  # noqa: B008 — FastAPI injected
@@ -181,7 +181,7 @@ async def get_room_events(
     request: Request = None,  # noqa: B008 — FastAPI injected
     after: int = Query(default=0, ge=0),
     limit: int = Query(default=500, ge=1, le=1000),
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     db: SSEStateReader = Depends(get_sse_store),
 ):
     """
@@ -253,7 +253,7 @@ async def _cancel_chat_turn(
 @router.post("/sse/message/{message_id}/cancel")
 async def cancel_message(
     message_id: str = Path(..., description="Message ID to cancel"),
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     db: SSEStateReader = Depends(get_sse_store),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
 ):

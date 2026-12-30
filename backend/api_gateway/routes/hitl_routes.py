@@ -21,7 +21,7 @@ from api_gateway.dependencies import (
 )
 from api_gateway.owner_session import get_current_user
 from chat.protocols import ChatOrchestratorPort, ChatQuestionRefused
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.dto import HITLCancelCommand
 from common.json_types import JsonMap
 from common.observability import events as E
@@ -39,7 +39,7 @@ HITL_NOT_FOUND_DETAIL = "HITL interaction not found"
 
 async def verify_room_ownership(
     conversation_id: str,
-    user: ClerkUser,
+    user: Owner,
     room_ownership: RoomOwnershipReader,
 ) -> None:
     if not conversation_id:
@@ -116,7 +116,7 @@ def _raise_not_found() -> NoReturn:
 async def respond_to_hitl_interaction(
     conversation_id: str,
     body: HITLBatchResponseRequest,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     room_ownership: RoomOwnershipReader = Depends(get_room_ownership_reader),
 ):
@@ -141,7 +141,7 @@ async def respond_to_hitl_interaction(
 @router.get("/pending")
 async def get_pending_hitl_requests(
     conversation_id: str,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     room_ownership: RoomOwnershipReader = Depends(get_room_ownership_reader),
 ):
@@ -167,7 +167,7 @@ async def cancel_hitl_interaction(
     conversation_id: str,
     interaction_id: str,
     body: HITLCancelCommand,
-    user: ClerkUser = Depends(get_current_user),
+    user: Owner = Depends(get_current_user),
     orchestrator: ChatOrchestratorPort = Depends(get_chat_orchestrator),
     room_ownership: RoomOwnershipReader = Depends(get_room_ownership_reader),
 ):

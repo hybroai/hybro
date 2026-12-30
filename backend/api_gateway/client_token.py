@@ -42,7 +42,7 @@ from client.protocols import (
     Via,
     token_digest,
 )
-from common.auth import ClerkUser
+from common.auth import Owner
 
 # The MCP server sends this header with every backend call. Caddy removes it
 # from requests that come in through the public port, so only a call from
@@ -109,7 +109,7 @@ async def _acting_owner(account: OwnerAccount) -> SessionOwner:
 
 
 async def get_signed_in_owner(
-    user: Annotated[ClerkUser, Depends(get_current_user)],
+    user: Annotated[Owner, Depends(get_current_user)],
 ) -> SessionOwner:
     """The signed-in owner. Clients act for the same identity, so the owner's
     routes see their data."""

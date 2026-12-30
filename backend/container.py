@@ -145,7 +145,6 @@ def startup_summary(app_settings: Any) -> dict[str, Any]:
         "app_env": (
             app_settings.app_env if app_settings.app_env in _KNOWN_APP_ENVS else "other"
         ),
-        "auth_mode": app_settings.auth_mode,
         "log_level": app_settings.log_level,
         "log_format": app_settings.log_format,
         "local_agent_discovery_enabled": bool(
@@ -168,7 +167,6 @@ def log_startup_completed(app: Any, runtime: ApplicationRuntime) -> None:
         E.STARTUP_COMPLETED,
         startup_duration_ms=duration_ms,
         provider_state=app.state.provider_runtime.current.state,
-        auth_mode=runtime.settings.auth_mode,
         config=startup_summary(runtime.settings),
     )
 
@@ -597,13 +595,9 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
                 OAuthLogins(host=runtime.settings.oauth_callback_host),
             )
             app.state.setup_access = _browser_setup
-            owner_account = create_owner_account(
-                settings=runtime.settings, mongo=mongo_dal
-            )
+            owner_account = create_owner_account(mongo=mongo_dal)
             app.state.owner_account = owner_account
-            app.state.client_registry = create_client_registry(
-                settings=runtime.settings, mongo=mongo_dal
-            )
+            app.state.client_registry = create_client_registry(mongo=mongo_dal)
             app.state.policy_rules = create_policy_rules(mongo=mongo_dal)
             # Before any request is served, so `hybro owner create` cannot run
             # first and make a fresh install look like an existing one.
@@ -1411,7 +1405,6 @@ def create_diagnostics_access(
         repository=repository,
         ring=ring_buffer(),
         token=read_token(settings.diagnostics_handoff_file),
-        auth_mode=settings.auth_mode,
         version=release_version(Path(__file__)),
         instance_id=get_instance_id(),
         environment=settings.app_env,
@@ -1431,20 +1424,18 @@ async def owner_name(account: AccountService) -> OwnerName | None:
 
 
 def create_owner_account(
-    *, settings: Any, mongo: MongoDAL, params: ScryptParams | None = None
+    *, mongo: MongoDAL, params: ScryptParams | None = None
 ) -> AccountService:
     """The owner account of this instance, over its own collections."""
     return AccountService(
         MongoAccountRepository(mongo),
-        auth_mode=settings.auth_mode,
-        admin_user_ids=frozenset(settings.admin_user_ids),
         **({"params": params} if params is not None else {}),
     )
 
 
-def create_client_registry(*, settings: Any, mongo: MongoDAL) -> ClientService:
+def create_client_registry(*, mongo: MongoDAL) -> ClientService:
     """The clients of this instance, over their own collection."""
-    return ClientService(MongoClientRepository(mongo), auth_mode=settings.auth_mode)
+    return ClientService(MongoClientRepository(mongo))
 
 
 def create_policy_rules(*, mongo: MongoDAL) -> PolicyService:
@@ -1463,16 +1454,14 @@ async def seed_token_requirement(
     """Create the owner's switch at startup; a stored one is kept as it is.
 
     It starts on when the database has no user, room or session, and off when
-    it has any (an install from before client tokens). Returns the switch as
-    the Client API applies it, so Clerk mode reads as on.
+    it has any (an install from before client tokens).
     """
     existing_install = False
     for name in _INSTALL_DATA_COLLECTIONS:
         if await mongo.collection(name).find_one({}, projection={"_id": 1}):
             existing_install = True
             break
-    await clients.seed_token_requirement(existing_install=existing_install)
-    return await clients.token_requirement()
+    return await clients.seed_token_requirement(existing_install=existing_install)
 
 
 def warn_if_tokens_off_on_public_listener(

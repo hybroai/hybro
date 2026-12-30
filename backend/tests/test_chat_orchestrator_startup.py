@@ -67,7 +67,7 @@ def test_the_token_goes_only_into_the_client():
 
 
 async def test_a_second_startups_token_replaces_the_first():
-    clients = ClientService(MemoryClientStore(), auth_mode="mock")
+    clients = ClientService(MemoryClientStore())
     await clients.ensure_managed_client()
     first = await clients.issue_managed_token(MANAGED_CLIENT_ID)
 

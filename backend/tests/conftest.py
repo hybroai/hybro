@@ -32,7 +32,7 @@ from common.types import (
 from tests.fakes import config_bootstrap as _config_bootstrap  # noqa: F401
 
 # isort: split
-from common.auth import ClerkUser
+from common.auth import Owner
 from common.observability import events as _observability_events
 from common.utils.time import utcnow
 from models.agent import Agent, AgentStatus
@@ -113,9 +113,9 @@ def event_loop_policy():
 
 
 @pytest.fixture
-def mock_user() -> ClerkUser:
+def mock_user() -> Owner:
     """Create a mock authenticated user."""
-    return ClerkUser(
+    return Owner(
         user_id="user_test_123",
         session_id="session_test_456",
         claims={
@@ -127,9 +127,9 @@ def mock_user() -> ClerkUser:
 
 
 @pytest.fixture
-def mock_user_2() -> ClerkUser:
+def mock_user_2() -> Owner:
     """Create a second mock user for ownership tests."""
-    return ClerkUser(
+    return Owner(
         user_id="user_test_789",
         session_id="session_test_012",
         claims={
@@ -392,7 +392,7 @@ def sample_agent_message_with_task(
 # =============================================================================
 
 
-LOCAL_TEST_USER = ClerkUser(
+LOCAL_TEST_USER = Owner(
     user_id="user_local_developer",
     session_id="test_session",
     claims={"email": "owner@example.com", "name": "Test Owner"},
@@ -488,7 +488,6 @@ def mock_chat_rooms():
 def mock_settings():
     """Create mock settings for tests."""
     with patch("common.config.loader.settings") as mock:
-        mock.clerk_secret_key = "test_secret_key"
         mock.mongodb_uri = "mongodb://localhost:27017"
         mock.mongodb_database = "test_db"
         mock.openai_api_key = "test_openai_key"
@@ -631,6 +630,14 @@ async def make_rig(monkeypatch):
     yield make
     for rig in rigs:
         await rig.stop()
+
+
+@pytest.fixture
+async def step_clock(monkeypatch):
+    """The step path's clock, which only the test moves."""
+    from tests._step_rig import StepClock
+
+    return StepClock(monkeypatch)
 
 
 @pytest.fixture

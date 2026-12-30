@@ -70,7 +70,7 @@ async def network_api(monkeypatch, app):
     monkeypatch.setattr(
         app.state,
         "client_registry",
-        ClientService(store_with_requirement(required=False), auth_mode="mock"),
+        ClientService(store_with_requirement(required=False)),
         raising=False,
     )
     monkeypatch.setattr(
@@ -91,7 +91,7 @@ async def network_api(monkeypatch, app):
         yield client, collection, groups
 
 
-async def test_mock_auth_discovery_hides_transport_details(network_api):
+async def test_discovery_hides_transport_details(network_api):
     client, _, _ = network_api
     discovery = await client.get(
         "/api/v1/agents/discovery", params={"group_id": "team"}
@@ -246,28 +246,26 @@ async def test_search_and_profile_reject_invalid_requests(
     assert response.status_code == status
 
 
-async def clerk_client(monkeypatch, app, client, *, owner_id: str | None):
-    """A Clerk-mode configuration, which requires a token.
+async def token_client(monkeypatch, app, client, *, owner_id: str | None):
+    """An instance that requires a token.
 
-    ``owner_id`` None sends no token; otherwise the owner account took that
-    administrator's id, and the request carries a client token and acts for it.
+    ``owner_id`` None sends no token; otherwise the owner account has that id,
+    and the request carries a client token and acts for it.
     """
-    clients = ClientService(store_with_requirement(required=True), auth_mode="clerk")
+    clients = ClientService(store_with_requirement(required=True))
     monkeypatch.setattr(app.state, "client_registry", clients)
     store = store_with_owner(owner_id or "user_local_developer")
-    monkeypatch.setattr(
-        app.state, "owner_account", build_service(store=store, auth_mode="clerk")
-    )
+    monkeypatch.setattr(app.state, "owner_account", build_service(store=store))
     if owner_id is not None:
         token = (await clients.create("Tests")).token
         client.headers["Authorization"] = f"Bearer {token}"
 
 
-async def test_clerk_mode_without_a_token_fails_before_store_access(
+async def test_a_required_token_missing_fails_before_store_access(
     network_api, monkeypatch, app
 ):
     client, collection, groups = network_api
-    await clerk_client(monkeypatch, app, client, owner_id=None)
+    await token_client(monkeypatch, app, client, owner_id=None)
 
     discovery = await client.get(
         "/api/v1/agents/discovery", params={"group_id": "team"}
@@ -280,11 +278,11 @@ async def test_clerk_mode_without_a_token_fails_before_store_access(
 
 
 @pytest.mark.parametrize("status", ["active", "inactive"])
-async def test_clerk_cannot_discover_foreign_private_agent(
+async def test_the_owner_cannot_discover_foreign_private_agent(
     network_api, monkeypatch, app, status
 ):
     client, collection, _ = network_api
-    await clerk_client(monkeypatch, app, client, owner_id="another-user")
+    await token_client(monkeypatch, app, client, owner_id="another-user")
     collection.docs[0]["agent_status"] = status
 
     discovery = await client.get("/api/v1/agents/discovery")
@@ -295,11 +293,11 @@ async def test_clerk_cannot_discover_foreign_private_agent(
     assert profile.json()["detail"]["code"] == "NOT_FOUND"
 
 
-async def test_clerk_cannot_use_guessed_foreign_group_even_for_public_agent(
+async def test_the_owner_cannot_use_a_guessed_foreign_group_even_for_public_agent(
     network_api, monkeypatch, app
 ):
     client, collection, groups = network_api
-    await clerk_client(monkeypatch, app, client, owner_id="another-user")
+    await token_client(monkeypatch, app, client, owner_id="another-user")
     collection.docs[0]["is_public"] = True
     group = groups.get_agent_group_by_id.return_value
     group.group_id = uuid5(
@@ -316,12 +314,12 @@ async def test_clerk_cannot_use_guessed_foreign_group_even_for_public_agent(
 
 
 @pytest.mark.parametrize("public", [True, False])
-async def test_clerk_can_discover_public_or_owned_agent(
+async def test_the_owner_can_discover_public_or_owned_agent(
     network_api, monkeypatch, app, public
 ):
     client, collection, groups = network_api
     user_id = "another-user" if public else "user_local_developer"
-    await clerk_client(monkeypatch, app, client, owner_id=user_id)
+    await token_client(monkeypatch, app, client, owner_id=user_id)
     collection.docs[0]["is_public"] = public
     groups.get_agent_group_by_id.return_value.owner_id = user_id
 

@@ -13,20 +13,16 @@ import container
 from client import ClientService
 from client.models import TokenRequirement
 from client.protocols import ClientRegistry
-from common.config.loader import Settings
 from common.observability import events as E
 from tests.fakes.client import MemoryClientStore
 
 
-@pytest.mark.parametrize("mode", ["mock", "clerk"])
-async def test_create_client_registry_binds_the_clients_collection(mode):
+async def test_create_client_registry_binds_the_clients_collection():
     collection = MagicMock()
     collection.insert_one = AsyncMock(return_value="id")
     mongo = SimpleNamespace(collection=lambda name: collection)
 
-    clients = container.create_client_registry(
-        settings=Settings(auth_mode=mode), mongo=mongo
-    )
+    clients = container.create_client_registry(mongo=mongo)
 
     assert isinstance(clients, ClientRegistry)
     created = await clients.create("CI bot")
@@ -45,20 +41,19 @@ def _mongo_with(present: set[str]):
 
 
 @pytest.mark.parametrize(
-    ("present", "mode", "required"),
+    ("present", "required"),
     [
-        (set(), "mock", True),
-        ({"users"}, "mock", False),
-        ({"rooms"}, "mock", False),
-        ({"sessions"}, "mock", False),
-        ({"rooms", "sessions"}, "clerk", True),
+        (set(), True),
+        ({"users"}, False),
+        ({"rooms"}, False),
+        ({"sessions"}, False),
     ],
 )
 async def test_the_switch_is_seeded_from_whether_the_install_has_data(
-    present, mode, required
+    present, required
 ):
     mongo, asked = _mongo_with(present)
-    clients = ClientService(MemoryClientStore(), auth_mode=mode)
+    clients = ClientService(MemoryClientStore())
 
     seeded = await container.seed_token_requirement(clients=clients, mongo=mongo)
 
@@ -69,7 +64,7 @@ async def test_the_switch_is_seeded_from_whether_the_install_has_data(
 
 async def test_a_switch_set_earlier_is_kept_at_the_next_start():
     mongo, _ = _mongo_with(set())
-    clients = ClientService(MemoryClientStore(), auth_mode="mock")
+    clients = ClientService(MemoryClientStore())
     await container.seed_token_requirement(clients=clients, mongo=mongo)
     await clients.set_token_required(False)
 
@@ -79,23 +74,6 @@ async def test_a_switch_set_earlier_is_kept_at_the_next_start():
 
     assert again.required is False
     assert again.started_off is False
-
-
-async def test_the_seed_reports_clerk_mode_as_on_whatever_was_stored():
-    # Seeded off in mock mode earlier; Clerk mode always requires a token, so
-    # the startup warning must not fire.
-    mongo, _ = _mongo_with({"sessions"})
-    store = MemoryClientStore()
-    await container.seed_token_requirement(
-        clients=ClientService(store, auth_mode="mock"), mongo=mongo
-    )
-
-    seeded = await container.seed_token_requirement(
-        clients=ClientService(store, auth_mode="clerk"), mongo=mongo
-    )
-
-    assert store.requirement.required is False
-    assert seeded.required is True
 
 
 def _requirement(required: bool) -> TokenRequirement:

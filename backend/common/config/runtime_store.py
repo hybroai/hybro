@@ -176,8 +176,6 @@ def _with_settings_edits(
     original: dict[str, object], edits: Mapping[tuple[str, str], object]
 ) -> dict[str, object]:
     """A copy of a validated document with the edits applied; None removes a key."""
-    from common.config.loader import strip_removed_fields
-
     document = json.loads(json.dumps(original))
     for (section, name), value in edits.items():
         target = document.get(section)
@@ -188,11 +186,18 @@ def _with_settings_edits(
         if target is None:
             target = document[section] = {}
         target[name] = value
-    # A retired key is dropped on read, so it is not written back either.
-    document.pop("instances", None)
-    if isinstance(document.get("backend"), dict):
-        document["backend"], _ = strip_removed_fields(document["backend"])
+    _drop_retired(document)
     return document
+
+
+def _drop_retired(document: dict[str, object]) -> None:
+    """Retired keys are dropped on read, so they are not written back either."""
+    from common.config.loader import strip_removed_fields
+
+    document.pop("instances", None)
+    for section in _SETTINGS_SECTIONS:
+        if isinstance(document.get(section), dict):
+            document[section], _ = strip_removed_fields(document[section], section)
 
 
 def _unique_json_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -206,8 +211,6 @@ def _unique_json_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 SERVICE_KEYS = frozenset(
     {
-        "clerk_secret_key",
-        "clerk_webhook_secret",
         "mongodb_url",
         "default_agent_llm_token",
     }
@@ -223,6 +226,8 @@ RETIRED_SERVICE_KEYS = frozenset(
         "webhook_signing_key",
         "default_agent_registrar_token",
         "redis_url",
+        "clerk_secret_key",
+        "clerk_webhook_secret",
     }
 )
 
@@ -625,11 +630,11 @@ class RuntimeConfigStore:
             document = (
                 _json_object(previous) if previous is not None else {"version": 1}
             )
-            from common.config.loader import REMOVED_FIELDS, strip_removed_fields
+            from common.config.loader import REMOVED_SECTION_FIELDS
 
-            if path[0] == "backend" and len(path) == 2 and path[1] in REMOVED_FIELDS:
+            if len(path) == 2 and path[1] in REMOVED_SECTION_FIELDS.get(path[0], ()):
                 raise RuntimeConfigurationError(
-                    f"backend.{path[1]} was removed and is no longer a setting."
+                    f"{path[0]}.{path[1]} was removed and is no longer a setting."
                 )
             target = document
             for part in path[:-1]:
@@ -640,11 +645,7 @@ class RuntimeConfigStore:
                     )
                 target = child
             target[path[-1]] = value
-            # A retired key is dropped on read, so it is not written back either.
-            document.pop("instances", None)
-            backend = document.get("backend")
-            if isinstance(backend, dict):
-                document["backend"], _ = strip_removed_fields(backend)
+            _drop_retired(document)
             encoded = (json.dumps(document, indent=2, allow_nan=False) + "\n").encode()
             candidate = parse_config(encoded)
             if validate is not None:

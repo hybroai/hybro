@@ -6,8 +6,7 @@ token, which Hybro's page keeps in its origin's storage and sends as
 ``X-Hybro-Browser-Token``.
 
 ``get_current_user`` is the user dependency of every owner route. Nothing else
-counts there: a bearer header, a Clerk token or a ``?token=`` query opens
-nothing. Before the account exists no sign-in resolves, so every owner route
+counts there: a bearer header or a ``?token=`` query opens nothing. Before the account exists no sign-in resolves, so every owner route
 refuses.
 """
 
@@ -26,12 +25,11 @@ from account.protocols import (
     NewSession,
     NoAccount,
     OwnerAccount,
-    OwnerIdRequired,
     OwnerProfile,
     SignedIn,
     TooManyAttempts,
 )
-from common.auth import ClerkUser
+from common.auth import Owner
 
 SESSION_COOKIE = "hybro_session"
 # The browser keeps the cookie as long as an unused session stays valid.
@@ -91,23 +89,23 @@ OptionalOwnerSessionDependency = Annotated[
 OwnerSessionDependency = Annotated[SignedIn, Depends(get_owner_session)]
 
 
-def _user(session: SignedIn) -> ClerkUser:
+def _user(session: SignedIn) -> Owner:
     owner: OwnerProfile = session.owner
-    return ClerkUser(
+    return Owner(
         user_id=owner.user_id,
         session_id=session.session_id,
         claims={"email": owner.email, "name": owner.name},
     )
 
 
-async def get_current_user(session: OwnerSessionDependency) -> ClerkUser:
+async def get_current_user(session: OwnerSessionDependency) -> Owner:
     """The signed-in owner; 401 ``not_signed_in`` for anyone else."""
     return _user(session)
 
 
 async def get_optional_user(
     session: OptionalOwnerSessionDependency,
-) -> ClerkUser | None:
+) -> Owner | None:
     """The signed-in owner, or ``None`` for a request without a valid sign-in."""
     return _user(session) if session is not None else None
 
@@ -142,8 +140,8 @@ def clear_session_cookie(request: Request, response: Response) -> None:
     )
 
 
-def _refuse(status: int, code: str, message: str, **extra: object) -> NoReturn:
-    raise HTTPException(status, detail={"code": code, "message": message, **extra})
+def _refuse(status: int, code: str, message: str) -> NoReturn:
+    raise HTTPException(status, detail={"code": code, "message": message})
 
 
 def refuse_account_error(exc: Exception) -> NoReturn:
@@ -161,13 +159,6 @@ def refuse_account_error(exc: Exception) -> NoReturn:
         )
     if isinstance(exc, InvalidCredentials):
         _refuse(401, "invalid_credentials", "The email or the password is wrong.")
-    if isinstance(exc, OwnerIdRequired):
-        _refuse(
-            409,
-            "owner_id_required",
-            "Choose which administrator the owner account takes over.",
-            choices=list(exc.choices),
-        )
     if isinstance(exc, TooManyAttempts):
         _refuse(
             429, "too_many_attempts", "Too many attempts at once. Try again shortly."
@@ -182,7 +173,6 @@ ACCOUNT_ERRORS = (
     NoAccount,
     InvalidSetupCode,
     InvalidCredentials,
-    OwnerIdRequired,
     TooManyAttempts,
     BrowserNotFound,
 )

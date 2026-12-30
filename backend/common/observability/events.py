@@ -382,7 +382,7 @@ STARTUP_BINDINGS_VERIFIED = define("startup_bindings_verified", INFO)
 STARTUP_COMPLETED = define(
     "startup_completed",
     INFO,
-    required={"startup_duration_ms", "provider_state", "auth_mode"},
+    required={"startup_duration_ms", "provider_state"},
     system=True,
 )
 SHUTDOWN_STARTED = define(

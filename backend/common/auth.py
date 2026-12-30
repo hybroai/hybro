@@ -1,12 +1,11 @@
-"""The user a route acts for.
+"""The signed-in owner a route acts for.
 
 The owner's sign-in is resolved in ``api_gateway.owner_session``; this
-module keeps only the type every route receives. ``ClerkUser`` keeps its name
-until Clerk mode is removed.
+module keeps only the type every route receives.
 """
 
 
-class ClerkUser:
+class Owner:
     """The signed-in owner, as the routes see them."""
 
     def __init__(self, user_id: str, session_id: str, claims: dict):

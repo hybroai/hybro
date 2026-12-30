@@ -28,7 +28,6 @@ from client.protocols import (
     ClientWithToken,
     TokenRequirement,
     TokenRequirementChange,
-    TokenRequirementLocked,
     TokenRequirementUnset,
 )
 
@@ -41,14 +40,10 @@ _ERRORS = {
     404: {"description": "No client has this id"},
     409: {"description": "The client is revoked, or managed by Hybro"},
 }
-_REQUIREMENT_READ_ERRORS = {
+_REQUIREMENT_ERRORS = {
     401: {"description": "Authentication required"},
     403: {"description": "Only the owner manages clients"},
     503: {"description": "The owner is not known yet, or the switch is not set up"},
-}
-_REQUIREMENT_CHANGE_ERRORS = {
-    **_REQUIREMENT_READ_ERRORS,
-    409: {"description": "Clerk mode always requires a client token"},
 }
 
 
@@ -86,7 +81,7 @@ async def list_clients(clients: OwnerClientsDependency) -> ClientList:
     return await clients.list_clients()
 
 
-@router.get("/token-requirement", responses=_REQUIREMENT_READ_ERRORS)
+@router.get("/token-requirement", responses=_REQUIREMENT_ERRORS)
 async def get_token_requirement(clients: OwnerClientsDependency) -> TokenRequirement:
     """Whether a Client API request needs a client token."""
     try:
@@ -95,7 +90,7 @@ async def get_token_requirement(clients: OwnerClientsDependency) -> TokenRequire
         refuse_unset_requirement()
 
 
-@router.put("/token-requirement", responses=_REQUIREMENT_CHANGE_ERRORS)
+@router.put("/token-requirement", responses=_REQUIREMENT_ERRORS)
 async def set_token_requirement(
     body: TokenRequirementChange, clients: OwnerClientsDependency
 ) -> TokenRequirement:
@@ -104,12 +99,6 @@ async def set_token_requirement(
         return await clients.set_token_required(body.required)
     except TokenRequirementUnset:
         refuse_unset_requirement()
-    except TokenRequirementLocked:
-        _refuse(
-            409,
-            "token_required_by_auth_mode",
-            "backend.auth_mode is clerk, which always requires a client token.",
-        )
 
 
 @router.post("", status_code=201, responses=_ERRORS)

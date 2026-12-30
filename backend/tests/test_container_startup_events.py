@@ -11,11 +11,10 @@ import container
 from common.config.loader import Settings
 from common.observability.logging import StructuredFormatter
 
-_SECRETS = ("sk_test_PLANTEDCLERK", "pw-PLANTED", "tok-PLANTED")
+_SECRETS = ("sk-PLANTED", "pw-PLANTED", "tok-PLANTED")
 
 _SUMMARY_KEYS = {
     "app_env",
-    "auth_mode",
     "log_level",
     "log_format",
     "local_agent_discovery_enabled",
@@ -27,7 +26,7 @@ _SUMMARY_KEYS = {
 
 def _secret_settings() -> Settings:
     return Settings(
-        clerk_secret_key="sk_test_PLANTEDCLERK",
+        openai_api_key="sk-PLANTED",
         mongodb_url="mongodb://admin:pw-PLANTED@db.example:27017/hybro",
         default_agent_llm_token="tok-PLANTED",
     )
@@ -74,7 +73,6 @@ def test_log_startup_completed_emits_the_summary(caplog):
     assert record.levelno == logging.INFO
     assert record._hybro_system is True
     assert record.provider_state == "unconfigured"
-    assert record.auth_mode == "mock"
     assert isinstance(record.startup_duration_ms, (int, float))
     assert record.startup_duration_ms >= 1500
     line = StructuredFormatter(output_format="json", environment="test").format(record)

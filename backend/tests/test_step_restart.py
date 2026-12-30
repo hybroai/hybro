@@ -334,12 +334,13 @@ async def test_a_stop_during_the_end_commit(make_held):
     assert len(agent.stub.reads) == 1 and agent.stub.canceled_task_ids == []
 
 
-async def test_a_failed_end_commit_and_the_next_start(make_held):
+async def test_a_failed_end_commit_and_the_next_start(make_held, step_clock):
     """The agent was not told, so the next start finds the task's own end."""
     rig, agent = await make_held(REPORT)
     async with rig.client() as client:
-        session_id = await _at_work(rig, client, time_limit_seconds=1)
+        session_id = await _at_work(rig, client, time_limit_seconds=60)
         rig.step_path.events.commit = AsyncMock(side_effect=RuntimeError("down"))
+        step_clock.move(60)
         assert await _ended(rig, client, session_id) == WORKING
         assert agent.stub.canceled_task_ids == []
         await rig.restart()
@@ -409,18 +410,22 @@ async def test_a_stop_around_the_send_of_an_answer(make_held, sent, reads, end, 
     assert agent.stub.canceled_task_ids == told
 
 
-async def test_the_time_used_before_a_question_counts(make_held):
+async def test_the_time_used_before_a_question_counts(make_held, step_clock):
     """The time since the last message, on top of what was used before it; the
     answer's exchange gets what is left of the limit."""
     rig, agent = await make_held(_question("q-1"))
     async with rig.client() as client:
-        session_id = await _at_work(rig, client, time_limit_seconds=151)
+        session_id = await _at_work(rig, client, time_limit_seconds=200)
         await rig.set_call(session_id, used_seconds=50)
-        await _off_for(rig, session_id, 100)
+        await rig.stop()
+        step_clock.move(100)
+        await rig.restart()
         assert await _ended(rig, client, session_id) == WAITING
-        assert (await _call(rig))["used_seconds"] == pytest.approx(150, abs=0.5)
+        assert (await _call(rig))["used_seconds"] == 150
         question = (await rig.step(client, session_id, "req-1"))["question"]
         await rig.reply(client, session_id, question["question_id"], text="Oslo")
+        await until(lambda: len(agent.messages) == 2)
+        step_clock.move(50)
         assert await _ended(rig, client, session_id) == EXCEEDED
     assert len(agent.messages) == 2
     assert agent.stub.canceled_task_ids == ["task-1"]

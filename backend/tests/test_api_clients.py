@@ -31,7 +31,7 @@ from api_gateway.owner_session import get_current_user
 from client import ClientService
 from client.models import ClientRecord
 from client.protocols import NO_TOKEN, token_digest
-from common.auth import ClerkUser
+from common.auth import Owner
 from main import (
     SESSION_FILE_MAX_BODY_BYTES,
     SESSION_FILE_MAX_CONCURRENT,
@@ -104,30 +104,26 @@ class RecordingNetwork:
 
 def make_app(
     *,
-    auth_mode: str = "mock",
     owner_id: str | None = OWNER_USER_ID,
-    required: bool | None = None,
+    required: bool = False,
     store: MemoryClientStore | None = None,
 ):
     """The app, with the owner account under ``owner_id`` (none for ``None``).
 
-    The switch is seeded as at startup: ``required``, or on in Clerk mode and
-    off otherwise, as for an install that already has data. ``store``, when
-    given, is the client store instead, with its own switch.
+    The switch is seeded as at startup: ``required``, off by default as for an
+    install that already has data. ``store``, when given, is the client store
+    instead, with its own switch.
     """
     app = create_app()
     network = RecordingNetwork()
-    if required is None:
-        required = auth_mode == "clerk"
     clients = ClientService(
-        store if store is not None else store_with_requirement(required=required),
-        auth_mode=auth_mode,
+        store if store is not None else store_with_requirement(required=required)
     )
     app.state.client_registry = clients
     store = store_with_owner(owner_id) if owner_id else None
-    app.state.owner_account = build_service(store=store, auth_mode=auth_mode)
+    app.state.owner_account = build_service(store=store)
     app.dependency_overrides[get_agent_network] = network.dependency()
-    app.dependency_overrides[get_current_user] = lambda: ClerkUser(
+    app.dependency_overrides[get_current_user] = lambda: Owner(
         user_id=owner_id or OWNER_USER_ID, session_id="s", claims={"name": "Ada"}
     )
     return app, network, clients
@@ -211,7 +207,7 @@ async def test_any_other_mark_counts_as_the_api(value):
     "header",
     [
         "Bearer hybro_client_not-a-real-token",
-        # The Panel's leftover bearer, which mock mode used to ignore.
+        # The Panel's leftover bearer.
         "Bearer mock-jwt-token",
         "Bearer ",
         "Basic dXNlcjpwYXNz",
@@ -236,9 +232,9 @@ async def test_an_unknown_or_malformed_token_is_refused_everywhere(
     assert network.calls == []
 
 
-@pytest.mark.parametrize("auth_mode", ["mock", "clerk"])
-async def test_a_revoked_or_replaced_token_is_refused(auth_mode):
-    app, network, clients = make_app(auth_mode=auth_mode)
+@pytest.mark.parametrize("required", [False, True])
+async def test_a_revoked_or_replaced_token_is_refused(required):
+    app, network, clients = make_app(required=required)
     revoked = await clients.create("old")
     await clients.revoke(revoked.client_id)
     rotated = await clients.create("rotated")
@@ -251,19 +247,6 @@ async def test_a_revoked_or_replaced_token_is_refused(auth_mode):
 
     assert [r.status_code for r in responses] == [401, 401]
     assert network.calls == []
-
-
-async def test_clerk_mode_requires_a_token():
-    app, network, clients = make_app(auth_mode="clerk")
-    created = await clients.create("CI bot")
-    async with client_for(app) as client:
-        refused = await client.get(DISCOVERY)
-        accepted = await client.get(DISCOVERY, headers=bearer(created.token))
-
-    assert refused.status_code == 401
-    assert refused.json()["detail"]["code"] == "client_token_required"
-    assert accepted.status_code == 200
-    assert len(network.calls) == 1
 
 
 @pytest.mark.parametrize("required", [True, False])
@@ -312,8 +295,8 @@ async def test_the_switch_applies_at_once_without_a_restart():
 
 
 async def test_the_client_api_acts_for_the_owner_record():
-    # An account created in Clerk mode took a listed administrator's id.
-    app, network, clients = make_app(auth_mode="clerk", owner_id="user_abc")
+    # An account of an earlier release may have another id than new ones.
+    app, network, clients = make_app(owner_id="user_abc")
     created = await clients.create("CI bot")
     async with client_for(app) as client:
         await client.get(DISCOVERY, headers=bearer(created.token))
@@ -635,24 +618,6 @@ async def test_the_owner_reads_and_changes_the_switch():
     assert again.json() == changed.json()
 
 
-async def test_clerk_mode_shows_the_switch_on_and_refuses_to_turn_it_off():
-    app, _, clients = make_app(auth_mode="clerk", owner_id="user_abc")
-    clients._store.requirement = clients._store.requirement.model_copy(
-        update={"required": False}
-    )
-    async with client_for(app) as client:
-        read = await client.get(f"{API}/clients/token-requirement")
-        refused = await client.put(
-            f"{API}/clients/token-requirement", json={"required": False}
-        )
-        discovery = await client.get(f"{API}/agents/discovery")
-
-    assert read.json()["required"] is True
-    assert refused.status_code == 409
-    assert refused.json()["detail"]["code"] == "token_required_by_auth_mode"
-    assert discovery.status_code == 401
-
-
 @pytest.mark.parametrize("body", [{}, {"required": "yes"}, {"required": True, "x": 1}])
 async def test_the_switch_needs_a_boolean(body):
     app, _, _ = make_app()
@@ -681,7 +646,7 @@ async def test_the_switch_is_the_owners_only(monkeypatch):
 
 async def test_an_unseeded_switch_is_unavailable_and_requires_a_token():
     app, network, _ = make_app()
-    app.state.client_registry = ClientService(MemoryClientStore(), auth_mode="mock")
+    app.state.client_registry = ClientService(MemoryClientStore())
     async with client_for(app) as client:
         read = await client.get(f"{API}/clients/token-requirement")
         change = await client.put(

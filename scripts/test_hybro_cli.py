@@ -332,6 +332,16 @@ def cli(request, tmp_path):
     return Cli(tmp_path, request.param)
 
 
+def changing_calls(cli):
+    """The Docker calls that do more than look."""
+    return [
+        call
+        for call in cli.calls()
+        if call[0] not in ("info", "inspect", "ps", "port", "version")
+        and call[1:2] not in (["inspect"], ["ls"])
+    ]
+
+
 def options(run: list[str], flag: str) -> list[str]:
     return [run[i + 1] for i, arg in enumerate(run) if arg == flag]
 
@@ -495,24 +505,32 @@ def test_a_public_listener_needs_no_flag(cli):
     assert "deprecated" not in cli.output
 
 
-def test_the_insecure_flag_is_deprecated_and_changes_nothing(cli):
-    assert cli.run("-d", "--listen", "0.0.0.0", "--port=8443", "--insecure-no-auth").returncode == 0
-    run = cli.started()
-    assert options(run, "-p")[0] == "0.0.0.0:8443:8080"
-    # Still passed on until its removal, so runtime.json keeps the field.
-    assert options(run, "-e") == [
-        "HYBRO_LISTEN=public",
-        "HYBRO_PUBLIC_PORT=8443",
-        "HYBRO_INSECURE_NO_AUTH=1",
-    ]
-    notices = [line for line in cli.output.splitlines() if "--insecure-no-auth" in line]
-    assert notices == [DEPRECATED_INSECURE]
+@pytest.mark.parametrize("status", ["running", "exited", None])
+@pytest.mark.parametrize("command", [[], ["start"]], ids=["bare", "start"])
+def test_a_removed_option_is_refused_before_any_container_is_touched(cli, command, status):
+    # 0.4.10 needed the option for a public address, so startup scripts have it.
+    if status is not None:
+        cli.state["volumes"] = ["hybro-data"]
+        cli.state["containers"] = {
+            "hybro": {"status": status, "image": IMAGE, "port": "0.0.0.0:3000"}
+        }
+    before = json.dumps(cli.state.get("containers"))
+    result = cli.run(*command, "-d", "--listen", "0.0.0.0", "--insecure-no-auth")
+    assert result.returncode == 2
+    assert "unknown option: --insecure-no-auth" in result.stderr
+    assert changing_calls(cli) == []
+    assert json.dumps(cli.state.get("containers")) == before
 
 
-def test_the_help_says_a_public_address_needs_no_flag(cli):
-    result = cli.run("--help")
-    assert "needs --insecure-no-auth" not in result.stdout
-    assert "Deprecated" in result.stdout.split("--insecure-no-auth", 1)[1].splitlines()[0]
+def test_a_removed_option_leaves_a_running_checkout_alone(cli):
+    script = cli.checkout()
+    cli.state["images"] = ["hybro:dev"]
+    assert cli.run("-d", script=script).returncode == 0
+    cli.calls_path.write_text("")
+    result = cli.run("--build", "--recreate", "--insecure-no-auth", script=script)
+    assert result.returncode == 2
+    assert changing_calls(cli) == []
+    assert cli.state["containers"]["hybro-dev"]["status"] == "running"
 
 
 @pytest.mark.parametrize(
@@ -987,7 +1005,8 @@ def test_upgrade_recreates_a_running_container_with_its_address(cli):
     assert result.returncode == 0, cli.output
     run = cli.started()
     assert options(run, "-p")[0] == "0.0.0.0:8443:8080"
-    assert options(run, "-e") == ["HYBRO_LISTEN=public", "HYBRO_PUBLIC_PORT=8443", "HYBRO_INSECURE_NO_AUTH=1"]
+    # A variable of an older release is not passed on.
+    assert options(run, "-e") == ["HYBRO_LISTEN=public", "HYBRO_PUBLIC_PORT=8443"]
     assert run[-1] == IMAGE
     calls = cli.calls()
     assert calls.index(["stop", "hybro"]) < calls.index(run)
@@ -1535,7 +1554,7 @@ def test_help_lists_every_command():
         "owner create", "owner reset-password", "client create",
     ):
         assert f"\n  {command} " in text
-    for option in ("--service", "--level", "--trace", "--bundle", "--json", "--output", "--name", "--email", "--owner-id"):
+    for option in ("--service", "--level", "--trace", "--bundle", "--json", "--output", "--name", "--email"):
         assert f"\n  {option} " in text
 
 
@@ -1641,16 +1660,6 @@ def test_owner_create_sends_the_password_on_stdin_only(cli, args):
     assert SECRET not in cli.output
 
 
-def test_owner_create_passes_the_owner_id(cli):
-    container(cli)
-    result = cli.run(
-        "owner", "create", "--name", "Ada", "--email", "ada@example.com", "--owner-id", "user_2",
-        input=SECRET + "\n",
-    )
-    assert result.returncode == 0, cli.output
-    assert owner_runs(cli)[0][-2:] == ["--owner-id", "user_2"]
-
-
 def test_owner_reset_password_sends_the_password_on_stdin_only(cli):
     container(cli)
     cli.state["exec_out"] = "Set the new password and signed out every browser.\n"
@@ -1712,7 +1721,7 @@ def test_owner_passes_the_helper_exit_status_through(cli, code):
         ["create", "--name", "", "--email", "ada@example.com"],
         ["create", "--name", "Ada", "--email"],
         ["create", "--name", "Ada", "--email", "a@b.co", "--password", "x"],
-        ["create", "--name", "Ada", "--email", "a@b.co", "--owner-id="],
+        ["create", "--name", "Ada", "--email", "a@b.co", "--owner-id", "user_2"],
         ["reset-password", "--force"],
     ],
 )
@@ -2043,10 +2052,6 @@ def test_a_detached_start_points_to_status_for_the_link(cli):
 
 # ---- the warning for a public listener without the token requirement ----
 
-DEPRECATED_INSECURE = (
-    "hybro: --insecure-no-auth is deprecated and does nothing: a public address needs no flag. "
-    "It will be removed in a later release."
-)
 OPEN_WARNING = (
     "WARNING: Hybro listens on an address other machines can reach, and its "
     "Client API takes requests without a client token. Anyone who can reach this "

@@ -119,7 +119,7 @@ async def test_check_passes_and_reports_the_helpers_error(tmp_path):
 
 async def test_check_runs_with_a_scoped_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("HYBRO_HOME", "/var/lib/hybro/runtime")
-    monkeypatch.setenv("CLERK_SECRET_KEY", "sk_test_private")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-private")
     body = (
         "import json, os\n"
         "env = dict(os.environ)\n"
@@ -129,7 +129,7 @@ async def test_check_runs_with_a_scoped_environment(tmp_path, monkeypatch):
     error = await control(tmp_path, body).check()
     keys = set(json.loads(error))
     assert "HYBRO_HOME" in keys
-    assert "CLERK_SECRET_KEY" not in keys
+    assert "OPENAI_API_KEY" not in keys
     assert keys <= {
         "PATH",
         "HOME",

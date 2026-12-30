@@ -13,7 +13,6 @@ import secrets
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
-from typing import Literal
 
 from account.attempts import AttemptLimiter
 from account.models import (
@@ -49,7 +48,6 @@ from account.protocols import (
     InvalidCredentials,
     InvalidSetupCode,
     NoAccount,
-    OwnerIdRequired,
     TooManyAttempts,
 )
 from account.repository.mongo import SESSION_IDLE_SECONDS
@@ -84,16 +82,12 @@ class AccountService:
         self,
         store: AccountStore,
         *,
-        auth_mode: Literal["mock", "clerk"],
-        admin_user_ids: frozenset[str],
         params: ScryptParams = DEFAULT_PARAMS,
         limiter: AttemptLimiter | None = None,
         now: Callable[[], datetime] = utcnow,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._store = store
-        self._auth_mode = auth_mode
-        self._admins = admin_user_ids
         self._params = params
         self._limiter = limiter or AttemptLimiter()
         self._now = now
@@ -110,8 +104,8 @@ class AccountService:
     async def acting_owner(self) -> ActingOwner:
         """The owner a Client API request acts for: the owner record.
 
-        ``NoAccount`` until it exists. The record's id decides, whatever
-        ``auth_mode`` says now.
+        ``NoAccount`` until it exists. The record's id decides: an account
+        that an earlier release created may have another than ``OWNER_USER_ID``.
         """
         owner = await self._store.get_owner()
         if owner is None:
@@ -153,47 +147,27 @@ class AccountService:
         since = self._now() - SETUP_CODE_LIFETIME
         if not await self._store.has_setup_code(code_hash, since):
             raise InvalidSetupCode
-        # Resolved before the code is used up, so a request that must still
-        # name the identity can be sent again with the same code.
-        user_id = self._owner_id(request.owner_id)
         password = await self._hash(request.password.get_secret_value())
         if not await self._store.consume_setup_code(code_hash, since):
             raise InvalidSetupCode
-        owner = await self._create(user_id, request.name, request.email, password)
+        owner = await self._create(request.name, request.email, password)
         self._limiter.succeeded(key)
         return await self._open_session(owner, user_agent)
 
     async def create_owner(self, request: OwnerCreate) -> OwnerProfile:
         if await self.exists():
             raise AccountExists
-        user_id = self._owner_id(request.owner_id)
         password = await self._hash(request.password.get_secret_value())
-        owner = await self._create(user_id, request.name, request.email, password)
+        owner = await self._create(request.name, request.email, password)
         return _profile(owner)
 
-    def _owner_id(self, requested: str | None) -> str:
-        """The stored identity the owner record takes.
-
-        ``user_local_developer``, except when ``auth_mode`` is ``clerk`` and
-        administrators are listed: then one of those, named by the request
-        when there are several.
-        """
-        choices: tuple[str, ...] = (OWNER_USER_ID,)
-        if self._auth_mode == "clerk" and self._admins:
-            choices = tuple(sorted(self._admins))
-        if requested is None and len(choices) == 1:
-            return choices[0]
-        if requested in choices:
-            return requested
-        raise OwnerIdRequired(choices)
-
     async def _create(
-        self, user_id: str, name: str, email: str, password: PasswordHash
+        self, name: str, email: str, password: PasswordHash
     ) -> UserRecord:
         now = self._now()
         return await self._store.create_owner(
             UserRecord(
-                user_id=user_id,
+                user_id=OWNER_USER_ID,
                 name=name,
                 email=email,
                 password=password,

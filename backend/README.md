@@ -35,9 +35,7 @@ uv run uvicorn main:app --reload --timeout-graceful-shutdown 5
 
 Every owner route needs the owner's sign-in, on every install: the
 `hybro_session` cookie and the `X-Hybro-Browser-Token` header, whose value the
-sign-in answers with. Clerk sign-in and the `?token=` query parameter are gone, and
-`backend.auth_mode` is deprecated (see
-[configuration](../docs/configuration.md#deprecated-settings)). The owner
+sign-in answers with. The owner
 account is created through the setup link or `hybro owner create`, which use
 the machine-only routes of the image; see CONTRIBUTING.md for a checkout.
 Hybro runs as one backend process and needs only MongoDB.
@@ -208,8 +206,7 @@ optional
   with `401 unknown_client_token`.
 - No header: the request is the built-in "No token" client. It is refused with
   `401 client_token_required` when a token is required (the owner's switch
-  on the **Clients** page, on for a fresh install and always with
-  `backend.auth_mode="clerk"`), and with `403 cross_site_request` when it
+  on the **Clients** page, on for a fresh install), and with `403 cross_site_request` when it
   comes from a browser page on another site. `GET /sessions/mine` always
   refuses it with `401 client_token_required`: all callers without a token are
   one client, and would see each other's sessions.
