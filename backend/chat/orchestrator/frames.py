@@ -1,10 +1,9 @@
 """The bundled orchestrator's room frames.
 
-``FrameWriter`` writes a chat turn's frames to the room log with the ids,
-fields and parents today's kernel writers use, so the room's snapshot fold
-and the frontend read a bundled-orchestrator turn as they read a kernel
-Run. The publisher, the room-event reader and the processing-status
-builder are injected: no file under ``chat/`` imports ``delivery``.
+``FrameWriter`` writes a chat turn's frames to the room log with the ids, fields
+and parents that the room's snapshot fold and the frontend read. The publisher,
+the room-event reader and the processing-status builder are injected: no file
+under ``chat/`` imports ``delivery``.
 """
 
 from __future__ import annotations
@@ -114,7 +113,7 @@ class FrameWriter:
         deleting: Container[str] = frozenset(),
     ) -> None:
         self._publisher = publisher
-        # The rooms being deleted (plan 2.8), checked under the room lock.
+        # The rooms being deleted, checked under the room lock.
         self._deleting = deleting
         self._room_events = room_events
         self._processing_status = processing_status
@@ -506,8 +505,8 @@ class FrameWriter:
             raise RuntimeError(f"a processing_status was not stored: status={emitted}")
 
     async def turn_rows(self, turn: ChatTurn) -> list[dict[str, Any]]:
-        """The turn's room rows, for the host's closure plan: the shape of
-        the kernel's canonical event reader (``container.py``)."""
+        """The turn's room rows, for the host's closure plan and for the
+        repair after a restart."""
 
         return await self._turn_rows(turn)
 

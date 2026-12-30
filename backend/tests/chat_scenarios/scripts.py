@@ -134,7 +134,7 @@ def _task(task: str, **refs: object) -> Call:
     return Call(0, {"task": task, **refs})
 
 
-# B6: files (tests/chat_scenarios/test_turn_files.py).
+# Files (tests/chat_scenarios/test_turn_files.py).
 _FILES = {
     "files_in": _calls((_task("summarize", attachment_refs=ATTACHMENTS),)),
     "files_out": _calls(

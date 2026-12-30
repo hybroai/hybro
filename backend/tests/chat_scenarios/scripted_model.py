@@ -6,9 +6,9 @@ runtime notice (a notice is a user message starting ``[runtime:``):
 model-turn index is the number of distinct model turns seen earlier with
 the same marker, a model turn being its ``turn_id`` and the messages it is
 sent: a provider retry (the same request) gets the same step, and a
-decision on a presented question, which continues the internal turn (B5
-plan 4.4), gets the next. Each request is appended to the record file as one JSON line;
-a restarted app reads the record back, so the index survives a restart.
+decision on a presented question, which continues the internal turn,
+gets the next. Each request is appended to the record file as one JSON line; a
+restarted app reads the record back, so the index survives a restart.
 
 A script is a function of the step index and the request's tools that
 returns a ``Step``; scripts live in ``tests/chat_scenarios/scripts.py``.

@@ -3,10 +3,11 @@
 ``run_turn`` is what ``TurnTask.run`` runs. Every Client API call and every
 wait goes through the task; the turn's writes go through ``task.write``.
 Once the loop state exists, a turn ends through the host's ``_terminate``
-only where the loop state and the room log agree (O10): a Client API error,
+only where the loop state and the room log agree: a Client API error,
 the stream's end, the loop's own ends, and turn start before the first
-model turn. Any other exception leaves the turn open, logged, for PR 4's
-recovery.
+model turn. Any other exception can come between a checkpoint and its frame,
+so it is logged and leaves the turn open for the recovery (``recovery.py``),
+which reads the room log first.
 """
 
 from __future__ import annotations
@@ -85,7 +86,7 @@ logger = get_logger(__name__)
 _OUTCOMES = frozenset(
     {"final_answer", "failed", "aborted", "budget_exhausted", "cancellation_pending"}
 )
-# The first user message of a message with files and no text (B6 Q7): a
+# The first user message of a message with files and no text: a
 # provider refuses an empty text block.
 FILES_WITHOUT_TEXT = "[The user sent files without text.]"
 
@@ -109,7 +110,7 @@ async def run_turn(
         await _run(host, scope, listing)
     except RoomDeleting:
         # Raised from inside an ``except`` clause too (``_end_for``), so it
-        # is caught out here (plan 2.6).
+        # is caught out here.
         await host.end_deleting()
 
 
@@ -134,8 +135,7 @@ async def _run(
 
 
 async def resume_turn(host: ChatTurnHost) -> None:
-    """A ``waiting`` turn after a restart: its batch, then the loop (plan
-    2.4).
+    """A ``waiting`` turn after a restart: its batch, then the loop.
 
     An unavailable Client API (the probe or the deadline) leaves the turn
     open with no marker; the recovery counts the attempt and resumes it
@@ -194,7 +194,7 @@ async def _resume(host: ChatTurnHost) -> None:
 async def _drive(host: ChatTurnHost, body: Callable[[], Awaitable[Any]]) -> None:
     """Run ``body`` to the turn's result and end the turn as a live turn
     does: a Client API error or a failed start ends it, any other exception
-    leaves it open (O10), and a final answer is settled."""
+    leaves it open, and a final answer is settled."""
 
     try:
         result = await body()
@@ -233,7 +233,7 @@ async def _result(host: ChatTurnHost, result: Any) -> None:
 
 
 async def _cancel_end(host: ChatTurnHost) -> None:
-    """The task's own cancel finish (plan 2.3): mark the turn ``canceling``
+    """The task's own cancel finish: mark the turn ``canceling``
     if a wait ended before it was, then end it ``canceled``.
 
     A failed mark or finish leaves the turn open, marked left open; the
@@ -264,16 +264,16 @@ class _StartError(Exception):
 async def _initial_state(
     host: ChatTurnHost, scope: AgentScopeInput
 ) -> OrchestratorRunState:
-    """Step 1: the loop state from what ``accept`` stored, MongoDB reads and
+    """The loop state from what ``accept`` stored, MongoDB reads and
     the attachments' text, written with the turn ``running``, its files and
     the person's text. No HTTP call happens here.
 
-    The files (B6 3.2): the earlier files, oldest first, then the
-    message's attachments, so the turn's files read newest last, as its
-    returned files follow them: a later turn's selection walks them newest
-    first and evicts the oldest past 20. The manifest (what the model sees)
-    keeps today's order, the attachments first. The room's Session as last
-    known decides which earlier returned files are offered.
+    The turn's files: the earlier files, oldest first, then the message's
+    attachments, so they read newest last, as the turn's returned files
+    follow them: a later turn's selection walks them newest first and evicts
+    the oldest past 20. The manifest (what the model sees) has the
+    attachments first, then the earlier files, oldest first. The room's
+    Session as last known decides which earlier returned files are offered.
     """
 
     deps = host.deps
@@ -453,7 +453,7 @@ def _attachment_files(
 
 
 async def _start_failed(host: ChatTurnHost, exc: BaseException) -> None:
-    """Step 1 failed: today's failed send, and the turn ``failed``."""
+    """``_initial_state`` failed: end the turn ``failed`` ``start_failed``."""
 
     logger.emit(
         E.CHAT_TURN_START_FAILED,
@@ -467,8 +467,7 @@ async def end_unstarted(
     host: ChatTurnHost, status: Literal["failed", "canceled"]
 ) -> None:
     """End a turn that wrote no ``run_started``: its terminal processing
-    status (best effort), then the turn, as a failed start or as
-    ``ExecutionFacade._cancel_before_run`` ends a send."""
+    status (best effort), then the turn, as ``start_failed`` or as canceled."""
 
     failed = status == "failed"
     await room_status(host, status, details=START_FAILED_DETAILS if failed else None)
@@ -520,7 +519,7 @@ async def _open(
     scope: AgentScopeInput,
     listing: AgentDiscoveryResponse,
 ) -> bool:
-    """Steps 2 to 4: ``run_started``, the Session and the catalog.
+    """Write ``run_started``, open the Session and build the catalog.
 
     A failure here ends the turn (``_StartError``): no child frame exists
     yet. Returns False when the turn ended (an empty scope).
@@ -569,7 +568,7 @@ async def _session(host: ChatTurnHost) -> None:
             await deps.client.delete_session(session_id)
             raise RoomDeleting()
     if link.state == "closed":
-        # An idle close, learned by an earlier turn (D26): the next Session.
+        # An idle close, learned by an earlier turn: the next Session.
         link = await host.open_next_session(link, deadline=host.active_deadline())
     elif link.state != "open":
         # The room is being deleted.
@@ -647,11 +646,10 @@ async def _catalog(
 
 
 async def _loop(host: ChatTurnHost) -> Any:
-    """As the kernel's ``_run_normal`` for a fast or ultimate Run, without
-    recovery (PR 4). Before each model step, held questions not yet
-    presented are presented when nothing works and no input is visible
-    (K:390-403, B5 plan 4.4): a follow-up that ended the batch is never
-    left unseen by the model."""
+    """Take model steps until one ends the turn. Before each step, held
+    questions not yet presented are presented when nothing works and no input
+    is visible: a follow-up that ended the batch is never left unseen by the
+    model."""
 
     loop = model_loop_for(host)  # type: ignore[arg-type]
     turn_id = host.turn.turn_id
@@ -674,7 +672,7 @@ async def _loop(host: ChatTurnHost) -> Any:
 
 
 def _reason(exc: BaseException) -> str:
-    """One reason per fault, as the stream reader gives it (B4 2.1)."""
+    """One reason per fault, as the stream reader gives it."""
 
     if isinstance(exc, ClientApiUnavailable):
         return "client_api_unavailable"
@@ -727,7 +725,7 @@ async def _left_open(host: ChatTurnHost, exc: BaseException) -> None:
 
 def answer_text(message: AssistantMessage) -> str:
     """The stored answer's text: the text parts joined with no separator,
-    then stripped (``execution/repository/orchestrator/projection.py``)."""
+    then stripped."""
 
     return "".join(
         part.text
@@ -739,7 +737,7 @@ def answer_text(message: AssistantMessage) -> str:
 def final_message_document(
     state: OrchestratorRunState, final: AssistantMessage
 ) -> dict[str, Any]:
-    """The final message as today's projection stores it."""
+    """The final message as the room's messages store it."""
 
     return {
         "room_id": state.conversation_id,
@@ -759,12 +757,15 @@ def final_message_document(
 
 
 async def settle_answer(host: ChatTurnHost) -> None:  # noqa: C901
-    """The settlement list of a completed turn (old 5.6 "Finalize").
+    """Settle a completed turn: the stored answer, the answer's frame, the
+    ``run_settled`` frame with the turn's terminal status, then the cancel of
+    Steps still open.
 
-    Each step is recorded on ``turn.settlement`` before the next; a failure
-    leaves the turn ``settling``, logged, for PR 4's recovery to finish. A
-    room being deleted raises ``RoomDeleting``: the turn's runner gives the
-    frameless end, and a recovery leaves the turn to the room's owner.
+    Each step but the last is recorded on ``turn.settlement`` before the
+    next; a failure leaves the turn ``settling``, logged, for the recovery to
+    finish. A room being deleted raises ``RoomDeleting``: the turn's runner
+    gives the frameless end, and a recovery leaves the turn to the room's
+    owner.
     """
 
     deps = host.deps

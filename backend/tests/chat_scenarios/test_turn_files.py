@@ -1,8 +1,8 @@
-"""Files in a room's turns on the real app (B6 4.2).
+"""Files in a room's turns on the real app.
 
 The person's uploads reach an agent as copies in the room's Session, a
 Step's returned files reach the model and later calls, and the person's
-message follows the task in every Step's text (D17).
+message follows the task in every Step's text.
 """
 
 from __future__ import annotations

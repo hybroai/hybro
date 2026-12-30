@@ -158,7 +158,7 @@ class ChatOrchestrator:
         requested_by_user_id: str,
         cause: OwnerCancelCause = "user_requested",
     ) -> CancellationAck | None:
-        """Cancel the turn of ``message_id`` (plan 2.3); ``None`` when the
+        """Cancel the turn of ``message_id``; ``None`` when the
         message has no turn here.
 
         The request is stored on the turn first, then a live task is told,
@@ -287,9 +287,8 @@ class ChatOrchestrator:
             )
 
     async def active_turns(self, room_ids: list[str]) -> list[RunInfo]:
-        """The open turns of ``room_ids``, as the canonical reader maps Runs
-        (plan 2.9); ``awaiting_input`` while all that has not ended waits for
-        the person, one card shown and the others queued (B5 plan 4.13)."""
+        """The open turns of ``room_ids``; ``awaiting_input`` while all that has
+        not ended waits for the person, one card shown and the others queued."""
 
         return [
             RunInfo(
@@ -317,7 +316,7 @@ class ChatOrchestrator:
         self.recoveries.start()
 
     async def delete_room_state(self, room_id: str) -> bool:
-        """Delete a chat room's turns, link and Sessions (plan 2.8, O3).
+        """Delete a chat room's turns, link and Sessions.
 
         Marks the room first, so no frame, status or start follows; stops
         the room's open turn (its runner cancelled, a hold waited for);
@@ -442,7 +441,7 @@ class ChatOrchestrator:
         """Start ``turn``'s runner under ``hold``; ``sent``, given for a ``run``
         only, is its send's scope and listing. The task is registered before
         the runner starts; a ``run`` or ``recover`` runner first reads the
-        turn's stored cancel request and asks it of the task (plan 3.2). A
+        turn's stored cancel request and asks it of the task. A
         failed read ends the runner before its body, a failed attempt."""
 
         turn_id = turn.turn_id
@@ -453,7 +452,7 @@ class ChatOrchestrator:
 
         async def run() -> None:
             if body != "cap":
-                # The frameless end at the cap ignores a cancel (Q2).
+                # The end at the cap is ``failed`` with or without a cancel.
                 cause = await deps.store.cancel_requested(turn_id)
                 if cause is not None and task.cancel_cause is None:
                     task.cancel(cause)
@@ -538,7 +537,7 @@ def build_chat_orchestrator(
     a ``ModelRuntime``; ``TurnDeps`` types them. ``token`` goes only into the
     client. ``chat_files`` are the chat room's files a call's attachments
     are copied from; ``attachment_text`` reads an attachment's text for a
-    turn's first user message (B6 3.9).
+    turn's first user message.
     """
 
     async def get_user_message(message_id: str) -> MessageRecord | None:
@@ -592,9 +591,9 @@ def build_chat_orchestrator(
 
 
 def _answer(turn: ChatTurn) -> CancellationAck:
-    """The cancel's answer from the stored turn (plan 2.3): an open turn
-    not ``finalizing`` is ``cancellation_pending``: its request is stored
-    (``cancel_requested``), which every later runner of the turn reads."""
+    """The cancel's answer from the stored turn. An open turn not ``finalizing``
+    is ``cancellation_pending``: its request is stored (``cancel_requested``),
+    which every later runner of the turn reads."""
 
     state = turn.loop_state
     if turn.status == "canceled":

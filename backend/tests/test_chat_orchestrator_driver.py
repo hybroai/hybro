@@ -1,4 +1,4 @@
-"""A chat turn's body: start, failures, finalize (plan section 7)."""
+"""A chat turn's body: start, failures, finalize."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ async def _run_events(wired) -> list[dict[str, Any]]:
     ]
 
 
-# -- turn start (7.1) ----------------------------------------------------------------
+# -- turn start ----------------------------------------------------------------------
 
 
 async def test_no_client_call_happens_before_run_started():
@@ -145,7 +145,7 @@ async def test_the_loop_state_round_trips_equal_to_the_tasks_copy():
     assert first.created_at.microsecond % 1000 == 0
 
 
-# -- start failure (7.1 step 1) ------------------------------------------------------
+# -- start failure -------------------------------------------------------------------
 
 
 def _profiles_fail(profile_id):
@@ -197,7 +197,7 @@ async def test_a_lost_first_write_writes_the_status_and_b2_fails_the_turn(caplog
     assert events(caplog, "chat_turn_write_conflict")
 
 
-# -- failures after run_started (7.1 steps 2 to 4, 7.4) -------------------------------
+# -- failures after run_started -------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -297,7 +297,7 @@ async def test_a_mention_that_is_not_listed_runs_with_no_tools():
     await wired.run()
 
     (request,) = wired.runtime.requests
-    # Only the question tool the loop always offers (B5 4.5).
+    # Only the question tool the loop always offers.
     assert [tool.name for tool in request.tools] == ["request_user_input"]
     assert (await wired.stored()).status == "completed"
 
@@ -414,7 +414,7 @@ async def test_the_model_reads_each_mention_as_the_agents_name(text, seen):
     assert message == seen
 
 
-# -- client deadlines (7.4) ----------------------------------------------------------
+# -- client deadlines ----------------------------------------------------------------
 
 
 async def test_client_deadlines():
@@ -437,7 +437,7 @@ async def test_client_deadlines():
     assert [deadline for _, deadline in core.cancels] == [35.0, 35.0]
 
 
-# -- finalize (7.5) --------------------------------------------------------------------
+# -- finalize --------------------------------------------------------------------------
 
 
 async def test_finalize_stores_the_proposed_final_message_in_order():
@@ -499,8 +499,7 @@ async def test_a_reply_with_spaces_keeps_them_in_message_end_only():
 
 
 async def test_an_empty_final_answer_completes_as_the_kernels_does():
-    """Pinned (re-plan 11's open question): the gates accept an answer with
-    no text, as the kernel's did, and the stored message is empty."""
+    """The gates accept an answer with no text, and the stored message is empty."""
 
     script = [
         ModelStreamEvent(kind="attempt_started", attempt=1),
@@ -589,7 +588,7 @@ async def test_open_steps_are_canceled_after_settled_and_a_failed_cancel_goes_on
     assert (await wired.stored()).settlement.settled_written
 
 
-# -- open on doubt (O10) ---------------------------------------------------------------
+# -- open on doubt ---------------------------------------------------------------------
 
 
 class _Strict(BaseModel):
@@ -736,7 +735,7 @@ def test_answer_text_is_the_final_message_text():
         assert answer_text(message) == document["message_content"]["message_text"]
 
 
-# -- B6: files at turn start (3.2) ---------------------------------------------------
+# -- files at turn start -------------------------------------------------------------
 
 FILE_A = "a" * 32
 FILE_B = "b" * 32
@@ -889,7 +888,7 @@ async def test_the_manifest_files_and_person_text_are_written_with_the_state():
         (FILE_B, "attachment", "user-1"),
         (FILE_C, "attachment", "user-0"),
     ]
-    # No context ref (Q1).
+    # No context ref.
     assert all(ref.kind != "context" for ref in manifest.refs)
     assert manifest.refs[0].content_digest == "d" * 64
     # Stored oldest first (the inherited file, then this turn's), while the

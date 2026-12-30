@@ -1,7 +1,4 @@
-"""Public summaries of tool calls.
-
-Copied from ``execution/orchestrator/public_summaries.py``; the package may not import it.
-"""
+"""Public summaries of tool calls."""
 
 from __future__ import annotations
 
@@ -76,8 +73,8 @@ class PublicSummaryRegistry:
 
         ``task`` is the sole built-in public argument. Additional scalar fields
         require an explicit ``x-hybro-public-summary`` marker in the frozen JSON
-        schema. Result/progress text is accepted only after the Kernel has
-        normalized it to a string; unknown tool names remain deny-by-default.
+        schema. Result/progress text is accepted only when it is already
+        a string; unknown tool names remain deny-by-default.
         """
         for entry in catalog.entries:
             tool_name = entry.definition.name.strip()

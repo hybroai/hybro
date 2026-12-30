@@ -1,4 +1,4 @@
-"""``accept``: a chat send into a turn (plan section 4)."""
+"""``accept``: a chat send into a turn."""
 
 from __future__ import annotations
 
@@ -228,7 +228,7 @@ async def _wired(**overrides) -> Wired:
     )
 
 
-# -- what the old chat facade answered -------------------------------------------------
+# -- what the old chat facade answered -----------------------------------------------
 # Recorded at ``c4946d881`` from ``ExecutionFacade.execute`` over the same
 # conversation runtime and reads. The web app reads these.
 
@@ -350,7 +350,7 @@ def test_the_chat_room_text_equals_the_routes():
     assert CHAT_ROOM_ONLY == SESSION_CONVERSATION_READ_ONLY
 
 
-# -- step 0: prepare ------------------------------------------------------------------
+# -- prepare -------------------------------------------------------------------------
 
 
 async def test_passthrough_is_refused():
@@ -419,7 +419,7 @@ async def test_a_missing_room_is_refused():
     assert (ack.status_code, ack.error) == (404, "Room not found")
 
 
-# -- step 1: replay ----------------------------------------------------------------------
+# -- replay --------------------------------------------------------------------------
 
 
 async def test_a_resend_replays_the_stored_message():
@@ -444,7 +444,7 @@ async def test_a_different_body_with_the_same_id_is_409():
     assert (conflict.success, conflict.status_code) == (False, 409)
 
 
-# -- step 2: the epoch refusal -------------------------------------------------------------------
+# -- the epoch refusal ---------------------------------------------------------------
 
 
 @pytest.mark.parametrize("read", ["epoch", "no_epoch"])
@@ -488,7 +488,7 @@ async def test_a_refusal_runs_the_replay_again():
     assert len(lookups) == 2
 
 
-# -- step 3: the claim ------------------------------------------------------------------
+# -- the claim -----------------------------------------------------------------------
 
 
 async def test_the_room_busy_body_when_another_turn_is_open():
@@ -525,7 +525,7 @@ async def test_an_open_turn_with_a_shown_card_refuses_room_waiting(status):
 
     ack = await accept(_request("second", client_request_id="request-2"), wired.deps)
 
-    # A shown card refuses with the question's text (4.13); a queued one
+    # A shown card refuses with the question's text; a queued one
     # is not visible yet, so the room is only busy.
     expected = (
         "Room is waiting for your input before it can process another message."
@@ -711,7 +711,7 @@ async def test_two_concurrent_accepts_with_one_id_make_one_turn():
     assert len(wired.started) == 1
 
 
-# -- step 4: the agent lookup ------------------------------------------------------------
+# -- the agent lookup ----------------------------------------------------------------
 
 
 GROUP_SCOPE = {"source": "saved_group", "group_id": "group-1"}
@@ -850,7 +850,7 @@ async def test_a_room_deleted_during_the_lookup_is_not_found(how):
     await _nothing_happened(wired)
 
 
-# -- step 5: the store -------------------------------------------------------------------
+# -- the store -----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -897,7 +897,7 @@ async def test_a_refused_store_deletes_the_turn_and_reraises():
     assert ack.success
 
 
-# -- step 6: the start -------------------------------------------------------------------
+# -- the start -----------------------------------------------------------------------
 
 
 def _cancel_before_start(wired: Wired) -> None:

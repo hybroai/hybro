@@ -11,8 +11,8 @@ from __future__ import annotations
 import pytest
 import pytest_asyncio
 
-# The second configuration's limits (plan 14.1): a 10-s ``fast`` deadline
-# and sequential ``ultimate`` calls.
+# The second configuration's limits: a 10-s ``fast`` deadline and sequential
+# ``ultimate`` calls.
 LIMITS = {
     "orchestrator_fast_deadline_seconds": 10,
     "orchestrator_ultimate_tool_execution": "sequential",

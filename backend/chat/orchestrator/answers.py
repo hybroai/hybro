@@ -1,4 +1,4 @@
-"""The person's answer and cancel on a chat card (B5 plan 4.8).
+"""The person's answer and cancel on a chat card.
 
 The port's side of a card. The turn's task is the card's other writer; the
 two meet on the task's in-memory ``CardState``: an answer in flight
@@ -59,7 +59,7 @@ from common.utils.time import utcnow
 
 logger = get_logger(__name__)
 
-# The answer's core call, and the read after a cut-off attempt (4.8).
+# The answer's core call, and the read after a cut-off attempt.
 ANSWER_BOUND_SECONDS = 10.0
 READ_BOUND_SECONDS = 5.0
 # A retried outcome waits this long before the next attempt, within the bound.
@@ -81,8 +81,8 @@ ONE_OF_CHOICES = "Answer this request with one of the choices."
 NOT_APPLIED = "The answer could not be applied."
 CHANGED = "The question changed before cancellation."
 NOT_CANCELABLE = "The question is no longer cancelable."
-# Today's body for an answer whose delivery is unclear
-# (``api_gateway/routes/hitl_routes.py``).
+# The 503 body for an answer whose delivery is unclear
+# (``api_gateway/routes/hitl_routes.py`` returns it unchanged).
 DELIVERY_UNCERTAIN = {
     "message": "HITL answer delivery could not be confirmed.",
     "code": "HITL_DELIVERY_UNCERTAIN",
@@ -100,7 +100,7 @@ class AnswerDeps:
     sleep: Callable[[float], Awaitable[None]]
     # The turn's cancel (the facade's), by the card's turn and the user.
     cancel: Callable[[ChatTurn, str], Awaitable[None]]
-    # The ``request_user_input`` cards' decisions (4.11).
+    # The ``request_user_input`` cards' decisions.
     decisions: MongoQuestionDecisionStore
 
 
@@ -114,9 +114,10 @@ async def holds_question(deps: AnswerDeps, room_id: str, interaction_id: str) ->
 
 
 async def pending_questions(deps: AnswerDeps, room_id: str) -> list[JsonMap]:
-    """The room's shown cards, one entry per request (``hitl_routes.py``'s
-    whitelisted fields, with ``interaction_version``). The times are ISO-8601
-    strings, as the route dumps the core's rows."""
+    """The room's shown cards, one entry per request. The times are ISO-8601
+    strings. The pending route (``hitl_routes.py``) returns only the fields in
+    ``_PUBLIC_PENDING_HITL_FIELDS`` and ``related_message_id``, so a new field
+    must be added there too."""
 
     pending: list[JsonMap] = []
     for turn in await deps.store.open_in_rooms([room_id]):
@@ -172,7 +173,7 @@ async def _find(
         raise QuestionRefused(409, RESOLVED)
     task = deps.tasks.get(turn.turn_id)
     if task is None:
-        # The recovery pass restarts the turn and reads the Step again (Q9).
+        # The recovery pass restarts the turn and reads the Step again.
         raise QuestionRefused(503, TRY_AGAIN)
     return turn, task
 
@@ -202,7 +203,7 @@ class Mapped:
 
 
 def map_answer(card: TurnQuestion, answers: list[dict[str, Any]]) -> Mapped:
-    """The core body for the card's text answers, or a 409 (4.7, 4.8)."""
+    """The core body for the card's text answers, or a 409."""
 
     given: dict[str, str] = {}
     for answer in answers:
@@ -284,12 +285,12 @@ def _decision(text: str) -> str:
 
 
 def _item_value(request: QuestionRequest, text: str) -> Any:
-    """The item value ``_typed_item_answer`` reads, from the card's text as
-    ``_answer_for_question`` maps it (``contracts/answers.py``).
+    """The item value the core takes (``session/answers.py``), from the card's
+    text as ``_answer_for_question`` maps it (``contracts/answers.py``).
 
     A shown choice is first turned back into its full value (the card shows
     redacted choices), and a card over the frame's bounds is matched by
-    number or full value (4.7). Without ``allow_other`` a value that is no
+    number or full value. Without ``allow_other`` a value that is no
     choice is refused here, not sent for the core's 422."""
 
     kind = request.answer_kind
@@ -316,7 +317,7 @@ def _item_value(request: QuestionRequest, text: str) -> Any:
 
 
 def _value_of(request: QuestionRequest, typed: object) -> Any:
-    """The typed answer as the item value ``_typed_item_answer`` reads."""
+    """The typed answer as the item value the core takes (``session/answers.py``)."""
 
     values = request.choice_values
     if isinstance(typed, HITLTextAnswer):
@@ -359,7 +360,7 @@ async def answer_question(
     answers: list[JsonMap],
     client_request_id: str | None,
 ) -> JsonMap:
-    """Answer a shown card (4.8). Returns today's respond-batch body."""
+    """Answer a shown card. Returns the body of the ``respond-batch`` route."""
 
     turn, task = await _find(deps, room_id, interaction_id)
     if client_request_id is not None and client_request_id != turn.client_request_id:
@@ -450,7 +451,7 @@ async def _decide(
     mapped: Mapped,
 ) -> JsonMap:
     """A ``request_user_input`` card's answer: the first decision inserted
-    wins (4.11); the turn's task applies it and writes the card's frames."""
+    wins; the turn's task applies it and writes the card's frames."""
 
     stored = await asyncio.shield(
         deps.decisions.insert(
@@ -630,9 +631,13 @@ async def _answer_frames(
     card: TurnQuestion,
     texts: dict[str, str] | None,
 ) -> None:
-    """The answer's frames, written by the port before the task's checkpoint
-    (I3's one exception): a responded response per request, then
-    ``run_resumed``."""
+    """The answer's frames: a responded response per request, then
+    ``run_resumed``. Every other change of a card is stored before its
+    frames; only here the port writes the frames before the task's
+    checkpoint, since the port may not write the turn. If the process stops
+    between the two, a recovery that ends the turn finds these frames in the
+    room log and closes the card answered (``questions.close_all``); one that
+    resumes the turn learns from the Step that it was answered."""
 
     await questions.write_close(
         deps.frames, task.turn, card, "responded", texts, resumed=True
@@ -651,10 +656,10 @@ async def cancel_question(
     *,
     requested_by_user_id: str,
 ) -> JsonMap:
-    """Cancel a shown card: the turn is canceled (4.8, 4.9).
+    """Cancel a shown card: the turn is canceled.
 
-    The body's ``client_request_id`` is ignored, as the rooms route ignores
-    it today (B7 Q5 (a)); ``expected_interaction_version`` fences the card."""
+    The body's ``client_request_id`` is ignored;
+    ``expected_interaction_version`` fences the card."""
 
     del client_request_id
     turn, task = await _find(deps, room_id, interaction_id)

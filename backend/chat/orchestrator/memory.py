@@ -1,4 +1,4 @@
-"""A turn's memory of the room (old 5.6 "Memory", D27).
+"""A turn's memory of the room.
 
 The turn record keeps the user's text with its mentions and attachments
 rendered (``memory_user_text``) and the stored answer
@@ -8,7 +8,7 @@ of ``contracts/history.py`` (the last 10 messages, each cut to 4,000
 characters, starting with a user message), with each kept turn's record of
 user answers attached.
 
-The same read gives the earlier files (B6 3.4): the files each turn offered
+The same read gives the earlier files: the files each turn offered
 and the files its calls returned, newest turn first, each ref once, at most
 20 of the last 50 turns, without a returned file of another Session than the
 current one.
@@ -50,7 +50,7 @@ _OLDER_HEADER = "[platform record of older turns in this room]"
 
 
 def artifact_ref(file_id: str) -> str:
-    """A returned file's ref: its content URL, as today's refs are."""
+    """A returned file's ref: its content URL."""
 
     return f"/api/v1/files/{file_id}/content"
 
@@ -157,8 +157,8 @@ def _earlier_files(
     memories: dict[str, TurnMemory],
     current_session: str | None,
 ) -> list[tuple[str, TurnFile, str]]:
-    """The newest earlier files, as ``_earlier_resources`` selects them; a
-    returned file of another Session is skipped before it counts."""
+    """The newest earlier files, each ref once, up to the cap; a returned
+    file of another Session is skipped before it counts."""
 
     found: list[tuple[str, TurnFile, str]] = []
     seen: set[str] = set()

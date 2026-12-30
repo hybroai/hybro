@@ -1,11 +1,11 @@
 """A model turn's batch of agent calls, sent as Steps of the room's Session.
 
-The host's ``_execute_tool_batch``. The checks before sending keep the
-kernel's rules (``execution/orchestrator/kernel.py``, ``_execute_tool_batch``)
-for a turn without questions; each accepted call is then stored with its
-whole send body, sent as a Step, and waited for in the turn's task until
-every Step of the batch has ended. The result the model sees comes from the
-ended Step (``step_tool_result``).
+The host's ``_execute_tool_batch``. Question tools are routed first
+(``choices.py``), and the agent calls are checked. Each accepted call is then
+stored with its whole send body, sent as a Step, and waited for in the turn's
+task until every Step of the batch has ended or only the model's decision on
+an agent's question remains. The result the model sees comes from the ended
+Step (``step_tool_result``).
 """
 
 from __future__ import annotations
@@ -76,10 +76,10 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-# At most this many Steps of a turn are open at once, per profile (D20),
+# At most this many Steps of a turn are open at once, per profile,
 # capped to the profile's call budget.
 MAX_PARALLEL_CALLS = {"fast": 3, "ultimate": 4}
-# A send or read while the turn waits (its clock stopped): old 5.10's bound.
+# A send or read while the turn waits (its clock stopped) ends after this.
 WAITING_CALL_SECONDS = 600.0
 # A Step with no stream event this long after its receipt is read once.
 READ_AFTER = timedelta(seconds=60)
@@ -105,8 +105,8 @@ STEP_RESULT_CODES = (
 
 StepView = SessionStepEvent | SessionStepStatus
 
-# The core's reason for a Step whose Run never started
-# (``session/projection.py`` ``RUN_NOT_STARTED``; a test holds them equal).
+# The core's reason for a request of an older release that never started
+# (``session/migration.py``); no new Step gets it.
 RUN_NOT_STARTED = "run_not_started"
 
 
@@ -144,14 +144,14 @@ def refused_tool_result(
 
 
 def step_tool_result(model_call_id: str, tool_name: str, step: StepView) -> ToolResult:
-    """The result the model sees for an ended Step (old 5.6 step 5, A4 D5).
+    """The result the model sees for an ended Step.
 
     The fixed reasons win over ``error``: a ``canceled:<code>`` Step carries
     an error too. A ``failed`` Step's reason can be free text, so it is
     matched against the fixed reasons and never copied into a code.
 
     The completed row and the error row name the Step's returned files by
-    ref, in order (B6 3.7); the fixed rows name none.
+    ref, in order; the fixed rows name none.
     """
 
     state = step.state
@@ -298,15 +298,17 @@ async def _execute(  # noqa: C901
         batch_index = _batch_index(run, assistant)
         assert batch_index is not None
     # The model position of the first rejected declaration: the calls the
-    # model placed after it are skipped (K:1958-2002, 2128-2131).
+    # model placed after it are skipped.
     rejected_at: int | None = None
     position_of = {c.call_id: index for index, c in enumerate(assistant.tool_calls)}
     recoverable_declaration_failed = False
     accepted: list[ToolCall] = []
-    # Calls stored before a restart (plan 2.4): already checked, reserved
+    # Calls stored before a restart: already checked, reserved
     # and stored, so the resume runs them from their stored state.
     stored = {call.model_call_id for call in _batch_calls(host, assistant)}
-    # The question tools first, as the kernel routes them (B5 4.5.6).
+    # The question tools first, wherever the model placed them: a reply to a
+    # question that this batch also shows to the person must find its card, so
+    # that the reply is refused (``choices.join``).
     ordered = [
         *(c for c in assistant.tool_calls if c.tool_name in choices.QUESTION_TOOLS),
         *(c for c in assistant.tool_calls if c.tool_name not in choices.QUESTION_TOOLS),
@@ -321,14 +323,14 @@ async def _execute(  # noqa: C901
                 accepted.append(call)
             continue
         if entry.state in _WAITS:
-            # A resumed batch's surface or ``request_user_input`` entry (B5
-            # 4.4, "Recovery"): it waits in the turn wait.
+            # A resumed batch's surface or ``request_user_input`` entry:
+            # it waits in the turn wait.
             continue
         if entry.state == "terminal" and entry.buffered_terminal_result is not None:
             code = entry.buffered_terminal_result.error_code
             if code == "invalid_tool_call":
                 recoverable_declaration_failed = True
-                # A refused surface skips no sibling (K:1977-1982).
+                # A refused surface skips no sibling.
                 if entry.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME:
                     rejected_at = _first(rejected_at, position)
             elif code == "skipped_due_to_prior_rejection":
@@ -362,7 +364,7 @@ async def _execute(  # noqa: C901
             if routed == "rejected":
                 recoverable_declaration_failed = True
                 # A refused ``request_user_input`` skips the batch's later
-                # calls; a refused surface does not (K:2128-2131).
+                # calls; a refused surface does not.
                 if call.tool_name != SURFACE_AGENT_QUESTIONS_TOOL_NAME:
                     rejected_at = _first(rejected_at, position)
             continue
@@ -423,7 +425,7 @@ async def _execute(  # noqa: C901
             recoverable_declaration_failed = True
             continue
         if call_file_refs(call.arguments) and choices.join_target(run, call):
-            # A reply to an agent's question carries text only (B5 4.5.2).
+            # A reply to an agent's question carries text only.
             run = await host._set_entry(
                 run,
                 batch_index,
@@ -601,12 +603,16 @@ async def _run_calls(  # noqa: C901
 ) -> KernelRunResult | Literal["decide"] | None:
     """Send the batch's calls as slots free and wait until every Step ended.
 
-    The state comes from the stored calls, so a resume (plan 2.4) goes on
+    The state comes from the stored calls, so a resume goes on
     where the turn stopped: a call with a result is not sent, one with a
     receipt is open (it counts against the limit) and read once by id, and
     the rest are queued (a send is idempotent by step id).
 
-    Returns the turn's end when the stream fails, else ``None``.
+    Returns the turn's end when a failure or a card's end (canceled or
+    expired) ends the turn, ``"decide"`` when the model must decide on an
+    agent's question, and ``None`` when the batch has ended. A cancel of the
+    turn raises ``TurnCanceled``; a Client API error other than a gone Session
+    is raised too.
     """
 
     notes = host.notes
@@ -616,7 +622,7 @@ async def _run_calls(  # noqa: C901
         for call in calls
         if call.result is None and call.receipt_at is None and call.join_of is None
     ]
-    # Every Step of the turn still open, in any batch (B5 4.4, "Watch").
+    # Every Step of the turn still open, in any batch.
     open_calls = {
         call.call_id
         for call in host.turn.calls
@@ -730,13 +736,12 @@ async def _run_calls(  # noqa: C901
                 if host.question_end is not None:
                     return await _question_end(host)
                 if choices.should_decide(host, notes.due):
-                    # Only the model's decision remains (B5 4.4, "Decide"):
-                    # checked first.
+                    # Only the model's decision remains: checked first.
                     await choices.decide(host, lifecycle)
                     return "decide"
                 calls = _batch_calls(host, assistant)
                 if not _open_entries(host, batch_index) and not (
-                    # The model runs only when no input is visible (4.4).
+                    # The model runs only when no input is visible.
                     choices.visible_input(host)
                 ):
                     if _closed_batch(calls):
@@ -833,7 +838,7 @@ async def _write_ended_for(
 
     A failed write is logged and ``error`` still ends the turn, so the end
     and its log name the Client API error. A lost write (the turn has
-    another writer) or a refused one (which leaves the turn open, O10) is
+    another writer) or a refused one (which leaves the turn open) is
     raised after a log that names ``error``.
     """
 
@@ -888,7 +893,7 @@ async def _read_due(host: ChatTurnHost, read_once: set[str]) -> float | None:
 
     Returns 0 when a read ended a call, or marked its Step for a read again,
     so the loop runs again at once. A Step that waits is reconciled as a
-    marked read is (B5 plan 4.3.2).
+    marked read is.
     """
 
     now = host.clock.now()
@@ -958,7 +963,7 @@ async def _read_open(host: ChatTurnHost, call: TurnCall) -> bool:
     return True
 
 
-# -- questions (B5 plan 4.3) ---------------------------------------------------------
+# -- questions -----------------------------------------------------------------------
 
 
 def _earliest(first: float | None, second: float | None) -> float | None:
@@ -1018,7 +1023,7 @@ def _open_calls(host: ChatTurnHost) -> list[TurnCall]:
 
 def _current_calls(host: ChatTurnHost) -> list[TurnCall]:
     """Each open Step's current call: its newest call with no result (the
-    parent, or the newest join, B5 plan 4.3.3)."""
+    parent, or the newest join)."""
 
     current: dict[str, TurnCall] = {}
     for call in _open_calls(host):
@@ -1101,7 +1106,7 @@ async def _close_answered(
     host: ChatTurnHost, call: TurnCall, question: SessionQuestion | None
 ) -> bool:
     """Close the Step's cards whose question it no longer waits for: they were
-    answered. ``False`` while an answer is in flight (I5): the port closes that
+    answered. ``False`` while an answer is in flight: the port closes that
     card, and its note leaves the Step due again."""
 
     for card in questions.open_cards(host, call.step_id):
@@ -1466,7 +1471,7 @@ async def _end_call(host: ChatTurnHost, call: TurnCall, step: StepView) -> None:
     assert call.model_call_id is not None
     # Its end frame waits for the batch; the owner has nothing left to decide.
     await _show_owner_wait(host, call, False)
-    # I5: closing a shown card waits for the answer in flight and applies
+    # Closing a shown card waits for the answer in flight and applies
     # its note first (questions.close_card).
     for card in questions.open_cards(host, call.step_id):
         if questions.expired(step) and host.question_end is None:
@@ -1486,8 +1491,8 @@ async def _end_call(host: ChatTurnHost, call: TurnCall, step: StepView) -> None:
         ]
         if result.artifact_refs
         else [],
-        # The Step's end is its surface entries' end too (three-way
-        # consumption), in the same checkpoint.
+        # The Step's end is its surface entries' end too, in the same
+        # checkpoint.
         surfaces=True,
     )
     await questions.show_next(host)
@@ -1504,12 +1509,11 @@ async def _end_result(
     surfaces: bool = False,
 ) -> None:
     """Checkpoint an ended call in one write: its Step's state, result and
-    returned files, the batch entry's terminal result, the same for every
-    other open call of its Step (a join and its parent share one: the
-    Step's end ends them all, K:2685-2712), with ``surfaces`` the Step's
-    open surface entries' end, and the join count's reset (an agent's
-    terminal result breaks the auto-reply chain, K:814-817). Its end frame
-    is written when the batch ends."""
+    returned files, the batch entry's terminal result, the same for every other
+    open call of its Step (a join and its parent share one: the Step's end ends
+    them all), with ``surfaces`` the Step's open surface entries' end, and the
+    join count's reset (an agent's terminal result breaks the auto-reply chain).
+    Its end frame is written when the batch ends."""
 
     assert call.model_call_id is not None
     validate_tool_result_correlation(

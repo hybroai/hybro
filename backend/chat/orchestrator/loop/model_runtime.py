@@ -1,4 +1,4 @@
-"""Execution-owned adapter from gateway attempts to durable model events."""
+"""Adapter from the model gateway's attempts to the loop's model events."""
 
 from __future__ import annotations
 

@@ -1,1 +1,1 @@
-"""The package's own copies of the core's types and rules (``docs/design.md``)."""
+"""The types and rules of a turn's transcript, calls and frames."""

@@ -1,4 +1,4 @@
-"""The chat orchestrator's room-state owner (B4 plan 2.8, O3 (a)).
+"""The chat orchestrator's room-state owner.
 
 ``room_files`` binds its owners before the orchestrator is built, and a
 stale deletion may run in the cleaner's first pass at startup. This owner

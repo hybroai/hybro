@@ -74,7 +74,7 @@ def _close(awaitable: Awaitable[Any]) -> None:
 
 
 class CardState:
-    """A card's in-memory answer state (B5 plan 4.8): the answers in flight,
+    """A card's in-memory answer state: the answers in flight,
     an event set when none is, the task's closing flag and the port's
     canceling flag. One backend process runs the turn, so memory is enough."""
 
@@ -166,7 +166,7 @@ class TurnTask:
     async def close_card(self, interaction_id: str) -> None:
         """Set the card's closing flag and wait until no answer is in
         flight. The wait is not through ``wait``, so a cancel meanwhile
-        stays in the mailbox (plan 4.8, "Closing flag")."""
+        stays in the mailbox."""
 
         state = self.card(interaction_id)
         state.closing = True
@@ -302,7 +302,7 @@ class TurnTask:
     async def _fail_after_conflict(self) -> None:
         """Another writer changed the turn: fail it if it is still open.
 
-        A turn with a loop state is left open (O8), marked ``left_open_at``
+        A turn with a loop state is left open, marked ``left_open_at``
         best effort: a conflict in the middle of a turn can leave an
         attempt, public text or open tool entries, which recovery closes in
         the room's order.

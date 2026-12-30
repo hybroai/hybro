@@ -67,8 +67,7 @@ QUESTION_TOOLS = frozenset(
 NOT_PENDING = (409, "question_not_pending")
 # How long a reply is sent again without a definite outcome.
 REPLY_SECONDS = 120.0
-# The kernel's surface result when a published question's Step asks again
-# (``kernel.py`` ``_observe_tool``).
+# The result of a surface call whose Step asked again after the person's answer.
 FOLLOW_UP_TEXT = "The user's answers were applied; the Agent requested follow-up input."
 _AUTO_REPLY_LIMIT_TEXT = (
     "The platform will not keep auto-replying to Agents. Ask the user or "
@@ -79,12 +78,12 @@ _REPLY_FAILED_TEXT = "The reply could not be delivered to the Agent."
 _REPLY_INVALID_TEXT = "The reply could not be sent."
 # An answer carries text only: a join's files are refused, never dropped.
 JOIN_FILES_TEXT = "A reply to an agent's question carries text only."
-# The ``request_user_input`` card's expiry reason (``approval`` HITL's).
+# The states of an entry that is still at work.
 WORKING_STATES = frozenset({"pending", "accepted", "executing", "waiting_external"})
 
 
 class _ChatSupervisorHITL:
-    """``supervisor_hitl`` for the shared model loop: set, so the loop
+    """``supervisor_hitl`` for the model loop: set, so the loop
     offers ``request_user_input`` and ``surface_agent_questions``; the chat
     batch routes both itself and never calls it."""
 
@@ -95,7 +94,7 @@ class _ChatSupervisorHITL:
 SUPERVISOR_HITL = _ChatSupervisorHITL()
 
 
-# -- the decision (4.4) --------------------------------------------------------------
+# -- the decision --------------------------------------------------------------------
 
 
 def _is_surface(entry: ToolBatchEntry) -> bool:
@@ -118,11 +117,10 @@ def _held(entry: ToolBatchEntry) -> bool:
 
 
 def working(host: ChatTurnHost, *, due: set[str] | None = None) -> bool:
-    """Whether anything works (4.4, condition 1): a non-terminal entry that
-    is not a held question, a surface entry or a ``request_user_input``
-    entry; a call queued for its send; a Step due for a read. A replied
-    call's entry is not counted: the newer call of its Step stands for
-    it."""
+    """Whether anything works: a non-terminal entry that is not a held question,
+    a surface entry or a ``request_user_input`` entry; a call queued for its
+    send; a Step due for a read. A replied call's entry is not counted: the
+    newer call of its Step stands for it."""
 
     run = host.turn.loop_state
     assert run is not None
@@ -161,13 +159,13 @@ def _replaced(host: ChatTurnHost) -> frozenset[str]:
 
 
 def visible_input(host: ChatTurnHost) -> bool:
-    """Whether any input is visible to the person (4.4, condition 2)."""
+    """Whether any input is visible to the person."""
 
     return any(card.status in ("queued", "shown") for card in host.turn.questions)
 
 
 def presentable(run: OrchestratorRunState) -> bool:
-    """A held question not yet presented (4.4, condition 3)."""
+    """A held question not yet presented."""
 
     return any(
         _held(entry) and not entry.presented and entry.interaction_fingerprint
@@ -184,8 +182,9 @@ def _superseded(entry: ToolBatchEntry, replaced: frozenset[str]) -> bool:
 
 
 def superseded(host: ChatTurnHost, entry: ToolBatchEntry) -> bool:
-    """A replied entry the Step's newer call stands for: the kernel keeps
-    it parked (K:2685-2712), so a run's end abandons it as a held one."""
+    """A replied entry the Step's newer call stands for. It still
+    belongs to a question, so the turn's end closes it as it closes a held
+    one: ``interaction_abandoned``."""
 
     return _superseded(entry, _replaced(host))
 
@@ -208,8 +207,8 @@ def only_decisions(host: ChatTurnHost) -> bool:
 
 
 def parked(host: ChatTurnHost, batch: ToolCallBatch) -> bool:
-    """A batch a resume does not re-enter: the kernel's parked batch
-    (K ``_batch_is_parked``), where a replied entry counts as presented."""
+    """A batch a resume does not re-enter: every entry ended and was flushed,
+    is a question the model has seen, or was replied to by a newer call."""
 
     replaced = _replaced(host)
     return bool(batch.entries) and all(
@@ -251,9 +250,12 @@ def should_decide(host: ChatTurnHost, due: set[str]) -> bool:
 async def decide(
     host: ChatTurnHost, lifecycle: KernelLifecycle | None
 ) -> OrchestratorRunState:
-    """Flush the ended siblings, write their ends and the suspensions,
-    present the held questions, and set the turn ``running``, in the
-    kernel's order (K:2855-2905)."""
+    """Flush the ended siblings and write their ends; then, in one checkpoint,
+    present the held questions and set the turn ``running``; then write the
+    suspensions of the presented questions.
+
+    The siblings are flushed first, so that the transcript the model reads
+    holds their results before the questions."""
 
     run = await host._load(host.turn.turn_id)
     batches = list(run.tool_batches)
@@ -304,8 +306,9 @@ async def decide(
 def _present(
     host: ChatTurnHost, run: OrchestratorRunState
 ) -> tuple[OrchestratorRunState, list[ToolBatchEntry]]:
-    """``_present_interactions``: a ``ToolInteractionMessage`` per held
-    question not yet presented, idempotent by its message id."""
+    """Add a ``ToolInteractionMessage`` to the transcript for each held
+    question not yet presented. The message id comes from the call and the
+    question, so a repeat adds nothing."""
 
     now = host.clock.now()
     transcript = list(run.transcript)
@@ -405,7 +408,7 @@ async def _publish_suspensions(
     lifecycle: KernelLifecycle | None,
 ) -> OrchestratorRunState:
     """``tool_execution_updated`` ``suspended`` for each newly presented
-    entry (``_publish_checkpointed_suspensions``)."""
+    entry."""
 
     for item in presented:
         batch_index, entry_index, entry = _locate(run, item.call_id)
@@ -461,7 +464,7 @@ async def _write_entry(
     )
 
 
-# -- routing (4.5) -------------------------------------------------------------------
+# -- routing -------------------------------------------------------------------------
 
 Routed = Literal["done", "rejected"]
 
@@ -475,7 +478,8 @@ async def route(
     assistant: AssistantMessage,
     lifecycle: KernelLifecycle | None,
 ) -> Routed:
-    """A question tool's call, before any agent call (K:2051-2156)."""
+    """Run a question tool's call. The batch routes these before its agent
+    calls (``steps._execute``)."""
 
     if call.tool_name == SURFACE_AGENT_QUESTIONS_TOOL_NAME:
         return await surface(
@@ -509,7 +513,7 @@ async def _refuse(
 # -- show to the person --------------------------------------------------------------
 
 
-async def surface(  # noqa: C901 - the kernel's checks, in its order
+async def surface(  # noqa: C901
     host: ChatTurnHost,
     run: OrchestratorRunState,
     batch_index: int,
@@ -519,7 +523,8 @@ async def surface(  # noqa: C901 - the kernel's checks, in its order
     lifecycle: KernelLifecycle | None,
 ) -> Routed:
     """Show a presented question to the person: the surface entry and its
-    queued card in one checkpoint (I0), then its start frames."""
+    queued card in one checkpoint, so that a restart finds both or neither;
+    then its start frames."""
 
     entries = run.tool_batches[batch_index].entries
     if any(
@@ -703,7 +708,7 @@ def end_result(result: ToolResult) -> Callable[[ToolBatchEntry], ToolResult]:
 
 def join_target(run: OrchestratorRunState, call: ToolCall) -> str | None:
     """The Step a call of an agent tool replies on: the newest presented
-    question of that tool (``_find_join_target``)."""
+    question of that tool."""
 
     return _find_join_target(run, call.tool_name)
 
@@ -987,7 +992,7 @@ async def _end_join(host: ChatTurnHost, call: TurnCall, code: str, text: str) ->
     )
 
 
-# -- ask the person (4.11) -----------------------------------------------------------
+# -- ask the person ------------------------------------------------------------------
 
 
 def ask_interaction_id(host: ChatTurnHost, call_id: str) -> str:
@@ -996,7 +1001,7 @@ def ask_interaction_id(host: ChatTurnHost, call_id: str) -> str:
     return host._stable_id(run, "ask", call_id)
 
 
-async def ask_user(  # noqa: C901 - the kernel's checks, in its order
+async def ask_user(  # noqa: C901
     host: ChatTurnHost,
     run: OrchestratorRunState,
     batch_index: int,
@@ -1006,7 +1011,7 @@ async def ask_user(  # noqa: C901 - the kernel's checks, in its order
     lifecycle: KernelLifecycle | None,
 ) -> Routed:
     """``request_user_input``: a card of the orchestrator's own, queued
-    behind any shown card (4.5.5)."""
+    behind any shown card."""
 
     if list(
         Draft202012Validator(
@@ -1098,7 +1103,7 @@ async def ask_user(  # noqa: C901 - the kernel's checks, in its order
 
 async def apply_decisions(host: ChatTurnHost) -> bool:
     """Apply each stored decision of an open ``request_user_input`` card
-    (the task alone applies them, 4.11). Returns whether the turn ends:
+    (the task alone applies them). Returns whether the turn ends:
     a cancel or an expiry sets ``host.question_end``."""
 
     if not host.decisions_due:
@@ -1197,7 +1202,7 @@ async def _store_card(
 
 
 async def _end_ask(host: ChatTurnHost, card: TurnQuestion, answer: str) -> None:
-    """The answer becomes the tool's result (``supervisor_answer_observation``)."""
+    """The answer becomes the tool's result."""
 
     assert card.call_id is not None
     run = await host._load(host.turn.turn_id)
@@ -1247,8 +1252,8 @@ async def expire_asks(host: ChatTurnHost) -> float | None:
 
 
 async def settle_asks(host: ChatTurnHost) -> None:
-    """Before a ``run_settled`` with a ``request_user_input`` card open
-    (4.10): its cancel decision is inserted; an answer inserted first wins
+    """Before a ``run_settled`` with a ``request_user_input`` card open: its
+    cancel decision is inserted; an answer inserted first wins
     and closes the card answered, so the port's accept stays true."""
 
     for card in [item for item in host.turn.questions if item.open]:
@@ -1282,16 +1287,16 @@ async def settle_asks(host: ChatTurnHost) -> None:
             )
 
 
-# -- drop (4.5.3) --------------------------------------------------------------------
+# -- drop ----------------------------------------------------------------------------
 
 
 async def drop_parked(
     host: ChatTurnHost, run: OrchestratorRunState
 ) -> OrchestratorRunState:
-    """A final answer with held questions: each held Step is canceled by id
-    and its entries close ``interaction_abandoned``, or with the agent's
-    own result if the Step ended first. A card of a dropped Step closes
-    first (4.10)."""
+    """A final answer or a model retry with held questions: each held Step is
+    canceled by id and its entries close ``interaction_abandoned``, or with the
+    agent's own result if the Step ended first. A card of a dropped Step closes
+    first."""
 
     steps = {
         entry.suspended_call_record_id
@@ -1344,8 +1349,7 @@ async def _cancel_held(
 
 
 def _canceled(status: SessionStepStatus) -> bool:
-    """Whether the cancel ended the Step: then its entries are abandoned
-    (``_parked_closeout_result``'s local cancellation)."""
+    """Whether the cancel ended the Step: then its entries are abandoned."""
 
     reason = status.reason or ""
     return (

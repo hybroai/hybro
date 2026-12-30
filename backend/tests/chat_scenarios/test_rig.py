@@ -15,13 +15,13 @@ from chat.orchestrator.client import ClientApi, DirectWaits
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
 
-# The bundled orchestrator's own Client API routes (plan 5.3).
+# The bundled orchestrator's own Client API routes.
 SELF_CALL_ROUTES = ("route=/api/v1/agents/discovery", "route=/api/v1/sessions")
 
 
 async def test_startup_makes_no_request_to_its_own_port(rig):
     # Runs first: no turn exists yet, so nothing may have called the app's
-    # Client API (plan 5.3: building the orchestrator makes no HTTP call).
+    # Client API (building the orchestrator makes no HTTP call).
     log = rig.log_path.read_text(errors="replace")
     assert "event=chat_orchestrator_ready" in log
     assert not [
@@ -59,7 +59,7 @@ async def test_a_retried_open_returns_the_same_session_with_no_step(rig):
     assert response.json() == {"session_id": first, "steps": [], "total_steps": 0}
 
 
-# -- B4: the fault proxy, the model's hold and a restart -----------------------
+# -- the fault proxy, the model's hold and a restart ---------------------------
 
 
 async def _send(rig, room_id, tag):
@@ -166,7 +166,7 @@ async def test_the_proxy_refuses_while_the_app_is_down_and_a_restart_keeps_the_r
     assert done.turn["status"] == "completed"
 
 
-# -- B6: files through the rig ------------------------------------------------------
+# -- files through the rig ----------------------------------------------------------
 
 
 async def _step_end(api, session_id, step_id, *, seconds=30.0):
@@ -187,7 +187,7 @@ async def _step_end(api, session_id, step_id, *, seconds=30.0):
 
 async def test_a_step_with_files_reaches_the_agent_and_returns_reply_files(rig):
     # The stub's file artifact and the core's decode, before any
-    # orchestrator code depends on them (B6 plan, commit 1).
+    # orchestrator code depends on them.
     agent_id, agent = await rig.add_agent(
         name="FileSelfCheck",
         input_modes=["text", "file"],

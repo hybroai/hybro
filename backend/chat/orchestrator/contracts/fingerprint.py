@@ -1,9 +1,4 @@
-"""Ids derived from a request.
-
-Copied from ``approval/validation.py`` and
-``execution/idempotency.py``;
-the package may not import them.
-"""
+"""Ids derived from a request."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""``accept``: a chat send into a turn (plan section 4).
+"""``accept``: a chat send into a turn.
 
 The turn's insert is the room's claim: the partial unique index lets one
 open turn per room, and one turn per ``client_request_id``.
@@ -89,8 +89,8 @@ class AcceptDeps:
     event_publisher: EventPublisher
     request_ids: ClientRequestIdResolver
     live: LiveTurns
-    # The rooms being deleted (plan 2.8): refused, and no status after the
-    # mark.
+    # The rooms being deleted: their sends are refused, and no status is
+    # written once a room is marked.
     deleting: Container[str]
     driver_id: str
     # Starts the turn's task with the send's scope and the agents its lookup
@@ -125,7 +125,7 @@ class _Send:
 
 
 async def accept(request: ExecutionRequest, deps: AcceptDeps) -> ExecutionAck:
-    """Store a chat send and start its turn, or refuse it as today."""
+    """Store a chat send and start its turn, or refuse it."""
 
     prepared = await _prepare(request, deps)
     if isinstance(prepared, ExecutionAck):
@@ -165,8 +165,8 @@ async def accept(request: ExecutionRequest, deps: AcceptDeps) -> ExecutionAck:
 
 
 async def _prepare(request: ExecutionRequest, deps: AcceptDeps) -> _Send | ExecutionAck:
-    """Step 0: the mode, the request id, the fingerprint, the room and the
-    message."""
+    """Check the mode, the request id, the room and the message, and compute
+    the fingerprint."""
 
     if request.mode not in MODE_PROFILES:
         return _refusal(request, 400, MODE_REQUIRED)
@@ -199,8 +199,8 @@ async def _prepare(request: ExecutionRequest, deps: AcceptDeps) -> _Send | Execu
 
 
 async def _replay(send: _Send, deps: AcceptDeps) -> ExecutionAck | None:
-    """Step 1: the stored message of this request, or today's 409 for a
-    different body with the same id."""
+    """The stored message of this request, a 409 for a different body with
+    the same id, or ``None`` when the id is new."""
 
     response = await deps.conversation.get_idempotent_user_message(
         conversation_id=send.request.conversation_id,
@@ -212,7 +212,7 @@ async def _replay(send: _Send, deps: AcceptDeps) -> ExecutionAck | None:
 
 
 async def _active_epoch(send: _Send, deps: AcceptDeps) -> int | None:
-    """The room's active epoch; ``None`` refuses the send (O2 (i))."""
+    """The room's active epoch; ``None`` refuses the send."""
 
     try:
         record = await deps.epochs.read_active(send.request.conversation_id)
@@ -230,7 +230,7 @@ async def _active_epoch(send: _Send, deps: AcceptDeps) -> int | None:
 async def _after_lost_claim(
     send: _Send, holder: ChatTurn, deps: AcceptDeps
 ) -> ExecutionAck:
-    """Step 3, a lost unique index: the replay, once this request's own claim,
+    """The claim lost a unique index: the replay, once this request's own claim,
     whose message is not stored yet, is written or gone; else ROOM_WAITING
     when the holder shows a card, ROOM_BUSY otherwise."""
 
@@ -250,7 +250,7 @@ async def _after_lost_claim(
         if replay is not None:
             return replay
     if any(card.status == "shown" for card in holder.questions):
-        # The open turn waits on a card the person sees (B5 plan 4.13).
+        # The open turn waits on a card the person sees.
         return _refusal(send.request, 409, ROOM_WAITING)
     return _refusal(send.request, 409, ROOM_BUSY)
 
@@ -274,7 +274,7 @@ def _room_request(request: ExecutionRequest) -> RoomCenterUserMessageRequest:
 async def _look_up(
     send: _Send, deps: AcceptDeps
 ) -> AgentDiscoveryResponse | ExecutionAck:
-    """Step 4: the agents of the send's scope, or why the send is refused."""
+    """The agents of the send's scope, or why the send is refused."""
 
     request = send.request
     try:
@@ -295,7 +295,7 @@ async def _look_up(
 async def _store_and_start(
     send: _Send, turn: ChatTurn, deps: AcceptDeps
 ) -> ExecutionAck:
-    """Steps 4 to 6: look the agents up, store the message, start the turn."""
+    """Look the agents up, store the message, start the turn."""
 
     try:
         found = await _look_up(send, deps)
@@ -393,7 +393,7 @@ async def _drop_claim(turn: ChatTurn, deps: AcceptDeps) -> None:
 async def _write_message(
     send: _Send, turn: ChatTurn, ack: ExecutionAck, deps: AcceptDeps
 ) -> ChatTurn:
-    """One write: the stored message's id and its memory text (12.1)."""
+    """One write: the stored message's id and its memory text."""
 
     message_id = ack.message_id
     if not message_id:
@@ -478,8 +478,9 @@ async def _start_failed(
     exc: BaseException,
     deps: AcceptDeps,
 ) -> None:
-    """An exception after the message was stored: today's failed send, and
-    the turn ``failed`` ``start_failed``. The caller re-raises."""
+    """An exception after the message was stored: write the message's
+    ``failed`` status and end the turn ``failed`` ``start_failed``. The
+    caller re-raises."""
 
     logger.emit(
         E.CHAT_TURN_START_FAILED,

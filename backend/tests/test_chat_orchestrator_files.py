@@ -1,4 +1,4 @@
-"""A call's files at send and the Step's text (B6 3.5, 3.6)."""
+"""A call's files at send and the Step's text."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ MIB = 1024 * 1024
 SEPARATOR = "\n\n" + LABEL + "\n"
 
 
-# -- the Step's text (3.6) -----------------------------------------------------------
+# -- the Step's text -----------------------------------------------------------------
 
 
 def test_step_text_adds_the_persons_message_under_the_label():
@@ -286,7 +286,7 @@ def _tool_schema(wired: Wired, request_index: int) -> dict[str, Any]:
     return tool.input_schema
 
 
-# -- files at send (3.5) -------------------------------------------------------------
+# -- files at send -------------------------------------------------------------------
 
 
 async def test_a_calls_attachments_are_copied_once_and_sent_in_order():
@@ -326,7 +326,7 @@ async def test_a_calls_attachments_are_copied_once_and_sent_in_order():
 async def test_a_storage_error_leaves_the_turn_open_with_a_body_without_files(
     caplog,
 ):
-    # Q6: a storage I/O error is an unexpected error.
+    # A storage I/O error is an unexpected error.
     files = ChatFiles()
     a = files.add(FILE_A)
     files.errors[FILE_A] = FileOperationError("could not read")
@@ -549,7 +549,7 @@ async def test_a_returned_file_of_the_turns_session_is_sent_as_it_is():
 
 
 async def test_a_switch_drops_a_returned_file_of_the_old_session():
-    # Q3: a call stored before the switch names a file of Session 1.
+    # A call stored before the switch names a file of Session 1.
     core = _core()
     core.closed_sessions.add(SESSION)
     wired = await wire([], core=core)
@@ -570,7 +570,8 @@ async def test_a_switch_drops_a_returned_file_of_the_old_session():
 
 
 async def test_a_switch_after_the_files_were_resolved_resolves_them_again():
-    # The P1 case: a plain ``chat-files:{call_id}`` would be skipped.
+    # The second resolve needs its own command id: a plain
+    # ``chat-files:{call_id}`` would be skipped as a repeat.
     files = ChatFiles()
     a = files.add(FILE_A)
     core = _core()
@@ -744,7 +745,7 @@ def test_file_not_found_is_a_client_api_error_not_a_refusal():
     assert isinstance(error, ClientApiError) and not isinstance(error, StepRefused)
 
 
-# -- returned files (3.7) ------------------------------------------------------------
+# -- returned files ------------------------------------------------------------------
 
 
 def _returned_core(*files: SessionFile) -> FakeCore:

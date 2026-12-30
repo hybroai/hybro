@@ -220,9 +220,8 @@ class _HostModelLoop:
             if run.budget.wrap_up_requested
             else self._host.tool_catalog.list_tools(run)
         )
-        # The structured ask_user action pauses the Run into the unified
-        # Execution HITL service. It is only exposed to canonical Runs so
-        # the strict run_waiting_input/run_resumed lifecycle owns it.
+        # ``request_user_input`` makes the turn wait for the person's answer,
+        # so it is offered only when the host can ask them.
         if not run.budget.wrap_up_requested and self._host.supervisor_hitl is not None:
             tools = [*tools, REQUEST_USER_INPUT_TOOL_DEFINITION]
             # Forwarding an Agent's questions verbatim is only meaningful
@@ -723,8 +722,9 @@ class _HostModelLoop:
         }.get(event.kind)
         if event_type is not None:
             # Gateway-internal transport attempts do not own independent public
-            # Assistant identities. Canonical retry facts are emitted only by
-            # the Kernel after closing the public attempt below.
+            # Assistant identities. The room's retry frame is written after the
+            # public attempt or turn is closed: in ``step``, and for refused
+            # tool calls in ``steps._end_batch``.
             if event_type == "model_retry_scheduled":
                 return
             payload: dict[str, object] = {
@@ -848,12 +848,10 @@ class _HostModelLoop:
     async def _refresh_resource_manifest(
         self, run: OrchestratorRunState
     ) -> OrchestratorRunState:
-        """Fold produced Agent artifacts into the live resource manifest.
+        """Add the files that the turn's calls returned to the live manifest.
 
-        Inline DataParts are already durable in the accepted A2A observation.
-        The metadata reader promotes their refs into real MIME/digest-bearing
-        resources so the next model turn can select them from strict Tool
-        schemas and the A2A runtime can rematerialize the original DataPart.
+        The host's metadata reader gives each file's type and size. The next
+        model turn can then choose the file in its tools' schemas.
         """
         if run.resource_manifest is None:
             return run

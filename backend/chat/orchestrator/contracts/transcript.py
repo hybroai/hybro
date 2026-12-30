@@ -1,7 +1,4 @@
-"""The transcript as the model reads it.
-
-Copied from ``execution/orchestrator/transcript.py``; the package may not import it.
-"""
+"""The transcript as the model reads it."""
 
 from __future__ import annotations
 
@@ -32,7 +29,7 @@ _UNREAD_FILES_NOTE = (
     "describe them only from what the Agent reported above]"
 )
 
-# Mirrors ``kernel.REQUEST_USER_INPUT_TOOL_NAME``; the kernel imports this module.
+# The same name as ``run_state.REQUEST_USER_INPUT_TOOL_NAME``.
 _REQUEST_USER_INPUT_TOOL_NAME = "request_user_input"
 _USER_ANSWER_MAX_CHARS = 1_000
 

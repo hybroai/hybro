@@ -1,9 +1,4 @@
-"""Rules on a turn's loop state.
-
-Copied from ``execution/orchestrator/kernel.py`` and
-``execution/orchestrator/run_state.py``;
-the package may not import them.
-"""
+"""Rules on a turn's loop state."""
 
 from __future__ import annotations
 
@@ -80,7 +75,7 @@ REQUEST_USER_INPUT_TOOL_NAME = "request_user_input"
 SURFACE_AGENT_QUESTIONS_TOOL_NAME = "surface_agent_questions"
 MAX_CONSECUTIVE_MODEL_JOINS = 4
 
-# A check rule refused a new Agent call in ``accept``. The text is fixed: no
+# A check rule refused a new Agent call. The text is fixed: no
 # rule text and no exception detail reaches the model.
 AGENT_CALL_DENIED = "agent_call_denied"
 _AGENT_CALL_DENIED_TEXT = "A check rule set by the owner denies this agent call."

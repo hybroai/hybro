@@ -1,5 +1,5 @@
-"""Cancel of a chat turn on the real app (B4 plan 2.3), through Stop's
-route ``POST /sse/message/{id}/cancel``.
+"""Cancel of a chat turn on the real app, through Stop's route
+``POST /sse/message/{id}/cancel``.
 
 A ``room_closed`` cancel has no route: the port test
 ``tests/test_chat_orchestrator_cancel.py`` covers it."""
@@ -223,8 +223,8 @@ async def test_a_cancel_of_a_settling_turn_changes_nothing(rig):
 
 
 async def test_a_cancel_stored_before_a_restart_ends_the_turn_canceled(rig):
-    """R1 (cancel redesign): a ``waiting`` turn with a stored cancel request
-    is canceled by the next start's pass, not resumed."""
+    """A ``waiting`` turn with a stored cancel request is canceled by the next
+    start's pass, not resumed."""
 
     gate = asyncio.Event()
     room_id, agent = await _room(rig, "StoredCancelAgent", gate=gate)

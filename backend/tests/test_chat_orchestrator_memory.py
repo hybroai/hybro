@@ -1,4 +1,4 @@
-"""A turn's memory of the room (plan section 12).
+"""A turn's memory of the room.
 
 The expected values were recorded at ``c4946d881`` from the code this package
 copied its rules from: the room memory's ``project_message_from_history`` and
@@ -224,7 +224,7 @@ def test_the_history_read_takes_fifty_turns():
     assert HISTORY_TURNS == 50
 
 
-# -- B6: earlier files ----------------------------------------------------------------
+# -- earlier files --------------------------------------------------------------------
 
 SESSION = "session-1"
 
@@ -394,7 +394,7 @@ async def test_returned_files_of_another_session_are_skipped_before_the_cap():
 
     artifacts = [item for item in earlier if item.kind == "artifact"]
     assert artifacts and all(item.session_id == SESSION for item in artifacts)
-    # Attachments of turns in the old Session stay offered (Q5).
+    # Attachments of turns in the old Session stay offered.
     assert any(
         item.kind == "attachment" and item.source_message_id == "user-49"
         for item in earlier

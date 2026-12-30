@@ -4,10 +4,11 @@ The send's one read of ``GET /agents/discovery`` gives the agents and skills a
 Step can name. The scope narrows them, then each agent gives one tool per
 skill, or one whole-agent tool when it has none.
 
-Each model turn's schema adds the turn's files from the run's resource
-manifest (B6 3.3): ``artifact_refs`` and ``attachment_refs`` enums of the
-refs the agent accepts, by the core's own rule, without a returned file of
-another Session.
+Each model turn's schema adds the turn's files from the run's resource manifest:
+``artifact_refs`` and ``attachment_refs`` enums of the refs the agent accepts,
+without a returned file of another Session. The rule
+(``contracts.resources.resource_is_compatible``) must not accept a file that the
+core refuses, or the call would fail with ``file_not_accepted``.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from chat.orchestrator.contracts.tools import deterministic_tool_name
 from chat.orchestrator.turns import ToolTarget
 from models.agent_network import DiscoveredAgent
 
-# A Step's text limit (A8 D4); today's tool allows 20,000.
+# The core's limit on a Step's text (``models/room.py`` ``MAX_MESSAGE_LENGTH``).
 TASK_MAX_LENGTH = 10_000
 # A Step's file limit (``SessionMessageRequest.files``), per ref field and in all.
 MAX_CALL_FILES = 10
@@ -47,7 +48,7 @@ class TurnCatalog:
 
 
 def task_input_schema() -> dict[str, object]:
-    """Today's schema with ``task`` only: no ref fields until files (PR 6).
+    """The schema of a tool with no files to name: ``task`` only.
 
     The pattern makes a blank task an ``invalid_tool_call`` before a send,
     where the core would refuse the send with a 422.
@@ -73,7 +74,8 @@ def agent_tool_schema(
     artifact_refs: list[str], attachment_refs: list[str]
 ) -> dict[str, object]:
     """``task_input_schema`` with each ref field that has refs: an enum of
-    them, unique, at most ``MAX_CALL_FILES``. No ``context_refs`` (B6 Q1)."""
+    them, unique, at most ``MAX_CALL_FILES``. No ``context_refs``:
+    the Step's text already carries the person's message (``step_text``)."""
 
     schema = task_input_schema()
     properties = dict(schema["properties"])  # type: ignore[arg-type]
@@ -92,7 +94,7 @@ def agent_tool_schema(
 
 
 def accepts_text(input_modes: list[str]) -> bool:
-    """Whether an agent takes text: today's rule for the context ref."""
+    """Whether an agent takes plain text."""
 
     return resource_is_compatible(
         kind="context", mime_type="text/plain", input_modes=list(input_modes)
@@ -249,8 +251,7 @@ class ChatToolCatalog:
         entry: FrozenToolCatalogEntry,
         other_session_refs: Collection[str],
     ) -> ToolDefinition:
-        """The entry's definition with this model turn's ref enums, as the
-        core's ``FrozenToolCatalog`` builds them."""
+        """The entry's definition with this model turn's ref enums."""
 
         manifest = run.resource_manifest
         if manifest is None:

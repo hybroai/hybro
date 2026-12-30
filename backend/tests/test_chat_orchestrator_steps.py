@@ -1,4 +1,4 @@
-"""A model turn's agent calls as Steps (plan sections 9.1 to 9.6)."""
+"""A model turn's agent calls as Steps."""
 
 from __future__ import annotations
 
@@ -56,11 +56,10 @@ QUESTION_REPEATED_TEXT = (
     "the step cannot go on. Start a new step."
 )
 
-# -- 9.6: the result the model sees -------------------------------------------------
+# -- the result the model sees ------------------------------------------------------
 
 
-# The core's Step reasons, frozen from ``session/projection.py`` before the old
-# step path was removed.
+# The core's Step reasons, frozen before the old step path was removed.
 RUN_NOT_STARTED = "run_not_started"
 CLIENT_CANCELED = "canceled:client_canceled"
 DENIED_RULE_1 = "The owner's check rule rule-1 denied this agent call."
@@ -74,9 +73,8 @@ def _core_step(
     error: dict[str, str] | None = None,
     reply: str | None = None,
 ) -> SessionStepStatus:
-    """A Step as the core built it. ``error`` was frozen from the core's
-    ``step_result_from_stored`` over a kernel result and ``session/facade.py``'s
-    ``SessionStepError``, before the old step path was removed."""
+    """A Step as the core gives it. The expected ``error`` values were frozen
+    from the core before the old step path was removed."""
 
     return SessionStepStatus(
         step_id="step-1",
@@ -383,7 +381,7 @@ async def test_end_frame_follows_the_result_status(state, outcome, failure_reaso
     assert end.get("failure_reason") == failure_reason
     stored = await wired.stored()
     # A ``closed`` Step means its Session's close ended it: the turn ends
-    # ``failed`` ``session_closed`` (O1, D4); every other end is a result.
+    # ``failed`` ``session_closed``; every other end is a result.
     expected = (
         ("failed", "session_closed")
         if state == "closed"
@@ -442,7 +440,7 @@ async def test_a_denied_call_is_not_a_declaration_failure():
     assert call.result["error_code"] == AGENT_CALL_DENIED
 
 
-# -- 9.1: checks before sending ----------------------------------------------------
+# -- checks before sending ---------------------------------------------------------
 
 
 async def test_unknown_tool_and_later_call_are_rejected_without_a_send():
@@ -529,7 +527,7 @@ async def test_the_deadline_before_a_send_ends_budget_exhausted():
     assert stored.status == "budget_exhausted"
 
 
-# -- 9.2 and 9.3: store, send, wait --------------------------------------------------
+# -- store, send, wait ---------------------------------------------------------------
 
 
 async def test_the_sent_body_is_the_stored_body():
@@ -549,7 +547,7 @@ async def test_the_sent_body_is_the_stored_body():
     assert call.send_body == {
         "session_id": "session-1",
         "agent_id": "agent-a",
-        # D17: the person's message after the task (B6 3.6).
+        # The person's message after the task.
         "text": "Plan a trip\n\n[The user's original message]\nhello",
         "client_request_id": call.step_id,
         "skill_id": "plan",
@@ -686,7 +684,7 @@ async def test_a_receipt_already_ended_is_read_at_once():
     assert call.result["content"][0]["text"] == "read reply"
 
 
-# -- 9.5: the 60-s read --------------------------------------------------------------
+# -- the 60-s read -------------------------------------------------------------------
 
 
 async def test_a_step_with_no_event_is_read_once_at_sixty_seconds():
@@ -732,7 +730,7 @@ async def test_an_ended_state_from_the_read_applies():
     assert call.result["content"][0]["text"] == "from the read"
 
 
-# -- O6: a held Step -----------------------------------------------------------------
+# -- a held Step ---------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("held", ["waiting_on_owner", "waiting_on_client"])
@@ -1270,7 +1268,7 @@ async def test_a_lost_end_write_still_names_the_client_api_error(monkeypatch, ca
 
 
 async def test_a_refused_end_write_leaves_the_turn_open(monkeypatch, caplog):
-    """A refused host write leaves the turn open (O10), the Client API error
+    """A refused host write leaves the turn open, the Client API error
     or not: no end and no Step cancel."""
 
     wired, runner = await _a_failing_end_write(
@@ -1317,7 +1315,7 @@ async def test_a_mid_batch_end_publishes_the_ended_calls_end_frame():
 
 
 async def test_a_retried_send_carries_the_stored_body_byte_for_byte():
-    """B2's stored-body test, through the host and the real client."""
+    """The stored body of a send, through the host and the real client."""
 
     import httpx
 

@@ -1,12 +1,12 @@
 """The model loop's host on a chat turn.
 
 ``ChatTurnHost`` implements ``ModelLoopHost``
-(``chat/orchestrator/contracts/ports.py``) on the turn record: the loop's state is
-``turn.loop_state``, every checkpoint is one ``TurnTask.write``, and every
-loop event becomes a room frame through the frame writer. Each method keeps
-the contract of the kernel method of the same name
-(``execution/orchestrator/kernel.py``), without what a turn cannot reach
-before PR 4 and PR 5: recovery, questions and parked interactions.
+(``chat/orchestrator/contracts/ports.py``) on the turn record: the loop's state
+is ``turn.loop_state``, every checkpoint is one ``TurnTask.write``, and every
+loop event becomes a room frame through the frame writer. The host also closes a
+turn's open parts, applies a cancel, and repairs and resumes a turn after a
+restart; ``steps.py`` runs the tool batches, and ``choices.py`` and
+``questions.py`` handle the questions.
 """
 
 from __future__ import annotations
@@ -126,8 +126,8 @@ def session_request_id(room_id: str, count: int) -> str:
     return f"chat-room:{room_id}:{count}"
 
 
-# The loop statuses a cancel may move to ``canceling`` (the core's rule,
-# ``execution/orchestrator_routing.py``).
+# The loop statuses a cancel may move to ``canceling``. Not ``finalizing``: the
+# turn has its answer, and a cancel no longer applies.
 MARKABLE_STATUSES = frozenset(
     {"queued", "running", "waiting_external", "awaiting_user"}
 )
@@ -138,12 +138,12 @@ class HostWriteError(RuntimeError):
 
     Not a ``ValueError``: the loop terminates ``public_text_oversized`` on
     any ``ValueError`` from its stream block, and a refused write must leave
-    the turn open instead (O10).
+    the turn open instead, for the recovery.
     """
 
 
 class TurnLeftOpen(RuntimeError):
-    """The turn could not settle; it is left open for PR 4's recovery."""
+    """The turn could not settle; it is left open for the recovery."""
 
 
 class _MillisecondClock:
@@ -173,7 +173,7 @@ class TurnDeps:
 
     store: MongoChatTurnStore
     links: MongoRoomSessionLinkStore
-    # The ``request_user_input`` cards' decisions (plan 4.6).
+    # The ``request_user_input`` cards' decisions.
     decisions: MongoQuestionDecisionStore
     frames: FrameWriter
     client: ClientApi
@@ -193,22 +193,22 @@ class TurnDeps:
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     id_factory: Any = None
     # The turns whose ``run_turn`` entered the model loop in this process:
-    # recovery closes them instead of resuming (B3 O8, O10), even when the
-    # ``left_open_at`` write failed.
+    # recovery closes them instead of resuming, even when the ``left_open_at``
+    # write failed.
     ran_here: set[str] = field(default_factory=set)
-    # The rooms being deleted in this process (plan 2.8), shared with the
+    # The rooms being deleted in this process, shared with the
     # frame writer and ``accept``.
     deleting: set[str] = field(default_factory=set)
-    # A chat attachment's text for the first user message (today's
+    # A chat attachment's text for the first user message (``container.py``'s
     # ``_attachment_text``); ``None`` reads no text.
     attachment_text: Callable[[Any], Awaitable[str | None]] | None = None
-    # The chat room's files a call's attachments are copied from (B6 3.5);
+    # The chat room's files a call's attachments are copied from;
     # ``None`` ends a call that names a file ``file_not_found``.
     chat_files: ChatFileReader | None = None
 
 
 class ChatTurnHost:
-    # Set: the shared loop offers both question tools (B5 4.5); the batch
+    # Set: the model loop offers both question tools; the batch
     # routes them itself.
     supervisor_hitl = choices.SUPERVISOR_HITL
 
@@ -240,11 +240,11 @@ class ChatTurnHost:
         self.resumed_batch = False
         # Set while ``_terminate`` runs: its writes go on over a cancel.
         self._terminating = False
-        # Set when a card's Step ended in a way that ends the turn (B5 plan
-        # 4.9): ``canceled`` or ``expired``.
+        # Set when a card's Step ended in a way that ends the turn:
+        # ``canceled`` or ``expired``.
         self.question_end: questions.StepOutcome | None = None
         # Whether the decisions store may hold a ``request_user_input``
-        # decision not yet applied (4.11).
+        # decision not yet applied.
         self.decisions_due = True
         # The Steps read again at once after a read that showed
         # ``waiting_on_client`` with no question.
@@ -255,7 +255,7 @@ class ChatTurnHost:
     @property
     def public_secret_values(self) -> tuple[str, ...]:
         """Read at every use, so a key rotated after the host was built is
-        redacted too (re-plan 4.7)."""
+        redacted too."""
 
         return tuple(self.deps.secret_values())
 
@@ -284,7 +284,7 @@ class ChatTurnHost:
 
     def other_session_refs(self) -> frozenset[str]:
         """The refs of the turn's files returned in a Session that is no
-        longer the turn's: never offered, never sent (B6 3.3)."""
+        longer the turn's: never offered, never sent."""
 
         turn = self.turn
         return frozenset(
@@ -296,7 +296,7 @@ class ChatTurnHost:
     async def artifact_metadata_reader(
         self, ref_id: str, *, conversation_id: str, room_epoch: int
     ) -> PreparedResourceRef | None:
-        """A file a call of the turn returned, as the manifest's ref (B6 3.7);
+        """A file a call of the turn returned, as the manifest's ref;
         ``None`` for a ref no call returned."""
 
         for call in self.turn.calls:
@@ -334,7 +334,7 @@ class ChatTurnHost:
         self, event_type: str, run: OrchestratorRunState, payload: dict[str, object]
     ) -> None:
         """Write one loop event as its room frame, translated with the
-        turn's catalog on every event (``container.py``'s translation)."""
+        turn's catalog on every event."""
 
         self._sequence += 1
         self.wrote = True
@@ -372,10 +372,9 @@ class ChatTurnHost:
     async def _load(self, run_id: str) -> OrchestratorRunState:
         """The loop state; a cancel asked of the task is stored first.
 
-        Outside the batch and ``_terminate``, a set signal moves the turn
-        to ``canceling`` (``mark_canceling``), so the loop finds it, as the
-        kernel's load finds a canceled Run. A runner being cancelled (a
-        shutdown or a deletion) stops here instead.
+        Outside the batch and ``_terminate``, a set signal moves the turn to
+        ``canceling`` (``mark_canceling``), so the loop finds it. A runner being
+        cancelled (a shutdown or a deletion) stops here instead.
         """
 
         _stop_if_cancelled()
@@ -402,8 +401,7 @@ class ChatTurnHost:
         return KernelRunResult("cancellation_pending", state)
 
     def _refuse_canceling(self) -> None:
-        """Once ``canceling`` is stored, only the cancel finish writes
-        (``kernel.py``'s ``KernelCancellationPending``)."""
+        """Once ``canceling`` is stored, only the cancel finish writes."""
 
         if (
             self.turn.status == "canceling"
@@ -432,10 +430,9 @@ class ChatTurnHost:
     ) -> OrchestratorRunState:
         """One checkpoint of the loop state, with any turn fields, in one write.
 
-        As the kernel's ``_checkpoint`` with the run store's checks: a
-        replayed command returns the current state; a stale state is a lost
-        write; an ended state is never written over. The deadline clock
-        stops while the turn waits.
+        A replayed command returns the current state; a stale state is a lost
+        write; an ended state is never written over. The deadline clock stops
+        while the turn waits.
         """
 
         self._refuse_canceling()
@@ -497,7 +494,7 @@ class ChatTurnHost:
         public_terminal_emitted: bool | None = None,
         turn_changes: dict[str, object] | None = None,
     ) -> OrchestratorRunState:
-        """Write one tool entry (``kernel.py``'s ``_update_entry``)."""
+        """Write one tool entry."""
 
         batches = list(run.tool_batches)
         batch = batches[batch_index]
@@ -540,7 +537,7 @@ class ChatTurnHost:
             command_id=command,
         )
 
-    # -- the kernel's small rules (re-plan 4.2) -------------------------------------
+    # -- the loop's small rules -----------------------------------------------------
 
     @staticmethod
     def _tool_label(run: OrchestratorRunState, tool_name: str) -> str | None:
@@ -649,8 +646,14 @@ class ChatTurnHost:
     async def _reserve_model_retry(
         self, run: OrchestratorRunState
     ) -> OrchestratorRunState | KernelRunResult:
-        """As the kernel's, without its recovery of a closure committed just
-        before a crash (PR 4 rebuilds that from the room log)."""
+        """Count one provider retry if the last model call gave no answer.
+
+        The loop calls this before every model request and after a failed one,
+        so a call whose assistant message is in the transcript counts nothing,
+        and a failed call is counted here once, besides the gateway's own
+        retries (``_record_model_event``). Nothing writes the
+        ``context_overflow`` notice that is also checked. Ends the turn
+        ``failed`` ``provider_retries`` when the budget is spent."""
 
         previous = next(
             (
@@ -716,9 +719,9 @@ class ChatTurnHost:
         *,
         result_text: str | None = None,
     ) -> dict[str, object]:
-        """The ``tool_execution_completed`` payload of ``kernel.py``'s
-        ``_publish_checkpointed_tool_terminals``. The agent's own message is
-        marked, since the card shows Hybro's in the same place."""
+        """The ``tool_execution_completed`` payload of an ended tool call. The
+        agent's own message is marked, since the card shows Hybro's in the same
+        place."""
 
         error_message = result.error_message
         if result.agent_error_message:
@@ -783,21 +786,23 @@ class ChatTurnHost:
         error_summary: str | None = None,
         termination: PendingTermination | None = None,
     ) -> tuple[OrchestratorRunState, str | None]:
-        """Close every open part of the turn before it ends.
+        """Close every open part of the turn, before it ends or before a model
+        retry.
 
-        As ``kernel.py``'s, reading the room log through the frame writer
-        where the kernel reads its canonical events. A call parked on a
-        question held for the model closes ``interaction_abandoned``, as the
-        kernel's closeout of an abandoned interaction; its Step is canceled
-        with the turn's other open Steps (B5 plan 4.10 step 3).
+        The loop state holds the open tool calls; the room log shows which end
+        frames are already written. At the turn's end (``termination`` is set),
+        a call parked on a question held for the model closes
+        ``interaction_abandoned``, and its Step is canceled later with the
+        turn's other open Steps. Before a retry, ``choices.drop_parked`` cancels
+        each held Step here and closes its calls.
         """
 
         lifecycle = self.lifecycle
         active_turn_id = run.active_internal_turn_id
         if termination is None and choices.has_parked(run):
-            # A model retry (B5 4.10, "A close that does not end the turn"):
-            # each held Step is canceled by id and its entries close
-            # ``interaction_abandoned``, so no Step stays held in the core.
+            # A model retry, a close that does not end the turn: each held Step
+            # is canceled by id and its entries close ``interaction_abandoned``,
+            # so no Step stays held in the core.
             run = await choices.drop_parked(self, run)
         records = await self.deps.frames.turn_rows(self.turn)
         plan = _terminal_closure_plan(
@@ -1005,9 +1010,8 @@ class ChatTurnHost:
         3. Cancel the turn's Steps still open.
 
         A stored ``canceling`` state that this call is not the cancel of is
-        settled as that cancel, with its stored cause (``kernel.py``'s
-        ``_terminate``). A failure is logged, marks the turn
-        ``left_open_at`` and leaves it open for recovery.
+        settled as that cancel, with its stored cause. A failure is logged,
+        marks the turn ``left_open_at`` and leaves it open for recovery.
         """
 
         self._terminating = True
@@ -1029,7 +1033,7 @@ class ChatTurnHost:
         finally:
             self._terminating = False
 
-    # -- the Session closes (plan 2.6) -------------------------------------------
+    # -- the Session closes ------------------------------------------------------
 
     async def session_title(self) -> str | None:
         room = await self.deps.get_room(self.turn.room_id)
@@ -1079,7 +1083,7 @@ class ChatTurnHost:
         return opened
 
     async def session_gone(self) -> KernelRunResult | None:
-        """The turn's Session is closed or gone (plan 2.6): ``None`` when the
+        """The turn's Session is closed or gone: ``None`` when the
         turn moved to another Session and its unsent calls go there, else
         the turn's end, ``failed`` ``session_closed``.
 
@@ -1181,7 +1185,7 @@ class ChatTurnHost:
         )
 
     def reset_cursor(self) -> None:
-        """``cursor_ahead`` (plan 2.5): read from the Session's start, and
+        """``cursor_ahead``: read from the Session's start, and
         write the link's cursor down to the last id received."""
 
         self.notes.cursor = None
@@ -1190,9 +1194,9 @@ class ChatTurnHost:
         self._cursor_reset = True
 
     async def end_deleting(self) -> None:
-        """The room is being deleted (plan 2.6, 2.8): end the turn ``failed``
-        ``interrupted`` with no frame and no ``left_open_at``; the room's
-        owner deletes the turn. A failed write is logged."""
+        """The room is being deleted: end the turn ``failed`` ``interrupted``
+        with no frame and no ``left_open_at``; the room's owner deletes the
+        turn. A failed write is logged."""
 
         try:
             await self.task.write(
@@ -1419,9 +1423,12 @@ class ChatTurnHost:
         *,
         lifecycle: KernelLifecycle | None,
     ) -> KernelRunResult:
-        """As the kernel's, with its ``_complete``, without parked
-        interactions; the committed state is written with the turn
-        ``settling``. The driver then runs the settlement list."""
+        """End the turn's last model turn with ``assistant`` as its answer.
+
+        Drops the questions still held, writes the missing tool and turn
+        ends, the answer's ``message_end`` and its ``turn_end``, then
+        completes: the ended state is written with the turn ``settling``. The
+        driver then runs the settlement (``settle_answer``)."""
 
         if assistant.tool_calls:
             raise KernelConflict("canonical finalization requires a no-tool answer")
@@ -1433,7 +1440,7 @@ class ChatTurnHost:
         if run.active_assistant_message_id != assistant.message_id:
             raise KernelConflict("canonical finalization has no active message")
         if choices.has_parked(run):
-            # The model dropped the held questions (B5 4.5.3).
+            # The model dropped the held questions.
             run = await choices.drop_parked(self, run)
         if any(
             entry.state != "terminal"
@@ -1510,8 +1517,8 @@ class ChatTurnHost:
                 "message_id": assistant.message_id,
                 "stop_reason": "stop",
                 "disposition": "final",
-                # The kernel's text, unstripped: the fold checks it against
-                # the stored deltas.
+                # The text unstripped: the room snapshot and the frontend refuse
+                # a ``message_end`` that differs from its deltas.
                 "text": _assistant_text(assistant),
             },
         )
@@ -1574,8 +1581,8 @@ class ChatTurnHost:
     # -- cancel --------------------------------------------------------------------
 
     async def mark_canceling(self, cause: CancelCause) -> bool:
-        """Move the turn to ``canceling``, in one write, as the run store's
-        ``request_cancellation`` moves a Run; returns whether it wrote.
+        """Move the turn to ``canceling``, in one write; returns
+        whether it wrote.
 
         Only from a loop status a cancel may move (``MARKABLE_STATUSES``),
         never once the turn is ``settling`` or its cancel has begun.
@@ -1641,8 +1648,7 @@ class ChatTurnHost:
 
         From the turn's rows and the loop state: a missing ``turn_start``
         and ``message_start`` of the active attempt, the active message's
-        text rebuilt from its ``message_update`` rows (``kernel.py``'s
-        ``_recover_active_canonical_attempt``), and a missing
+        text rebuilt from its ``message_update`` rows, a missing
         ``tool_execution_started`` for a call entry with a public id, and the
         ``tool_execution_updated`` of a call's stored owner wait. Public
         ids are deterministic, so a start already written is a delivered
@@ -1732,14 +1738,13 @@ class ChatTurnHost:
         )
 
     async def recover_finalizing(self) -> KernelRunResult:
-        """Complete a ``finalizing`` turn as the kernel's recovery does (O5).
+        """Complete a ``finalizing`` turn after a restart.
 
-        With its active ids cleared (the ``public-final-turn-end``
-        checkpoint), ``_complete`` with the finalization candidate, or end
-        ``failed`` when there is none (``kernel.py``'s ``_run_normal``).
-        Otherwise, after the repair: with the candidate's final
-        ``message_end`` in the room log, adopt it (a missing ``turn_end``,
-        the ``public-adopt-turn-end`` checkpoint) and complete; without it,
+        With its active ids cleared (the ``public-final-turn-end`` checkpoint),
+        ``_complete`` with the finalization candidate, or end ``failed`` when
+        there is none. Otherwise, after the repair: with the candidate's final
+        ``message_end`` in the room log, adopt it (a missing ``turn_end``, the
+        ``public-adopt-turn-end`` checkpoint) and complete; without it,
         ``_finalize_canonical_answer`` writes the ``message_end`` from the
         checkpointed message first.
         """
@@ -1805,10 +1810,9 @@ class ChatTurnHost:
     # -- the resume ----------------------------------------------------------------
 
     async def resume_batch(self) -> KernelRunResult | None:
-        """Resume a ``waiting`` turn's batch after a restart (plan 2.4).
+        """Resume a ``waiting`` turn's batch after a restart.
 
-        A port of the batch branch of ``kernel.py``'s ``_run_normal``:
-        restore the catalog and the stream cursor, repair the room log,
+        Restore the catalog and the stream cursor, repair the room log,
         adopt the batch's commentary, run the batch from its stored calls,
         then write its ``turn_end`` and clear the active ids. Returns the
         turn's end, or ``None`` for the loop to go on.
@@ -1822,7 +1826,7 @@ class ChatTurnHost:
             run.tool_catalog, turn.turn_id, self.other_session_refs
         )
         # The repair first: the close handler may end the turn, and every
-        # end needs the room log's starts (plan 2.4, "The entry").
+        # end needs the room log's starts.
         run = await self.repair()
         link = await self.deps.links.get(turn.room_id)
         if link is None or link.state != "open" or link.session_id != turn.session_id:
@@ -1899,11 +1903,10 @@ class ChatTurnHost:
     async def _adopt_commentary(
         self, run: OrchestratorRunState, assistant: AssistantMessage
     ) -> OrchestratorRunState:
-        """The resume half of ``_recover_active_canonical_attempt``: the
-        batch's commentary ``message_end``, written from the checkpointed
-        message when missing, and the active message cleared. It writes no
-        ``turn_end``: the batch is unflushed, and its tool ends come first
-        (``_end_batch``)."""
+        """For the resume: the batch's commentary ``message_end``, written from
+        the checkpointed message when missing, and the active message cleared.
+        It writes no ``turn_end``: the batch is unflushed, and its tool ends
+        come first (``_end_batch``)."""
 
         internal_turn_id = run.active_internal_turn_id
         if internal_turn_id is None:
@@ -2053,8 +2056,8 @@ class _RowScan:
 def _scan_rows(  # noqa: C901
     run: OrchestratorRunState, rows: list[dict[str, Any]]
 ) -> _RowScan:
-    """The active attempt's rows, read as ``kernel.py``'s
-    ``_recover_active_canonical_attempt`` reads them, and every tool start."""
+    """What the room log holds of the active attempt, and every tool start,
+    update and end."""
 
     scan = _RowScan(message_id=run.active_assistant_message_id)
     internal_turn_id = run.active_internal_turn_id

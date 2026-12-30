@@ -1,4 +1,4 @@
-"""Recovery of open chat turns (B4 plan 2.2 and 2.4).
+"""Recovery of open chat turns.
 
 A crash is a ``Killed`` raised at a chosen write or frame (a
 ``BaseException``, which no turn code catches), or a runner cancelled at a
@@ -1071,7 +1071,7 @@ async def test_aclose_stops_the_flag_then_the_pass_then_runners_then_client():
     assert order == ["pass", "runner", "client closing=True"]
 
 
-# -- the resume (plan 2.4, commit 4) ---------------------------------------------------
+# -- the resume ------------------------------------------------------------------------
 
 
 def _tool_ends(rows: list[dict[str, Any]]) -> list[str]:
@@ -1333,7 +1333,7 @@ def test_a_step_note_of_an_older_generation_is_dropped():
     assert notes.cursor == 6
 
 
-# -- a cancel of a resumed batch (R1 P3-c) -------------------------------------------
+# -- a cancel of a resumed batch -----------------------------------------------------
 
 
 class WaitedReads(FakeCore):
@@ -1349,7 +1349,7 @@ class WaitedReads(FakeCore):
 
 
 async def test_a_cancel_before_a_resumed_batch_reads_a_step_ended_in_the_downtime():
-    """C15: the Step ended while the turn had no task. A cancel reaches
+    """The Step ended while the turn had no task. A cancel reaches
     the resume before its batch; the batch's handler reads the open Steps
     first, so that Step ends completed and gets no cancel."""
 
@@ -1401,7 +1401,7 @@ async def test_a_cancel_before_a_resumed_batch_reads_a_step_ended_in_the_downtim
 
 
 async def test_a_cancel_of_a_live_batch_reads_no_step():
-    """C15, the live case: the batch's reader watched the Steps, so the
+    """The live case: the batch's reader watched the Steps, so the
     handler reads none and the finish cancels the open one."""
 
     core = WaitedReads()
@@ -1419,11 +1419,11 @@ async def test_a_cancel_of_a_live_batch_reads_no_step():
     assert [step for step, _ in core.cancels] == [core.sends[0]["client_request_id"]]
 
 
-# -- B6: the person's text after a restart (3.1) ------------------------------------
+# -- the person's text after a restart ----------------------------------------------
 
 
 async def test_a_resumed_waiting_turn_stores_its_next_calls_with_the_persons_text():
-    """D17 reads ``turn.person_text``: a turn resumed after a restart runs
+    """The Step's text reads ``turn.person_text``: a turn resumed after a restart runs
     no ``_initial_state``, and its later calls still carry the message."""
 
     core = FakeCore()
