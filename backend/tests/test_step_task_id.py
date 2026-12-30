@@ -210,13 +210,14 @@ async def test_a_cancel_inside_the_open_transaction(make_rig, mongo, caplog):
     assert _dropped(caplog) == []
 
 
-async def test_the_time_limit_during_the_write(make_rig, caplog):
+async def test_the_time_limit_during_the_write(make_rig, step_clock, caplog):
     agent = HeldAgent()
     rig = await make_rig(stub=agent.stub, transport=agent.transport)
     async with rig.client() as client:
         hold = CommitHold(rig.mongo, at="start", skip=1)
-        session_id = await _send(rig, client, time_limit_seconds=1)
+        session_id = await _send(rig, client, time_limit_seconds=60)
         await hold.wait()
+        step_clock.move(60)
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")
         assert _reads(step) == ("failed", "time_limit_exceeded")
