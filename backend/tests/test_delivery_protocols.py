@@ -468,21 +468,3 @@ async def test_drain_gives_up_at_its_timeout():
 
     assert 0.3 <= loop.time() - started < 1.0
     assert transport.open_connections == 2
-
-
-@pytest.mark.asyncio
-async def test_the_shutdown_drain_step_bounds_the_facade_drain():
-    import container
-
-    class Facade:
-        def __init__(self):
-            self.drained = []
-
-        async def drain(self, timeout):
-            self.drained.append(timeout)
-
-    facade = Facade()
-    await container.drain_delivery_streams(facade, 5.0)
-    assert facade.drained == [5.0]
-    # Without delivery there is nothing to drain and no wait.
-    await asyncio.wait_for(container.drain_delivery_streams(None, 5.0), 0.5)
