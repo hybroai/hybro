@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
@@ -112,6 +112,20 @@ from session import (
 )
 from session.protocols import AgentCallCounter, CallRules
 
+if TYPE_CHECKING:
+    from agent.bundled import BundledAgentService
+    from agent.catalog import AgentCatalogService
+    from agent.health import AgentHealthService
+    from agent.inspection import AgentInspectionService
+    from agent.repository import AgentRuntimeStore
+    from agent.selection_service import AgentSelectionService
+    from conversation.repository import ConversationMessageStore
+    from conversation.runtime import ConversationRuntime
+    from delivery.room_events import MongoRoomEventStore
+    from llm_gateway import LLMGatewayImpl, ModelRegistryImpl
+    from llm_gateway.provider_runtime import ProviderRuntime
+    from local_agents import LocalAgentService
+
 logger = get_logger(__name__)
 
 # Where the bundled orchestrator reaches the Client API: this backend's own
@@ -184,8 +198,11 @@ def _runtime_cleanup_done(task: asyncio.Task[Any]) -> None:
         logger.emit(E.RUNTIME_CLEANUP_TASK_FAILED, exc=exc, cleanup_step=name)
 
 
+CleanupStep = tuple[str, Callable[[], Awaitable[Any]]]
+
+
 async def _run_cleanup_steps(
-    steps: list[tuple[str, Callable[[], Awaitable[Any]]]],
+    steps: list[CleanupStep],
     *,
     timeout_seconds: float | None = None,
 ) -> BaseException | None:
@@ -231,16 +248,6 @@ def create_health_check_service(
     compute_health_status: Callable[..., dict[str, Any]],
 ) -> Any:
     return RuntimeHealthCheck(compute_health_status=compute_health_status)
-
-
-async def drain_delivery_streams(facade: Any | None, seconds: float) -> None:
-    """Shutdown step: refuse new SSE streams and wait for open ones, bounded.
-
-    Usually no stream is open by now: the server has already waited for, or
-    cancelled, its connections. ``seconds`` is an upper bound, not a sleep.
-    """
-    if facade is not None:
-        await facade.drain(seconds)
 
 
 async def startup_runtime(app: Any, runtime: ApplicationRuntime) -> None:
@@ -421,425 +428,84 @@ def public_secret_values_getter(
 
 
 @asynccontextmanager
-async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C901
-    """Lifespan context manager to handle startup and shutdown events.
+async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):
+    """Start the runtime, serve, and close it again.
 
-    Startup is split into two phases:
-      Phase 1 — Infrastructure (no background work)
-      Phase 2 — Background services
+    ``closes`` lists the close of everything that was opened, in the order it was
+    opened. It runs in reverse, after a failed start and at a normal stop, because
+    what was opened later uses what was opened before it. After a failed start the
+    delivery drain waits for nothing: no request was served.
 
-    Cleanup is split into two separate paths:
-      Startup failure — tears down only what was opened, without entering
-          the normal SSE draining path.
-      Normal shutdown — full teardown including SSE draining
+    A new module is built, started and closed in one builder, called from here:
+      - its close goes into ``closes`` on the line after it is opened, before its
+        own ``start()``;
+      - its indexes go into ``ensure_runtime_indexes`` or
+        ``ensure_step_path_indexes``;
+      - a service on ``app.state`` that nothing may use after its close is cleared
+        in ``_forget_runtime``;
+      - what must be bound before serving is checked in
+        ``validate_runtime_bindings``.
     """
-    _agent_deps = None
-    _delivery_facade = None
-    _delivery_config = None
-    _mongo_dal = None
-    _local_agent_service = None
-    _local_agent_card_resolver = None
-    _bundled_agents = None
-    _bundled_card_resolver = None
-    _provider_runtime = None
-    _browser_setup = None
-    _diagnostics_sink = None
-    _bg_started = False
-    _step_path: StepPath | None = None
-    agent_health_service = None
+    closes: list[CleanupStep] = []  # in the order opened
     app.state.chat_orchestrator = None
     # Bound before the orchestrator is built; a deletion waits for the attach.
     chat_room_state_owner = ChatRoomStateOwner()
-
-    async def close_chat_orchestrator() -> None:
-        chat_orchestrator = getattr(app.state, "chat_orchestrator", None)
-        if chat_orchestrator is not None:
-            # Its turns stay open for recovery; no terminal frame is written.
-            await chat_orchestrator.aclose()
 
     try:
         # ── Phase 1: Infrastructure (no background work) ──
 
         mongo_dal = create_mongo_dal()
-        _mongo_dal = mongo_dal
+        closes.append(("mongo", mongo_dal.close))
         app.state.mongo_dal = mongo_dal
         await mongo_dal.connect()
-
-        if await mongo_dal.ping():
-            from a2a_adapter import AgentCardResolverImpl
-            from agent.catalog import AgentCatalogService
-            from agent.health import AgentHealthService
-            from agent.inspection import AgentInspectionService
-            from agent.liveness import AgentLivenessService
-            from agent.matcher import AgentMatcher
-            from agent.selection_service import AgentSelectionService
-            from chat.service import chat_service
-            from common.config.runtime_store import current_store
-            from conversation.deletion import RoomDeletionService
-            from conversation.runtime import ConversationRuntime
-            from conversation.timeline_projection import RoomTimelineProjector
-            from conversation.user_message_persistence import UserMessageCommitService
-            from llm_gateway import LLMGatewayImpl, ModelRegistryImpl
-            from llm_gateway.config import LLMGatewayConfig
-            from llm_gateway.provider_runtime import ProviderRuntime
-            from llm_gateway.services import AgentSelectionLLMService
-            from local_agents import (
-                HostPortScanner,
-                LocalAgentCardProbe,
-                LocalAgentDiscoveryConfig,
-                LocalAgentService,
-            )
-
-            # Each lifespan builds its own conversation runtime. The chat service
-            # is still process-global, so clear bindings from a previous lifespan.
-            conversation_runtime = ConversationRuntime()
-            app.state.conversation_runtime = conversation_runtime
-            chat_service.reset_bindings()
-            reset_room_epoch_store()
-
-            bind_room_epoch_store(
-                MongoRoomEpochStore(
-                    mongo_dal.collection(ROOM_EPOCHS_COLLECTION).raw_collection
-                )
-            )
-
-            room_files_collection = mongo_dal.collection("room_files")
-            file_storage = create_file_storage(
-                room_files_collection=room_files_collection,
-                room_lifecycle=RoomMongoRepository(mongo_dal),
-                room_messages_collection=mongo_dal.collection("room_user_messages"),
-                room_agent_messages_collection=mongo_dal.collection(
-                    "room_agent_messages"
-                ),
-                file_dir=runtime.settings.hybro_file_dir,
-                content_url_prefix=f"{runtime.settings.api_prefix.rstrip('/')}/files",
-            )
-
-            index_readiness = await ensure_runtime_indexes(mongo=mongo_dal)
-            app.state.agent_search_index_ready = index_readiness[
-                "agent_search_index_ready"
-            ]
-            _diagnostics_sink = start_diagnostics_store(
-                DiagnosticsMongoRepository(mongo_dal),
-                ready=index_readiness["diagnostics_store_ready"],
-            )
-
-            _delivery_config = create_delivery_config(runtime.settings)
-            runtime_instance_id = get_instance_id()
-            # ── Room event log + snapshot materialization ────────────────
-            # (Room Stream Snapshot plan §5). The snapshot service serves the
-            # per-connect snapshot and the per-connection resync provider;
-            # the store is also exposed on app.state for the replay endpoint.
-            from delivery.snapshot import SnapshotService
-
-            _room_event_store = await _create_ready_room_event_store(mongo=mongo_dal)
-            app.state.room_event_store = _room_event_store
-            _room_snapshot_service = SnapshotService(store=_room_event_store)
-            app.state.room_snapshot_service = _room_snapshot_service
-
-            async def _room_seq_reader(conversation_id: str) -> int | None:
-                return await _room_event_store.latest_seq(conversation_id)
-
-            async def _snapshot_provider(conversation_id: str) -> dict[str, Any] | None:
-                try:
-                    return await _room_snapshot_service.snapshot(conversation_id)
-                except Exception as exc:
-                    logger.emit(
-                        E.RESYNC_SNAPSHOT_BUILD_FAILED,
-                        exc=exc,
-                        conversation_id=conversation_id,
-                    )
-                    return None
-
-            _delivery_facade = create_delivery_facade(
-                config=_delivery_config,
-                instance_id=runtime_instance_id,
-                room_events=_room_event_store,
-                snapshot_provider=_snapshot_provider,
-                room_seq_reader=_room_seq_reader,
-            )
-            _delivery_deps = create_delivery_deps(_delivery_facade)
-            app.state.delivery_facade = _delivery_facade
-            app.state.delivery_deps = _delivery_deps
-
-            from conversation.attachment_projection import (
-                AttachmentProjectionService,
-            )
-
-            # One holder owns the live Provider pair for every model consumer.
-            _provider_runtime = ProviderRuntime(current_store())
-            app.state.provider_runtime = _provider_runtime
-            llm_gateway_config = LLMGatewayConfig.from_settings(runtime.settings)
-            model_registry = ModelRegistryImpl(
-                runtime.settings, provider_runtime=_provider_runtime
-            )
-            llm_provider = LLMGatewayImpl(
-                model_registry=model_registry,
-                config=llm_gateway_config,
-                settings_obj=runtime.settings,
-                provider_runtime=_provider_runtime,
-            )
-            from llm_gateway.agent_proxy import AgentLLMProxy
-
-            app.state.agent_llm_proxy = AgentLLMProxy(
-                llm_provider, runtime.settings.default_agent_llm_token
-            )
-            from llm_gateway.catalog import model_choices
-            from llm_gateway.setup_api import BrowserSetup, OAuthLogins
-            from llm_gateway.setup_bindings import verify_selection
-            from llm_gateway.setup_service import SetupService
-
-            _browser_setup = BrowserSetup(
-                _provider_runtime,
-                SetupService(_provider_runtime.store, model_choices, verify_selection),
-                OAuthLogins(host=runtime.settings.oauth_callback_host),
-            )
-            app.state.setup_access = _browser_setup
-            owner_account = create_owner_account(mongo=mongo_dal)
-            app.state.owner_account = owner_account
-            app.state.client_registry = create_client_registry(mongo=mongo_dal)
-            app.state.policy_rules = create_policy_rules(mongo=mongo_dal)
-            # Before any request is served, so `hybro owner create` cannot run
-            # first and make a fresh install look like an existing one.
-            token_requirement = await seed_token_requirement(
-                clients=app.state.client_registry, mongo=mongo_dal
-            )
-            # A checkout writes its own handoff file; the image's entrypoint
-            # wrote it already.
-            app.state.machine_token = machine_token_at_start(runtime.settings)
-            from instance_settings import InstanceSettings
-            from instance_settings.restart import RestartControl
-
-            runtime_file = runtime.settings.instance_runtime_file
-            app.state.instance_settings = InstanceSettings(
-                store=_provider_runtime.store,
-                settings=runtime.settings,
-                # The document this backend booted with, read at construction.
-                startup_config=_provider_runtime.current.config,
-                version=release_version(Path(__file__)),
-                restart=RestartControl(
-                    runtime_file=Path(runtime_file) if runtime_file else None,
-                    python=sys.executable,
-                    entrypoint=Path(__file__).resolve().parent
-                    / "runtime_entrypoint.py",
-                ),
-            )
-            warn_if_tokens_off_on_public_listener(
-                token_requirement, app.state.instance_settings.listen()
-            )
-            agent_selection_llm_service = AgentSelectionLLMService(
-                llm_provider=llm_provider
-            )
-            agent_card_resolver = AgentCardResolverImpl()
-            _agent_deps = create_agent_deps(
-                mongo=mongo_dal,
-                card_resolver=agent_card_resolver,
-            )
-            _agent_facade = _agent_deps.agent_registry
-            local_agent_config = LocalAgentDiscoveryConfig(
-                enabled=runtime.settings.local_agent_discovery_enabled,
-                host=runtime.settings.local_agent_discovery_host,
-                port_start=runtime.settings.local_agent_discovery_port_start,
-                port_end=runtime.settings.local_agent_discovery_port_end,
-                excluded_ports=runtime.settings.local_agent_discovery_excluded_ports,
-                interval_seconds=(
-                    runtime.settings.local_agent_discovery_interval_seconds
-                ),
-                connect_timeout_seconds=(
-                    runtime.settings.local_agent_discovery_connect_timeout_seconds
-                ),
-                probe_timeout_seconds=(
-                    runtime.settings.local_agent_discovery_probe_timeout_seconds
-                ),
-            )
-            _local_agent_card_resolver = AgentCardResolverImpl(
-                cache_ttl=0,
-                timeout=local_agent_config.probe_timeout_seconds,
-                log_failures=False,
-            )
-            _local_agent_service = LocalAgentService(
-                config=local_agent_config,
-                scanner=HostPortScanner(
-                    host=local_agent_config.host,
-                    port_start=local_agent_config.port_start,
-                    port_end=local_agent_config.port_end,
-                    connect_timeout_seconds=(
-                        local_agent_config.connect_timeout_seconds
-                    ),
-                    excluded_ports=local_agent_config.excluded_ports,
-                ),
-                card_probe=LocalAgentCardProbe(
-                    host=local_agent_config.host,
-                    resolver=_local_agent_card_resolver,
-                ),
-                writer=_agent_deps.agent_registry_writer,
-            )
-            app.state.local_agent_service = _local_agent_service
-            if runtime.settings.bundled_agents_manifest:
-                _bundled_card_resolver = AgentCardResolverImpl(
-                    cache_ttl=0, timeout=5, log_failures=False
-                )
-                _bundled_agents = create_bundled_agent_service(
-                    runtime.settings,
-                    repository=_agent_deps.agent_repository,
-                    card_resolver=_bundled_card_resolver,
-                    provider_runtime=_provider_runtime,
-                )
-            agent_matcher = AgentMatcher(facade=_agent_facade)
-            agent_selection_service = AgentSelectionService(
-                matcher=agent_matcher,
-                llm_reranker=agent_selection_llm_service,
-            )
-            agent_health_service = AgentHealthService(
-                repository=_agent_deps.agent_repository,
-                job_name=AGENT_HEALTH_CHECKER,
-            )
-            agent_catalog = AgentCatalogService(
-                _agent_facade,
-                liveness_checker=AgentLivenessService(
-                    health_service=agent_health_service
-                ),
-                owner=partial(owner_name, owner_account),
-            )
-            route_inspection_center = AgentInspectionService()
-            _room_deps = create_room_deps(
-                mongo=mongo_dal,
-                epoch_store=require_room_epoch_store(),
-            )
-            _room_facade = _room_deps.room_registry
-            # Module-owned stores: each is built over its own collections and bound
-            # below through focused SimpleNamespace ports.
-            from agent.repository import AgentRuntimeStore
-
-            agent_runtime_store = AgentRuntimeStore(
-                agent_groups=mongo_dal.collection("agent_groups"),
-                agent_repository=_agent_deps.agent_repository,
-            )
-            from conversation.repository import (
-                ClientRequestIdStore,
-                ConversationMessageStore,
-                ConversationRoomStore,
-            )
-
-            message_store = ConversationMessageStore(
-                room_agent_messages=mongo_dal.collection("room_agent_messages"),
-                room_user_messages=mongo_dal.collection("room_user_messages"),
-                message_repository=_room_deps.message_repository,
-            )
-            room_store = ConversationRoomStore(
-                room_repository=_room_deps.room_repository
-            )
-            client_request_id_store = ClientRequestIdStore(message_store=message_store)
-            # Room deletion asks each owning module to delete its own rows.
-            # The chat orchestrator's turns, link and Sessions go first,
-            # through an owner it is attached to once built (B4 2.8).
-            file_storage.bind_room_state_owners(
-                (
-                    chat_room_state_owner,
-                    _room_deps.message_repository,
-                    RoomQuoteMongoRepository(mongo_dal),
-                )
-            )
-            room_runtime_store = SimpleNamespace(
-                add_room_agent_message=message_store.add_room_agent_message,
-                get_room_by_room_id=room_store.get_room_by_room_id,
-                get_room_user_message_by_message_id=(
-                    message_store.get_room_user_message_by_message_id
-                ),
-            )
-
-            execution_client_request_id_resolver = SSEClientRequestIdResolver(
-                resolver=client_request_id_store,
-            )
-            app.state.execution_client_request_id_resolver = (
-                execution_client_request_id_resolver
-            )
-            route_room_reader = SimpleNamespace(
-                get_room_by_room_id=room_store.get_room_by_room_id,
-            )
-            sse_state_reader = SimpleNamespace(
-                get_room_by_room_id=room_store.get_room_by_room_id,
-                get_room_user_message_by_message_id=(
-                    message_store.get_room_user_message_by_message_id
-                ),
-            )
-            conversation_runtime.bind_store(room_runtime_store)
-            conversation_runtime.bind_facade(_room_facade)
-            conversation_runtime.bind_user_message_commit(
-                UserMessageCommitService(
-                    writer=SimpleNamespace(
-                        ensure_user_message_id=_room_facade.ensure_user_message_id,
-                        persist_user_message=_room_facade.persist_user_message,
-                    ),
-                    files=SimpleNamespace(
-                        write_lease=file_storage.write_lease,
-                        claim_references=file_storage.claim_references,
-                        commit_references=file_storage.commit_references,
-                        release_references=file_storage.release_references,
-                    ),
-                )
-            )
-            conversation_runtime.bind_attachment_metadata_reader(file_storage)
-            conversation_runtime.bind_timeline_projector(
-                RoomTimelineProjector(
-                    hitl_reader=StoredHITLRequestReader(
-                        mongo_dal.collection("hitl_requests")
-                    ),
-                    attachment_metadata_reader=SimpleNamespace(
-                        get_for_room_file=file_storage.get_for_room_file,
-                    ),
-                )
-            )
-            chat_service.bind_facade(_room_deps.chat_facade)
-            chat_service.bind_message_reader(
-                conversation_runtime.inquiry_room_messages_by_room_id
-            )
-            room_deletion = RoomDeletionService(
-                room_lifecycle=SimpleNamespace(
-                    get_room_owner=_room_facade.get_room_owner,
-                    cleanup_room_owned_data=_room_facade.cleanup_room_owned_data,
-                    delete_room=_room_facade.delete_room,
-                    delete_room_in_deletion=(
-                        _room_deps.room_repository.delete_room_in_deletion
-                    ),
-                ),
-                file_lifecycle=SimpleNamespace(
-                    begin_room_deletion=file_storage.begin_room_deletion,
-                    wait_for_room_writes=file_storage.wait_for_room_writes,
-                    set_deletion_phase=file_storage.set_deletion_phase,
-                    delete_for_room=file_storage.delete_for_room,
-                    delete_room_state=file_storage.delete_room_state,
-                ),
-                event_log=_room_event_store,
-                epoch_store=require_room_epoch_store(),
-            )
-            chat_service.bind_room_deletion(room_deletion)
-            file_storage.bind_stale_room_deletion(room_deletion)
-        else:
+        if not await mongo_dal.ping():
             raise RuntimeError("MongoDAL ping failed after connect")
+
+        index_readiness = await ensure_runtime_indexes(mongo=mongo_dal)
+        app.state.agent_search_index_ready = index_readiness["agent_search_index_ready"]
+        _diagnostics_sink = start_diagnostics_store(
+            DiagnosticsMongoRepository(mongo_dal),
+            ready=index_readiness["diagnostics_store_ready"],
+        )
+        if _diagnostics_sink is not None:
+            closes.append(("diagnostics-store", _diagnostics_sink.stop))
+
+        delivery = await build_delivery(app, runtime, closes, mongo_dal=mongo_dal)
+        model_provider = build_model_provider(app, runtime, closes)
+        owner_account = await build_owner_access(
+            app,
+            runtime,
+            mongo_dal=mongo_dal,
+            _provider_runtime=model_provider.provider_runtime,
+        )
+        agents = build_agents(
+            app,
+            runtime,
+            closes,
+            mongo_dal=mongo_dal,
+            _provider_runtime=model_provider.provider_runtime,
+            llm_provider=model_provider.llm_provider,
+            owner_account=owner_account,
+        )
+        room_chat = build_room_chat(
+            app,
+            runtime,
+            mongo_dal=mongo_dal,
+            _agent_deps=agents.deps,
+            _room_event_store=delivery.room_event_store,
+            chat_room_state_owner=chat_room_state_owner,
+        )
 
         # ── Phase 2: Background services ──
 
-        if agent_health_service is None:
-            raise RuntimeError("Agent health service has not been initialized")
-        orphaned_upload_cleaner.set_cleanup_deps(
-            OrphanedUploadCleanerDeps(
-                room_files=file_storage,
-            )
+        await start_jobs(
+            closes,
+            file_storage=room_chat.file_storage,
+            _provider_runtime=model_provider.provider_runtime,
+            agent_health_service=agents.health_service,
+            _local_agent_service=agents.local_agent_service,
+            _bundled_agents=agents.bundled_agents,
         )
-
-        _bg_started = True
-        if _provider_runtime is not None:
-            await _provider_runtime.start()
-        await agent_health_service.start()
-        if _local_agent_service is not None:
-            await _local_agent_service.start()
-        if _bundled_agents is not None:
-            # Registration waits for agent cards in the background; health and
-            # the rest of startup never wait for it.
-            _bundled_agents.start()
-
-        await orphaned_upload_cleaner.start()
 
         # The step path: indexes are made above; the start pass runs before
         # the routes serve and before the chat orchestrator starts.
@@ -847,12 +513,12 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             mongo=mongo_dal,
             clients=app.state.client_registry,
             rules=app.state.policy_rules,
-            counter=_agent_deps.agent_registry_writer,
+            counter=agents.deps.agent_registry_writer,
             file_store=create_session_file_store(runtime.settings.hybro_file_dir),
             secret_values=public_secret_values_getter(
                 runtime.settings,
                 provider_secret_values=getattr(
-                    llm_provider, "provider_secret_values", ()
+                    model_provider.llm_provider, "provider_secret_values", ()
                 ),
             ),
             request_limit_seconds=(
@@ -861,132 +527,64 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             wait_ceiling_hours=(runtime.settings.orchestrator_call_wait_ceiling_hours),
             ask_deadline_hours=runtime.settings.approval_deadline_hours,
         )
+        # Before the mongo close: call tasks are canceled (their records
+        # stay running for the start pass) and stream waiters are freed.
+        closes.append(("step-path", partial(stop_step_path, _step_path)))
         await start_step_path(_step_path, mongo=mongo_dal)
+        # Refuses new room streams and waits for the open ones, at most this long.
+        # Usually none is open: the server has already ended its connections. Here
+        # and not in ``build_delivery``: an open request may still use the step path.
+        closes.append(
+            (
+                "delivery-drain",
+                partial(
+                    delivery.facade.drain,
+                    delivery.facade.config.shutdown_drain_seconds,
+                ),
+            )
+        )
         app.state.session_files = _step_path.files
+
+        from chat.service import chat_service
 
         bind_api_gateway_deps(
             app,
             APIGatewayDeps(
-                agent_catalog=agent_catalog,
-                agent_service=_agent_deps.agent_registry,
-                agent_matcher=_agent_deps.agent_matcher,
-                agent_group_store=agent_runtime_store,
-                file_storage=file_storage,
-                room_ownership_reader=_room_deps.room_registry,
-                inspection_center=route_inspection_center,
+                agent_catalog=agents.catalog,
+                agent_service=agents.deps.agent_registry,
+                agent_matcher=agents.deps.agent_matcher,
+                agent_group_store=room_chat.agent_runtime_store,
+                file_storage=room_chat.file_storage,
+                room_ownership_reader=room_chat.deps.room_registry,
+                inspection_center=agents.inspection_center,
                 chat_rooms=chat_service,
-                room_store=route_room_reader,
-                agent_selection_service=agent_selection_service,
-                sse_store=sse_state_reader,
-                sse_transport=_delivery_facade,
+                room_store=room_chat.room_reader,
+                agent_selection_service=agents.selection_service,
+                sse_store=room_chat.sse_state_reader,
+                sse_transport=delivery.facade,
                 sessions=_step_path.sessions,
                 local_agent_discovery=(
-                    _local_agent_service if local_agent_config.enabled else None
+                    agents.local_agent_service
+                    if agents.local_agent_service.enabled
+                    else None
                 ),
             ),
         )
 
-        # A bad chat profile stops the start.
-        from chat.orchestrator.loop import (
-            ContextCompiler,
-            GatewayModelRuntime,
-            resolve_chat_profiles,
-        )
-        from delivery.producer_policy import canonical_processing_status_adapter
-
-        try:
-            chat_profiles = resolve_chat_profiles(model_registry, runtime.settings)
-        except ValueError as exc:
-            # Only a bad model route, prompt, capability or limit.
-            raise RuntimeError("Chat orchestrator profiles are invalid") from exc
-
-        # PDF projection reuses the attachment projection service; text/*
-        # attachments are decoded directly. Bounded to keep the turn within
-        # its context window.
-        attachment_projection = AttachmentProjectionService(content_reader=file_storage)
-        _MAX_ATTACHMENT_TEXT_CHARS = 120_000
-        _MAX_TEXT_BYTES = 1_000_000
-
-        async def _attachment_text(
-            attachment: Any,
-        ) -> str | None:
-            mime_type = attachment.mime_type or ""
-            if mime_type == "application/pdf":
-                _ref, payload = await attachment_projection.ensure_projection(
-                    UserAttachment(
-                        file_id=attachment.file_id,
-                        mime_type=mime_type,
-                        file_name="",
-                        size_bytes=attachment.size_bytes,
-                    )
-                )
-                return payload.text if payload is not None else None
-            if mime_type.startswith("text/"):
-                data = await file_storage.get_bytes(
-                    attachment.file_id, max_bytes=_MAX_TEXT_BYTES
-                )
-                if not data:
-                    return None
-                return data.decode("utf-8", errors="replace")[
-                    :_MAX_ATTACHMENT_TEXT_CHARS
-                ]
-            return None
-
-        # Nothing reads or writes these any more.
-        await drop_room_memory_collections(mongo_dal)
-        await drop_capability_issues(mongo_dal)
-        # Not right after the copy: a start refused above must not have deleted.
-        await delete_released_sessions(mongo_dal)
-
-        # ── The bundled orchestrator (room chat's planner) ──
-        # Its managed client and a new token; the token goes only into the
-        # orchestrator's client. No HTTP call is made at startup.
-        managed_client = await app.state.client_registry.ensure_managed_client()
-        chat_orchestrator_token = await app.state.client_registry.issue_managed_token(
-            MANAGED_CLIENT_ID
-        )
-        app.state.chat_orchestrator = build_chat_orchestrator(
-            mongo=mongo_dal,
-            origin=app.state.orchestrator_origin or DEFAULT_ORCHESTRATOR_ORIGIN,
-            api_prefix=runtime.settings.api_prefix,
-            token=chat_orchestrator_token,
-            publisher=_delivery_deps.event_publisher,
-            event_publisher=_delivery_deps.event_publisher,
-            room_events=_room_event_store,
-            processing_status=canonical_processing_status_adapter,
-            conversation=conversation_runtime,
-            get_room=_room_facade.get_room,
-            get_messages=_room_facade.get_messages_by_ids,
-            message_writer=message_store,
-            profiles=chat_profiles,
-            model_runtime=GatewayModelRuntime(
-                app.state.llm_turn_gateway or llm_provider
-            ),
-            context_compiler=ContextCompiler(),
-            secret_values=public_secret_values_getter(
-                runtime.settings,
-                provider_secret_values=getattr(
-                    llm_provider, "provider_secret_values", ()
-                ),
-            ),
-            epochs=require_room_epoch_store(),
-            request_ids=execution_client_request_id_resolver,
-            message_statuses=_room_event_store,
-            find_message=_room_facade.get_user_message_by_idempotency_key,
-            interval_seconds=runtime.settings.orchestrator_worker_interval_seconds,
-            chat_files=file_storage,
-            attachment_text=_attachment_text,
-            ask_deadline_hours=runtime.settings.approval_deadline_hours,
-        )
-        chat_service.bind_member_resolver(app.state.chat_orchestrator.resolve_members)
-        logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)
-        # The detail route and the quote check read a turn's calls through the
-        # orchestrator.
-        app.state.canonical_agent_call_detail_reader = (
-            app.state.chat_orchestrator.call_details
-        )
-        _room_facade.bind_agent_call_reader(
-            app.state.canonical_agent_call_detail_reader
+        await build_bundled_orchestrator(
+            app,
+            runtime,
+            closes,
+            mongo_dal=mongo_dal,
+            model_registry=model_provider.model_registry,
+            llm_provider=model_provider.llm_provider,
+            _delivery_deps=delivery.deps,
+            _room_event_store=delivery.room_event_store,
+            _room_facade=room_chat.deps.room_registry,
+            conversation_runtime=room_chat.conversation_runtime,
+            file_storage=room_chat.file_storage,
+            message_store=room_chat.message_store,
+            execution_client_request_id_resolver=room_chat.client_request_id_resolver,
         )
 
         app.state.diagnostics_access = create_diagnostics_access(
@@ -994,8 +592,8 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
             sources=build_snapshot_sources(
                 app_state=app.state,
                 mongo=mongo_dal,
-                delivery_facade=_delivery_facade,
-                agent_repository=_agent_deps.agent_repository,
+                delivery_facade=delivery.facade,
+                agent_repository=agents.deps.agent_repository,
                 store_sink=_diagnostics_sink,
             ),
             repository=DiagnosticsMongoRepository(mongo_dal),
@@ -1004,67 +602,20 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         # The last startup step: the chat recovery pass. A turn it selects
         # makes the orchestrator's first own-port call, whose probe waits
         # for the listener.
-        chat_orchestrator = getattr(app.state, "chat_orchestrator", None)
-        if chat_orchestrator is None:
-            chat_room_state_owner.fail()
-        else:
-            chat_room_state_owner.attach(chat_orchestrator.delete_room_state)
-            chat_orchestrator.start()
+        chat_orchestrator = app.state.chat_orchestrator
+        chat_room_state_owner.attach(chat_orchestrator.delete_room_state)
+        chat_orchestrator.start()
 
     except BaseException:
         # A room deletion waiting for the chat orchestrator is not done.
         chat_room_state_owner.fail()
         # Startup cleanup never replaces the original failure. Every opened
         # stage is attempted even if an earlier close fails.
-        startup_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = []
-        # Roll back in dependency-reverse order.
-        startup_steps.append(("chat-orchestrator", close_chat_orchestrator))
-        if _step_path is not None:
-            startup_steps.append(("step-path", lambda: stop_step_path(_step_path)))
-        if _bg_started:
-            startup_steps.append(
-                ("orphan-upload-cleaner", orphaned_upload_cleaner.stop)
-            )
-            if _local_agent_service is not None:
-                startup_steps.append(("local-agent", _local_agent_service.stop))
-            if _bundled_agents is not None:
-                startup_steps.append(("bundled-agents", _bundled_agents.stop))
-            if agent_health_service is not None:
-                startup_steps.append(("agent-health", agent_health_service.stop))
-            if _provider_runtime is not None:
-                startup_steps.append(("provider-runtime", _provider_runtime.stop))
-            if _browser_setup is not None:
-                startup_steps.append(("browser-setup", _browser_setup.aclose))
-        if _local_agent_card_resolver is not None:
-            startup_steps.append(
-                ("local-agent-card-resolver", _local_agent_card_resolver.aclose)
-            )
-        if _bundled_card_resolver is not None:
-            startup_steps.append(
-                ("bundled-agent-card-resolver", _bundled_card_resolver.aclose)
-            )
-        if _delivery_facade is not None:
-            startup_steps.append(("delivery", _delivery_facade.stop))
-        if _diagnostics_sink is not None:
-            startup_steps.append(("diagnostics-store", _diagnostics_sink.stop))
-        if _mongo_dal is not None:
-            startup_steps.append(("mongo", _mongo_dal.close))
         await _run_cleanup_steps(
-            startup_steps,
+            closes[::-1],
             timeout_seconds=STARTUP_CLEANUP_STEP_SECONDS,
         )
-        app.state.delivery_facade = None
-        app.state.mongo_dal = None
-        app.state.agent_llm_proxy = None
-        app.state.diagnostics_access = None
-        app.state.owner_account = None
-        app.state.client_registry = None
-        app.state.policy_rules = None
-        app.state.session_files = None
-        app.state.chat_orchestrator = None
-        machine_token = getattr(app.state, "machine_token", "")
-        remove_checkout_handoff(runtime.settings, machine_token)
-        app.state.machine_token = ""
+        _forget_runtime(app, runtime)
         raise
 
     # ── Phase 3: Serve + Normal Shutdown ──
@@ -1072,69 +623,585 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):  # noqa: C90
         yield
     finally:
         body_error = sys.exc_info()[1]
-
-        async def drain_delivery() -> None:
-            await drain_delivery_streams(
-                _delivery_facade,
-                _delivery_config.shutdown_drain_seconds
-                if _delivery_config is not None
-                else runtime.settings.shutdown_drain_seconds,
-            )
-
-        shutdown_steps: list[tuple[str, Callable[[], Awaitable[Any]]]] = [
-            ("orphan-upload-cleaner", orphaned_upload_cleaner.stop),
-        ]
-        if agent_health_service is not None:
-            shutdown_steps.append(("agent-health", agent_health_service.stop))
-        if _local_agent_service is not None:
-            shutdown_steps.append(("local-agent", _local_agent_service.stop))
-        if _bundled_agents is not None:
-            shutdown_steps.append(("bundled-agents", _bundled_agents.stop))
-        if _local_agent_card_resolver is not None:
-            shutdown_steps.append(
-                ("local-agent-card-resolver", _local_agent_card_resolver.aclose)
-            )
-        if _bundled_card_resolver is not None:
-            shutdown_steps.append(
-                ("bundled-agent-card-resolver", _bundled_card_resolver.aclose)
-            )
-        if _provider_runtime is not None:
-            shutdown_steps.append(("provider-runtime", _provider_runtime.stop))
-        if _browser_setup is not None:
-            shutdown_steps.append(("browser-setup", _browser_setup.aclose))
-
-        shutdown_steps.extend(
-            [
-                ("chat-orchestrator", close_chat_orchestrator),
-                ("delivery-drain", drain_delivery),
-            ]
-        )
-        if _step_path is not None:
-            # Before the mongo close: call tasks are canceled (their records
-            # stay running for the start pass) and stream waiters are freed.
-            shutdown_steps.append(("step-path", lambda: stop_step_path(_step_path)))
-        if _delivery_facade is not None:
-            shutdown_steps.append(("delivery", _delivery_facade.stop))
-        if _diagnostics_sink is not None:
-            shutdown_steps.append(("diagnostics-store", _diagnostics_sink.stop))
-        if _mongo_dal is not None:
-            shutdown_steps.append(("mongo", _mongo_dal.close))
-
-        cleanup_error = await _run_cleanup_steps(shutdown_steps)
-        app.state.delivery_facade = None
-        app.state.mongo_dal = None
-        app.state.agent_llm_proxy = None
-        app.state.diagnostics_access = None
-        app.state.owner_account = None
-        app.state.client_registry = None
-        app.state.policy_rules = None
-        app.state.session_files = None
-        app.state.chat_orchestrator = None
-        machine_token = getattr(app.state, "machine_token", "")
-        remove_checkout_handoff(runtime.settings, machine_token)
-        app.state.machine_token = ""
+        cleanup_error = await _run_cleanup_steps(closes[::-1])
+        _forget_runtime(app, runtime)
         if cleanup_error is not None and body_error is None:
             raise cleanup_error
+
+
+def _forget_runtime(app: Any, runtime: ApplicationRuntime) -> None:
+    """Clear the services on ``app.state`` that nothing may use after the closes, and
+    remove a checkout's handoff file."""
+    app.state.delivery_facade = None
+    app.state.mongo_dal = None
+    app.state.agent_llm_proxy = None
+    app.state.diagnostics_access = None
+    app.state.owner_account = None
+    app.state.client_registry = None
+    app.state.policy_rules = None
+    app.state.session_files = None
+    app.state.chat_orchestrator = None
+    machine_token = getattr(app.state, "machine_token", "")
+    remove_checkout_handoff(runtime.settings, machine_token)
+    app.state.machine_token = ""
+
+
+async def build_delivery(
+    app: Any,
+    runtime: ApplicationRuntime,
+    closes: list[CleanupStep],
+    *,
+    mongo_dal: MongoDAL,
+) -> Delivery:
+    """The room event log, and the streams that carry its events to the browser."""
+    _delivery_config = create_delivery_config(runtime.settings)
+    runtime_instance_id = get_instance_id()
+    # ── Room event log + snapshot materialization ────────────────
+    # (Room Stream Snapshot plan §5). The snapshot service serves the
+    # per-connect snapshot and the per-connection resync provider;
+    # the store is also exposed on app.state for the replay endpoint.
+    from delivery.snapshot import SnapshotService
+
+    _room_event_store = await _create_ready_room_event_store(mongo=mongo_dal)
+    app.state.room_event_store = _room_event_store
+    _room_snapshot_service = SnapshotService(store=_room_event_store)
+    app.state.room_snapshot_service = _room_snapshot_service
+
+    async def _room_seq_reader(conversation_id: str) -> int | None:
+        return await _room_event_store.latest_seq(conversation_id)
+
+    async def _snapshot_provider(conversation_id: str) -> dict[str, Any] | None:
+        try:
+            return await _room_snapshot_service.snapshot(conversation_id)
+        except Exception as exc:
+            logger.emit(
+                E.RESYNC_SNAPSHOT_BUILD_FAILED,
+                exc=exc,
+                conversation_id=conversation_id,
+            )
+            return None
+
+    _delivery_facade = create_delivery_facade(
+        config=_delivery_config,
+        instance_id=runtime_instance_id,
+        room_events=_room_event_store,
+        snapshot_provider=_snapshot_provider,
+        room_seq_reader=_room_seq_reader,
+    )
+    closes.append(("delivery", _delivery_facade.stop))
+    _delivery_deps = create_delivery_deps(_delivery_facade)
+    app.state.delivery_facade = _delivery_facade
+    app.state.delivery_deps = _delivery_deps
+    return Delivery(
+        room_event_store=_room_event_store,
+        facade=_delivery_facade,
+        deps=_delivery_deps,
+    )
+
+
+def build_model_provider(
+    app: Any, runtime: ApplicationRuntime, closes: list[CleanupStep]
+) -> ModelProvider:
+    """The model provider, its sign-in and the proxy for the bundled agents."""
+    from common.config.runtime_store import current_store
+    from llm_gateway import LLMGatewayImpl, ModelRegistryImpl
+    from llm_gateway.config import LLMGatewayConfig
+    from llm_gateway.provider_runtime import ProviderRuntime
+
+    # One holder owns the live Provider pair for every model consumer.
+    _provider_runtime = ProviderRuntime(current_store())
+    app.state.provider_runtime = _provider_runtime
+    llm_gateway_config = LLMGatewayConfig.from_settings(runtime.settings)
+    model_registry = ModelRegistryImpl(
+        runtime.settings, provider_runtime=_provider_runtime
+    )
+    llm_provider = LLMGatewayImpl(
+        model_registry=model_registry,
+        config=llm_gateway_config,
+        settings_obj=runtime.settings,
+        provider_runtime=_provider_runtime,
+    )
+    from llm_gateway.agent_proxy import AgentLLMProxy
+
+    app.state.agent_llm_proxy = AgentLLMProxy(
+        llm_provider, runtime.settings.default_agent_llm_token
+    )
+    from llm_gateway.catalog import model_choices
+    from llm_gateway.setup_api import BrowserSetup, OAuthLogins
+    from llm_gateway.setup_bindings import verify_selection
+    from llm_gateway.setup_service import SetupService
+
+    _browser_setup = BrowserSetup(
+        _provider_runtime,
+        SetupService(_provider_runtime.store, model_choices, verify_selection),
+        OAuthLogins(host=runtime.settings.oauth_callback_host),
+    )
+    closes.append(("browser-setup", _browser_setup.aclose))
+    app.state.setup_access = _browser_setup
+    return ModelProvider(
+        provider_runtime=_provider_runtime,
+        model_registry=model_registry,
+        llm_provider=llm_provider,
+    )
+
+
+async def build_owner_access(
+    app: Any,
+    runtime: ApplicationRuntime,
+    *,
+    mongo_dal: MongoDAL,
+    _provider_runtime: ProviderRuntime,
+) -> AccountService:
+    """Who may use this instance: the owner, the clients and their tokens, the
+    owner's rules; and the instance settings."""
+    owner_account = create_owner_account(mongo=mongo_dal)
+    app.state.owner_account = owner_account
+    app.state.client_registry = create_client_registry(mongo=mongo_dal)
+    app.state.policy_rules = create_policy_rules(mongo=mongo_dal)
+    # Before any request is served, so `hybro owner create` cannot run
+    # first and make a fresh install look like an existing one.
+    token_requirement = await seed_token_requirement(
+        clients=app.state.client_registry, mongo=mongo_dal
+    )
+    # A checkout writes its own handoff file; the image's entrypoint
+    # wrote it already.
+    app.state.machine_token = machine_token_at_start(runtime.settings)
+    from instance_settings import InstanceSettings
+    from instance_settings.restart import RestartControl
+
+    runtime_file = runtime.settings.instance_runtime_file
+    app.state.instance_settings = InstanceSettings(
+        store=_provider_runtime.store,
+        settings=runtime.settings,
+        # The document this backend booted with, read at construction.
+        startup_config=_provider_runtime.current.config,
+        version=release_version(Path(__file__)),
+        restart=RestartControl(
+            runtime_file=Path(runtime_file) if runtime_file else None,
+            python=sys.executable,
+            entrypoint=Path(__file__).resolve().parent / "runtime_entrypoint.py",
+        ),
+    )
+    warn_if_tokens_off_on_public_listener(
+        token_requirement, app.state.instance_settings.listen()
+    )
+    return owner_account
+
+
+def build_agents(
+    app: Any,
+    runtime: ApplicationRuntime,
+    closes: list[CleanupStep],
+    *,
+    mongo_dal: MongoDAL,
+    _provider_runtime: ProviderRuntime,
+    llm_provider: LLMGatewayImpl,
+    owner_account: AccountService,
+) -> Agents:
+    """The agent catalog, and the services that find agents and watch them, which
+    ``start_jobs`` starts and closes."""
+    from a2a_adapter import AgentCardResolverImpl
+    from agent.catalog import AgentCatalogService
+    from agent.health import AgentHealthService
+    from agent.inspection import AgentInspectionService
+    from agent.liveness import AgentLivenessService
+    from agent.matcher import AgentMatcher
+    from agent.selection_service import AgentSelectionService
+    from llm_gateway.services import AgentSelectionLLMService
+    from local_agents import (
+        HostPortScanner,
+        LocalAgentCardProbe,
+        LocalAgentDiscoveryConfig,
+        LocalAgentService,
+    )
+
+    _bundled_agents = None
+    agent_selection_llm_service = AgentSelectionLLMService(llm_provider=llm_provider)
+    agent_card_resolver = AgentCardResolverImpl()
+    _agent_deps = create_agent_deps(
+        mongo=mongo_dal,
+        card_resolver=agent_card_resolver,
+    )
+    _agent_facade = _agent_deps.agent_registry
+    local_agent_config = LocalAgentDiscoveryConfig(
+        enabled=runtime.settings.local_agent_discovery_enabled,
+        host=runtime.settings.local_agent_discovery_host,
+        port_start=runtime.settings.local_agent_discovery_port_start,
+        port_end=runtime.settings.local_agent_discovery_port_end,
+        excluded_ports=runtime.settings.local_agent_discovery_excluded_ports,
+        interval_seconds=(runtime.settings.local_agent_discovery_interval_seconds),
+        connect_timeout_seconds=(
+            runtime.settings.local_agent_discovery_connect_timeout_seconds
+        ),
+        probe_timeout_seconds=(
+            runtime.settings.local_agent_discovery_probe_timeout_seconds
+        ),
+    )
+    _local_agent_card_resolver = AgentCardResolverImpl(
+        cache_ttl=0,
+        timeout=local_agent_config.probe_timeout_seconds,
+        log_failures=False,
+    )
+    closes.append(("local-agent-card-resolver", _local_agent_card_resolver.aclose))
+    _local_agent_service = LocalAgentService(
+        config=local_agent_config,
+        scanner=HostPortScanner(
+            host=local_agent_config.host,
+            port_start=local_agent_config.port_start,
+            port_end=local_agent_config.port_end,
+            connect_timeout_seconds=(local_agent_config.connect_timeout_seconds),
+            excluded_ports=local_agent_config.excluded_ports,
+        ),
+        card_probe=LocalAgentCardProbe(
+            host=local_agent_config.host,
+            resolver=_local_agent_card_resolver,
+        ),
+        writer=_agent_deps.agent_registry_writer,
+    )
+    app.state.local_agent_service = _local_agent_service
+    if runtime.settings.bundled_agents_manifest:
+        _bundled_card_resolver = AgentCardResolverImpl(
+            cache_ttl=0, timeout=5, log_failures=False
+        )
+        closes.append(("bundled-agent-card-resolver", _bundled_card_resolver.aclose))
+        _bundled_agents = create_bundled_agent_service(
+            runtime.settings,
+            repository=_agent_deps.agent_repository,
+            card_resolver=_bundled_card_resolver,
+            provider_runtime=_provider_runtime,
+        )
+    agent_matcher = AgentMatcher(facade=_agent_facade)
+    agent_selection_service = AgentSelectionService(
+        matcher=agent_matcher,
+        llm_reranker=agent_selection_llm_service,
+    )
+    agent_health_service = AgentHealthService(
+        repository=_agent_deps.agent_repository,
+        job_name=AGENT_HEALTH_CHECKER,
+    )
+    agent_catalog = AgentCatalogService(
+        _agent_facade,
+        liveness_checker=AgentLivenessService(health_service=agent_health_service),
+        owner=partial(owner_name, owner_account),
+    )
+    route_inspection_center = AgentInspectionService()
+    return Agents(
+        deps=_agent_deps,
+        catalog=agent_catalog,
+        selection_service=agent_selection_service,
+        inspection_center=route_inspection_center,
+        health_service=agent_health_service,
+        local_agent_service=_local_agent_service,
+        bundled_agents=_bundled_agents,
+    )
+
+
+def build_room_chat(
+    app: Any,
+    runtime: ApplicationRuntime,
+    *,
+    mongo_dal: MongoDAL,
+    _agent_deps: AgentDeps,
+    _room_event_store: MongoRoomEventStore,
+    chat_room_state_owner: ChatRoomStateOwner,
+) -> RoomChat:
+    """Rooms, their messages and files, and the deletion of a room."""
+    from chat.service import chat_service
+    from conversation.deletion import RoomDeletionService
+    from conversation.runtime import ConversationRuntime
+    from conversation.timeline_projection import RoomTimelineProjector
+    from conversation.user_message_persistence import UserMessageCommitService
+
+    # Each lifespan builds its own conversation runtime. The chat service
+    # is still process-global, so clear bindings from a previous lifespan.
+    conversation_runtime = ConversationRuntime()
+    app.state.conversation_runtime = conversation_runtime
+    chat_service.reset_bindings()
+    reset_room_epoch_store()
+
+    bind_room_epoch_store(
+        MongoRoomEpochStore(mongo_dal.collection(ROOM_EPOCHS_COLLECTION).raw_collection)
+    )
+
+    room_files_collection = mongo_dal.collection("room_files")
+    file_storage = create_file_storage(
+        room_files_collection=room_files_collection,
+        room_lifecycle=RoomMongoRepository(mongo_dal),
+        room_messages_collection=mongo_dal.collection("room_user_messages"),
+        room_agent_messages_collection=mongo_dal.collection("room_agent_messages"),
+        file_dir=runtime.settings.hybro_file_dir,
+        content_url_prefix=f"{runtime.settings.api_prefix.rstrip('/')}/files",
+    )
+
+    _room_deps = create_room_deps(
+        mongo=mongo_dal,
+        epoch_store=require_room_epoch_store(),
+    )
+    _room_facade = _room_deps.room_registry
+    # Module-owned stores: each is built over its own collections and bound
+    # below through focused SimpleNamespace ports.
+    from agent.repository import AgentRuntimeStore
+
+    agent_runtime_store = AgentRuntimeStore(
+        agent_groups=mongo_dal.collection("agent_groups"),
+        agent_repository=_agent_deps.agent_repository,
+    )
+    from conversation.repository import (
+        ClientRequestIdStore,
+        ConversationMessageStore,
+        ConversationRoomStore,
+    )
+
+    message_store = ConversationMessageStore(
+        room_agent_messages=mongo_dal.collection("room_agent_messages"),
+        room_user_messages=mongo_dal.collection("room_user_messages"),
+        message_repository=_room_deps.message_repository,
+    )
+    room_store = ConversationRoomStore(room_repository=_room_deps.room_repository)
+    client_request_id_store = ClientRequestIdStore(message_store=message_store)
+    # Room deletion asks each owning module to delete its own rows.
+    # The chat orchestrator's turns, link and Sessions go first,
+    # through an owner it is attached to once built (B4 2.8).
+    file_storage.bind_room_state_owners(
+        (
+            chat_room_state_owner,
+            _room_deps.message_repository,
+            RoomQuoteMongoRepository(mongo_dal),
+        )
+    )
+    room_runtime_store = SimpleNamespace(
+        add_room_agent_message=message_store.add_room_agent_message,
+        get_room_by_room_id=room_store.get_room_by_room_id,
+        get_room_user_message_by_message_id=(
+            message_store.get_room_user_message_by_message_id
+        ),
+    )
+
+    execution_client_request_id_resolver = SSEClientRequestIdResolver(
+        resolver=client_request_id_store,
+    )
+    app.state.execution_client_request_id_resolver = (
+        execution_client_request_id_resolver
+    )
+    route_room_reader = SimpleNamespace(
+        get_room_by_room_id=room_store.get_room_by_room_id,
+    )
+    sse_state_reader = SimpleNamespace(
+        get_room_by_room_id=room_store.get_room_by_room_id,
+        get_room_user_message_by_message_id=(
+            message_store.get_room_user_message_by_message_id
+        ),
+    )
+    conversation_runtime.bind_store(room_runtime_store)
+    conversation_runtime.bind_facade(_room_facade)
+    conversation_runtime.bind_user_message_commit(
+        UserMessageCommitService(
+            writer=SimpleNamespace(
+                ensure_user_message_id=_room_facade.ensure_user_message_id,
+                persist_user_message=_room_facade.persist_user_message,
+            ),
+            files=SimpleNamespace(
+                write_lease=file_storage.write_lease,
+                claim_references=file_storage.claim_references,
+                commit_references=file_storage.commit_references,
+                release_references=file_storage.release_references,
+            ),
+        )
+    )
+    conversation_runtime.bind_attachment_metadata_reader(file_storage)
+    conversation_runtime.bind_timeline_projector(
+        RoomTimelineProjector(
+            hitl_reader=StoredHITLRequestReader(mongo_dal.collection("hitl_requests")),
+            attachment_metadata_reader=SimpleNamespace(
+                get_for_room_file=file_storage.get_for_room_file,
+            ),
+        )
+    )
+    chat_service.bind_facade(_room_deps.chat_facade)
+    chat_service.bind_message_reader(
+        conversation_runtime.inquiry_room_messages_by_room_id
+    )
+    room_deletion = RoomDeletionService(
+        room_lifecycle=SimpleNamespace(
+            get_room_owner=_room_facade.get_room_owner,
+            cleanup_room_owned_data=_room_facade.cleanup_room_owned_data,
+            delete_room=_room_facade.delete_room,
+            delete_room_in_deletion=(
+                _room_deps.room_repository.delete_room_in_deletion
+            ),
+        ),
+        file_lifecycle=SimpleNamespace(
+            begin_room_deletion=file_storage.begin_room_deletion,
+            wait_for_room_writes=file_storage.wait_for_room_writes,
+            set_deletion_phase=file_storage.set_deletion_phase,
+            delete_for_room=file_storage.delete_for_room,
+            delete_room_state=file_storage.delete_room_state,
+        ),
+        event_log=_room_event_store,
+        epoch_store=require_room_epoch_store(),
+    )
+    chat_service.bind_room_deletion(room_deletion)
+    file_storage.bind_stale_room_deletion(room_deletion)
+    return RoomChat(
+        deps=_room_deps,
+        conversation_runtime=conversation_runtime,
+        file_storage=file_storage,
+        agent_runtime_store=agent_runtime_store,
+        message_store=message_store,
+        client_request_id_resolver=execution_client_request_id_resolver,
+        room_reader=route_room_reader,
+        sse_state_reader=sse_state_reader,
+    )
+
+
+async def start_jobs(
+    closes: list[CleanupStep],
+    *,
+    file_storage: FileStorage,
+    _provider_runtime: ProviderRuntime,
+    agent_health_service: AgentHealthService,
+    _local_agent_service: LocalAgentService,
+    _bundled_agents: BundledAgentService | None,
+) -> None:
+    """Start the background jobs. The close of each is listed before any starts."""
+    closes.append(("provider-runtime", _provider_runtime.stop))
+    closes.append(("agent-health", agent_health_service.stop))
+    if _bundled_agents is not None:
+        closes.append(("bundled-agents", _bundled_agents.stop))
+    closes.append(("local-agent", _local_agent_service.stop))
+    closes.append(("orphan-upload-cleaner", orphaned_upload_cleaner.stop))
+    orphaned_upload_cleaner.set_cleanup_deps(
+        OrphanedUploadCleanerDeps(
+            room_files=file_storage,
+        )
+    )
+
+    await _provider_runtime.start()
+    await agent_health_service.start()
+    await _local_agent_service.start()
+    if _bundled_agents is not None:
+        # Registration waits for agent cards in the background; health and
+        # the rest of startup never wait for it.
+        _bundled_agents.start()
+
+    await orphaned_upload_cleaner.start()
+
+
+async def build_bundled_orchestrator(
+    app: Any,
+    runtime: ApplicationRuntime,
+    closes: list[CleanupStep],
+    *,
+    mongo_dal: MongoDAL,
+    model_registry: ModelRegistryImpl,
+    llm_provider: LLMGatewayImpl,
+    _delivery_deps: DeliveryDeps,
+    _room_event_store: MongoRoomEventStore,
+    _room_facade: ConversationFacade,
+    conversation_runtime: ConversationRuntime,
+    file_storage: FileStorage,
+    message_store: ConversationMessageStore,
+    execution_client_request_id_resolver: SSEClientRequestIdResolver,
+) -> None:
+    """Room chat's planner. The caller starts it, as the last step of the start."""
+    # A bad chat profile stops the start.
+    from chat.orchestrator.loop import (
+        ContextCompiler,
+        GatewayModelRuntime,
+        resolve_chat_profiles,
+    )
+    from chat.service import chat_service
+    from conversation.attachment_projection import AttachmentProjectionService
+    from delivery.producer_policy import canonical_processing_status_adapter
+
+    try:
+        chat_profiles = resolve_chat_profiles(model_registry, runtime.settings)
+    except ValueError as exc:
+        # Only a bad model route, prompt, capability or limit.
+        raise RuntimeError("Chat orchestrator profiles are invalid") from exc
+
+    # PDF projection reuses the attachment projection service; text/*
+    # attachments are decoded directly. Bounded to keep the turn within
+    # its context window.
+    attachment_projection = AttachmentProjectionService(content_reader=file_storage)
+    _MAX_ATTACHMENT_TEXT_CHARS = 120_000
+    _MAX_TEXT_BYTES = 1_000_000
+
+    async def _attachment_text(
+        attachment: Any,
+    ) -> str | None:
+        mime_type = attachment.mime_type or ""
+        if mime_type == "application/pdf":
+            _ref, payload = await attachment_projection.ensure_projection(
+                UserAttachment(
+                    file_id=attachment.file_id,
+                    mime_type=mime_type,
+                    file_name="",
+                    size_bytes=attachment.size_bytes,
+                )
+            )
+            return payload.text if payload is not None else None
+        if mime_type.startswith("text/"):
+            data = await file_storage.get_bytes(
+                attachment.file_id, max_bytes=_MAX_TEXT_BYTES
+            )
+            if not data:
+                return None
+            return data.decode("utf-8", errors="replace")[:_MAX_ATTACHMENT_TEXT_CHARS]
+        return None
+
+    # Nothing reads or writes these any more.
+    await drop_room_memory_collections(mongo_dal)
+    await drop_capability_issues(mongo_dal)
+    # Not right after the copy: a start refused above must not have deleted.
+    await delete_released_sessions(mongo_dal)
+
+    # ── The bundled orchestrator (room chat's planner) ──
+    # Its managed client and a new token; the token goes only into the
+    # orchestrator's client. No HTTP call is made at startup.
+    managed_client = await app.state.client_registry.ensure_managed_client()
+    chat_orchestrator_token = await app.state.client_registry.issue_managed_token(
+        MANAGED_CLIENT_ID
+    )
+    app.state.chat_orchestrator = build_chat_orchestrator(
+        mongo=mongo_dal,
+        origin=app.state.orchestrator_origin or DEFAULT_ORCHESTRATOR_ORIGIN,
+        api_prefix=runtime.settings.api_prefix,
+        token=chat_orchestrator_token,
+        publisher=_delivery_deps.event_publisher,
+        event_publisher=_delivery_deps.event_publisher,
+        room_events=_room_event_store,
+        processing_status=canonical_processing_status_adapter,
+        conversation=conversation_runtime,
+        get_room=_room_facade.get_room,
+        get_messages=_room_facade.get_messages_by_ids,
+        message_writer=message_store,
+        profiles=chat_profiles,
+        model_runtime=GatewayModelRuntime(app.state.llm_turn_gateway or llm_provider),
+        context_compiler=ContextCompiler(),
+        secret_values=public_secret_values_getter(
+            runtime.settings,
+            provider_secret_values=getattr(llm_provider, "provider_secret_values", ()),
+        ),
+        epochs=require_room_epoch_store(),
+        request_ids=execution_client_request_id_resolver,
+        message_statuses=_room_event_store,
+        find_message=_room_facade.get_user_message_by_idempotency_key,
+        interval_seconds=runtime.settings.orchestrator_worker_interval_seconds,
+        chat_files=file_storage,
+        attachment_text=_attachment_text,
+        ask_deadline_hours=runtime.settings.approval_deadline_hours,
+    )
+    # Its turns stay open for recovery; no terminal frame is written.
+    closes.append(("chat-orchestrator", app.state.chat_orchestrator.aclose))
+    chat_service.bind_member_resolver(app.state.chat_orchestrator.resolve_members)
+    logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)
+    # The detail route and the quote check read a turn's calls through the
+    # orchestrator.
+    app.state.canonical_agent_call_detail_reader = (
+        app.state.chat_orchestrator.call_details
+    )
+    _room_facade.bind_agent_call_reader(app.state.canonical_agent_call_detail_reader)
 
 
 @dataclass(frozen=True)
@@ -1166,6 +1233,45 @@ def create_mongo_dal() -> MongoDAL:
     from dal.mongo import MongoDALImpl
 
     return MongoDALImpl()
+
+
+@dataclass(frozen=True)
+class Delivery:
+    room_event_store: MongoRoomEventStore
+    facade: DeliveryFacade
+    deps: DeliveryDeps
+
+
+@dataclass(frozen=True)
+class ModelProvider:
+    provider_runtime: ProviderRuntime
+    model_registry: ModelRegistryImpl
+    llm_provider: LLMGatewayImpl
+
+
+@dataclass(frozen=True)
+class Agents:
+    deps: AgentDeps
+    catalog: AgentCatalogService
+    selection_service: AgentSelectionService
+    inspection_center: AgentInspectionService
+    health_service: AgentHealthService
+    local_agent_service: LocalAgentService
+    # None when the setting names no manifest.
+    bundled_agents: BundledAgentService | None
+
+
+@dataclass(frozen=True)
+class RoomChat:
+    deps: RoomDeps
+    conversation_runtime: ConversationRuntime
+    file_storage: FileStorage
+    agent_runtime_store: AgentRuntimeStore
+    message_store: ConversationMessageStore
+    client_request_id_resolver: SSEClientRequestIdResolver
+    # The reads that the routes and the room streams need, and no more.
+    room_reader: SimpleNamespace
+    sse_state_reader: SimpleNamespace
 
 
 @dataclass(frozen=True, slots=True)

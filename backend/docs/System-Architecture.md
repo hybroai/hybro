@@ -1831,7 +1831,13 @@ Operator tools, run from `backend/` as `uv run python -m scripts.<name>`:
   owner adapters, the step path (`create_step_path`), the chat orchestrator and
   `APIGatewayDeps`, binds the conversation runtime and chat service, owns index
   creation (`ensure_runtime_indexes`), and starts and stops the background jobs.
-  Its typed groups are `AgentDeps`, `RoomDeps`, `DeliveryDeps` and `StepPath`.
+  `_runtime_lifespan` calls one builder for each part, in this order:
+  `build_delivery`, `build_model_provider`, `build_owner_access`, `build_agents`,
+  `build_room_chat`, `start_jobs` and `build_bundled_orchestrator`; it builds the
+  step path itself, after `start_jobs`. Each part's close goes into one list when the
+  part is opened. Its typed groups are `AgentDeps`, `RoomDeps`, `DeliveryDeps`,
+  `StepPath`, and what the builders return: `Delivery`, `ModelProvider`, `Agents` and
+  `RoomChat`.
 
 Entry points used by `main.py`:
 
@@ -1858,15 +1864,16 @@ Startup phases:
    `chat.<name>` and `api_gateway.<name>`, and a missing service as
    `app.state.<name>`.
 
-Shutdown stops the jobs and the chat orchestrator, drains Room chat's streams, then
-stops the step path (its call tasks are canceled and their records stay running for
-the next start pass; its streams end `restart`), Delivery, the diagnostics store, and
-MongoDB. Cleanup stages are
-failure-isolated: the first error is preserved while later owners still receive
-their close call. Startup rollback runs in reverse dependency order and bounds
-every cleanup stage to five seconds (`STARTUP_CLEANUP_STEP_SECONDS`) with owned
-tasks plus `asyncio.wait`; a cancellation-resistant close is detached observably without blocking later
-cleanup.
+Shutdown and the rollback of a failed start run the same list of closes, in the
+reverse of the order in which the parts were opened. Shutdown closes the chat
+orchestrator and drains Room chat's streams, then stops the step path (its call tasks
+are canceled and their records stay running for the next start pass; its streams end
+`restart`), the jobs, the agent card resolvers and the sign-ins, Delivery, the
+diagnostics store, and MongoDB. Cleanup stages are failure-isolated: the first error is
+preserved while later owners still receive their close call. A rollback closes only
+what was opened, and bounds every cleanup stage to five seconds
+(`STARTUP_CLEANUP_STEP_SECONDS`) with owned tasks plus `asyncio.wait`; a
+cancellation-resistant close is detached observably without blocking later cleanup.
 
 Each repository declares the indexes for the collections it owns in an
 `ensure_indexes` method; the room epoch and room-file collections use
