@@ -576,22 +576,6 @@ class RecoveryClaim(ContractModel):
     next_attempt_at: datetime | None = None
 
 
-ProjectionIntentStatus = Literal["pending", "claimed", "completed", "blocked"]
-
-
-class ProjectionIntent(ContractModel):
-    intent_id: str
-    kind: str
-    target: str
-    dedupe_key: str
-    required: bool
-    event_id: str
-    event_sequence: int = Field(gt=0)
-    causation_id: str
-    payload: dict[str, object]
-    status: ProjectionIntentStatus
-
-
 class BudgetState(ContractModel):
     model_turns_used: int = Field(default=0, ge=0)
     grace_turns_used: int = Field(default=0, ge=0)
@@ -703,9 +687,7 @@ class OrchestratorRunState(ContractModel):
     # passthrough Run settles with it as the reason it was denied.
     denied_rule_id: str | None = None
     pending_termination: PendingTermination | None = None
-    projection_state: Literal["pending", "settled", "blocked"]
     recovery_claim: RecoveryClaim
-    projection_outbox: list[ProjectionIntent]
     processed_command_ids: list[str]
     state_version: int = Field(ge=0)
     created_at: datetime
@@ -725,10 +707,6 @@ class OrchestratorRunState(ContractModel):
             ("tool batch call IDs", batch_call_ids),
             ("artifact refs", self.artifact_refs),
             ("processed command IDs", self.processed_command_ids),
-            (
-                "projection intent IDs",
-                [item.intent_id for item in self.projection_outbox],
-            ),
         )
         for label, values in inventories:
             if len(values) != len(set(values)):
@@ -793,39 +771,3 @@ class OrchestratorRunState(ContractModel):
                     "terminal canonical Runs require every Tool batch flushed"
                 )
         return self
-
-
-EventType = Literal[
-    "run_started",
-    "turn_started",
-    "message_started",
-    "message_updated",
-    "message_completed",
-    "tool_call_accepted",
-    "tool_call_updated",
-    "tool_call_completed",
-    "turn_completed",
-    "run_waiting_external",
-    "run_awaiting_user",
-    "run_finalizing",
-    "run_completed",
-    "run_failed",
-    "run_canceled",
-    "run_budget_exhausted",
-]
-
-
-class OrchestratorEvent(ContractModel):
-    schema_version: Literal[2] = 2
-    event_id: str
-    event_type: EventType
-    session_id: str
-    run_id: str
-    conversation_id: str = stored_conversation_id()
-    room_epoch: int = Field(ge=1)
-    sequence: int = Field(gt=0)
-    state_version: int = Field(ge=0)
-    causation_id: str
-    correlation_id: str | None = None
-    payload: dict[str, object]
-    created_at: datetime

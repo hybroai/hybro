@@ -505,13 +505,10 @@ async def test_a_crash_before_the_final_message_end_writes_it_and_completes():
 
 
 async def test_a_refused_gates_pending_termination_wins_over_finalizing(monkeypatch):
-    def refuse(run, *, facts, request):
-        return SimpleNamespace(
-            outcome="refused",
-            evaluation=SimpleNamespace(decision="reject_missing_final_message"),
-        )
+    def refuse(run, final_message_id):
+        return "operational_rejection"
 
-    monkeypatch.setattr(host_module, "commit_terminal_decision", refuse)
+    monkeypatch.setattr(host_module, "completion_refusal", refuse)
     wired = await wire([final_events("the answer")])
     await crash_at_write(
         wired,
