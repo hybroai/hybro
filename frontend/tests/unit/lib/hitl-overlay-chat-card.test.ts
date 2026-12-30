@@ -49,7 +49,7 @@ describe('the pending overlay over a chat card frame', () => {
     const dispatch = createSSEDispatcher({
       conversationId: 'room-1', lifecycle, hitlRequestIndex, setCancelling: () => {},
       getAgentName: async () => 'Agent', getAgentSource: () => 'local',
-      reconcileWithDb: vi.fn(), requestSnapshotRef: { current: vi.fn() },
+      requestSnapshotRef: { current: vi.fn() },
     })
     useMessageStore.getState().upsertMessage({
       id: 'user-1', conversationId: 'room-1', messageType: 'user', content: 'Run this',

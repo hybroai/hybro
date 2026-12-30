@@ -53,21 +53,24 @@ describe('useChatRoomCreation logging', () => {
     vi.unstubAllGlobals()
   })
 
-  it('logs a non-JSON 200 from agent suggestions without the body', async () => {
+  function roomCreateErrors() {
+    return recentLogs()
+      .filter((entry) => entry.event === 'room_create_failed')
+      .map((entry) => entry.fields.error)
+  }
+
+  it('logs a non-JSON 200 from room creation without the body', async () => {
     const fetchMock = stubFetch(SHORT_SECRET, { status: 200 })
     const { result } = renderHook(() => useChatRoomCreation(props))
 
-    let suggestions: unknown
     await act(async () => {
-      suggestions = await result.current.getAgentSuggestions(`prompt ${SECRET}`)
+      expect(await result.current.createAndNavigate(`prompt ${SECRET}`, { dispatch: { message_target_mode: 'all_agents' } })).toBe(false)
     })
 
-    expect(suggestions).toBeNull()
-    expect(String(fetchMock.mock.calls[0][0])).toContain('/agent-suggestions')
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/rooms')
     const failed = recentLogs().filter((entry) => entry.event === 'api_request_failed')
     expect(failed.at(-1)?.fields.error_name).toBe('SyntaxError')
-    const suggestion = recentLogs().filter((entry) => entry.event === 'agent_suggestions_failed')
-    expect(suggestion.at(-1)?.fields.error).toMatchObject({ name: 'SyntaxError' })
+    expect(roomCreateErrors().at(-1)).toMatchObject({ name: 'SyntaxError' })
     for (const marker of [SECRET, SHORT_SECRET]) {
       expect(logged()).not.toContain(marker)
       expect(JSON.stringify(consoleCalls)).not.toContain(marker)
@@ -75,19 +78,17 @@ describe('useChatRoomCreation logging', () => {
   })
 
   it('logs a wrapped response error without its text', async () => {
-    const fetchMock = stubFetch(JSON.stringify({ success: false, error: SECRET }), {
+    stubFetch(JSON.stringify({ success: false, error: SECRET }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     })
     const { result } = renderHook(() => useChatRoomCreation(props))
 
     await act(async () => {
-      await result.current.loadDefaultAgents()
+      expect(await result.current.createAndNavigate('hello', { dispatch: { message_target_mode: 'all_agents' } })).toBe(false)
     })
 
-    expect(String(fetchMock.mock.calls[0][0])).toContain('/getAllAgents')
-    const failed = recentLogs().filter((entry) => entry.event === 'agents_load_failed')
-    expect(failed.at(-1)?.fields).toMatchObject({ source: 'chat_room_creation', error: { name: 'Error' } })
+    expect(roomCreateErrors().at(-1)).toMatchObject({ name: 'Error' })
     expect(logged()).not.toContain(SECRET)
     expect(JSON.stringify(consoleCalls)).not.toContain(SECRET)
   })

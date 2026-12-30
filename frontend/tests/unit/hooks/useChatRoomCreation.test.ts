@@ -14,22 +14,16 @@ vi.mock('@/components/providers/query-provider', () => ({
 
 vi.mock('@/lib/api/room', () => ({
   createNewRoom: vi.fn(),
-  suggestAgents: vi.fn(),
 }))
 
-import type { RoomHistoryResponse, SuggestAgentsResponse } from '@/lib/api/room'
+import type { RoomHistoryResponse } from '@/lib/api/room'
 import { roomHistoryQueryKey } from '@/lib/room-history-query'
-
-vi.mock('@/lib/api/agent', () => ({
-  getAllAgents: vi.fn(),
-}))
 
 vi.mock('sonner', () => ({
   toast: { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }))
 
-import { createNewRoom, suggestAgents } from '@/lib/api/room'
-import { getAllAgents } from '@/lib/api/agent'
+import { createNewRoom } from '@/lib/api/room'
 import { toast } from 'sonner'
 import { useChatRoomCreation } from '@/hooks/useChatRoomCreation'
 import { useRoomUiStore } from '@/stores/room-ui-store'
@@ -37,10 +31,11 @@ import type { Agent } from '@/lib/types/agent'
 import { createAgent } from '../../fixtures'
 
 const mockCreateNewRoom = createNewRoom as ReturnType<typeof vi.fn>
-const mockGetAllAgents = getAllAgents as ReturnType<typeof vi.fn>
-const mockSuggestAgents = suggestAgents as ReturnType<typeof vi.fn>
 
 const mockAgent: Agent = createAgent({ agent_id: 'agent-1', name: 'Test Agent' })
+
+const ALL_AGENTS = { dispatch: { message_target_mode: 'all_agents' } } as const
+const savedGroup = (id: string) => ({ dispatch: { message_target_mode: 'saved_group', target_group_id: id } }) as const
 
 const defaultProps = {
   userId: 'user-1',
@@ -66,102 +61,33 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       expect(result.current.creating).toBe(false)
-      expect(result.current.loadingAgents).toBe(false)
-      expect(result.current.suggestingAgents).toBe(false)
-      expect(result.current.defaultAgents).toEqual([])
     })
   })
 
-  describe('loadDefaultAgents', () => {
-    it('should load and store active agents', async () => {
-      mockGetAllAgents.mockResolvedValue({
-        success: true,
-        agents: [mockAgent],
-      })
-
-      const { result } = renderHook(() => useChatRoomCreation(defaultProps))
-
-      let agents: Agent[]
-      await act(async () => {
-        agents = await result.current.loadDefaultAgents()
-      })
-
-      expect(agents!).toEqual([mockAgent])
-      expect(result.current.defaultAgents).toEqual([mockAgent])
-    })
-
-    it('should show error and return empty array on failure', async () => {
-      mockGetAllAgents.mockRejectedValue(new Error('Network'))
-
-      const { result } = renderHook(() => useChatRoomCreation(defaultProps))
-
-      let agents: Agent[]
-      await act(async () => {
-        agents = await result.current.loadDefaultAgents()
-      })
-
-      expect(agents!).toEqual([])
-      expect(toast.error).toHaveBeenCalledWith('Failed to load agents')
-    })
-  })
-
-  describe('getAgentSuggestions', () => {
-    it('should call suggestAgents and return response', async () => {
-      const mockResponse = {
-        success: true,
-        suggested_agents: [{ agent_id: 'a-1', name: 'Agent', reason: 'fits' }],
-      }
-      mockSuggestAgents.mockResolvedValue(mockResponse)
-
-      const { result } = renderHook(() => useChatRoomCreation(defaultProps))
-
-      let response: SuggestAgentsResponse | null
-      await act(async () => {
-        response = await result.current.getAgentSuggestions('Help me code')
-      })
-
-      expect(mockSuggestAgents).toHaveBeenCalledWith('Help me code', 3, defaultProps.getToken)
-      expect(response!).toEqual(mockResponse)
-    })
-
-    it('should return null on error', async () => {
-      mockSuggestAgents.mockRejectedValue(new Error('Fail'))
-
-      const { result } = renderHook(() => useChatRoomCreation(defaultProps))
-
-      let response: unknown
-      await act(async () => {
-        response = await result.current.getAgentSuggestions('test')
-      })
-
-      expect(response).toBeNull()
-    })
-  })
-
-  describe('createRoomWithMessage', () => {
+  describe('creating a room', () => {
     it('should fail when userId is missing', async () => {
       const { result } = renderHook(() =>
         useChatRoomCreation({ ...defaultProps, userId: undefined })
       )
 
-      let conversationId: string | null
+      let created: boolean
       await act(async () => {
-        conversationId = await result.current.createRoomWithMessage('Hello')
+        created = await result.current.createAndNavigate('Hello', ALL_AGENTS)
       })
 
-      expect(conversationId!).toBeNull()
+      expect(created!).toBe(false)
       expect(toast.error).toHaveBeenCalledWith('User information not available')
     })
 
     it('should fail when message is empty', async () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
-      let conversationId: string | null
+      let created: boolean
       await act(async () => {
-        conversationId = await result.current.createRoomWithMessage('   ')
+        created = await result.current.createAndNavigate('   ', ALL_AGENTS)
       })
 
-      expect(conversationId!).toBeNull()
+      expect(created!).toBe(false)
       expect(toast.error).toHaveBeenCalledWith('Message cannot be empty')
     })
 
@@ -173,17 +99,17 @@ describe('useChatRoomCreation', () => {
 
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
-      let conversationId: string | null
+      let created: boolean
       await act(async () => {
-        conversationId = await result.current.createRoomWithMessage('Hello world', {
+        created = await result.current.createAndNavigate('Hello world', {
           selectedAgents: [mockAgent],
-          roomName: 'My Room',
+          dispatch: { message_target_mode: 'room_default' },
         })
       })
 
-      expect(conversationId!).toBe('room-123')
+      expect(created!).toBe(true)
       expect(mockCreateNewRoom).toHaveBeenCalledWith(
-        'My Room',
+        'Hello world',
         'Test User',
         defaultProps.getToken,
         { use_supervisor: true, initialMessage: 'Hello world' },
@@ -205,7 +131,7 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       await act(async () => {
-        await result.current.createRoomWithMessage('Short msg')
+        await result.current.createAndNavigate('Short msg', ALL_AGENTS)
       })
 
       expect(mockCreateNewRoom.mock.calls[0][0]).toBe('Short msg')
@@ -221,7 +147,7 @@ describe('useChatRoomCreation', () => {
 
       const longMessage = 'A'.repeat(50)
       await act(async () => {
-        await result.current.createRoomWithMessage(longMessage)
+        await result.current.createAndNavigate(longMessage, ALL_AGENTS)
       })
 
       const roomName = mockCreateNewRoom.mock.calls[0][0]
@@ -237,7 +163,7 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       await act(async () => {
-        await result.current.createRoomWithMessage('Hello', { targetGroup: 'g-1' })
+        await result.current.createAndNavigate('Hello', savedGroup('g-1'))
       })
 
       const pending = useRoomUiStore.getState().pendingRoomData['room-store']
@@ -255,16 +181,16 @@ describe('useChatRoomCreation', () => {
 
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
-      let conversationId: string | null
+      let created: boolean
       await act(async () => {
-        conversationId = await result.current.createRoomWithMessage('Hello')
+        created = await result.current.createAndNavigate('Hello', ALL_AGENTS)
       })
 
-      expect(conversationId!).toBeNull()
+      expect(created!).toBe(false)
       expect(vi.mocked(toast.error).mock.calls).toEqual([['Server down']])
     })
 
-    it('should derive membership_seed_input: saved_group when targetGroup is a saved group', async () => {
+    it('should derive membership_seed_input: saved_group when the dispatch is a saved group', async () => {
       mockCreateNewRoom.mockResolvedValue({
         success: true,
         room: { conversation_id: 'room-seeded' },
@@ -273,7 +199,7 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       await act(async () => {
-        await result.current.createRoomWithMessage('Hello', { targetGroup: 'group-abc' })
+        await result.current.createAndNavigate('Hello', savedGroup('group-abc'))
       })
 
       const membershipArg = mockCreateNewRoom.mock.calls[0][4]
@@ -283,7 +209,7 @@ describe('useChatRoomCreation', () => {
       })
     })
 
-    it('should NOT derive membership from builtin groups (all_agents)', async () => {
+    it('should NOT derive membership when the dispatch is all agents', async () => {
       mockCreateNewRoom.mockResolvedValue({
         success: true,
         room: { conversation_id: 'room-all' },
@@ -292,14 +218,14 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       await act(async () => {
-        await result.current.createRoomWithMessage('Hello', { targetGroup: 'all_agents' })
+        await result.current.createAndNavigate('Hello', ALL_AGENTS)
       })
 
       const membershipArg = mockCreateNewRoom.mock.calls[0][4]
       expect(membershipArg).toBeUndefined()
     })
 
-    it('should carry targetGroup in handoff for builtin groups', async () => {
+    it('should carry the dispatch in the handoff', async () => {
       mockCreateNewRoom.mockResolvedValue({
         success: true,
         room: { conversation_id: 'room-carry' },
@@ -308,7 +234,7 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       await act(async () => {
-        await result.current.createRoomWithMessage('Hello', { targetGroup: 'all_agents' })
+        await result.current.createAndNavigate('Hello', ALL_AGENTS)
       })
 
       const pending = useRoomUiStore.getState().pendingRoomData['room-carry']
@@ -325,7 +251,7 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
       try {
         await act(async () => {
-          await result.current.createRoomWithMessage('Hello')
+          await result.current.createAndNavigate('Hello', ALL_AGENTS)
         })
       } finally {
         vi.unstubAllGlobals()
@@ -342,9 +268,9 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       await act(async () => {
-        await result.current.createRoomWithMessage('Hello', {
+        await result.current.createAndNavigate('Hello', {
           selectedAgents: [mockAgent],
-          targetGroup: 'group-abc',
+          ...savedGroup('group-abc'),
         })
       })
 
@@ -354,7 +280,7 @@ describe('useChatRoomCreation', () => {
         room_agent_ids: ['agent-1'],
       })
       const pending = useRoomUiStore.getState().pendingRoomData['room-manual']
-      expect(pending?.agentScope).toEqual({ source: 'room_default' })
+      expect(pending?.agentScope).toEqual({ source: 'saved_group', group_id: 'group-abc' })
       expect(pending?.mode).toBe('supervisor')
     })
 
@@ -366,12 +292,12 @@ describe('useChatRoomCreation', () => {
       mockCreateNewRoom.mockResolvedValue({ success: true, room: { conversation_id: 'room-name' } })
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
-      await act(async () => { await result.current.createRoomWithMessage(message) })
+      await act(async () => { await result.current.createAndNavigate(message, ALL_AGENTS) })
 
       expect(mockCreateNewRoom.mock.calls[0][0]).toBe(name)
     })
 
-    it('should preserve explicit mention dispatch when selectedAgents seed the room', async () => {
+    it('should preserve a mention dispatch when selectedAgents seed the room', async () => {
       mockCreateNewRoom.mockResolvedValue({
         success: true,
         room: { conversation_id: 'room-manual-mention' },
@@ -380,10 +306,9 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       await act(async () => {
-        await result.current.createRoomWithMessage('Hello <@agent-mentioned|Mentioned>', {
+        await result.current.createAndNavigate('Hello <@agent-mentioned|Mentioned>', {
           selectedAgents: [mockAgent],
           dispatch: { mentioned_agent_ids: ['agent-mentioned'] },
-          targetGroup: 'group-abc',
         })
       })
 
@@ -402,7 +327,7 @@ describe('useChatRoomCreation', () => {
       })
     })
 
-    it('should not seed or persist targetGroup when explicit dispatch uses mentions', async () => {
+    it('should not seed the room when the dispatch uses mentions', async () => {
       mockCreateNewRoom.mockResolvedValue({
         success: true,
         room: { conversation_id: 'room-mention' },
@@ -411,9 +336,8 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       await act(async () => {
-        await result.current.createRoomWithMessage('Hello <@agent-mentioned|Mentioned>', {
+        await result.current.createAndNavigate('Hello <@agent-mentioned|Mentioned>', {
           dispatch: { mentioned_agent_ids: ['agent-mentioned'] },
-          targetGroup: 'group-abc',
         })
       })
 
@@ -429,34 +353,7 @@ describe('useChatRoomCreation', () => {
       })
     })
 
-    it('should not seed targetGroup when explicit non-mention dispatch is provided', async () => {
-      mockCreateNewRoom.mockResolvedValue({
-        success: true,
-        room: { conversation_id: 'room-explicit-all' },
-      })
-
-      const { result } = renderHook(() => useChatRoomCreation(defaultProps))
-
-      await act(async () => {
-        await result.current.createRoomWithMessage('Hello everyone', {
-          dispatch: { message_target_mode: 'all_agents' },
-          targetGroup: 'group-abc',
-        })
-      })
-
-      const membershipArg = mockCreateNewRoom.mock.calls[0][4]
-      expect(membershipArg).toBeUndefined()
-      const pending = useRoomUiStore.getState().pendingRoomData['room-explicit-all']
-      expect(pending).toEqual({
-        initialMessage: 'Hello everyone',
-        mode: 'supervisor',
-        agentScope: { source: 'all_agents' },
-        clientRequestId: expect.any(String),
-        attachments: undefined,
-      })
-    })
-
-    it('should return null when API returns success=false (line 142)', async () => {
+    it('should fail when API returns success=false', async () => {
       mockCreateNewRoom.mockResolvedValue({
         success: false,
         error: 'Rate limited',
@@ -464,16 +361,16 @@ describe('useChatRoomCreation', () => {
 
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
-      let conversationId: string | null
+      let created: boolean
       await act(async () => {
-        conversationId = await result.current.createRoomWithMessage('Hello')
+        created = await result.current.createAndNavigate('Hello', ALL_AGENTS)
       })
 
-      expect(conversationId!).toBeNull()
+      expect(created!).toBe(false)
       expect(toast.error).toHaveBeenCalledWith('Rate limited')
     })
 
-    it('should return null when conversation_id is missing (line 130)', async () => {
+    it('should fail when conversation_id is missing', async () => {
       mockCreateNewRoom.mockResolvedValue({
         success: true,
         room: { conversation_id: '' },
@@ -481,16 +378,16 @@ describe('useChatRoomCreation', () => {
 
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
-      let conversationId: string | null
+      let created: boolean
       await act(async () => {
-        conversationId = await result.current.createRoomWithMessage('Hello')
+        created = await result.current.createAndNavigate('Hello', ALL_AGENTS)
       })
 
-      expect(conversationId!).toBeNull()
+      expect(created!).toBe(false)
       expect(toast.error).toHaveBeenCalledWith('Room created but no conversation_id returned')
     })
 
-    it('should return null when room object is null (line 142)', async () => {
+    it('should fail when room object is null', async () => {
       mockCreateNewRoom.mockResolvedValue({
         success: true,
         room: null,
@@ -498,12 +395,12 @@ describe('useChatRoomCreation', () => {
 
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
-      let conversationId: string | null
+      let created: boolean
       await act(async () => {
-        conversationId = await result.current.createRoomWithMessage('Hello')
+        created = await result.current.createAndNavigate('Hello', ALL_AGENTS)
       })
 
-      expect(conversationId!).toBeNull()
+      expect(created!).toBe(false)
       expect(toast.error).toHaveBeenCalledWith('Failed to create room')
     })
 
@@ -513,7 +410,7 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       await act(async () => {
-        await result.current.createRoomWithMessage('Hello')
+        await result.current.createAndNavigate('Hello', ALL_AGENTS)
       })
 
       expect(toast.error).toHaveBeenCalledWith('Failed to create room')
@@ -532,7 +429,7 @@ describe('useChatRoomCreation', () => {
 
       let success: boolean
       await act(async () => {
-        success = await result.current.createAndNavigate('Go!')
+        success = await result.current.createAndNavigate('Go!', ALL_AGENTS)
       })
 
       expect(success!).toBe(true)
@@ -561,7 +458,7 @@ describe('useChatRoomCreation', () => {
       const { result } = renderHook(() => useChatRoomCreation(defaultProps))
 
       await act(async () => {
-        await result.current.createAndNavigate('Go!')
+        await result.current.createAndNavigate('Go!', ALL_AGENTS)
       })
 
       const history = activeQueryClient.getQueryData<RoomHistoryResponse>(
@@ -593,42 +490,11 @@ describe('useChatRoomCreation', () => {
 
       let success: boolean
       await act(async () => {
-        success = await result.current.createAndNavigate('Go!')
+        success = await result.current.createAndNavigate('Go!', ALL_AGENTS)
       })
 
       expect(success!).toBe(false)
       expect(mockPush).not.toHaveBeenCalled()
-    })
-  })
-
-  describe('createWithAgentsAndNavigate', () => {
-    it('should fail when no agents selected', async () => {
-      const { result } = renderHook(() => useChatRoomCreation(defaultProps))
-
-      let success: boolean
-      await act(async () => {
-        success = await result.current.createWithAgentsAndNavigate('Hi', [])
-      })
-
-      expect(success!).toBe(false)
-      expect(toast.error).toHaveBeenCalledWith('Please select at least one agent')
-    })
-
-    it('should create and navigate with agents', async () => {
-      mockCreateNewRoom.mockResolvedValue({
-        success: true,
-        room: { conversation_id: 'room-agent' },
-      })
-
-      const { result } = renderHook(() => useChatRoomCreation(defaultProps))
-
-      let success: boolean
-      await act(async () => {
-        success = await result.current.createWithAgentsAndNavigate('Hi', [mockAgent])
-      })
-
-      expect(success!).toBe(true)
-      expect(mockPush).toHaveBeenCalledWith('/room/room-agent')
     })
   })
 })

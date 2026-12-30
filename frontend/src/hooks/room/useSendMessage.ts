@@ -31,7 +31,6 @@ export function useSendMessage(
   room: unknown,
   getToken: (() => Promise<string | null>) | undefined,
   sending: boolean,
-  sseConnected: boolean,
   lifecycle: ProcessingLifecycle,
   setSending: (v: boolean) => void,
   setCancelling: (v: boolean) => void,
@@ -94,7 +93,6 @@ export function useSendMessage(
       quotedSenderName: quoteData?.senderName ?? undefined,
     }, 'optimistic')
     lifecycle.startProcessing(optimisticUserMessageId)
-    useRoomUiStore.getState().setActiveRunTriggerMessageIds(conversationId, [optimisticUserMessageId])
 
     useRoomUiStore.getState().markLocalSend(conversationId)
     const queryClient = getActiveQueryClient()
@@ -190,8 +188,8 @@ export function useSendMessage(
       }
 
       // Step 2: Atomically swap the optimistic ID for the real server ID and
-      // apply server-resolved attachment URLs in one state update.  Using two
-      // separate calls (upsertMessage + replaceMessageId) would cause React to
+      // apply server-resolved attachment URLs in one state update.  Two
+      // separate updates would cause React to
       // render an intermediate state where both IDs exist, producing a visible
       // flash as the ConversationTurn key changes.
       const serverQuoteId =
@@ -245,7 +243,6 @@ export function useSendMessage(
       }
       setCancelling(false)
       lifecycle.setCancelTimedOut(false)
-      lifecycle.clearSseDisconnection()
       lifecycle.disarmCancelTimeout()
 
       if (queryClient) {
@@ -288,7 +285,7 @@ export function useSendMessage(
       // to prevent a race window where the user could double-send between
       // lifecycle.startProcessing(...) propagating through Zustand and the next render.
     }
-  }, [userId, userName, room, conversationId, sending, sseConnected, getToken, setSending, lifecycle, setCancelling, reconcileWithDb])
+  }, [userId, userName, room, conversationId, sending, getToken, setSending, lifecycle, setCancelling, reconcileWithDb])
 
   return { sendUserMessage }
 }

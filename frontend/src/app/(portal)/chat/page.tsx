@@ -78,7 +78,6 @@ function ChatPageContent() {
         userId: user?.id,
         userName: user?.firstName || user?.username || 'User',
         getToken,
-        onRequireAuth: handleRequireAuth,
     })
 
     // Group management (extracted hook)
@@ -135,9 +134,6 @@ function ChatPageContent() {
             dispatch: seeded && !isMentionDispatchInput(dispatch)
                 ? { message_target_mode: 'room_default' as const }
                 : dispatch,
-            targetGroup: isMentionDispatchInput(dispatch) || seeded
-                ? undefined
-                : gm.selectedGroup,
             attachments,
         })
         if (created) setSeedAgents([])

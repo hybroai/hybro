@@ -66,8 +66,6 @@ export interface ComposerShellAdapter {
     clearQuote: () => void
   }
   chatMode: ChatMode
-  externalValue?: string
-  onExternalValueConsumed?: () => void
 }
 
 interface ComposerShellProps {
@@ -209,8 +207,6 @@ export function ComposerShell({ adapter }: ComposerShellProps) {
         onClearQuote={adapter.quoteState.clearQuote}
         chatMode={adapter.chatMode}
         onChatModeChange={adapter.onChatModeChange}
-        externalValue={adapter.externalValue}
-        onExternalValueConsumed={adapter.onExternalValueConsumed}
       />
     </>
   )

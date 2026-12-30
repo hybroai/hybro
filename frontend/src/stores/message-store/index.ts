@@ -4,11 +4,8 @@ import { isTerminalState } from '@/lib/types/sse'
 import type { TaskState } from '@/lib/types/sse'
 import type { MessageEntity, IncomingMessage, MessageSource } from './types'
 import { applyUpsert, buildSortedIds } from './upsert'
-import { resolveDisplayType } from './resolve-display-type'
 
 export type { MessageEntity, IncomingMessage, MessageSource } from './types'
-export type { DisplayType } from './types'
-export { resolveDisplayType } from './resolve-display-type'
 export { detectAndMarkStaleTasks } from './stale-detection'
 export { filterHydrationMessages } from './hydration-filter'
 export { convertApiMessageToIncoming } from './convert-api-message'
@@ -22,13 +19,11 @@ interface MessageStoreState {
 
   // ── Sync metadata ────────────────────────────────────────
   hydratedFromDb: boolean
-  lastDbSyncAt: number | null
   version: number
 
   // ── Write operations ─────────────────────────────────────
   upsertMessage: (msg: IncomingMessage, source: MessageSource) => void
   upsertMany: (msgs: IncomingMessage[], source: MessageSource) => ReadonlySet<string>
-  replaceMessageId: (oldId: string, newId: string) => void
   replaceAndPatchMessageId: (
     oldId: string,
     newId: string,
@@ -46,7 +41,6 @@ const INITIAL_STATE = {
   orderedIds: [] as string[],
   conversationId: null as string | null,
   hydratedFromDb: false,
-  lastDbSyncAt: null as number | null,
   version: 0,
 }
 
@@ -120,58 +114,6 @@ export const useMessageStore = create<MessageStoreState>()(
       return appliedIds
     },
 
-    replaceMessageId: (oldId, newId) => set((state) => {
-      if (!oldId || !newId || oldId === newId) return state
-      const oldEntity = state.entities[oldId]
-      if (!oldEntity) return state
-
-      const newEntity = state.entities[newId]
-      const mergedEntity = newEntity
-        ? {
-            ...oldEntity,
-            ...newEntity,
-            id: newId,
-            // Preserve optimistic correlation metadata if the newer entity
-            // was created from SSE and omitted it.
-            clientRequestId: newEntity.clientRequestId ?? oldEntity.clientRequestId,
-            turnTerminalStatus: newEntity.turnTerminalStatus ?? oldEntity.turnTerminalStatus,
-            sourceVersion: Math.max(newEntity.sourceVersion, oldEntity.sourceVersion) + 1,
-            updatedAt: Date.now(),
-          }
-        : {
-            ...oldEntity,
-            id: newId,
-            sourceVersion: oldEntity.sourceVersion + 1,
-            updatedAt: Date.now(),
-          }
-
-      const entities = { ...state.entities }
-      delete entities[oldId]
-      entities[newId] = mergedEntity
-
-      // Rewire related-message links pointing at the optimistic id.
-      for (const [id, entity] of Object.entries(entities)) {
-        if (entity.relatedMessageId === oldId) {
-          entities[id] = {
-            ...entity,
-            relatedMessageId: newId,
-            sourceVersion: entity.sourceVersion + 1,
-            updatedAt: Date.now(),
-          }
-        }
-      }
-
-      const orderedIds = state.orderedIds
-        .map(id => (id === oldId ? newId : id))
-        .filter((id, idx, arr) => arr.indexOf(id) === idx)
-
-      return {
-        entities,
-        orderedIds,
-        version: state.version + 1,
-      }
-    }),
-
     /**
      * Atomically replaces an optimistic message ID with the real server ID and
      * applies a patch (e.g. server-resolved attachment URLs) in a single state
@@ -196,16 +138,12 @@ export const useMessageStore = create<MessageStoreState>()(
             id: newId,
             clientRequestId: existingAtNewId.clientRequestId ?? oldEntity.clientRequestId,
             turnTerminalStatus: existingAtNewId.turnTerminalStatus ?? oldEntity.turnTerminalStatus,
-            sourceVersion: Math.max(existingAtNewId.sourceVersion, oldEntity.sourceVersion) + 1,
-            updatedAt: Date.now(),
           }
         // Normal case — apply patch from the HTTP response in one shot.
         : {
             ...oldEntity,
             ...patch,
             id: newId,
-            sourceVersion: oldEntity.sourceVersion + 1,
-            updatedAt: Date.now(),
           }
 
       const entities = { ...state.entities }
@@ -218,8 +156,6 @@ export const useMessageStore = create<MessageStoreState>()(
           entities[id] = {
             ...entity,
             relatedMessageId: newId,
-            sourceVersion: entity.sourceVersion + 1,
-            updatedAt: Date.now(),
           }
         }
       }
@@ -242,10 +178,7 @@ export const useMessageStore = create<MessageStoreState>()(
       }
     }),
 
-    /**
-     * Batch-cancel all non-terminal tasks in a room.
-     * Uses resolveDisplayType instead of hardcoding displayType (Gap 19).
-     */
+    /** Batch-cancel all non-terminal tasks in a room. */
     cancelAllNonTerminal: (conversationId) => set((state) => {
       let changed = false
       const newEntities = { ...state.entities }
@@ -260,11 +193,6 @@ export const useMessageStore = create<MessageStoreState>()(
           newEntities[id] = {
             ...entity,
             taskStatus: 'canceled' as TaskState,
-            displayType: resolveDisplayType({
-              messageType: entity.messageType,
-            }),
-            sourceVersion: entity.sourceVersion + 1,
-            updatedAt: Date.now(),
           }
           changed = true
         }
@@ -284,9 +212,6 @@ export const useMessageStore = create<MessageStoreState>()(
       ...INITIAL_STATE,
     }),
 
-    markDbSynced: () => set({
-      hydratedFromDb: true,
-      lastDbSyncAt: Date.now(),
-    }),
+    markDbSynced: () => set({ hydratedFromDb: true }),
   }))
 )

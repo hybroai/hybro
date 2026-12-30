@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { applyUpsert, isNoOpUpdate, buildSortedIds, mergeArtifacts, extractStreamTextFromArtifacts } from '../upsert'
+import { applyUpsert, isNoOpUpdate, buildSortedIds, extractStreamTextFromArtifacts } from '../upsert'
 import type { MessageEntity, IncomingMessage } from '../types'
 
 // ── Helpers ──────────────────────────────────────────────────
@@ -14,11 +14,8 @@ function makeEntity(overrides: Partial<MessageEntity> = {}): MessageEntity {
     senderName: 'Agent',
     timestamp: '2026-02-17T10:00:00Z',
     source: 'sse',
-    sourceVersion: 1,
-    displayType: 'agent-bubble',
     isEphemeral: false,
     createdAt: new Date(timestamp).getTime(),
-    updatedAt: 1000,
     ...overrides,
   }
 }
@@ -45,12 +42,6 @@ describe('applyUpsert', () => {
       expect(result!.idsChanged).toBe(true)
       expect(result!.entities['msg-1']).toBeDefined()
       expect(result!.entities['msg-1'].source).toBe('sse')
-      expect(result!.entities['msg-1'].sourceVersion).toBe(1)
-    })
-
-    it('sets displayType correctly on insert', () => {
-      const result = applyUpsert({}, [], makeIncoming({ messageType: 'user' }), 'sse')
-      expect(result!.entities['msg-1'].displayType).toBe('user-bubble')
     })
 
     it('sets isEphemeral to false by default', () => {
@@ -97,7 +88,7 @@ describe('applyUpsert', () => {
 
     it('allows terminal-to-terminal transitions (e.g., failed → completed from DB)', () => {
       const entities = {
-        'msg-1': makeEntity({ taskStatus: 'failed', displayType: 'agent-bubble' }),
+        'msg-1': makeEntity({ taskStatus: 'failed' }),
       }
       const result = applyUpsert(
         entities, ['msg-1'],
@@ -175,7 +166,7 @@ describe('applyUpsert', () => {
   describe('Rule 2: SSE wins over DB for non-terminal states', () => {
     it('rejects DB update when SSE entity is in working state and DB is also non-terminal', () => {
       const entities = {
-        'msg-1': makeEntity({ source: 'sse', taskStatus: 'working', displayType: 'agent-bubble' }),
+        'msg-1': makeEntity({ source: 'sse', taskStatus: 'working' }),
       }
       const result = applyUpsert(
         entities, ['msg-1'],
@@ -189,7 +180,6 @@ describe('applyUpsert', () => {
       const entities = {
         'msg-1': makeEntity({
           source: 'sse', taskStatus: 'working', content: '',
-          displayType: 'agent-bubble',
         }),
       }
       const result = applyUpsert(
@@ -209,7 +199,7 @@ describe('applyUpsert', () => {
       const entities = {
         'msg-1': makeEntity({
           source: 'sse', taskStatus: 'completed',
-          content: 'SSE content', displayType: 'agent-bubble',
+          content: 'SSE content',
         }),
       }
       const result = applyUpsert(
@@ -226,7 +216,7 @@ describe('applyUpsert', () => {
       const entities = {
         'msg-1': makeEntity({
           source: 'sse', taskStatus: 'completed',
-          content: 'Hello', displayType: 'agent-bubble',
+          content: 'Hello',
         }),
       }
       const result = applyUpsert(
@@ -246,7 +236,6 @@ describe('applyUpsert', () => {
           source: 'sse', taskStatus: 'completed',
           content: '',
           artifacts: [{ artifactId: 'a1', name: 'result', parts: [{ kind: 'text' as const, text: 'Long Hermes response text here' }] }],
-          displayType: 'agent-bubble',
         }),
       }
       const result = applyUpsert(
@@ -263,7 +252,7 @@ describe('applyUpsert', () => {
       const entities = {
         'msg-1': makeEntity({
           source: 'sse', taskStatus: 'failed',
-          content: 'error text', displayType: 'agent-bubble',
+          content: 'error text',
         }),
       }
       const result = applyUpsert(
@@ -282,7 +271,6 @@ describe('applyUpsert', () => {
         'msg-1': makeEntity({
           source: 'sse', taskStatus: 'completed',
           content: 'short partial',
-          displayType: 'agent-bubble',
         }),
       }
       const result = applyUpsert(
@@ -296,7 +284,7 @@ describe('applyUpsert', () => {
 
     it('allows SSE update when entity was from DB with non-terminal state', () => {
       const entities = {
-        'msg-1': makeEntity({ source: 'db', taskStatus: 'working', displayType: 'agent-bubble' }),
+        'msg-1': makeEntity({ source: 'db', taskStatus: 'working' }),
       }
       const result = applyUpsert(
         entities, ['msg-1'],
@@ -306,9 +294,9 @@ describe('applyUpsert', () => {
       expect(result).not.toBeNull()
     })
 
-    it('keeps working task with content as agent-bubble', () => {
+    it('applies the content of a working task', () => {
       const entities = {
-        'msg-1': makeEntity({ source: 'db', taskStatus: 'working', displayType: 'agent-bubble', content: '' }),
+        'msg-1': makeEntity({ source: 'db', taskStatus: 'working', content: '' }),
       }
       const result = applyUpsert(
         entities, ['msg-1'],
@@ -316,7 +304,7 @@ describe('applyUpsert', () => {
         'sse',
       )
       expect(result).not.toBeNull()
-      expect(result!.entities['msg-1'].displayType).toBe('agent-bubble')
+      expect(result!.entities['msg-1'].content).toBe('SSE update')
     })
   })
 
@@ -335,7 +323,7 @@ describe('applyUpsert', () => {
 
     it('allows SSE update for ephemeral messages', () => {
       const entities = {
-        'msg-1': makeEntity({ isEphemeral: true, displayType: 'agent-bubble', taskStatus: 'working' }),
+        'msg-1': makeEntity({ isEphemeral: true, taskStatus: 'working' }),
       }
       const result = applyUpsert(
         entities, ['msg-1'],
@@ -347,7 +335,7 @@ describe('applyUpsert', () => {
 
     it('allows optimistic update for ephemeral messages', () => {
       const entities = {
-        'msg-1': makeEntity({ isEphemeral: true, displayType: 'agent-bubble', taskStatus: 'working' }),
+        'msg-1': makeEntity({ isEphemeral: true, taskStatus: 'working' }),
       }
       const result = applyUpsert(
         entities, ['msg-1'],
@@ -365,7 +353,6 @@ describe('applyUpsert', () => {
           content: 'Hello',
           taskStatus: undefined,
           senderName: 'Agent',
-          displayType: 'agent-bubble',
         }),
       }
       const result = applyUpsert(
@@ -380,7 +367,6 @@ describe('applyUpsert', () => {
       const entities = {
         'msg-1': makeEntity({
           content: 'Hello',
-          displayType: 'agent-bubble',
           source: 'db',
         }),
       }
@@ -394,20 +380,6 @@ describe('applyUpsert', () => {
     })
   })
 
-  describe('sourceVersion increment', () => {
-    it('increments sourceVersion on update', () => {
-      const entities = {
-        'msg-1': makeEntity({ sourceVersion: 3, content: 'old' }),
-      }
-      const result = applyUpsert(
-        entities, ['msg-1'],
-        makeIncoming({ content: 'new' }),
-        'sse',
-      )
-      expect(result!.entities['msg-1'].sourceVersion).toBe(4)
-    })
-  })
-
   describe('field merging', () => {
     it('preserves existing optional fields when not provided in incoming', () => {
       const entities = {
@@ -415,7 +387,6 @@ describe('applyUpsert', () => {
           stepNumber: 2,
           totalSteps: 5,
           taskContent: 'Doing work',
-          displayType: 'agent-bubble',
           taskStatus: 'working',
         }),
       }
@@ -435,7 +406,6 @@ describe('applyUpsert', () => {
         'msg-1': makeEntity({
           senderName: 'Weather Agent',
           taskStatus: 'working',
-          displayType: 'agent-bubble',
         }),
       }
       const result = applyUpsert(
@@ -452,7 +422,6 @@ describe('applyUpsert', () => {
         'msg-1': makeEntity({
           senderName: 'Weather Agent',
           taskStatus: 'working',
-          displayType: 'agent-bubble',
         }),
       }
       const result = applyUpsert(
@@ -473,7 +442,6 @@ describe('applyUpsert', () => {
         'msg-1': makeEntity({
           taskError: 'Some error',
           taskStatus: 'failed',
-          displayType: 'agent-bubble',
         }),
       }
       const result = applyUpsert(
@@ -497,14 +465,13 @@ describe('isNoOpUpdate', () => {
       senderName: 'Agent',
       stepNumber: undefined,
       totalSteps: undefined,
-      displayType: 'agent-bubble',
     })
     const incoming = makeIncoming({ content: 'Hello', senderName: 'Agent' })
     expect(isNoOpUpdate(existing, incoming, 'db')).toBe(true)
   })
 
   it('returns false when content changed', () => {
-    const existing = makeEntity({ content: 'Hello', displayType: 'agent-bubble' })
+    const existing = makeEntity({ content: 'Hello' })
     const incoming = makeIncoming({ content: 'Changed' })
     expect(isNoOpUpdate(existing, incoming, 'db')).toBe(false)
   })
@@ -512,7 +479,6 @@ describe('isNoOpUpdate', () => {
   it('returns false when taskStatus changed', () => {
     const existing = makeEntity({
       taskStatus: 'working',
-      displayType: 'agent-bubble',
     })
     const incoming = makeIncoming({ taskStatus: 'completed', content: 'Done' })
     expect(isNoOpUpdate(existing, incoming, 'sse')).toBe(false)
@@ -522,7 +488,6 @@ describe('isNoOpUpdate', () => {
     const existing = makeEntity({
       taskError: 'Some error',
       taskStatus: 'failed',
-      displayType: 'agent-bubble',
     })
     const incoming = makeIncoming({ taskError: null, taskStatus: 'failed' })
     expect(isNoOpUpdate(existing, incoming, 'db')).toBe(false)
@@ -532,7 +497,6 @@ describe('isNoOpUpdate', () => {
     const existing = makeEntity({
       taskError: 'Some error',
       taskStatus: 'failed',
-      displayType: 'agent-bubble',
     })
     const incoming = makeIncoming({ taskStatus: 'failed' })
     // taskError not in incoming → undefined → coalesces to existing value → no change
@@ -543,7 +507,6 @@ describe('isNoOpUpdate', () => {
     const existing = makeEntity({
       stepNumber: 1,
       taskStatus: 'working',
-      displayType: 'agent-bubble',
     })
     const incoming = makeIncoming({ stepNumber: 2, taskStatus: 'working' })
     expect(isNoOpUpdate(existing, incoming, 'sse')).toBe(false)
@@ -552,7 +515,6 @@ describe('isNoOpUpdate', () => {
   it('detects clientRequestId-only change as non-no-op', () => {
     const existing = makeEntity({
       content: 'Hello',
-      displayType: 'agent-bubble',
     })
     const incoming = makeIncoming({ content: 'Hello', clientRequestId: 'cr-new' })
     expect(isNoOpUpdate(existing, incoming, 'sse')).toBe(false)
@@ -562,7 +524,6 @@ describe('isNoOpUpdate', () => {
     const existing = makeEntity({
       content: 'Hello',
       agentSource: undefined,
-      displayType: 'agent-bubble',
     })
     const incoming = makeIncoming({ content: 'Hello', agentSource: 'hub' })
     expect(isNoOpUpdate(existing, incoming, 'db')).toBe(false)
@@ -690,47 +651,6 @@ describe('buildSortedIds', () => {
     // step1 and step2 share relatedMessageId, within 60s, so sort by step
     expect(sorted[1]).toBe('step1')
     expect(sorted[2]).toBe('step2')
-  })
-})
-
-describe('mergeArtifacts — same-name text-only dedup', () => {
-  it('replaces existing text-only artifact with same name but different ID', () => {
-    const existing = [
-      { artifactId: 'id-1', name: 'current_result', parts: [{ kind: 'text' as const, text: 'Hello' }] },
-    ]
-    const incoming = { artifactId: 'id-2', name: 'current_result', parts: [{ kind: 'text' as const, text: 'Hello world' }] }
-    const result = mergeArtifacts(existing, incoming, false)
-    expect(result).toHaveLength(1)
-    expect(result[0].artifactId).toBe('id-2')
-    expect(result[0].parts[0].text).toBe('Hello world')
-  })
-
-  it('does not dedup if artifact has non-text parts', () => {
-    const existing = [
-      { artifactId: 'id-1', name: 'output', parts: [{ kind: 'text' as const, text: 'Hello' }] },
-    ]
-    const incoming = { artifactId: 'id-2', name: 'output', parts: [{ kind: 'file' as const, file: { uri: 'x' } }] }
-    const result = mergeArtifacts(existing, incoming, false)
-    expect(result).toHaveLength(2)
-  })
-
-  it('does not dedup if names differ', () => {
-    const existing = [
-      { artifactId: 'id-1', name: 'result-a', parts: [{ kind: 'text' as const, text: 'Hello' }] },
-    ]
-    const incoming = { artifactId: 'id-2', name: 'result-b', parts: [{ kind: 'text' as const, text: 'World' }] }
-    const result = mergeArtifacts(existing, incoming, false)
-    expect(result).toHaveLength(2)
-  })
-
-  it('still uses normal ID-based merge when IDs match', () => {
-    const existing = [
-      { artifactId: 'same-id', name: 'result', parts: [{ kind: 'text' as const, text: 'old' }] },
-    ]
-    const incoming = { artifactId: 'same-id', name: 'result', parts: [{ kind: 'text' as const, text: 'new' }] }
-    const result = mergeArtifacts(existing, incoming, false)
-    expect(result).toHaveLength(1)
-    expect(result[0].parts[0].text).toBe('new')
   })
 })
 

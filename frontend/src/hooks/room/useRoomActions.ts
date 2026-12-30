@@ -21,8 +21,6 @@ export function useRoomActions(
   hitlRequestIndex: MutableRefObject<Map<string, string>>,
   reconcileWithDb: (conversationId: string) => Promise<void>,
   setCancelling: (v: boolean) => void,
-  sseEnabled: boolean,
-  setSseEnabled: (v: boolean) => void,
   getAgentName?: (agentId: string) => Promise<string>,
   getAgentSource?: (agentId: string | undefined) => 'cloud' | 'local' | 'hub' | undefined,
   requestCanonicalSnapshot?: () => void,
@@ -354,16 +352,10 @@ export function useRoomActions(
     }
   }, [conversationId, reconcileWithDb, getToken, hitlRequestIndex, getAgentName, getAgentSource])
 
-  // Toggle SSE connection
-  const toggleSSE = useCallback(() => {
-    setSseEnabled(!sseEnabled)
-  }, [setSseEnabled, sseEnabled])
-
   return {
     cancelProcessing,
     respondToHitlBatch,
     cancelHitlRequest,
     refreshMessages,
-    toggleSSE,
   }
 }

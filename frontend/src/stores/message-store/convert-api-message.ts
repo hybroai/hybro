@@ -46,8 +46,6 @@ export interface ConvertApiMessageOptions {
  * Convert a RoomMessage (DB API format) to an IncomingMessage (normalized store format).
  *
  * Extracts content, task state, sender info, and timestamps from the API response.
- * Display-type resolution happens downstream in the store's upsert path via
- * resolveDisplayType — this function does not perform any type-conversion logic.
  */
 export async function convertApiMessageToIncoming(
   apiMessage: RoomMessage,

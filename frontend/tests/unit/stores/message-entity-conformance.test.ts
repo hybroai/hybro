@@ -15,11 +15,8 @@ function makeEntity(overrides: Partial<MessageEntity> = {}): MessageEntity {
     timestamp: new Date().toISOString(),
     messageType: 'user',
     source: 'db',
-    sourceVersion: 1,
-    displayType: 'user-bubble',
     isEphemeral: false,
     createdAt: Date.now(),
-    updatedAt: Date.now(),
     agentId: undefined,
     taskStatus: undefined,
     conversationId: 'room-1',
@@ -35,11 +32,8 @@ const ENTITY_REQUIRED_KEYS: (keyof MessageEntity)[] = [
   'senderName',
   'timestamp',
   'source',
-  'sourceVersion',
-  'displayType',
   'isEphemeral',
   'createdAt',
-  'updatedAt',
 ]
 
 describe('MessageEntity type conformance', () => {
@@ -78,10 +72,7 @@ describe('MessageEntity type conformance', () => {
   it('includes provenance fields', () => {
     const entity = makeEntity()
     expect(entity.source).toBe('db')
-    expect(typeof entity.sourceVersion).toBe('number')
-    expect(entity.displayType).toBe('user-bubble')
     expect(entity.isEphemeral).toBe(false)
     expect(typeof entity.createdAt).toBe('number')
-    expect(typeof entity.updatedAt).toBe('number')
   })
 })

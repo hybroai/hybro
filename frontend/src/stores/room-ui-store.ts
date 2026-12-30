@@ -46,28 +46,18 @@ interface PendingRoomData {
   agentScope?: AgentScopeInput
   clientRequestId?: string
   attachments?: PendingAttachment[]
-  handoffMode?: "autosend" | "prefill"
 }
 
 export interface RoomFlags {
   sending: boolean
   processing: boolean
   cancelling: boolean
-  sseEnabled: boolean
-  sseConnected: boolean
-  sseError: string | null
-  /** User message ids that still have an open backend room run. */
-  activeRunTriggerMessageIds: string[]
 }
 
 export const DEFAULT_ROOM_FLAGS: RoomFlags = {
   sending: false,
   processing: false,
   cancelling: false,
-  sseEnabled: true,
-  sseConnected: false,
-  sseError: null,
-  activeRunTriggerMessageIds: [],
 }
 
 function patchRoom(rooms: Record<ConversationId, RoomFlags>, conversationId: ConversationId, patch: Partial<RoomFlags>): Record<ConversationId, RoomFlags> {
@@ -90,10 +80,6 @@ interface RoomUiState {
   setSending: (conversationId: ConversationId, v: boolean) => void
   setProcessing: (conversationId: ConversationId, v: boolean) => void
   setCancelling: (conversationId: ConversationId, v: boolean) => void
-  setSseEnabled: (conversationId: ConversationId, v: boolean) => void
-  setSseConnected: (conversationId: ConversationId, v: boolean) => void
-  setSseError: (conversationId: ConversationId, v: string | null) => void
-  setActiveRunTriggerMessageIds: (conversationId: ConversationId, ids: string[]) => void
 
   // Non-reactive getter for getState() callers
   getRoomFlags: (conversationId: ConversationId) => RoomFlags
@@ -101,7 +87,7 @@ interface RoomUiState {
   resetRoom: (conversationId: ConversationId) => void
   resetAll: () => void
 
-  /** Store a pending initial message + target group for a room */
+  /** Store a pending initial message and its agent scope for a room */
   setPendingRoomData: (conversationId: ConversationId, data: PendingRoomData) => void
   /** Consume (read + delete) pending data for a room */
   consumePendingRoomData: (conversationId: ConversationId) => PendingRoomData | null
@@ -128,18 +114,8 @@ export const useRoomUiStore = create<RoomUiState>((set, get) => ({
   selectedAgentMessageIdByRoom: {},
 
   setSending: (conversationId, v) => set(s => ({ rooms: patchRoom(s.rooms, conversationId, { sending: v }) })),
-  setProcessing: (conversationId, v) => set(s => ({
-    rooms: patchRoom(s.rooms, conversationId, v
-      ? { processing: true }
-      : { processing: false, activeRunTriggerMessageIds: [] }),
-  })),
+  setProcessing: (conversationId, v) => set(s => ({ rooms: patchRoom(s.rooms, conversationId, { processing: v }) })),
   setCancelling: (conversationId, v) => set(s => ({ rooms: patchRoom(s.rooms, conversationId, { cancelling: v }) })),
-  setSseEnabled: (conversationId, v) => set(s => ({ rooms: patchRoom(s.rooms, conversationId, { sseEnabled: v }) })),
-  setSseConnected: (conversationId, v) => set(s => ({ rooms: patchRoom(s.rooms, conversationId, { sseConnected: v }) })),
-  setSseError: (conversationId, v) => set(s => ({ rooms: patchRoom(s.rooms, conversationId, { sseError: v }) })),
-  setActiveRunTriggerMessageIds: (conversationId, ids) => set(s => ({
-    rooms: patchRoom(s.rooms, conversationId, { activeRunTriggerMessageIds: ids }),
-  })),
 
   getRoomFlags: (conversationId) => get().rooms[conversationId] ?? DEFAULT_ROOM_FLAGS,
 
@@ -245,10 +221,6 @@ export function useRoomSending(conversationId: string): boolean {
 
 export function useRoomCancelling(conversationId: string): boolean {
   return useRoomUiStore((s) => (s.rooms[conversationId] ?? DEFAULT_ROOM_FLAGS).cancelling)
-}
-
-export function useRoomSseEnabled(conversationId: string): boolean {
-  return useRoomUiStore((s) => (s.rooms[conversationId] ?? DEFAULT_ROOM_FLAGS).sseEnabled)
 }
 
 export function useLocalSendSeq(conversationId: string): number {

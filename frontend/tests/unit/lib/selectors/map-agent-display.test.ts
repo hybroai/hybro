@@ -8,11 +8,8 @@ function asEntity(msg: ReturnType<typeof createAgentMessage>): MessageEntity {
   return {
     ...msg,
     source: 'db' as const,
-    sourceVersion: 1,
-    displayType: 'agent-bubble' as const,
     isEphemeral: false,
     createdAt: Date.now(),
-    updatedAt: Date.now(),
   } as MessageEntity
 }
 

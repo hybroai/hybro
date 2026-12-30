@@ -1,8 +1,4 @@
-import type {
-  AgentResponseData,
-  TaskSubmittedData,
-  TaskUpdateData,
-} from '@/lib/types/sse'
+import type { AgentResponseData } from '@/lib/types/sse'
 import type {
   CanonicalHITLRequestData,
   CanonicalHITLResponseData,
@@ -32,8 +28,6 @@ export type CanonicalFoldEvent =
   | { kind: 'agent_response'; data: AgentResponseData }
   | { kind: 'hitl_request'; data: CanonicalHITLRequestData }
   | { kind: 'hitl_response'; data: CanonicalHITLResponseData }
-  | { kind: 'task_submitted'; data: TaskSubmittedData }
-  | { kind: 'task_update'; data: TaskUpdateData }
 
 export type FoldResult =
   | { ok: true; turns: TurnProjectionMap; changed: boolean }
@@ -625,15 +619,6 @@ function foldAgentResponse(turns: TurnProjectionMap, data: AgentResponseData): F
   return changed(turns, next)
 }
 
-function foldTask(
-  turns: TurnProjectionMap,
-): FoldResult {
-  // Canonical Agent Cards are folded exclusively from tool_execution_*
-  // events. Deprecated task_submitted/task_update frames are never applied
-  // to live canonical state.
-  return failed(turns, 'Canonical task card frames are deprecated')
-}
-
 export function foldCanonicalEvent(
   turns: TurnProjectionMap,
   conversationId: string,
@@ -648,9 +633,6 @@ export function foldCanonicalEvent(
       return foldHITLResponse(turns, event.data)
     case 'agent_response':
       return foldAgentResponse(turns, event.data)
-    case 'task_submitted':
-    case 'task_update':
-      return foldTask(turns)
   }
 }
 

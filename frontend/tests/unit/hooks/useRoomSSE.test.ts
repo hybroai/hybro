@@ -38,39 +38,30 @@ describe('useRoomSSE', () => {
 
   it('should start disconnected', () => {
     const { result } = renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: false })
+      useRoomSSE({ conversationId: 'room-1' })
     )
     expect(result.current.connected).toBe(false)
-    expect(result.current.connecting).toBe(false)
-    expect(result.current.error).toBeNull()
   })
 
-  it('should auto-connect when enabled and conversationId are set', async () => {
+  it('should connect when conversationId is set', async () => {
     renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: true })
+      useRoomSSE({ conversationId: 'room-1' })
     )
     await vi.waitFor(() => {
       expect(mockConnectFn).toHaveBeenCalled()
     })
   })
 
-  it('should not connect when enabled is false', () => {
-    renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: false })
-    )
-    expect(mockConnectFn).not.toHaveBeenCalled()
-  })
-
   it('should not connect when conversationId is empty', () => {
     renderHook(() =>
-      useRoomSSE({ conversationId: '', enabled: true })
+      useRoomSSE({ conversationId: '' })
     )
     expect(mockConnectFn).not.toHaveBeenCalled()
   })
 
   it('should pass conversationId to SSEConnection options', async () => {
     renderHook(() =>
-      useRoomSSE({ conversationId: 'room-42', enabled: true })
+      useRoomSSE({ conversationId: 'room-42' })
     )
     await vi.waitFor(() => {
       expect(capturedOptions.conversationId).toBe('room-42')
@@ -79,7 +70,7 @@ describe('useRoomSSE', () => {
 
   it('should set connected=true when onOpen fires', async () => {
     const { result } = renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: true })
+      useRoomSSE({ conversationId: 'room-1' })
     )
     await vi.waitFor(() => {
       expect(capturedOptions.onOpen).toBeDefined()
@@ -90,28 +81,28 @@ describe('useRoomSSE', () => {
     })
 
     expect(result.current.connected).toBe(true)
-    expect(result.current.connecting).toBe(false)
   })
 
-  it('should set error when onError fires', async () => {
+  it('should set connected=false when onError fires', async () => {
     const { result } = renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: true })
+      useRoomSSE({ conversationId: 'room-1' })
     )
     await vi.waitFor(() => {
       expect(capturedOptions.onError).toBeDefined()
     })
 
+    act(() => (capturedOptions.onOpen as () => void)())
+    expect(result.current.connected).toBe(true)
     act(() => {
       ;(capturedOptions.onError as (e: Event) => void)(new Event('error'))
     })
 
     expect(result.current.connected).toBe(false)
-    expect(result.current.error).toBe('Connection error')
   })
 
   it('should set connected=false when onClose fires', async () => {
     const { result } = renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: true })
+      useRoomSSE({ conversationId: 'room-1' })
     )
     await vi.waitFor(() => {
       expect(capturedOptions.onOpen).toBeDefined()
@@ -133,7 +124,7 @@ describe('useRoomSSE', () => {
     const pending = new Promise<void>((resolve) => { release = resolve })
     const onMessage = vi.fn().mockReturnValue(pending)
     renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: true, onMessage })
+      useRoomSSE({ conversationId: 'room-1', onMessage })
     )
     await vi.waitFor(() => {
       expect(capturedOptions.onMessage).toBeDefined()
@@ -148,29 +139,9 @@ describe('useRoomSSE', () => {
     await result
   })
 
-  it('should call onConnectionChange when connection state changes', async () => {
-    const onConnectionChange = vi.fn()
-    renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: true, onConnectionChange })
-    )
-    await vi.waitFor(() => {
-      expect(capturedOptions.onOpen).toBeDefined()
-    })
-
-    act(() => {
-      ;(capturedOptions.onOpen as () => void)()
-    })
-    expect(onConnectionChange).toHaveBeenCalledWith(true)
-
-    act(() => {
-      ;(capturedOptions.onClose as () => void)()
-    })
-    expect(onConnectionChange).toHaveBeenCalledWith(false)
-  })
-
   it('should disconnect on unmount', async () => {
     const { unmount } = renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: true })
+      useRoomSSE({ conversationId: 'room-1' })
     )
     await vi.waitFor(() => {
       expect(mockConnectFn).toHaveBeenCalled()
@@ -180,24 +151,10 @@ describe('useRoomSSE', () => {
     expect(mockDisconnectFn).toHaveBeenCalled()
   })
 
-  it('should disconnect when enabled becomes false', async () => {
-    const { rerender } = renderHook(
-      (props: { enabled: boolean }) =>
-        useRoomSSE({ conversationId: 'room-1', enabled: props.enabled }),
-      { initialProps: { enabled: true } }
-    )
-    await vi.waitFor(() => {
-      expect(mockConnectFn).toHaveBeenCalled()
-    })
-
-    rerender({ enabled: false })
-    expect(mockDisconnectFn).toHaveBeenCalled()
-  })
-
   it('should reconnect when conversationId changes', async () => {
     const { rerender } = renderHook(
       (props: { conversationId: string }) =>
-        useRoomSSE({ conversationId: props.conversationId, enabled: true }),
+        useRoomSSE({ conversationId: props.conversationId }),
       { initialProps: { conversationId: 'room-1' } }
     )
     await vi.waitFor(() => {
@@ -210,51 +167,19 @@ describe('useRoomSSE', () => {
     })
   })
 
-  it('should expose manual disconnect that clears state', async () => {
-    const { result } = renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: true })
-    )
-    await vi.waitFor(() => {
-      expect(capturedOptions.onOpen).toBeDefined()
-    })
-
-    act(() => {
-      ;(capturedOptions.onOpen as () => void)()
-    })
-    expect(result.current.connected).toBe(true)
-
-    act(() => {
-      result.current.disconnect()
-    })
-    expect(result.current.connected).toBe(false)
-    expect(result.current.error).toBeNull()
-  })
-
-  it('should handle connect() throwing an error', async () => {
-    mockConnectFn.mockRejectedValueOnce(new Error('Network down'))
-
-    const { result } = renderHook(() =>
-      useRoomSSE({ conversationId: 'room-1', enabled: true })
-    )
-
-    await vi.waitFor(() => {
-      expect(result.current.error).toBe('Network down')
-    })
-    expect(result.current.connected).toBe(false)
-    expect(result.current.connecting).toBe(false)
-  })
-
   it('logs its own event when connect() rejects, apart from the connection event', async () => {
     mockConnectFn.mockRejectedValueOnce(new Error('Network down'))
 
     const { result } = renderHook(() =>
-      useRoomSSE({ conversationId: 'hook-log-room', enabled: true })
+      useRoomSSE({ conversationId: 'hook-log-room' })
     )
 
+    const hookLogs = () => recentLogs().filter((entry) => entry.fields.conversation_id === 'hook-log-room')
     await vi.waitFor(() => {
-      expect(result.current.error).toBe('Network down')
+      expect(hookLogs()).not.toEqual([])
     })
-    const events = recentLogs().filter((entry) => entry.fields.conversation_id === 'hook-log-room')
+    expect(result.current.connected).toBe(false)
+    const events = hookLogs()
     expect(events.map((entry) => [entry.event, entry.level])).toEqual([
       ['room_sse_connect_failed', 'error'],
     ])
@@ -275,7 +200,7 @@ describe('useRoomSSE', () => {
 
     const setHidden = (hidden: boolean) => act(() => setTabHidden(hidden))
     const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
-    const open = (props = { conversationId: 'room-1', enabled: true }) => {
+    const open = (props = { conversationId: 'room-1' }) => {
       const view = renderHook((current: typeof props) => useRoomSSE(current), { initialProps: props })
       if (!document.hidden) act(() => (capturedOptions.onOpen as () => void)())
       return view
@@ -298,7 +223,7 @@ describe('useRoomSSE', () => {
       setHidden(true)
       wait(HIDDEN_PAUSE_MS)
       expect(mockDisconnectFn).toHaveBeenCalled()
-      expect(result.current).toMatchObject({ connected: false, connecting: false, error: null, paused: true })
+      expect(result.current).toMatchObject({ connected: false, paused: true })
       expect(vi.getTimerCount()).toBe(0)
 
       setHidden(false)

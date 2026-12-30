@@ -1,7 +1,6 @@
 import { presentationEqual } from '@/lib/hitl/presentation'
 import { isTerminalState } from '@/lib/types/sse'
 import { patchedPublicAgentName } from '@/lib/agent-display-name'
-import { resolveDisplayType } from './resolve-display-type'
 import type { MessageEntity, IncomingMessage, MessageSource, ArtifactData } from './types'
 
 /**
@@ -90,16 +89,9 @@ export function applyUpsert(
   const resolvedEphemeral = incoming.isEphemeral ?? existing?.isEphemeral ?? false
   const merged = mergeIncoming(existing, incoming)
 
-  const displayType = resolveDisplayType({
-    messageType: merged.messageType,
-  })
-
   const entity: MessageEntity = {
     ...merged,
-    displayType,
     source,
-    sourceVersion: (existing?.sourceVersion ?? 0) + 1,
-    updatedAt: Date.now(),
     createdAt: existing?.createdAt ?? new Date(incoming.timestamp).getTime(),
     isEphemeral: resolvedEphemeral,
   }
@@ -119,7 +111,7 @@ export function applyUpsert(
 function mergeIncoming(
   existing: MessageEntity | undefined,
   incoming: IncomingMessage,
-): Omit<MessageEntity, 'displayType' | 'source' | 'sourceVersion' | 'updatedAt' | 'createdAt' | 'isEphemeral'> {
+): Omit<MessageEntity, 'source' | 'createdAt' | 'isEphemeral'> {
   if (!existing) {
     return {
       id: incoming.id,
@@ -484,51 +476,6 @@ function isTextOnlyArtifact(a: ArtifactData): boolean {
 }
 
 /**
- * Merge an incoming artifact into an existing artifact list.
- * - If append=true and artifact already exists, append new parts.
- * - Otherwise replace the existing artifact with same ID.
- * - New artifact IDs are appended to the list.
- * - Same-name text-only artifacts with different IDs are deduplicated
- *   (keeps only the latest) to contain misbehaving agents that emit a
- *   new artifact ID per streaming token instead of using append semantics.
- */
-export function mergeArtifacts(
-  existing: ArtifactData[] | undefined,
-  incoming: ArtifactData,
-  append: boolean = false,
-): ArtifactData[] {
-  const list = existing ? [...existing] : []
-  const idx = list.findIndex(a => a.artifactId === incoming.artifactId)
-
-  if (idx >= 0) {
-    if (append) {
-      const merged = mergeTextParts([...list[idx].parts], incoming.parts)
-      list[idx] = {
-        ...list[idx],
-        parts: merged,
-        isStreaming: incoming.isStreaming ?? list[idx].isStreaming,
-      }
-    } else {
-      list[idx] = incoming
-    }
-  } else {
-    // Dedup: if incoming is a text-only artifact with a name that matches
-    // an existing text-only artifact, replace it instead of pushing a new entry.
-    const sameNameIdx = incoming.name && isTextOnlyArtifact(incoming)
-      ? list.findIndex(a => a.name === incoming.name && isTextOnlyArtifact(a))
-      : -1
-
-    if (sameNameIdx >= 0) {
-      list[sameNameIdx] = incoming
-    } else {
-      list.push(incoming)
-    }
-  }
-
-  return list
-}
-
-/**
  * Extract live streaming display text by concatenating all text-only artifacts
  * in emission order, joined with "".
  */
@@ -539,25 +486,4 @@ export function extractStreamTextFromArtifacts(artifacts: ArtifactData[]): strin
     combined += a.parts.map(p => p.text || '').join('')
   }
   return combined
-}
-
-/**
- * When appending artifact parts during streaming, concatenate consecutive
- * text parts into the trailing text part instead of creating separate
- * `<p>` elements per token (which causes the one-word-per-line glitch).
- */
-function mergeTextParts(
-  existingParts: ArtifactData['parts'],
-  newParts: ArtifactData['parts'],
-): ArtifactData['parts'] {
-  const result = [...existingParts]
-  for (const part of newParts) {
-    const last = result[result.length - 1]
-    if (part.kind === 'text' && last?.kind === 'text') {
-      result[result.length - 1] = { ...last, text: (last.text || '') + (part.text || '') }
-    } else {
-      result.push(part)
-    }
-  }
-  return result
 }

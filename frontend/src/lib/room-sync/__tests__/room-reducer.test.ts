@@ -176,9 +176,9 @@ describe('RoomReducer', () => {
       deltas.push(f.type)
     }, () => requests.push('snapshot'))
     await reducer.handle(frame('connected', { connection_id: 'conn-1' }))
-    await reducer.handle(frame('task_update', { message_id: 'm1', status: 'working' }))
+    await reducer.handle(frame('agent_response', { message_id: 'm1' }))
     expect(reducer.enabled).toBe(false)
-    expect(deltas).toEqual(['task_update'])
+    expect(deltas).toEqual(['agent_response'])
     expect(requests).toEqual([])
   })
 
@@ -188,12 +188,12 @@ describe('RoomReducer', () => {
       deltas.push(f.type)
     })
     await reducer.handle(frame('connected', { connection_id: 'c', room_seq: 5 }))
-    await reducer.handle(frame('task_update', { message_id: 'm1' }, 6))
-    await reducer.handle(frame('task_update', { message_id: 'm2' }, 7))
+    await reducer.handle(frame('agent_response', { message_id: 'm1' }, 6))
+    await reducer.handle(frame('agent_response', { message_id: 'm2' }, 7))
     expect(deltas).toEqual([])
 
     await reducer.handle(frame('snapshot', emptySnapshot(5)))
-    expect(deltas).toEqual(['task_update', 'task_update'])
+    expect(deltas).toEqual(['agent_response', 'agent_response'])
   })
 
   it('discards deltas at or below the snapshot watermark', async () => {
@@ -202,12 +202,12 @@ describe('RoomReducer', () => {
       deltas.push(f.type)
     })
     await reducer.handle(frame('connected', { connection_id: 'c', room_seq: 5 }))
-    await reducer.handle(frame('task_update', { message_id: 'stale' }, 4))
+    await reducer.handle(frame('agent_response', { message_id: 'stale' }, 4))
     await reducer.handle(frame('snapshot', emptySnapshot(5)))
     expect(deltas).toEqual([])
 
-    await reducer.handle(frame('task_update', { message_id: 'm1' }, 6))
-    expect(deltas).toEqual(['task_update'])
+    await reducer.handle(frame('agent_response', { message_id: 'm1' }, 6))
+    expect(deltas).toEqual(['agent_response'])
   })
 
   it('buffers out-of-order deltas in the reorder window and drains in order', async () => {
@@ -218,10 +218,10 @@ describe('RoomReducer', () => {
     await reducer.handle(frame('connected', { connection_id: 'c', room_seq: 0 }))
     await reducer.handle(frame('snapshot', emptySnapshot(0)))
 
-    await reducer.handle(frame('task_update', { message_id: 'm2' }, 2))
+    await reducer.handle(frame('agent_response', { message_id: 'm2' }, 2))
     expect(deltas).toEqual([]) // gap: seq 1 missing → buffered
-    await reducer.handle(frame('task_update', { message_id: 'm1' }, 1))
-    expect(deltas).toEqual(['task_update:1', 'task_update:2'])
+    await reducer.handle(frame('agent_response', { message_id: 'm1' }, 1))
+    expect(deltas).toEqual(['agent_response:1', 'agent_response:2'])
   })
 
   it('requests a forced snapshot when a gap outlasts the reorder window', async () => {
@@ -230,7 +230,7 @@ describe('RoomReducer', () => {
     await reducer.handle(frame('connected', { connection_id: 'c', room_seq: 0 }))
     await reducer.handle(frame('snapshot', emptySnapshot(0)))
 
-    await reducer.handle(frame('task_update', { message_id: 'm2' }, 3))
+    await reducer.handle(frame('agent_response', { message_id: 'm2' }, 3))
     expect(requests).toEqual([])
     vi.advanceTimersByTime(REORDER_WINDOW_MS + 1)
     expect(requests).toEqual(['force'])
@@ -249,7 +249,7 @@ describe('RoomReducer', () => {
     const requests: string[] = []
     const reducer = makeReducer(async () => {}, () => requests.push('force'))
     await reducer.handle(frame('connected', { connection_id: 'c', room_seq: 0 }))
-    await reducer.handle(frame('task_update', { message_id: 'm1' }, 1))
+    await reducer.handle(frame('agent_response', { message_id: 'm1' }, 1))
     expect(requests).toEqual(['force'])
   })
 
@@ -277,14 +277,14 @@ describe('RoomReducer', () => {
     }, () => requests.push('force'))
     await reducer.handle(frame('connected', { connection_id: 'c', room_seq: 5 }))
     await reducer.handle(frame('snapshot', emptySnapshot(5)))
-    await reducer.handle(frame('task_update', { message_id: 'm6' }, 6))
+    await reducer.handle(frame('agent_response', { message_id: 'm6' }, 6))
     expect(useMessageStore.getState().entities.m6?.content).toBe('newer live value')
 
     await reducer.handle(frame('snapshot', emptySnapshot(4)))
 
     expect(requests).toEqual(['force'])
     expect(useMessageStore.getState().entities.m6?.content).toBe('newer live value')
-    await reducer.handle(frame('task_update', { message_id: 'm7' }, 7))
+    await reducer.handle(frame('agent_response', { message_id: 'm7' }, 7))
     expect(requests).toEqual(['force'])
   })
 
@@ -303,7 +303,7 @@ describe('RoomReducer', () => {
     }, () => requests.push('force'))
     await reducer.handle(frame('connected', { connection_id: 'c1', room_seq: 5 }))
     await reducer.handle(frame('snapshot', emptySnapshot(5)))
-    await reducer.handle(frame('task_update', { message_id: 'm6' }, 6))
+    await reducer.handle(frame('agent_response', { message_id: 'm6' }, 6))
 
     await reducer.handle(frame('connected', { connection_id: 'c2', room_seq: 6 }))
     await reducer.handle(frame('snapshot', emptySnapshot(5)))
@@ -311,7 +311,7 @@ describe('RoomReducer', () => {
     expect(requests).toEqual(['force'])
     expect(useMessageStore.getState().entities.m6?.content).toBe('newer live value')
     await reducer.handle(frame('snapshot', emptySnapshot(6)))
-    await reducer.handle(frame('task_update', { message_id: 'm7' }, 7))
+    await reducer.handle(frame('agent_response', { message_id: 'm7' }, 7))
     expect(applied).toEqual(['m6', 'm7'])
   })
 
@@ -1181,7 +1181,7 @@ describe('snapshot hydration of a settled Turn that still shows a question', () 
   })
 })
 
-// Captured from hydration before rule H; only updatedAt is the clock's.
+// Captured from hydration before rule H.
 const TODAYS_ANSWERED_CARD = {
   id: 'hitl-question:orchestrator%3Arun-1%3Ainv_agent_0001:interaction-1:q1',
   conversationId: 'room-1',
@@ -1208,10 +1208,7 @@ const TODAYS_ANSWERED_CARD = {
   hitlGroupIndex: 0,
   hitlUserAnswer: '',
   clientRequestId: 'client-1',
-  displayType: 'agent-bubble',
   source: 'sse',
-  sourceVersion: 1,
-  updatedAt: expect.any(Number),
   createdAt: 1893456000000,
   isEphemeral: false,
 }

@@ -3,9 +3,8 @@ import type { IncomingMessage } from './types'
 /**
  * Filter out empty/invalid agent messages during DB hydration and reconciliation.
  *
- * Without this filter, resolveDisplayType would resolve agent messages with
- * no content and no task status to 'agent-bubble', resulting in empty agent
- * bubbles in the UI.
+ * Without this filter, agent messages with no content and no task status
+ * would show as empty agent bubbles in the UI.
  */
 export function filterHydrationMessages(messages: IncomingMessage[]): IncomingMessage[] {
   return messages.filter(msg => {

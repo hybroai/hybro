@@ -105,7 +105,6 @@ describe('ComposerShell', () => {
       lifecycle: createProcessingLifecycle(() => {}),
       getAgentName: vi.fn().mockResolvedValue('Agent'),
       getAgentSource: vi.fn(),
-      reconcileWithDb: vi.fn(),
       hitlRequestIndex,
       setCancelling: vi.fn(),
       requestSnapshotRef: { current: requestSnapshot },
@@ -187,13 +186,12 @@ describe('ComposerShell', () => {
       useRoomUiStore.getState().setProcessing('test-room', processing)
     })
     lifecycle.startProcessing('user-1', 'client-1')
-    lifecycle.setProcessing(false)
+    lifecycle.stopProcessing({ clearMessageId: false })
     const dispatcher = createSSEDispatcher({
       conversationId: 'test-room',
       lifecycle,
       getAgentName: vi.fn().mockResolvedValue('Agent'),
       getAgentSource: vi.fn(),
-      reconcileWithDb: vi.fn(),
       hitlRequestIndex: { current: new Map<string, string>() },
       setCancelling: vi.fn(),
       requestSnapshotRef: { current: vi.fn() },
@@ -221,7 +219,6 @@ describe('ComposerShell', () => {
       },
     } as AnySSEFrame)
     expect(lifecycle.isSendGuardActive()).toBe(true)
-    lifecycle.markSseDisconnection()
 
     await dispatcher({
       type: 'connected', timestamp: ts, conversation_id: 'test-room',
@@ -262,10 +259,10 @@ describe('ComposerShell', () => {
     const ts = '2030-01-01T00:00:00.000Z'
     const lifecycle = createProcessingLifecycle(() => {})
     lifecycle.startProcessing('user-1', 'client-1')
-    lifecycle.setProcessing(false)
+    lifecycle.stopProcessing({ clearMessageId: false })
     const dispatcher = createSSEDispatcher({
       conversationId: 'test-room', lifecycle, getAgentName: vi.fn(), getAgentSource: vi.fn(),
-      reconcileWithDb: vi.fn(), hitlRequestIndex: { current: new Map() },
+      hitlRequestIndex: { current: new Map() },
       setCancelling: vi.fn(), requestSnapshotRef: { current: vi.fn() },
     })
     await dispatcher({
@@ -306,7 +303,7 @@ describe('ComposerShell', () => {
     expect(lifecycle.isSendGuardActive()).toBe(false)
 
     lifecycle.startProcessing('user-1', 'client-1')
-    lifecycle.setProcessing(false)
+    lifecycle.stopProcessing({ clearMessageId: false })
     await dispatcher({
       ...runStarted,
       data: { ...runStarted.data, room_seq: 3, event_id: 'event-started-duplicate' },
@@ -321,7 +318,7 @@ describe('ComposerShell', () => {
     lifecycle.startProcessing('legacy-user', 'legacy-client')
     const dispatcher = createSSEDispatcher({
       conversationId: 'test-room', lifecycle, getAgentName: vi.fn(), getAgentSource: vi.fn(),
-      reconcileWithDb: vi.fn(), hitlRequestIndex: { current: new Map() },
+      hitlRequestIndex: { current: new Map() },
       setCancelling: vi.fn(), requestSnapshotRef: { current: vi.fn() },
     })
     await dispatcher({
@@ -371,7 +368,7 @@ describe('ComposerShell', () => {
     const ts = '2030-01-01T00:00:00.000Z'
     const dispatcher = createSSEDispatcher({
       conversationId: 'test-room', lifecycle, getAgentName: vi.fn(), getAgentSource: vi.fn(),
-      reconcileWithDb: vi.fn(), hitlRequestIndex: { current: new Map() },
+      hitlRequestIndex: { current: new Map() },
       setCancelling: vi.fn(), requestSnapshotRef: { current: vi.fn() },
     })
     await dispatcher({

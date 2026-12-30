@@ -11,11 +11,8 @@ function makeEntity(overrides: Partial<MessageEntity> = {}): MessageEntity {
     senderName: 'Agent',
     timestamp: '2026-02-17T10:00:00Z',
     source: 'sse',
-    sourceVersion: 1,
-    displayType: 'agent-bubble',
     isEphemeral: false,
     createdAt: 1000,
-    updatedAt: 1000,
     taskStatus: 'input-required',
     ...overrides,
   }
