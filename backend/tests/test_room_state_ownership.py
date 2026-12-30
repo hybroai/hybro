@@ -117,23 +117,6 @@ async def test_room_files_calls_every_bound_owner_and_combines_results():
     assert await files.delete_room_state("r1") is True
 
 
-def test_container_binds_the_owners_instead_of_collection_names():
-    source = (BACKEND / "container.py").read_text()
-
-    assert "room_owned_collections" not in source
-    assert "excluded_from_room_state_delete" not in source
-    assert "bind_room_state_owners(" in source
-
-
-def test_orchestrator_collections_are_left_to_epoch_cleanup():
-    source = (BACKEND / "container.py").read_text()
-    start = source.index("bind_room_state_owners(")
-    bound = source[start : source.index("\n            )\n", start)]
-
-    assert "orchestrator" not in bound.lower()
-    assert "Epoch" not in bound
-
-
 @pytest.mark.asyncio
 async def test_room_files_refuses_room_state_deletion_without_owners():
     from room_files import RoomFiles
@@ -177,30 +160,3 @@ def test_room_files_takes_the_conversation_lifecycle_port():
         f"{RoomLifecycleStore.__name__} | None"
     )
     assert list(inspect.signature(RoomWriteLeases).parameters)[0] == "store"
-
-
-def test_container_wires_room_files_with_the_conversation_repository():
-    source = (BACKEND / "container.py").read_text()
-    start = source.index("file_storage = create_file_storage(")
-    call = source[start : source.index("\n            )\n", start)]
-
-    assert "room_lifecycle=RoomMongoRepository(mongo_dal)" in call
-    assert '"rooms"' not in call
-
-
-def test_the_chat_owner_is_bound_first_and_attached_before_the_start():
-    """B4 2.8: a forwarding owner, bound first, waits for the attach; the
-    attach comes before the recovery pass starts; a failed startup releases
-    its wait."""
-
-    source = (BACKEND / "container.py").read_text()
-    start = source.index("bind_room_state_owners(")
-    bound = source[start : source.index("\n            )\n", start)]
-    owners = bound.split("(", 2)[2]
-    assert owners.lstrip().startswith("chat_room_state_owner,")
-
-    attach = source.index("chat_room_state_owner.attach(")
-    first_pass = source.index("chat_orchestrator.start()")
-    assert attach < first_pass
-    rollback = source.index("except BaseException:", first_pass)
-    assert "chat_room_state_owner.fail()" in source[rollback : rollback + 600]

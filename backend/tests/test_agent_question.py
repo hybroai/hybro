@@ -7,7 +7,6 @@ import asyncio
 import hashlib
 import json
 import logging
-from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -1434,58 +1433,42 @@ async def test_a_delete_leaves_the_tasks_of_ended_steps(make_rig):
 # -- time ----------------------------------------------------------------------
 
 
-class _Clock(datetime):
-    """The clock of the commits, which the test moves."""
-
-    offset = timedelta()
-
-    @classmethod
-    def now(cls, tz=None):
-        return datetime.now(tz) + cls.offset
-
-
-@pytest.fixture
-def clock(monkeypatch):
-    _Clock.offset = timedelta()
-    monkeypatch.setattr("events.log.datetime", _Clock)
-    return _Clock
-
-
-async def test_the_wait_does_not_use_the_time_limit(make_rig):
+async def test_the_wait_does_not_use_the_time_limit(make_rig, step_clock):
     rig = await make_rig(stub=_agent(_ask()))
     async with rig.client() as client:
-        session_id, question = await rig.asked(client, time_limit_seconds=1)
-        await asyncio.sleep(1.2)
+        session_id, question = await rig.asked(client, time_limit_seconds=60)
+        step_clock.move(61)
         await rig.reply(client, session_id, question["question_id"], text="Oslo")
         await rig.settle()
         assert _reads(await rig.step(client, session_id, "req-1")) == COMPLETED
         (step,) = (await client.get(f"/sessions/{session_id}/steps")).json()["steps"]
-        assert 0 <= step["duration_ms"] < 1000
+        assert step["duration_ms"] == 0
 
 
-async def test_the_duration_does_not_count_the_waits(make_rig, clock):
-    """Two calls of 10 and 20 seconds, with waits before and between."""
+async def test_the_duration_does_not_count_the_waits(make_rig, step_clock):
+    """Two calls of 1 and 2 seconds, with waits before and between."""
     rig = await make_rig(stub=_agent(_ask()))
     call_ended = rig.step_path.sessions.call_ended
-    worked = iter([10, 20])
+    worked = iter([1, 2])
 
     async def after_work(call, outcome):
-        clock.offset += timedelta(seconds=next(worked))
+        # During ``settle``, whose timeout is far longer.
+        step_clock.move(next(worked))
         await call_ended(call, outcome)
 
     rig.step_path.sessions.call_ended = after_work
     async with rig.client() as client:
         await rig.rule(client, "ask")
         session_id = (await rig.send(client)).json()["session_id"]
-        clock.offset += timedelta(seconds=1000)
+        step_clock.move(1000)
         await rig.answer(client, session_id, "approve")
         await rig.settle()
-        clock.offset += timedelta(seconds=2000)
+        step_clock.move(2000)
         step = await rig.step(client, session_id, "req-1")
         await rig.reply(client, session_id, step["question"]["question_id"], text="Yes")
         await rig.settle()
         (step,) = (await client.get(f"/sessions/{session_id}/steps")).json()["steps"]
-        assert step["duration_ms"] == pytest.approx(30_000, abs=2000)
+        assert step["duration_ms"] == 3000
 
 
 async def test_nothing_left_ends_the_step(make_rig):
@@ -1504,11 +1487,13 @@ async def test_nothing_left_ends_the_step(make_rig):
     assert rig.stub.canceled_task_ids == ["task-1"]
 
 
-async def test_a_call_that_runs_over_after_the_answer(make_rig):
+async def test_a_call_that_runs_over_after_the_answer(make_rig, step_clock):
     rig, agent = await _held(make_rig)
     async with rig.client() as client:
-        session_id, question = await rig.asked(client, time_limit_seconds=1)
+        session_id, question = await rig.asked(client, time_limit_seconds=60)
         await rig.reply(client, session_id, question["question_id"], text="Oslo")
+        await until(lambda: agent.held == 1)
+        step_clock.move(60)
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")
         assert _reads(step) == ("failed", "time_limit_exceeded")

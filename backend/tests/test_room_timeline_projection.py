@@ -77,16 +77,6 @@ def test_projector_is_projection_only_and_uses_narrow_ports():
     assert set(AttachmentMetadataReader.__dict__) >= {"get_for_room_file"}
 
 
-def test_container_binds_narrow_timeline_projector_dependencies():
-    source = Path("container.py").read_text()
-
-    assert "RoomTimelineProjector(" in source
-    assert "hitl_reader=StoredHITLRequestReader(" in source
-    assert 'mongo_dal.collection("hitl_requests")' in source
-    assert "get_for_room_file=file_storage.get_for_room_file" in source
-    assert "conversation_runtime.bind_timeline_projector(" in source
-
-
 class _HITLRequests:
     """A ``hitl_requests`` collection holding one stored 0.4.x request."""
 

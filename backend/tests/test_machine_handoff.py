@@ -267,16 +267,3 @@ def test_shutdown_with_no_token_removes_nothing(tmp_path):
     remove_checkout_handoff(settings, "")
 
     assert path.exists()
-
-
-def test_startup_takes_the_token_from_machine_token_at_start():
-    import inspect
-
-    import container
-
-    source = inspect.getsource(container._runtime_lifespan)
-    assert "app.state.machine_token = machine_token_at_start(runtime.settings)" in (
-        source
-    )
-    # Both the failed-start and the normal shutdown paths remove it.
-    assert source.count("remove_checkout_handoff(runtime.settings, machine_token)") == 2

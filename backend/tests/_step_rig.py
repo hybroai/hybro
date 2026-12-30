@@ -586,8 +586,9 @@ class StepRig:
 
     async def settle(self) -> None:
         """Wait until no Agent call of this rig is still running, and no bytes are
-        still being deleted."""
-        async with asyncio.timeout(5):
+        still being deleted. The timeout is for a call that hangs: a call with large
+        files takes seconds, and more on a busy machine."""
+        async with asyncio.timeout(30):
             await self.step_path.execution.wait_idle()
             await self.step_path.files.wait_idle()
 

@@ -1,10 +1,9 @@
 """A small in-memory stand-in for the Mongo collection adapter.
 
 It implements the subset the session store uses: equality, ``$ne``, ``$in``,
-``$exists``, ``$gt``, ``$gte`` and ``$type: "string"`` filters, ``$or``,
-``$and``, the
-update operators ``$set``, ``$setOnInsert``, ``$max``, ``$inc`` and ``$unset``,
-upserts, sorting, limits, and unique indexes (a duplicate raises
+``$exists``, ``$gt``, ``$gte``, ``$elemMatch`` and ``$type: "string"`` filters,
+``$or``, ``$and``, the update operators ``$set``, ``$setOnInsert``, ``$max``,
+``$inc``, ``$unset``, ``$push``, ``$addToSet`` and ``$pull``, upserts, sorting, limits, and unique indexes (a duplicate raises
 ``DuplicateKeyError`` as the server does). A ``$set`` path may name one
 level of a nested document (``files.<key>``), as may ``$unset``, a filter and a
 sort, and a projection one level of a nested document or of each document of an
@@ -49,6 +48,35 @@ def _unset(doc: dict[str, Any], key: str) -> bool:
     return target.pop(rest or head, _MISSING) is not _MISSING
 
 
+def _set(doc: dict[str, Any], key: str, value: Any) -> bool:
+    head, dot, rest = key.partition(".")
+    if rest.startswith("$["):
+        # ``array_filters`` is not read, so only one element can be the right one.
+        [item] = doc[head]
+        return _set(item, rest.partition(".")[2], value)
+    target = doc.setdefault(head, {}) if dot else doc
+    changed = target.get(rest or head, _MISSING) != value
+    target[rest or head] = deepcopy(value)
+    return changed
+
+
+def _update_arrays(doc: dict[str, Any], update: dict[str, Any]) -> bool:
+    changed = False
+    for operator in ("$push", "$addToSet"):
+        for key, value in update.get(operator, {}).items():
+            items = doc.setdefault(key, [])
+            if operator == "$push" or value not in items:
+                items.append(deepcopy(value))
+                changed = True
+    for key, query in update.get("$pull", {}).items():
+        items = doc.get(key, [])
+        kept = [item for item in items if not matches(item, query)]
+        if len(kept) < len(items):
+            doc[key] = kept
+            changed = True
+    return changed
+
+
 def _present(value: Any) -> bool:
     return value is not _MISSING and value is not None
 
@@ -70,6 +98,9 @@ _OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
     "$type": lambda value, operand: (
         (operand == "string" and isinstance(value, str))
         or (operand == "date" and isinstance(value, datetime))
+    ),
+    "$elemMatch": lambda value, operand: (
+        isinstance(value, list) and any(matches(item, operand) for item in value)
     ),
 }
 
@@ -269,14 +300,7 @@ class FakeCollection:
     def _apply(self, row: dict[str, Any], update: dict, *, inserting: bool) -> bool:
         changed = False
         for key, value in update.get("$set", {}).items():
-            head, dot, tail = key.partition(".")
-            if dot:
-                nested = row.setdefault(head, {})
-                changed |= nested.get(tail, _MISSING) != value
-                nested[tail] = deepcopy(value)
-                continue
-            changed |= row.get(key, _MISSING) != value
-            row[key] = deepcopy(value)
+            changed |= _set(row, key, value)
         if inserting:
             for key, value in update.get("$setOnInsert", {}).items():
                 row[key] = deepcopy(value)
@@ -291,7 +315,7 @@ class FakeCollection:
             changed = True
         for key in update.get("$unset", {}):
             changed |= _unset(row, key)
-        return changed
+        return _update_arrays(row, update) or changed
 
     async def _update(
         self, query: dict, update: dict, *, upsert: bool

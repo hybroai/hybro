@@ -401,12 +401,14 @@ async def test_a_file_with_bad_base64_is_unusable():
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.parametrize("limit", ["the owner's", "the client's"])
 async def test_no_limit_ends_the_fetch_of_a_replys_files(
-    make_rig, monkeypatch, limit, streaming
+    make_rig, monkeypatch, step_clock, limit, streaming
 ):
     """The agent is done, so its answer is not lost; the fetch has its own limit."""
+    fetching, fetch = asyncio.Event(), asyncio.Event()
 
     async def slow():
-        await asyncio.sleep(1.05)
+        fetching.set()
+        await fetch.wait()
         return b"x", "text/plain"
 
     _fetches(monkeypatch, slow)
@@ -414,11 +416,16 @@ async def test_no_limit_ends_the_fetch_of_a_replys_files(
     owners = limit == "the owner's"
     rig = await make_rig(
         stub=_streams(result) if streaming else _answers(result),
-        request_limit=0.5 if owners else 300,
+        request_limit=60 if owners else 300,
     )
-    body = {} if owners else {"time_limit_seconds": 1}
+    body = {} if owners else {"time_limit_seconds": 60}
     async with rig.client() as client:
         session_id = (await rig.send(client, **body)).json()["session_id"]
+        await until(fetching.is_set)
+        step_clock.move(61)
+        # The due timers run while the file is still being fetched.
+        await asyncio.sleep(0.001)
+        fetch.set()
         await rig.settle()
         step = await rig.step(client, session_id, "req-1")
     assert (step["state"], len(step["reply_files"])) == ("completed", 1)

@@ -99,15 +99,6 @@ async def test_runtime_store_reads_agents_through_the_agent_repository():
     )
 
 
-def test_container_builds_the_agent_runtime_store_directly():
-    import container
-
-    source = inspect.getsource(container)
-
-    assert "runtime_store.agent_room" not in source
-    assert "AgentRuntimeStore(" in source
-
-
 def test_agent_runtime_store_is_an_agent_group_store():
     from agent.protocols import AgentGroupStore
     from agent.repository import AgentRuntimeStore

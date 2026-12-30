@@ -315,15 +315,15 @@ async def test_the_agent_gets_the_prompt_and_the_skill_of_the_step(make_rig):
     assert "test" in json.dumps(sent["params"])
 
 
-async def test_the_owners_wait_does_not_count_for_the_time_limit(make_rig):
+async def test_the_owners_wait_does_not_count_for_the_time_limit(make_rig, step_clock):
     rig = await _asking(make_rig)
     async with rig.client() as client:
-        session_id = await _wait(rig, client, time_limit_seconds=1)
-        await asyncio.sleep(1.1)
+        session_id = await _wait(rig, client, time_limit_seconds=60)
+        step_clock.move(61)
         await rig.answer(client, session_id)
         assert (await rig.ended(client, session_id, "req-1"))["state"] == "completed"
         (step,) = (await client.get(f"/sessions/{session_id}/steps")).json()["steps"]
-        assert step["duration_ms"] < 300
+        assert step["duration_ms"] == 0
 
 
 async def test_the_steps_own_time_limit_bounds_the_approved_call(make_rig):

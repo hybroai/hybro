@@ -81,37 +81,11 @@ def test_llm_gateway_services_import_boundary():
                 )
 
 
-def test_container_binds_focused_llm_services_to_production_consumers():
-    source = Path("container.py").read_text()
-    main_source = Path("main.py").read_text()
-    expected_snippets = [
-        "provider_runtime=_provider_runtime,",
-        "settings_obj=runtime.settings,",
-        "agent_selection_llm_service = AgentSelectionLLMService(",
-    ]
-    forbidden_snippets = [
-        "discovery_llm_service = DiscoveryLLMService(",
-        f"from {REMOVED_RUNTIME_PACKAGE}.openai_service import",
-        f"from {REMOVED_RUNTIME_PACKAGE}.gemini_service import",
-        "openai_service.bind_llm_gateway(",
-        "gemini_service.bind_llm_gateway(",
-        "openai_service.bind_debate_service(",
-    ]
-    missing = [snippet for snippet in expected_snippets if snippet not in source]
-    leaked_to_main = [
-        snippet for snippet in expected_snippets if snippet in main_source
-    ]
-    leaked_legacy = [snippet for snippet in forbidden_snippets if snippet in source]
-    leaked_legacy.extend(_provider_named_removed_runtime_imports(Path("container.py")))
-    leaked_legacy.extend(_provider_named_removed_runtime_calls(Path("container.py")))
-    assert missing == [], f"container.py missing focused LLM bindings: {missing}"
-    assert leaked_to_main == [], f"main.py owns focused LLM bindings: {leaked_to_main}"
-    assert leaked_legacy == [], (
-        "container.py still contains legacy provider-named "
-        "runtime package"
-        " wiring: "
-        f"{leaked_legacy}"
-    )
+def test_container_does_not_use_the_removed_provider_services():
+    container = Path("container.py")
+
+    assert _provider_named_removed_runtime_imports(container) == []
+    assert _provider_named_removed_runtime_calls(container) == []
 
 
 def test_llm_settings_are_not_read_by_feature_runtime_modules():

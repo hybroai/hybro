@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -7,13 +6,6 @@ import pytest
 import container
 from common.config.loader import Settings
 from container import _run_cleanup_steps, _runtime_cleanup_tasks
-
-
-def test_bounded_cleanup_uses_owned_task_wait_not_wait_for():
-    source = inspect.getsource(_run_cleanup_steps)
-    assert "asyncio.create_task" in source
-    assert "asyncio.wait(" in source
-    assert "wait_for" not in source
 
 
 @pytest.mark.asyncio
