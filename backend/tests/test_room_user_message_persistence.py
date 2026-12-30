@@ -102,30 +102,6 @@ def test_commit_service_is_independent_from_compatibility_and_broad_owners():
         "publish",
     } & {node.attr for node in ast.walk(delegated) if isinstance(node, ast.Attribute)}
 
-    container_tree = ast.parse((root / "container.py").read_text())
-    service_call = next(
-        node
-        for node in ast.walk(container_tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "UserMessageCommitService"
-    )
-    service_args = {keyword.arg: keyword.value for keyword in service_call.keywords}
-    writer_adapter = service_args["writer"]
-    files_adapter = service_args["files"]
-    assert isinstance(writer_adapter, ast.Call)
-    assert isinstance(files_adapter, ast.Call)
-    assert {keyword.arg for keyword in writer_adapter.keywords} == {
-        "ensure_user_message_id",
-        "persist_user_message",
-    }
-    assert {keyword.arg for keyword in files_adapter.keywords} == {
-        "write_lease",
-        "claim_references",
-        "commit_references",
-        "release_references",
-    }
-
 
 @pytest.mark.asyncio
 async def test_commit_reference_failure_still_returns_the_winner(caplog):

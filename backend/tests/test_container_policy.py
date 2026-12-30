@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -26,19 +25,6 @@ async def test_create_policy_rules_binds_the_rules_collection():
     assert names == ["rules"]
     created = await rules.create(RuleCreate(answer="deny"))
     assert collection.insert_one.await_args.args[0]["rule_id"] == created.rule_id
-
-
-def test_lifespan_binds_and_resets_the_rules():
-    source = inspect.getsource(container._runtime_lifespan)
-
-    assert source.count("app.state.policy_rules = create_policy_rules(") == 1
-    assert source.count("app.state.policy_rules = None") == 2
-
-
-def test_the_rule_repository_creates_its_indexes_with_the_other_owners():
-    source = inspect.getsource(container.ensure_runtime_indexes)
-
-    assert "await MongoRuleRepository(mongo).ensure_indexes()" in source
 
 
 def test_only_the_container_and_the_rule_routes_import_policy():

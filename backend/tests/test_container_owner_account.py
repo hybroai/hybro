@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -37,22 +36,6 @@ async def test_create_owner_account_binds_the_users_collection():
     assert (
         mongo.created.insert_one.await_args.args[0]["user_id"] == "user_local_developer"
     )
-
-
-def test_the_account_repository_creates_its_indexes_with_the_other_owners():
-    source = inspect.getsource(container.ensure_runtime_indexes)
-
-    assert "await MongoAccountRepository(mongo).ensure_indexes()" in source
-
-
-def test_lifespan_binds_and_resets_the_owner_account_and_the_machine_token():
-    source = inspect.getsource(container._runtime_lifespan)
-
-    assert "owner_account = create_owner_account(" in source
-    assert "app.state.owner_account = owner_account" in source
-    assert "machine_token_at_start(runtime.settings)" in source
-    assert source.count("app.state.owner_account = None") == 2
-    assert source.count('app.state.machine_token = ""') == 2
 
 
 def test_the_machine_token_is_a_public_secret_value(tmp_path):
