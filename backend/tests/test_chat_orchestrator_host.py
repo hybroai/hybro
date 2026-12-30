@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 from datetime import timedelta
-from types import SimpleNamespace
 
 import pytest
 from pydantic import SecretStr
@@ -376,13 +375,10 @@ async def test_a_crash_after_the_settling_write_leaves_the_turn_settling(caplog)
 async def test_a_gate_refusal_ends_completion_gate_refused(monkeypatch, caplog):
     caplog.set_level(logging.INFO)
 
-    def refuse(run, *, facts, request):
-        return SimpleNamespace(
-            outcome="refused",
-            evaluation=SimpleNamespace(decision="reject_missing_final_message"),
-        )
+    def refuse(run, final_message_id):
+        return "operational_rejection"
 
-    monkeypatch.setattr(host_module, "commit_terminal_decision", refuse)
+    monkeypatch.setattr(host_module, "completion_refusal", refuse)
     wired = await wire([final_events("hello")])
 
     await wired.run()
@@ -392,7 +388,7 @@ async def test_a_gate_refusal_ends_completion_gate_refused(monkeypatch, caplog):
     assert stored.reason == "completion_gate_refused"
     assert wired.message_writer.documents == []
     (record,) = events(caplog, "chat_turn_ended")
-    assert record.decision == "reject_missing_final_message"
+    assert record.decision == "operational_rejection"
     assert record.reason == "completion_gate_refused"
 
 

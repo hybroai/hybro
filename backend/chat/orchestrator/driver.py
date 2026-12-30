@@ -343,11 +343,9 @@ async def _initial_state(
         ),
         proposed_final_message_id=None,
         terminal_reason=None,
-        projection_state="pending",
         recovery_claim=RecoveryClaim(
             next_attempt_at=now + timedelta(seconds=profile.deadline_seconds)
         ),
-        projection_outbox=[],
         processed_command_ids=[],
         state_version=0,
         created_at=now,

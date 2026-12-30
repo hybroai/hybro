@@ -449,8 +449,7 @@ is about released versions.
 - With no rules, every call goes as it does without the check.
 
 **Carried from phase 1.** Decided: the step view does not read
-`orchestrator_run_events`. Whether that collection stays is settled in
-phase 4.
+`orchestrator_run_events`. That collection went with the Run in phase 5.
 
 **What stays the same.** Sessions and chats on an instance with no rules.
 
@@ -679,9 +678,9 @@ imports and the old path.
 
 - The check rules: done. `session` asks them when a step is sent, and
   `execution` knows no rules.
-- Open question: whether `orchestrator_run_events` stays or is replaced.
-  Today every Run writes it, and no product feature reads it; the step view
-  does not read it.
+- Whether `orchestrator_run_events` stays or is replaced: settled in phase 5.
+  It went with the Run, and a Session's Events replace it. Chat turns no longer
+  store the outbox that was meant for it.
 
 **Carried from phase 3 (the step view).** A step can name its skill since
 A5; a step records the skill it names, so the step view no longer recovers

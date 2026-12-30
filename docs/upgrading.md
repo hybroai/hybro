@@ -28,6 +28,12 @@ A Hybro that is already running keeps running, and `hybro upgrade` works. 0.4.10
 the option for an address that other machines reach without sign-in, so on 0.4.10 take it
 out right before the upgrade. Now such an address (`--listen`) needs no flag.
 
+**If you want a way back,** make a backup before you upgrade. An older version may not
+read the chats that the release after 0.5.2 writes, and Hybro does not convert them back.
+[Going back to 0.4.10](#going-back-to-0410) says how to make the backup and how to restore
+it; copy `auth.json` too. To go back to 0.5.x, restore it the same way and install the
+version you had in step 3. Without going back, the chats from 0.5.x open as before.
+
 ```bash
 hybro upgrade --check       # report; exits non-zero when a newer release exists
 hybro upgrade

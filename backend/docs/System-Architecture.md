@@ -729,7 +729,12 @@ parts so far:
   lost write, an ended state is never written over), and stop the turn's
   deadline clock while the turn waits on Steps. Ending without an answer
   writes the terminal state with the turn `settling`, then `run_settled` and
-  the turn's terminal status, then cancels its open Steps (30 s for all). The
+  the turn's terminal status, then cancels its open Steps (30 s for all). A turn
+  ends once: `contracts.settlement.end_run` refuses a state that has ended, and a
+  `canceling` one except as its own cancel; the write holds only on the turn's
+  `state_version`, so of two workers one ends it; and a restart after that write
+  finds the turn `settling` and goes on with the frames, whose ids are fixed, so
+  one already written is not written again. The
   provider keys it redacts are read at every use.
 - `steps`: a model turn's tool calls as Steps. The checks run
   first (unknown tool, schema, call budget, deadline); the accepted calls and
