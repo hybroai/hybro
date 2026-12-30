@@ -924,6 +924,11 @@ parts so far:
   removes only an unchanged turn with no stored message, `history` (at most
   50 earlier turns of the room's epoch with memory text, oldest first) and
   `transcripts`.
+  A stored turn of a released version (0.5.0 or later) loads with today's
+  models: every read drops the fields in `turns.RETIRED_FIELDS`, each at its
+  exact place, and any other unknown field is refused. The database is not
+  rewritten for it. A change that removes a stored field adds it there;
+  `tests/fixtures/released_chat_turns` holds the turns of 0.5.x.
 
 The scenario rig (`backend/tests/chat_scenarios/`) drives one turn end to
 end: the app in a subprocess against a replica-set MongoDB, fake agents, and

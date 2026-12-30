@@ -19,6 +19,7 @@ from chat.orchestrator.turns import (
     TurnRequestTaken,
     TurnRoomBusy,
     validate_transcript,
+    without_retired_fields,
 )
 from common.protocols import MongoDAL
 
@@ -234,7 +235,7 @@ class MongoChatTurnStore:
         query: dict[str, Any] = {"status": {"$in": list(OPEN_TURN_STATUSES)}}
         if after is not None:
             query["turn_id"] = {"$gt": after}
-        return await self._turns.find(
+        return await self._read(
             query, projection=_PROJECTION, sort=[("turn_id", 1)], limit=limit
         )
 
@@ -244,7 +245,7 @@ class MongoChatTurnStore:
 
         if not room_ids:
             return []
-        documents = await self._turns.find(
+        documents = await self._read(
             {
                 "room_id": {"$in": list(room_ids)},
                 "status": {"$in": list(OPEN_TURN_STATUSES)},
@@ -281,7 +282,7 @@ class MongoChatTurnStore:
         """The room's turns that hold a card with ``interaction_id``, at most
         a few: the id is the core's question id or a turn's own."""
 
-        documents = await self._turns.find(
+        documents = await self._read(
             {"room_id": room_id, "questions.interaction_id": interaction_id},
             projection=_PROJECTION,
             limit=10,
@@ -292,7 +293,7 @@ class MongoChatTurnStore:
         """Any turn that holds a card with ``interaction_id``, to tell another
         room's card from an unknown one. At most a few."""
 
-        documents = await self._turns.find(
+        documents = await self._read(
             {"questions.interaction_id": interaction_id},
             projection=_PROJECTION,
             limit=10,
@@ -320,7 +321,7 @@ class MongoChatTurnStore:
         Bounded by ``limit`` over the ``chat_turn_room_created`` index.
         """
 
-        documents = await self._turns.find(
+        documents = await self._read(
             {
                 "room_id": room_id,
                 "room_epoch": room_epoch,
@@ -343,7 +344,7 @@ class MongoChatTurnStore:
             raise ValueError("at most 10 transcripts are read at once")
         if not turn_ids:
             return {}
-        documents = await self._turns.find(
+        documents = await self._read(
             {"turn_id": {"$in": list(turn_ids)}, "loop_state": {"$ne": None}},
             projection={"_id": 0, "turn_id": 1, "loop_state.transcript": 1},
             limit=MAX_TRANSCRIPT_TURNS,
@@ -359,8 +360,18 @@ class MongoChatTurnStore:
         return found
 
     async def _find(self, query: dict[str, Any]) -> ChatTurn | None:
-        document = await self._turns.find_one(query, projection=_PROJECTION)
-        return None if document is None else ChatTurn.model_validate(document)
+        documents = await self._read(query, projection=_PROJECTION, limit=1)
+        return ChatTurn.model_validate(documents[0]) if documents else None
+
+    async def _read(
+        self, query: dict[str, Any], **options: Any
+    ) -> list[dict[str, Any]]:
+        """Stored turns, or parts of them, without the retired fields."""
+
+        return [
+            without_retired_fields(document)
+            for document in await self._turns.find(query, **options)
+        ]
 
 
 class MongoRoomSessionLinkStore:
