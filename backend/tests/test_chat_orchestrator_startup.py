@@ -1,16 +1,14 @@
 """The bundled orchestrator at startup and shutdown.
 
-No unit test runs the real lifespan: as ``tests/test_container_clients.py``
-does, the lifespan's order is read from its source.
+``tests/test_lifespan.py`` and ``tests/test_lifespan_wiring.py`` run the lifespan
+that builds it.
 """
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import inspect
 import logging
-import textwrap
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -19,11 +17,9 @@ import pytest
 
 import container
 import main
-from chat.orchestrator.contracts.envelopes import AttachmentEnvelope
 from chat.orchestrator.facade import ChatOrchestrator, build_chat_orchestrator
 from client import ClientService
 from client.service import MANAGED_CLIENT_ID
-from models.room import UserAttachment
 from tests._chat_orchestrator_helpers import (  # noqa: F401
     NOW,
     events,
@@ -32,38 +28,7 @@ from tests._chat_orchestrator_helpers import (  # noqa: F401
 from tests.fakes.client import MemoryClientStore
 from tests.fakes.mongo_collection import FakeMongo
 
-
-def _lifespan() -> str:
-    return inspect.getsource(container._runtime_lifespan)  # noqa: SLF001
-
-
 # -- the managed client and its token ------------------------------------------------
-
-
-def test_the_lifespan_ensures_the_client_then_issues_its_token():
-    source = _lifespan()
-
-    registry = source.index("app.state.client_registry = create_client_registry(")
-    ensure = source.index("await app.state.client_registry.ensure_managed_client()")
-    issue = source.index(
-        "await app.state.client_registry.issue_managed_token(\n"
-        "            MANAGED_CLIENT_ID\n"
-    )
-    build = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
-    ready = source.index(
-        "logger.emit(E.CHAT_ORCHESTRATOR_READY, managed_client=managed_client)"
-    )
-    assert registry < ensure < issue < build < ready
-
-
-def test_the_token_goes_only_into_the_client():
-    source = _lifespan()
-    start = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
-    call = source[start : source.index("\n        )\n", start)]
-
-    assert "token=chat_orchestrator_token" in call
-    assert source.count("chat_orchestrator_token") == 2
-    assert "app.state.chat_orchestrator_token" not in source
 
 
 async def test_a_second_startups_token_replaces_the_first():
@@ -157,83 +122,6 @@ def test_each_build_has_its_own_driver_id():
     assert first.driver_id.startswith("driver_")
 
 
-def test_the_lifespan_builds_the_orchestrator_with_the_core_reads():
-    source = _lifespan()
-    start = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
-    call = source[start : source.index("\n        )\n", start)]
-
-    for argument in (
-        "mongo=mongo_dal",
-        "origin=app.state.orchestrator_origin or DEFAULT_ORCHESTRATOR_ORIGIN",
-        "api_prefix=runtime.settings.api_prefix",
-        "conversation=conversation_runtime",
-        "get_room=_room_facade.get_room",
-        "get_messages=_room_facade.get_messages_by_ids",
-        "message_writer=message_store",
-        "profiles=chat_profiles",
-        "secret_values=public_secret_values_getter(",
-        'getattr(\n                    llm_provider, "provider_secret_values", ()\n',
-        "epochs=require_room_epoch_store()",
-        "request_ids=execution_client_request_id_resolver",
-        "message_statuses=_room_event_store",
-        "find_message=_room_facade.get_user_message_by_idempotency_key",
-        "interval_seconds=runtime.settings.orchestrator_worker_interval_seconds",
-        "chat_files=file_storage",
-        "attachment_text=_attachment_text",
-    ):
-        assert argument in call, argument
-    assert "app.state.llm_turn_gateway or llm_provider" in call
-    assert "model_runtime=GatewayModelRuntime(" in call
-    assert "pending_questions" not in call
-    assert "active_runs" not in call
-
-
-def test_the_chat_profiles_resolve_before_the_first_change_of_a_start():
-    """A bad value stops the start with nothing dropped and no token issued."""
-    source = _lifespan()
-    resolved = source.index("chat_profiles = resolve_chat_profiles(")
-    failed = source.index(
-        'raise RuntimeError("Chat orchestrator profiles are invalid")', resolved
-    )
-
-    dropped = source.index("await drop_room_memory_collections(")
-    issues = source.index("await drop_capability_issues(mongo_dal)")
-    # The Sessions of older releases go only after they were copied.
-    copied = source.index("await start_step_path(")
-    deleted = source.index("await delete_released_sessions(mongo_dal)")
-    ensured = source.index("await app.state.client_registry.ensure_managed_client()")
-    assert copied < resolved < failed < dropped < issues < deleted < ensured
-
-
-def test_the_default_origin_is_the_backends_own_address():
-    assert container.DEFAULT_ORCHESTRATOR_ORIGIN == "http://127.0.0.1:8000"
-
-
-def test_the_lifespan_binds_the_orchestrators_call_reader_after_the_build():
-    source = _lifespan()
-    build = source.index("app.state.chat_orchestrator = build_chat_orchestrator(")
-    reader = source.index(
-        "app.state.canonical_agent_call_detail_reader = (\n"
-        "            app.state.chat_orchestrator.call_details\n"
-    )
-
-    assert build < reader
-    assert "DispatchingAgentCallReader" not in source
-    assert source.count("_room_facade.bind_agent_call_reader(") == 1
-    assert source.index("_room_facade.bind_agent_call_reader(") > reader
-
-
-# -- indexes ------------------------------------------------------------------------
-
-
-def test_the_chat_stores_create_their_indexes_with_the_other_owners():
-    source = inspect.getsource(container.ensure_runtime_indexes)
-
-    assert "await MongoChatTurnStore(mongo).ensure_indexes()" in source
-    assert "await MongoRoomSessionLinkStore(mongo).ensure_indexes()" in source
-    assert "await MongoQuestionDecisionStore(mongo).ensure_indexes()" in source
-
-
 # -- bindings and seams --------------------------------------------------------------
 
 
@@ -271,17 +159,6 @@ def test_production_passes_no_seam():
 
 
 # -- shutdown -------------------------------------------------------------------------
-
-
-def test_shutdown_closes_the_orchestrator_before_the_delivery_drain():
-    source = _lifespan()
-    serve = source.index("yield")
-    shutdown = source[serve:]
-
-    close = shutdown.index('("chat-orchestrator", close_chat_orchestrator)')
-    assert close < shutdown.index('("delivery-drain", drain_delivery)')
-    startup_failure = source[: source.index("# ── Phase 3")]
-    assert '("chat-orchestrator", close_chat_orchestrator)' in startup_failure
 
 
 async def test_aclose_cancels_running_turns_and_leaves_them_open(monkeypatch):
@@ -330,21 +207,6 @@ def test_the_ready_event_names_the_client_state(caplog):
 # -- the recovery pass ----------------------------------------------------------------
 
 
-def test_start_is_the_last_startup_step():
-    source = _lifespan()
-    start = source.index("chat_orchestrator.start()")
-    rollback = source.index(
-        "except BaseException:", source.index("create_diagnostics_access")
-    )
-
-    assert (
-        source.index("app.state.diagnostics_access = create_diagnostics_access(")
-        < start
-    )
-    assert start < rollback
-    assert source[start:rollback].strip().splitlines()[1:] == []
-
-
 async def test_start_and_a_pass_with_no_open_turn_make_no_request():
     asked: list[httpx.Request] = []
     orchestrator = _built(asked)
@@ -355,56 +217,3 @@ async def test_start_and_a_pass_with_no_open_turn_make_no_request():
     await orchestrator.aclose()
 
     assert asked == []
-
-
-# -- the attachment reader takes the package's own envelope -----------------------
-
-
-def _attachment_reader(**names):
-    """``_attachment_text`` of the lifespan, with its closure's names given."""
-    tree = ast.parse(textwrap.dedent(_lifespan()))
-    (function,) = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_attachment_text"
-    ]
-    limits = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and ast.unparse(node.targets[0])
-        in {"_MAX_TEXT_BYTES", "_MAX_ATTACHMENT_TEXT_CHARS"}
-    ]
-    scope = {**vars(container), "UserAttachment": UserAttachment, **names}
-    code = compile(ast.Module([*limits, function], []), "container.py", "exec")
-    exec(code, scope)  # noqa: S102
-    return scope["_attachment_text"]
-
-
-async def test_the_attachment_reader_takes_the_packages_envelope():
-    asked: list[UserAttachment] = []
-
-    class _Projection:
-        async def ensure_projection(self, attachment):
-            asked.append(attachment)
-            return "ref", SimpleNamespace(text="the pages")
-
-    class _Files:
-        async def get_bytes(self, file_id, *, max_bytes):
-            return f"{file_id} body".encode()
-
-    read = _attachment_reader(
-        attachment_projection=_Projection(), file_storage=_Files()
-    )
-
-    def envelope(mime_type):
-        return AttachmentEnvelope(
-            file_id="file-1", mime_type=mime_type, size_bytes=7, content_digest="d"
-        )
-
-    assert await read(envelope("application/pdf")) == "the pages"
-    assert [(item.file_id, item.mime_type, item.size_bytes) for item in asked] == [
-        ("file-1", "application/pdf", 7)
-    ]
-    assert await read(envelope("text/plain")) == "file-1 body"
-    assert await read(envelope("image/png")) is None

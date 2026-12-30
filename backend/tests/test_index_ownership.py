@@ -1,8 +1,10 @@
-"""C5 step 4: each owner declares its indexes; the container only calls them."""
+"""C5 step 4: each owner declares its indexes. ``tests/test_lifespan.py`` checks
+that a start asks every owner for them."""
 
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 
 
 def test_shared_index_helpers_live_in_common():
@@ -69,30 +71,7 @@ def test_store_level_index_functions_live_with_their_stores():
     assert inspect.iscoroutinefunction(ensure_room_file_indexes)
 
 
-def test_container_only_calls_the_owners():
-    import container
-
-    source = inspect.getsource(container.ensure_runtime_indexes)
+def test_the_container_creates_no_index_itself():
+    source = (Path(__file__).resolve().parents[1] / "container.py").read_text()
 
     assert "create_index(" not in source
-    assert source.count("ensure_indexes()") == 12
-    assert "ensure_room_epoch_indexes(" in source
-    assert "ensure_room_file_indexes(" in source
-    assert "ensure_step_path_indexes(" in source
-
-
-def test_the_step_path_indexes_call_their_owners():
-    import container
-
-    source = inspect.getsource(container.ensure_step_path_indexes)
-
-    assert "create_index(" not in source
-    for owner in (
-        "MongoEventLog",
-        "MongoAgentCallRepository",
-        "MongoQuestionRepository",
-        "MongoFileRepository",
-        "MongoSessionRepository",
-        "MongoStepRepository",
-    ):
-        assert f"{owner}(mongo).ensure_indexes()" in source

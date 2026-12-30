@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -54,14 +53,3 @@ async def test_room_store_reads_and_writes_through_the_room_repository():
     assert isinstance(room, Room)
     assert room.conversation_id == "r1"
     room_repository.get_by_id.assert_awaited_once_with("r1")
-
-
-def test_container_builds_conversation_stores_directly():
-    import container
-
-    source = inspect.getsource(container)
-
-    assert "runtime_store.messages" not in source
-    assert "runtime_store.tasks" not in source
-    assert "ConversationMessageStore(" in source
-    assert "ClientRequestIdStore(" in source

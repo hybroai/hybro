@@ -1,10 +1,8 @@
 """Container wiring of the diagnostics store, snapshot sources and access."""
 
 import asyncio
-import inspect
 import json
 import logging
-import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -55,19 +53,6 @@ async def test_store_starts_on_the_sink_handler(monkeypatch):
         assert sink.accept in handler._sinks
     finally:
         await sink.stop()
-
-
-def test_lifespan_stops_the_store_before_closing_mongo():
-    source = inspect.getsource(container._runtime_lifespan)
-
-    mongo_steps = [m.start() for m in re.finditer(r'\("mongo"', source)]
-    store_steps = [m.start() for m in re.finditer(r'\("diagnostics-store"', source)]
-    assert len(mongo_steps) == 2
-    assert len(store_steps) == 2
-    for store, mongo in zip(store_steps, mongo_steps, strict=True):
-        assert store < mongo
-        guard = source.rfind("if _diagnostics_sink is not None", 0, store)
-        assert guard != -1 and source.count("\n", guard, store) <= 1
 
 
 # ── Snapshot sources ──────────────────────────────────────────────────────
@@ -218,15 +203,6 @@ def test_store_section_without_a_sink(monkeypatch):
 
     assert section.ready is False
     assert section.ring_capacity == 0
-
-
-def test_lifespan_binds_and_resets_the_diagnostics_access():
-    source = inspect.getsource(container._runtime_lifespan)
-
-    assert source.count("app.state.diagnostics_access = None") == 2
-    assert "app.state.diagnostics_access = create_diagnostics_access(" in source
-    bind = source.index("app.state.diagnostics_access = create_diagnostics_access(")
-    assert bind < source.index("except BaseException:")
 
 
 def test_create_diagnostics_access_reads_the_handoff_token(tmp_path):

@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import inspect
-from pathlib import Path
 
 from tests.test_module_protocol_inventory import EXPECTED_METHODS
-
-BACKEND = Path(__file__).resolve().parents[1]
 
 
 def test_conversation_protocols_publish_the_writer_and_resolver_ports():
@@ -53,9 +50,3 @@ def test_sse_resolver_is_typed_against_the_port():
         inspect.signature(SSEClientRequestIdResolver).parameters["resolver"].annotation
     )
     assert "ClientRequestIdResolver" in str(annotation)
-
-
-def test_container_injects_the_message_store_as_the_writer():
-    source = (BACKEND / "container.py").read_text()
-
-    assert "message_writer=message_store" in source

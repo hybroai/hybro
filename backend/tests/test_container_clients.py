@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -103,35 +102,3 @@ def test_the_backend_warns_once_when_a_public_listener_needs_no_token(
 
     expected = [E.CLIENT_TOKEN_NOT_REQUIRED_ON_PUBLIC_LISTENER] if warned else []
     assert emitted == expected
-
-
-def test_the_lifespan_seeds_the_switch_before_serving_and_then_warns():
-    source = inspect.getsource(container._runtime_lifespan)
-
-    seed = source.index("await seed_token_requirement(")
-    assert source.index("app.state.client_registry = create_client_registry(") < seed
-    assert seed < source.index("warn_if_tokens_off_on_public_listener(")
-    assert "app.state.instance_settings.listen()" in source
-
-
-def test_lifespan_gives_the_gateway_no_discovery_when_it_is_switched_off():
-    source = " ".join(inspect.getsource(container._runtime_lifespan).split())
-
-    assert "_local_agent_service if local_agent_config.enabled else None" in source
-
-
-def test_lifespan_binds_resets_and_shares_the_clients():
-    source = inspect.getsource(container._runtime_lifespan)
-
-    assert "app.state.client_registry = create_client_registry(" in source
-    assert source.count("app.state.client_registry = None") == 2
-    assert "clients=app.state.client_registry" in source
-    assert source.index("app.state.client_registry = create_client_registry(") < (
-        source.index("clients=app.state.client_registry")
-    )
-
-
-def test_the_client_repository_creates_its_indexes_with_the_other_owners():
-    source = inspect.getsource(container.ensure_runtime_indexes)
-
-    assert "await MongoClientRepository(mongo).ensure_indexes()" in source

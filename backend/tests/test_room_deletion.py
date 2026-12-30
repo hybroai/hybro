@@ -264,9 +264,8 @@ async def test_chat_delete_is_thin_delegate_and_missing_binding_fails_fast():
     )
 
 
-def test_deletion_service_uses_only_narrow_ports_and_container_wires_them():
+def test_deletion_service_uses_only_narrow_ports():
     service_source = Path("conversation/deletion.py").read_text()
-    container_source = Path("container.py").read_text()
 
     assert "ConversationRuntime" not in service_source
     assert "ConversationFacade" not in service_source
@@ -285,22 +284,6 @@ def test_deletion_service_uses_only_narrow_ports_and_container_wires_them():
         "delete_for_room",
         "delete_room_state",
     }
-    assert "RoomDeletionService(" in container_source
-    assert "chat_service.bind_room_deletion(room_deletion)" in container_source
-    assert "file_storage.bind_stale_room_deletion(room_deletion)" in container_source
-    for method in (
-        "get_room_owner",
-        "cleanup_room_owned_data",
-        "delete_room",
-        "delete_room_in_deletion",
-        "begin_room_deletion",
-        "wait_for_room_writes",
-        "set_deletion_phase",
-        "delete_for_room",
-        "delete_room_state",
-    ):
-        assert f"{method}=" in container_source
-    assert "event_log=_room_event_store" in container_source
 
 
 def test_room_deletion_extraction_does_not_add_import_cycle():  # noqa: C901
