@@ -118,16 +118,14 @@ def _install_event_commit() -> None:
     appending: contextvars.ContextVar[str] = contextvars.ContextVar(
         "rig_appending_room", default=""
     )
-    append = MongoRoomEventStore._append_transactional
+    append = MongoRoomEventStore.append
     commit = AsyncIOMotorClientSession.commit_transaction
 
     @functools.wraps(append)
-    async def append_transactional(
-        store: Any, conversation_id: str, *args: Any, **kwargs: Any
-    ) -> Any:
+    async def append_event(store: Any, *, conversation_id: str, **kwargs: Any) -> Any:
         token = appending.set(conversation_id)
         try:
-            return await append(store, conversation_id, *args, **kwargs)
+            return await append(store, conversation_id=conversation_id, **kwargs)
         finally:
             appending.reset(token)
 
@@ -140,7 +138,7 @@ def _install_event_commit() -> None:
             os._exit(137)
         return await commit(session, *args, **kwargs)
 
-    MongoRoomEventStore._append_transactional = append_transactional  # type: ignore[method-assign]
+    MongoRoomEventStore.append = append_event  # type: ignore[method-assign]
     AsyncIOMotorClientSession.commit_transaction = commit_transaction  # type: ignore[method-assign]
 
 
