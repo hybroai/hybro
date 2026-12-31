@@ -3487,12 +3487,15 @@ reads the Session's own log in `events`, not these frames.
 ### Durable room event log
 
 Every emitted frame is persisted to `room_events` before broadcast, with a
-per-room monotonic `room_seq` allocated with the insert (a counter document in
-`room_event_seq` advanced in the same transaction; without a replica set,
-counter-then-insert plus idempotent `skipped` tombstones). Deterministic fallback
-retries read back before allocating; a losing retry tombstones its burned slot,
-fallback healing persists a per-room contiguous scan cursor, and `(room_id,
-room_seq)` is unique. Deltas carry `room_seq`, `room_event_id`, and optional
+per-room monotonic `room_seq`. One transaction raises the room's counter in
+`room_event_seq` and inserts the event, so a refused write leaves the counter
+unchanged and the log has no gap. For up to 120 s the transaction is rerun on a
+temporary MongoDB error, such as two writers of one room at the same time; any
+other error fails the emit. A canceled emit lets its write end first, so its event
+can be stored though it was never sent. A repeated write with the same `_id`
+returns the first event, and `(room_id, room_seq)` is unique. `skipped` rows, with
+which older releases filled unused numbers, are still read. Deltas carry
+`room_seq`, `room_event_id`, and optional
 `parent_event_id` inside `data`; `connected` and heartbeats carry the latest
 `room_seq`.
 

@@ -1,40 +1,43 @@
 """Append-only public room event log with per-room monotonic sequencing.
 
-Phase 2 of the Room Stream Snapshot plan (§5): the ``room_events`` collection
-is the source of truth for the realtime UI. The sequence is allocated
-ATOMICALLY with the insert (Mongo counter document advanced in the same
-transaction as the event write), so a ``room_seq`` exists iff its document
-exists — no permanent sequence holes are possible on the transactional path.
+The ``room_events`` collection is the source of truth for the realtime UI. One
+transaction raises the room's counter and inserts the event, so a ``room_seq``
+exists only with its event: a refused write leaves the counter unchanged and
+the log has no gap. Both writes are rerun on a temporary error, such as two
+writers of one room at the same time; any other error reaches the caller.
 
-For environments without replica-set transactions (rare development setups)
-the store falls back to counter-then-insert allocation and heals permanent
-holes with idempotent ``skipped`` tombstones once the counter has advanced
-past the gap by ``skip_grace`` allocations (§11 risk 10 fallback).
+Older releases filled a number that no event took with a ``skipped`` row.
+Nothing writes such rows now, but stored ones are still read.
 """
 
 from __future__ import annotations
 
+import asyncio
+import time
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
-from pymongo.errors import DuplicateKeyError
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from common.utils.logger import get_logger
+from common.observability import traced_create_task
 
-logger = get_logger(__name__)
-
-_GRACE_DEFAULT = 5
-_FALLBACK_INSERT_ATTEMPTS = 3
+# How long a write is rerun, as long as Motor's ``with_transaction`` does.
+_RETRY_SECONDS = 120
+# The longest a canceled ``append`` waits for its write; the write itself goes on.
+_CANCEL_SECONDS = 5
+# After an unknown commit result the event may be stored. Its id does not change,
+# so the rerun then finds it as a duplicate and stores nothing.
+_RETRIED = ("TransientTransactionError", "UnknownTransactionCommitResult")
 
 
 @dataclass(frozen=True, slots=True)
 class RoomEventAppend:
     room_seq: int
     room_event_id: str
-    persisted: bool = True
 
 
 class RoomEventStore(Protocol):
@@ -75,23 +78,24 @@ class MongoRoomEventStore:
         mongo: Any,
         events_collection: str = "room_events",
         seq_collection: str = "room_event_seq",
-        skip_grace: int = _GRACE_DEFAULT,
     ) -> None:
         self._events = mongo.collection(events_collection)
         self._seq = mongo.collection(seq_collection)
         self._mongo = mongo
-        self._skip_grace = skip_grace
 
     async def ensure_indexes(self) -> None:
         # Establish the unique room sequence index before accepting writes.
-        # Existing ambiguous rows make startup fail instead of allowing a
-        # tombstone and delayed original to coexist at one room sequence.
+        # Existing ambiguous rows make startup fail instead of allowing two
+        # events at one room sequence.
         await self._events.create_index(
             [("room_id", 1), ("room_seq", 1)],
             name="room_id_seq_unique",
             unique=True,
         )
         await self._events.create_index([("room_id", 1), ("ts", 1)], name="room_id_ts")
+        # MongoDB before 4.4 cannot create the counter's collection inside the
+        # first append's transaction. Asking for its ``_id`` index creates it.
+        await self._seq.create_index([("_id", 1)], name="_id_")
 
     async def delete_room(self, conversation_id: str) -> int:
         """Delete a deleted room's events, then its sequence counter.
@@ -131,171 +135,53 @@ class MongoRoomEventStore:
             persist_state=persist_state,
             ts=ts,
         )
+
+        # A cancel must not reach the write: the driver's thread would still send
+        # the command it holds, by then outside the transaction, and so store the
+        # number without its event. The write ends first; then the cancel stands.
+        write = traced_create_task(self._write(conversation_id, doc))
         try:
-            return await self._append_transactional(conversation_id, doc)
+            room_seq = await asyncio.shield(write)
+        except asyncio.CancelledError:
+            await asyncio.wait({write}, timeout=_CANCEL_SECONDS)
+            raise
         except DuplicateKeyError:
-            return await self._read_back(conversation_id, _id)
-        except _TransactionUnavailable:
-            return await self._append_fallback(conversation_id, doc)
-
-    async def _append_transactional(
-        self, conversation_id: str, doc: dict[str, Any]
-    ) -> RoomEventAppend:
-        session_factory = getattr(self._mongo, "start_session", None)
-        if not callable(session_factory):
-            raise _TransactionUnavailable()
-        from pymongo.errors import (
-            ConfigurationError,
-            OperationFailure,
-        )
-
-        async with session_factory() as session:
-            try:
-                async with session.start_transaction():
-                    counter = await self._seq.raw_collection.find_one_and_update(
-                        {"_id": conversation_id},
-                        {"$inc": {"seq": 1}},
-                        upsert=True,
-                        return_document=True,
-                        session=session,
-                    )
-                    room_seq = int(counter["seq"])
-                    doc["room_seq"] = room_seq
-                    await self._events.raw_collection.insert_one(doc, session=session)
-            except DuplicateKeyError:
+            # A repeated write returns the event the first one stored.
+            existing = await self._events.find_one(
+                {"_id": _id, "room_id": conversation_id}
+            )
+            if existing is None:
                 raise
-            except (OperationFailure, ConfigurationError) as exc:
-                raise _TransactionUnavailable() from exc
-        return RoomEventAppend(room_seq=room_seq, room_event_id=str(doc["_id"]))
+            room_seq = int(existing["room_seq"])
+        return RoomEventAppend(room_seq=room_seq, room_event_id=str(_id))
 
-    async def _append_fallback(
-        self, conversation_id: str, doc: dict[str, Any]
-    ) -> RoomEventAppend:
-        """Counter-then-insert allocation for non-transactional deployments.
+    async def _write(self, conversation_id: str, doc: dict[str, Any]) -> int:
+        """Take the room's next number and insert the event, or do neither.
 
-        Deterministic retries are read before allocation. A concurrent retry
-        can still lose after allocating; that exact burned slot is immediately
-        filled with a skipped tombstone so a quiescent room never retains a
-        permanent tail hole.
+        Not Motor's ``with_transaction``: it does not rerun a failed commit.
         """
-
-        from pymongo.errors import DuplicateKeyError
-
-        existing = await self._events.find_one(
-            {"_id": str(doc["_id"]), "room_id": conversation_id}
-        )
-        if existing is not None:
-            return RoomEventAppend(
-                room_seq=int(existing.get("room_seq") or 0),
-                room_event_id=str(doc["_id"]),
-            )
-
-        for _attempt in range(_FALLBACK_INSERT_ATTEMPTS):
-            counter = await self._seq.raw_collection.find_one_and_update(
-                {"_id": conversation_id},
-                {"$inc": {"seq": 1}},
-                upsert=True,
-                return_document=True,
-            )
-            room_seq = int(counter["seq"])
-            doc["room_seq"] = room_seq
-            try:
-                await self._events.raw_collection.insert_one(doc)
-            except DuplicateKeyError:
-                existing = await self._events.find_one(
-                    {"_id": str(doc["_id"]), "room_id": conversation_id}
-                )
-                if existing is not None:
-                    await self._fill_skipped(conversation_id, room_seq)
-                    return RoomEventAppend(
-                        room_seq=int(existing.get("room_seq") or 0),
-                        room_event_id=str(doc["_id"]),
-                    )
-                # A delayed writer can find its allocated sequence occupied by
-                # a healer tombstone. Its logical id is still absent, so reuse
-                # the same idempotency key at a fresh allocation rather than
-                # reporting a false persisted=false/seq=0 result.
-                continue
-            await self._heal_skipped(conversation_id, room_seq)
-            return RoomEventAppend(room_seq=room_seq, room_event_id=str(doc["_id"]))
-        raise DuplicateKeyError(
-            "room event fallback allocation repeatedly collided before persistence"
-        )
-
-    async def _fill_skipped(self, conversation_id: str, room_seq: int) -> None:
-        """Insert the skipped tombstone at ``room_seq``, unless the seq already
-        holds a record or a tombstone."""
-        try:
-            await self._events.raw_collection.insert_one(
-                _skipped_doc(conversation_id, room_seq)
-            )
-        except DuplicateKeyError:
-            return
-
-    async def _read_back(self, conversation_id: str, _id: str) -> RoomEventAppend:
-        existing = await self._events.find_one({"_id": _id, "room_id": conversation_id})
-        if existing is None:
-            # Extremely unlikely: the deterministic key collided but the doc is
-            # gone. Treat as a failed append with no sequence.
-            return RoomEventAppend(room_seq=0, room_event_id=str(_id), persisted=False)
-        return RoomEventAppend(
-            room_seq=int(existing.get("room_seq") or 0),
-            room_event_id=str(_id),
-        )
-
-    async def _heal_skipped(self, conversation_id: str, allocated_seq: int) -> None:
-        if self._skip_grace <= 0:
-            return
-        heal_through = allocated_seq - self._skip_grace
-        if heal_through <= 0:
-            return
-        counter = await self._seq.find_one({"_id": conversation_id})
-        healed_through = int((counter or {}).get("healed_through") or 0)
-        if heal_through <= healed_through:
-            return
-        scan_from = healed_through + 1
-        try:
-            existing_seqs = {
-                int(doc.get("room_seq") or 0)
-                for doc in await self._events.find(
-                    {
-                        "room_id": conversation_id,
-                        "room_seq": {"$gte": scan_from, "$lte": heal_through},
-                    },
-                    projection={"room_seq": 1},
-                    limit=heal_through - healed_through,
-                )
-            }
-        except Exception:
-            return
-        for missing in range(scan_from, heal_through + 1):
-            if missing in existing_seqs:
-                continue
-            tombstone = {
-                "_id": f"skip:{conversation_id}:{missing}",
-                "room_id": conversation_id,
-                "room_seq": missing,
-                "kind": "skipped",
-                "event_id": None,
-                "parent_event_id": None,
-                "run_id": None,
-                "ts": None,
-                "payload_public": {},
-                "persist_state": "settled",
-            }
-            try:
-                await self._events.raw_collection.insert_one(tombstone)
-            except DuplicateKeyError:
-                continue
-        # ``$max`` makes concurrent fallback healers monotonic and persists the
-        # contiguous scan cursor, bounding each allocation to newly confirmed
-        # sequence positions rather than rescanning the full room prefix.
-        await self._seq.raw_collection.find_one_and_update(
-            {"_id": conversation_id},
-            {"$max": {"healed_through": heal_through}},
-            upsert=True,
-            return_document=True,
-        )
+        deadline = time.monotonic() + _RETRY_SECONDS
+        async with self._mongo.start_session() as session:
+            while True:
+                try:
+                    async with session.start_transaction():
+                        counter = await self._seq.raw_collection.find_one_and_update(
+                            {"_id": conversation_id},
+                            {"$inc": {"seq": 1}},
+                            upsert=True,
+                            return_document=ReturnDocument.AFTER,
+                            session=session,
+                        )
+                        room_seq = int(counter["seq"])
+                        await self._events.raw_collection.insert_one(
+                            {**doc, "room_seq": room_seq}, session=session
+                        )
+                    return room_seq
+                except PyMongoError as exc:
+                    if time.monotonic() > deadline or not any(
+                        exc.has_error_label(label) for label in _RETRIED
+                    ):
+                        raise
 
     async def has_status(
         self, conversation_id: str, message_id: str, statuses: Iterable[str]
@@ -351,22 +237,6 @@ class MongoRoomEventStore:
         return records
 
 
-def _skipped_doc(conversation_id: str, room_seq: int) -> dict[str, Any]:
-    """The tombstone that fills a seq no record will hold."""
-    return {
-        "_id": f"skip:{conversation_id}:{room_seq}",
-        "room_id": conversation_id,
-        "room_seq": room_seq,
-        "kind": "skipped",
-        "event_id": None,
-        "parent_event_id": None,
-        "run_id": None,
-        "ts": None,
-        "payload_public": {},
-        "persist_state": "settled",
-    }
-
-
 def _room_event_doc(
     *,
     _id: str,
@@ -390,10 +260,6 @@ def _room_event_doc(
         "payload_public": payload_public,
         "persist_state": persist_state,
     }
-
-
-class _TransactionUnavailable(Exception):
-    pass
 
 
 __all__ = [
