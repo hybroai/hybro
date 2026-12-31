@@ -1062,18 +1062,60 @@ describe('snapshot hydration of a settled Turn that still shows a question', () 
     expect(composerMode()).toBe('normal')
   })
 
-  it('a card shown live before the reconnect hydrates closed', () => {
+  it.each(['canceled', 'failed'] as const)('a card shown live before a snapshot of the %s Turn hydrates closed', (state) => {
     const index = new Map<string, string>()
     expect(applySnapshotToStores('room-1', awaitingSnapshot(), index)).toBe(true)
     expect(useMessageStore.getState().entities[cardId()]).toMatchObject({ hitlResolved: false })
 
-    expect(applySnapshotToStores('room-1', stoppedSnapshot('canceled'), index)).toBe(true)
+    expect(applySnapshotToStores('room-1', stoppedSnapshot(state), index)).toBe(true)
 
     expect(useMessageStore.getState().entities[cardId()]).toMatchObject({
       hitlRequestId: 'q1', hitlResolved: true,
     })
     expect(index.size).toBe(0)
     expect(composerMode()).toBe('normal')
+  })
+
+  it('a failed Turn whose card of two questions was only partly logged loads', () => {
+    // Recovery gave up on the row of the second question.
+    const snapshot = stoppedSnapshot('failed')
+    snapshot.turns[0].hitl_interactions[0].requests = [turnQuestion(0, 2)]
+    snapshot.hitl.requests = [roomRequest(0, 2, 5)]
+
+    expect(applySnapshotToStores('room-1', snapshot, new Map())).toBe(true)
+
+    expect(useMessageStore.getState().entities[cardId(0, 2)]).toMatchObject({
+      hitlRequestId: 'q1', hitlResolved: true,
+    })
+    expect(composerMode()).toBe('normal')
+  })
+
+  // The counts of the logged questions of one card, in order.
+  it.each([
+    ['active, one question of two', 'awaiting', [2], false],
+    ['active, both questions', 'awaiting', [2, 2], true],
+    ['not active yet, one question of two', 'active', [2], true],
+    ['given up, one question of two', 'failed', [2], true],
+    ['given up, more questions than the count', 'failed', [1, 1], false],
+    ['given up, two different counts', 'failed', [2, 3], false],
+  ] as const)('checks the question count of a card: %s', (_name, kind, counts, loads) => {
+    const snapshot = kind === 'failed' ? stoppedSnapshot('failed') : awaitingSnapshot()
+    const turn = snapshot.turns[0]
+    const built = {
+      ...snapshot,
+      turns: [{
+        ...turn,
+        ...(kind === 'active' ? { state: 'active', active_interaction_id: null } : {}),
+        hitl_interactions: [{
+          ...turn.hitl_interactions[0],
+          request_ids: counts.map((_count, index) => `q${index + 1}`),
+          requests: counts.map((count, index) => turnQuestion(index, count)),
+        }],
+      }],
+      hitl: { requests: counts.map((count, index) => roomRequest(index, count, 5 + index)), resolved: [] },
+    } as unknown as SnapshotData
+
+    expect(applySnapshotToStores('room-1', built, new Map())).toBe(loads)
   })
 
   it('a Turn whose card of two questions is only partly closed loads', () => {

@@ -482,8 +482,8 @@ and a late `hitl_request` that adds the missing question of a questionnaire
 the Turn holds open is still taken, with the backend's exact rule, so a Run
 that settles between two of a questionnaire's rows does not leave it
 incomplete. (A close for a question whose request row was not yet appended
-is still a violation.) A
-`run_settled` that contradicts the settled status is still a violation. A
+is still a violation.) The first end wins: a later `run_settled` with
+another status is ignored too. A
 question event the Turn ignores does not reach the message-store handler, so
 it neither opens nor changes a card. Presentation state is
 stored separately in `turn-presentation-store`, so snapshot replacement does
@@ -538,7 +538,13 @@ question: a Stop or a recovery cancel of a Run parked on a published Agent
 question writes no response for it, so a `canceled` or `failed` settlement
 with no other open child clears the Turn's active question, as the backend
 fold does. A `completed` settlement with an active question is still a
-violation. A card ends with the first of its questions that ends `canceled`,
+violation. A Turn whose recovery gave up gets no `run_settled`, only a `failed`
+`processing_status`: when that status arrives for the exact root of a Turn that
+is still open, the fold ends the Turn as `failed` and closes what it left open,
+with the backend fold's rule, and the dispatcher releases the send guard as
+after `run_settled`. The status of a Turn that has ended, and any other status
+of a canonical Turn, changes nothing. A snapshot loads a card with only some of
+its questions logged, unless it is the active card. A card ends with the first of its questions that ends `canceled`,
 `expired` or `error`, and the Turn is `active` again. A request for a card
 that has ended or resumed and any response after a question's first final status
 are ignored, and a `run_waiting_input` for a second question takes the place of
@@ -613,8 +619,8 @@ snapshot, or database hydration. For old records only, the exact opaque-call
 Tool activity label is the final safe fallback. Live and snapshot guards require
 `run_id + opaque_public_call_id` and
 the exact derived `orchestrator:{run_id}:{opaque_public_call_id}` message
-identity. A `processing_status` frame is excluded from canonical lifecycle state only when it matches an exact
-canonical User/client root; canonical capability elsewhere in the same room does
+identity. A `processing_status` frame that matches an exact canonical User/client root
+reaches canonical lifecycle state only as the `failed` end of an open Turn; canonical capability elsewhere in the same room does
 not suppress unrelated message-store activity. Malformed duplicate status owners
 trigger snapshot recovery. Before `run_started`, the latest User message renders
 the pending header while the room is processing and no Agent reply is available.
@@ -683,7 +689,7 @@ snapshot request. Recovery failure does not turn an accepted cancellation into a
 request failure, and no second Stop request is sent. A rejected HITL cancellation
 clears `cancelling` after any conflict reconciliation. The HTTP response
 cannot otherwise clear that state. Durable terminal
-`run_settled` or an accepted exact-root terminal snapshot (canonical turns), or terminal `processing_status` (turns without a canonical
+`run_settled`, the `failed` `processing_status` of a turn whose recovery gave up, or an accepted exact-root terminal snapshot (canonical turns), or terminal `processing_status` (turns without a canonical
 root), owns cleanup. After
 refresh, the existing room `active_runs` response restores `canceling` and
 hydrates both message and client-request correlation from the triggering user
@@ -701,7 +707,7 @@ Live buffer text is derived via `extractStreamTextFromArtifacts`, which concaten
 - **I2** — Live buffer key is always `message_id`. `client_request_id` is correlation/cleanup metadata, never a buffer key or display merge dimension.
 - **I3** — Live text equals persisted text. `extractStreamTextFromArtifacts` over the live artifact list equals the text of the persisted artifact list at terminal.
 - **I4** — Detail pane content for terminal entities comes from `message-store`, never from the live buffer (strict terminal guard in `selectAgentResponseDetail`).
-- **I5** — A final `agent_response` clears that message's buffer only. For turns without a canonical root, turn-level clear is owned by terminal `processing_status`; canonical Turns do not use that frame for lifecycle or content.
+- **I5** — A final `agent_response` clears that message's buffer only. For turns without a canonical root, turn-level clear is owned by terminal `processing_status`; canonical Turns use that frame only when a `failed` one ends an open Turn.
 - **I6** — The live merge is `mergeStreamArtifacts` (disjoint-segment push, prefix-relation replace).
 - **I7** — Streaming UI (badge, cursor, Streamdown caret) is driven only by an incomplete live buffer while the agent view-model status is `working`. Terminal agent status always wins over a stale buffer.
 
@@ -749,10 +755,9 @@ src/hooks/room/sse-handlers/
 
 `createSSEDispatcher` first offers ordered deltas to the canonical fold. Known
 canonical `run_event` payloads are closed runtime-validated unions; unknown subtypes are tolerated
-and only clear the matching pending send acknowledgement. Canonical `processing_status` frames are ignored only
-after their allowlisted status, exact nonempty User/client roots,
-`details: null`, and absence of Agent/free-text fields validate; malformed
-adapters request snapshot recovery.
+and only clear the matching pending send acknowledgement. A `processing_status` frame with the
+exact User and client root of a canonical Turn goes only to the Turn fold, where
+`failed` ends a Turn that is still open and every other status changes nothing.
 Matching final responses enter the Turn projection by exact durable identity
 before their normalized message entities are updated.
 

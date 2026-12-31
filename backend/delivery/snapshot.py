@@ -29,6 +29,7 @@ from common.dto.turn_lifecycle import CANONICAL_RUN_EVENT_KINDS
 from common.observability import events as E
 from common.observability import log_id
 from common.utils.logger import get_logger
+from common.utils.time import ensure_utc
 from delivery.room_events import RoomEventStore
 
 logger = get_logger(__name__)
@@ -197,6 +198,8 @@ class RoomEventFold:
         status = data.get("status")
         if status in _TERMINAL_PROCESSING_STATUSES:
             message["status"] = status
+        if status == "failed":
+            self._end_open_turn(data, record)
         details = data.get("details")
         if isinstance(details, dict):
             log_message = _first_present(
@@ -222,6 +225,50 @@ class RoomEventFold:
                     entry["turn_phase"] = turn_phase
                 message["status_logs"].append(entry)
         self._carry_correlation(message, data)
+
+    def _end_open_turn(self, data: dict[str, Any], record: dict[str, Any]) -> None:
+        """End the message's Turn as failed if it is still open.
+
+        A Turn that settles logs ``run_settled`` before its status, so only one
+        whose recovery gave up is open here. Whatever it left open ends with it;
+        the frontend fold does the same.
+        """
+
+        turn = next(
+            (
+                item
+                for item in self.turns.values()
+                if item["user_message_id"] == data.get("message_id")
+                and item["client_request_id"] == data.get("client_request_id")
+                and item["state"] not in _SETTLED_TURN_STATES
+            ),
+            None,
+        )
+        if turn is None:
+            return
+        for internal in turn["internal_turns"]:
+            if internal["status"] == "active":
+                internal["status"] = "aborted"
+        for item in turn["activity"]:
+            if item["kind"] == "tool" and item["status"] in {"running", "suspended"}:
+                item.update(status="canceled", result="", is_error=False, duration_ms=0)
+        if not turn["final_committed"]:
+            turn["final_answer"] = None
+        started_at = datetime.fromisoformat(turn["started_at"])
+        try:
+            logged_at = ensure_utc(datetime.fromisoformat(str(record.get("ts"))))
+        except ValueError:
+            logged_at = started_at
+        settled_at = max(started_at, logged_at)
+        turn.update(
+            state="failed",
+            settled_at=settled_at.isoformat(),
+            duration_ms=int((settled_at - started_at).total_seconds() * 1000),
+            terminal_code="internal_error",
+            terminal_summary="The run could not be completed.",
+            current_assistant=None,
+            active_interaction_id=None,
+        )
 
     def _agent_response_partial(
         self, data: dict[str, Any], record: dict[str, Any]
@@ -575,10 +622,8 @@ class RoomEventFold:
         if correlation_id != turn.get("client_request_id"):
             return False
         if turn.get("state") in _SETTLED_TURN_STATES:
-            # Settlement is absorbing: a late event of the same Turn is
-            # skipped, and a settlement that contradicts it is rejected.
-            if sub_type == "run_settled" and payload.get("status") != turn["state"]:
-                return False
+            # The first end wins: a late event of the same Turn is skipped, a
+            # settlement with another status too.
             return _skip_late_event(record, run_id, sub_type, "turn_settled")
         final_answer = turn.get("final_answer")
         if isinstance(final_answer, dict):

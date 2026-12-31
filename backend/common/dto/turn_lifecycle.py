@@ -5,12 +5,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+from common.utils.time import ensure_utc
 
 PublicId = Annotated[str, Field(min_length=1, max_length=256)]
 PublicText = Annotated[str, Field(max_length=32_000)]
 PublicSummary = Annotated[str, Field(max_length=1_000)]
-PublicTimestamp = datetime
+# The page reads a time without a timezone as local time.
+PublicTimestamp = Annotated[datetime, AfterValidator(ensure_utc)]
 
 
 class CanonicalEventPayloadDTO(BaseModel):

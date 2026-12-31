@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -222,15 +222,17 @@ def test_a_repeated_settlement_with_the_same_status_is_skipped():
     assert fold.state(room_seq=3)["turns"][0]["state"] == "canceled"
 
 
-# -- Still rejected -----------------------------------------------------------
-
-
-def test_a_settlement_that_contradicts_the_settled_status_is_rejected():
+def test_a_settlement_with_another_status_is_skipped():
+    # The first end wins, and a second one does not break the Room's snapshots.
     fold = RoomEventFold()
     for record in (_started(1, 1), _settled(2, 1)):
         assert fold.apply(record) is True
 
-    assert fold.apply(_settled(3, 1, status="failed")) is False
+    assert fold.apply(_settled(3, 1, status="failed")) is True
+    assert fold.state(room_seq=3)["turns"][0]["state"] == "canceled"
+
+
+# -- Still rejected -----------------------------------------------------------
 
 
 def test_a_late_event_with_another_correlation_is_rejected():
@@ -553,7 +555,7 @@ def _model_decision(seq: int, decision: str) -> dict:
 
 
 def _question_request(
-    seq: int, *, question: int = 1, request_id: str | None = None
+    seq: int, *, question: int = 1, request_id: str | None = None, count: int = 1
 ) -> dict:
     from common.dto.delivery import HITLRequestEvent
     from delivery.translator import to_sse_frame
@@ -569,7 +571,7 @@ def _question_request(
             prompt_type="text",
             agent_label="Travel Agent",
             interaction_id=f"interaction-{question}",
-            question_count=1,
+            question_count=count,
             question_index=0,
             related_user_message_id="user-1",
             client_request_id="client-1",
@@ -1078,3 +1080,217 @@ def test_a_question_logged_after_its_own_ending_reads_as_ended():
     assert {key: question[key] for key in ended} == ended
     assert question["interaction_version"] == 3
     assert "status" not in other
+
+
+# -- A Turn whose recovery gave up --------------------------------------------
+#
+# The end at the recovery cap writes a ``failed`` processing status and no
+# ``run_settled``, whatever is still open in the log. The page's fold holds
+# the same cases ("a Turn whose recovery gave up").
+
+GAVE_UP_AT = NOW + timedelta(minutes=12)
+
+
+def _status(seq: int, status: str = "failed", **changes: str) -> dict:
+    from common.dto.delivery import ProcessingStatusEvent
+    from delivery.translator import to_sse_frame
+
+    frame = to_sse_frame(
+        ProcessingStatusEvent(
+            conversation_id="room-1",
+            message_id=changes.get("message_id", "user-1"),
+            status=status,
+            client_request_id=changes.get("client_request_id", "client-1"),
+        ),
+        timestamp=GAVE_UP_AT,
+        room_seq=seq,
+    )
+    return _wrapped(seq, frame)
+
+
+def _unfinished_message() -> list[dict]:
+    update = {
+        "internal_turn_id": "turn-1",
+        "message_id": "assistant-1",
+        "assistant_message_event": {
+            "type": "text_delta",
+            "content_index": 0,
+            "delta_index": 0,
+            "start_offset": 0,
+            "end_offset": 4,
+            "delta": "Half",
+        },
+    }
+    return [
+        _run_started(1),
+        _turn(2),
+        _message_start(3, "assistant-1"),
+        _row(4, "message_update", update),
+    ]
+
+
+def _unstored_answer() -> list[dict]:
+    return [
+        _run_started(1),
+        _turn(2),
+        _message_start(3, "assistant-1"),
+        _message_end(4, "assistant-1", "Done", final=True),
+    ]
+
+
+GAVE_UP_LOGS = [
+    pytest.param(lambda: [_run_started(1)], id="only_started"),
+    pytest.param(lambda: _shown_question_log()[:3], id="running_step"),
+    pytest.param(lambda: _shown_question_log()[:4], id="suspended_step"),
+    pytest.param(lambda: _shown_question_log()[:6], id="shown_question"),
+    pytest.param(
+        lambda: [*_shown_question_log()[:4], _question_request(5, count=2)],
+        id="one_question_of_two",
+    ),
+    pytest.param(_unfinished_message, id="unfinished_message"),
+    pytest.param(_unstored_answer, id="unstored_answer"),
+]
+
+
+@pytest.mark.parametrize("log", GAVE_UP_LOGS)
+def test_the_failed_status_ends_a_turn_that_is_still_open(log):
+    rows = log()
+    turn = _the_turn(_folded([*rows, _status(len(rows) + 1)]))
+
+    assert turn["state"] == "failed"
+    assert turn["settled_at"] == GAVE_UP_AT.isoformat()
+    assert turn["duration_ms"] == 12 * 60 * 1000
+    assert turn["terminal_code"] == "internal_error"
+    assert turn["terminal_summary"] == "The run could not be completed."
+    # Nothing is left open: the page refuses a settled Turn with an open child.
+    assert turn["active_interaction_id"] is None
+    assert turn["current_assistant"] is None
+    assert turn["final_answer"] is None
+    assert [item["status"] for item in turn["internal_turns"]] == ["aborted"] * (
+        len(rows) > 1
+    )
+    for item in turn["activity"]:
+        assert (item["status"], item["result"], item["is_error"]) == (
+            "canceled",
+            "",
+            False,
+        )
+        assert item["duration_ms"] == 0
+
+
+@pytest.mark.parametrize(
+    "ts",
+    [
+        pytest.param((NOW - timedelta(minutes=1)).isoformat(), id="before_the_start"),
+        pytest.param(None, id="none"),
+        pytest.param("", id="empty"),
+        pytest.param("not a time", id="unreadable"),
+    ],
+)
+def test_a_failed_status_without_a_usable_time_ends_the_turn_at_its_start(ts):
+    turn = _the_turn(_folded([_run_started(1), {**_status(2), "ts": ts}]))
+
+    assert (turn["state"], turn["duration_ms"]) == ("failed", 0)
+    assert turn["settled_at"] == NOW.isoformat()
+
+
+def test_the_failed_status_ends_a_turn_whose_start_has_no_timezone():
+    # The page reads a time without a timezone as local time, so the snapshot
+    # gives the start its timezone too.
+    start = _run_started(1)
+    start["payload_public"]["payload"]["started_at"] = NOW.replace(
+        tzinfo=None
+    ).isoformat()
+
+    turn = _the_turn(_folded([start, _status(2)]))
+
+    assert datetime.fromisoformat(turn["started_at"]) == NOW
+    assert turn["settled_at"] == GAVE_UP_AT.isoformat()
+    assert turn["duration_ms"] == 12 * 60 * 1000
+
+
+def test_a_card_of_two_questions_is_active_only_once_both_are_logged():
+    # The page refuses an active card with a question missing, and loads one
+    # that is not active yet.
+    rows = [*_shown_question_log()[:4], _question_request(5, count=2)]
+    fold = _folded(rows)
+
+    assert _the_turn(fold)["active_interaction_id"] is None
+    assert fold.apply(_run_waiting_input(6)) is False
+
+
+def test_the_failed_status_keeps_a_stored_answer():
+    rows = [*_unstored_answer(), _final_agent_response(5, "assistant-1", "Done")]
+
+    turn = _the_turn(_folded([*rows, _status(6)]))
+
+    assert turn["state"] == "failed"
+    assert turn["final_answer"]["text"] == "Done"
+
+
+def test_the_failed_status_keeps_what_already_ended():
+    rows = [
+        *_shown_question_prefix()[:5],
+        _tool_execution_end(6, "completed"),
+        _turn_end(7, "completed", message="assistant-1"),
+        _turn(8, "turn-2"),
+    ]
+
+    turn = _the_turn(_folded([*rows, _status(9)]))
+
+    assert [item["status"] for item in turn["internal_turns"]] == [
+        "completed",
+        "aborted",
+    ]
+    message, step = turn["activity"]
+    assert (message["status"], message["text"]) == ("completed", "Asking the agent.")
+    assert (step["status"], step["result"]) == ("completed", "Sunny")
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "canceled"])
+def test_a_status_after_run_settled_changes_nothing(status):
+    rows = [*_shown_question_log(), _run_settled(9, "canceled")]
+    before = copy.deepcopy(_the_turn(_folded(rows)))
+
+    assert _the_turn(_folded([*rows, _status(10, status)])) == before
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(lambda: _status(4, "processing"), id="processing"),
+        pytest.param(lambda: _status(4, "awaiting_input"), id="awaiting_input"),
+        pytest.param(lambda: _status(4, message_id="user-2"), id="other_message"),
+        pytest.param(
+            lambda: _status(4, client_request_id="client-2"), id="other_request"
+        ),
+    ],
+)
+def test_another_status_leaves_the_turn_open(record):
+    turn = _the_turn(_folded([*_shown_question_log()[:3], record()]))
+
+    assert turn["state"] == "active"
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "canceled"])
+def test_events_after_the_failed_status_are_skipped(status):
+    # The store refused the end after the status was logged, and the next
+    # process recovered the Turn: its frames follow the status.
+    rows = [*_shown_question_log()[:6], _status(7)]
+    before = copy.deepcopy(_the_turn(_folded(rows)))
+    late = [
+        _tool_execution_end(8),
+        _turn_end(9, "aborted"),
+        _run_settled(10, status, final_message="assistant-1"),
+        _status(11, status),
+    ]
+
+    assert _the_turn(_folded([*rows, *late])) == before
+
+
+def test_a_turn_after_one_whose_recovery_gave_up_is_built():
+    rows = [*_shown_question_log()[:3], _status(4)]
+    fold = _folded([*rows, _started(5, 2), _turn_start(6, 2)])
+
+    first, second = fold.state(room_seq=6)["turns"]
+    assert (first["state"], second["state"]) == ("failed", "active")

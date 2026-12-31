@@ -904,6 +904,9 @@ async def test_the_cap_ends_a_turn_frameless_only_after_ten_minutes(caplog):
     (record,) = events(caplog, "chat_turn_ended_frameless")
     assert record.cause == "cap"
     assert "processing_status:failed" in await wired.kinds()
+    # The room log still holds the open call, and the page can send again.
+    assert "run_settled" not in await wired.kinds()
+    assert await wired.folded() == "failed"
     assert core.cancels  # its open Step, best effort
     # The room accepts its next send.
     from tests._chat_orchestrator_helpers import make_turn
@@ -916,6 +919,28 @@ async def test_the_cap_ends_a_turn_frameless_only_after_ten_minutes(caplog):
             status="accepted",
         )
     )
+
+
+async def test_a_turn_ends_at_the_cap_when_the_room_log_takes_no_write():
+    wired, _ = await crashed_waiting()
+    clock = Clock()
+    orchestrator = orchestrator_for(wired, clock)
+    before = await wired.kinds()
+
+    async def down(**kwargs):
+        raise RuntimeError("room store down")
+
+    wired.room_events.append = down  # type: ignore[method-assign]
+    for _ in range(6):
+        await orchestrator.recoveries.pass_once()
+        await settle(orchestrator)
+    clock.now += timedelta(minutes=10)
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "interrupted")
+    assert await wired.kinds() == before
 
 
 async def test_the_done_callback_recovers_a_task_that_raised(monkeypatch, caplog):
