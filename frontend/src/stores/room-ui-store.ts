@@ -46,6 +46,8 @@ interface PendingRoomData {
   agentScope?: AgentScopeInput
   clientRequestId?: string
   attachments?: PendingAttachment[]
+  /** A send of this message has failed. */
+  sendFailed?: boolean
 }
 
 export interface RoomFlags {
