@@ -217,6 +217,13 @@ def test_configured_mongodb_skips_the_embedded_server():
     assert "mongod" not in build(loopback(), embedded_mongo=False)
 
 
+def test_mongod_drops_the_transaction_of_a_killed_backend_soon():
+    command = entry.mongod_command()
+    parameter = command[command.index("--setParameter") + 1]
+    limit = entry.TRANSACTION_LIFETIME_SECONDS
+    assert parameter == f"transactionLifetimeLimitSeconds={limit}"
+
+
 def test_manifest_processes_carry_each_agent_directory():
     processes = entry.manifest_processes(REPO_MANIFEST)
     assert processes[0] == entry.BundledProcess("echo_agent", "echo_agent", 7004)
