@@ -2144,7 +2144,7 @@ and `runtime_config.py` is shared.
 
 | Process | Bind address |
 |---|---|
-| mongod (replica set `rs0`, `--wiredTigerCacheSizeGB 0.25`) | `127.0.0.1:27017` |
+| mongod (replica set `rs0`, `--wiredTigerCacheSizeGB 0.25`, `transactionLifetimeLimitSeconds=5`) | `127.0.0.1:27017` |
 | backend (uvicorn, one worker) | `127.0.0.1:8000` |
 | MCP server (`server.py --image`) | `127.0.0.1:8001` |
 | frontend (`node server.js`) | `127.0.0.1:3000` |
@@ -2219,6 +2219,14 @@ share a URL key), sets `bundled_agents_manifest` to `/app/bundled_agents.yaml`,
 entrypoint. Service hosts stay off, so bundled agent URLs are
 `http://127.0.0.1:<port>`. A `mongodb_url` in `config.json` or `auth.json` wins
 and skips the embedded `mongod`.
+
+A backend killed inside a transaction leaves it open, with its lock on the counter
+of the Session's or room's log, and the next write there waits until MongoDB ends it:
+5 to 7.5 seconds with the embedded `mongod`'s `transactionLifetimeLimitSeconds`, 60 to
+90 with MongoDB's default. A MongoDB of your own keeps its own value. MongoDB ends a
+live transaction at the limit too, and that attempt writes nothing: the close of a
+Session with about 1,000 or more open Steps can pass it, and when no rerun fits (for up
+to two minutes) it answers 503.
 
 Caddy routes one port by path: `{api_prefix}` and `{api_prefix}/*` and
 `/health` to the backend, `/mcp` and `/mcp/*` to MCP on every listener, and

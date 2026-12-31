@@ -423,7 +423,7 @@ async def test_queued_calls_are_sent_after_the_restart_within_the_limit(rig):
 
 
 # The longest a room may wait for a transaction the killed app left open.
-# The rig limits a transaction's life to a few seconds (``Rig.start``); with
+# The rig limits a transaction's life as the image does (``Rig.start``); with
 # MongoDB's default of 60 s the room waits 60 to 90 s.
 ORPHAN_TRANSACTION_SECONDS = 30
 

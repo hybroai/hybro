@@ -55,6 +55,12 @@ MONGO_HOST = "127.0.0.1:27017"
 REPLICA_SET = "rs0"
 # A constant, not a user setting: config.json stays readable by 0.3 (rollback).
 WIRED_TIGER_CACHE_GB = "0.25"
+# MongoDB keeps the open transaction of a killed backend, and its locks, for this
+# long, plus up to half as long until it looks (its default is 60), and the next
+# write to that Session or room waits for it. MongoDB also ends a live transaction
+# at the limit. The backend's longest is the close of a Session, which ends every
+# open Step: on one CPU about 1 s for 300 open Steps and 4 s for 1,000.
+TRANSACTION_LIFETIME_SECONDS = 5
 MONGO_READY_SECONDS = 60.0
 PROBE_TIMEOUT_MS = 1000
 # Stop budget, in seconds. Caddy closes proxied streams first, so they end
@@ -411,6 +417,8 @@ def mongod_command() -> list[str]:
         REPLICA_SET,
         "--wiredTigerCacheSizeGB",
         WIRED_TIGER_CACHE_GB,
+        "--setParameter",
+        f"transactionLifetimeLimitSeconds={TRANSACTION_LIFETIME_SECONDS}",
     ]
 
 
