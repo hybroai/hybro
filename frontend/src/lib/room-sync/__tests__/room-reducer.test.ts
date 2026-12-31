@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AnySSEFrame, RoomSnapshotTurn, SnapshotData } from '@/lib/types/sse'
 import { createProcessingLifecycle } from '@/hooks/room/processing-lifecycle'
+import { createSSEDispatcher } from '@/hooks/room/sse-handlers/dispatch'
 import { useRoomUiStore } from '@/stores/room-ui-store'
 import {
   BOOTSTRAP_SNAPSHOT_MS,
@@ -1243,6 +1244,201 @@ describe('snapshot hydration of a settled Turn that still shows a question', () 
     })
     expect(index.get(hitlRequestKey('interaction-1', 'q1'))).toBe(cardId())
     expect(composerMode()).toBe('hitl_responding')
+  })
+})
+
+describe('a snapshot taken between an answer and run_resumed', () => {
+  const T0 = '2030-01-01T00:00:00Z'
+  const MESSAGE = 'run-1'
+  const PROMPTS = ['Which island?', 'How many nights?']
+
+  // The backend's fold of a shown card whose first `answered` questions have
+  // their hitl_response.
+  function cardSnapshot(count: number, answered: number) {
+    const indexes = Array.from({ length: count }, (_, index) => index)
+    const identity = (index: number) => ({
+      request_id: `q${index + 1}`, message_id: MESSAGE, source: 'supervisor',
+      question_index: index, question_count: count,
+    })
+    const root = {
+      run_id: 'run-1', interaction_id: 'interaction-1',
+      related_user_message_id: 'user-1', client_request_id: 'client-1',
+    }
+    return {
+      ...emptySnapshot(5 + count + answered),
+      turn_lifecycle_schema: 1 as const,
+      turns: [{
+        ...snapshotTurn('active'),
+        state: 'awaiting_input' as const,
+        hitl_interactions: [{
+          interaction_id: 'interaction-1', state: 'awaiting_input' as const,
+          request_ids: indexes.map((index) => `q${index + 1}`),
+          requests: indexes.map((index) => ({
+            ...identity(index), prompt: PROMPTS[index], prompt_type: 'text', choices: [],
+            agent_label: null, answer_ref: null,
+            status: index < answered ? 'responded' as const : 'requested' as const,
+          })),
+          requested_at: T0, resumed_at: null,
+        }],
+        active_interaction_id: 'interaction-1',
+      }],
+      hitl: {
+        requests: indexes.map((index): Record<string, unknown> => ({
+          ...identity(index), ...root, prompt: PROMPTS[index], prompt_type: 'text',
+          required: true, allow_other: false, interaction_version: 1,
+          room_seq: 3 + index, ts: T0,
+          ...(index < answered ? {
+            status: 'responded', interaction_status: null,
+            interaction_version: null, application_status: null,
+          } : {}),
+        })),
+        resolved: indexes.slice(0, answered).map((index): Record<string, unknown> => ({
+          ...identity(index), ...root, status: 'responded', answer_text: 'An answer',
+          room_seq: 6 + count + index, ts: T0,
+        })),
+      },
+    }
+  }
+
+  const cardId = (index: number, count: number) => (
+    hitlQuestionEntityId(MESSAGE, 'interaction-1', `q${index + 1}`, count)
+  )
+  const requestKey = (index: number) => hitlRequestKey('interaction-1', `q${index + 1}`)
+  const composer = () => {
+    const { entities, orderedIds } = useMessageStore.getState()
+    return selectComposerState('room-1', entities, orderedIds)
+  }
+  const turn = () => useTurnStore.getState().rooms['room-1']?.turns['run-1']
+
+  beforeEach(() => {
+    useMessageStore.getState().clearRoom()
+    useStreamingStore.getState().clearRoom('room-1')
+    useTurnStore.getState().clear()
+    useTurnPresentationStore.getState().clear()
+  })
+
+  it.each([
+    ['one question, not answered', 1, 0],
+    ['one question, answered', 1, 1],
+    ['two questions, none answered', 2, 0],
+    ['two questions, one answered', 2, 1],
+    ['two questions, both answered', 2, 2],
+  ])('loads, and offers a card until its answer arrives: %s', (_name, count, answered) => {
+    const index = new Map<string, string>()
+    const questions = Array.from({ length: count }, (_, question) => question)
+    // The answers of a card are taken together and logged one by one.
+    const open = answered === 0
+
+    expect(applySnapshotToStores('room-1', cardSnapshot(count, answered), index)).toBe(true)
+
+    expect(turn()).toMatchObject({
+      state: 'awaiting_input', activeInteractionId: 'interaction-1', clientRequestId: 'client-1',
+    })
+    for (const question of questions) {
+      expect(useMessageStore.getState().entities[cardId(question, count)]).toMatchObject({
+        hitlRequestId: `q${question + 1}`, hitlResolved: !open,
+        clientRequestId: 'client-1', relatedMessageId: 'user-1',
+      })
+    }
+    expect(index).toEqual(new Map(open
+      ? questions.map((question) => [requestKey(question), cardId(question, count)])
+      : []))
+    expect(composer().mode).toBe(open ? 'hitl_responding' : 'normal')
+    expect(composer().pendingHitls).toHaveLength(open ? count : 0)
+    // The Turn still waits, so the normal composer cannot send yet.
+    expect(selectCanonicalComposerAuthority(useTurnStore.getState().rooms['room-1']).normalComposerBlocked).toBe(true)
+  })
+
+  it.each([1, 2])('closes a card of %i that was open on the page', (count) => {
+    const index = new Map<string, string>()
+    expect(applySnapshotToStores('room-1', cardSnapshot(count, 0), index)).toBe(true)
+    expect(composer().mode).toBe('hitl_responding')
+
+    expect(applySnapshotToStores('room-1', cardSnapshot(count, 1), index)).toBe(true)
+
+    expect(composer().mode).toBe('normal')
+    expect(index.size).toBe(0)
+  })
+
+  it('leaves a card of a snapshot without the canonical capability open over a stale answered Turn', () => {
+    expect(applySnapshotToStores('room-1', cardSnapshot(2, 1), new Map())).toBe(true)
+    expect(turn()).toMatchObject({ hitlInteractions: [{ requests: [{ status: 'responded' }, { status: 'requested' }] }] })
+    useMessageStore.getState().clearRoom()
+    const legacy = {
+      room_seq: 20, messages: [], tasks: [], streaming: {},
+      hitl: { requests: cardSnapshot(2, 0).hitl.requests, resolved: [] },
+    }
+    const index = new Map<string, string>()
+
+    expect(applySnapshotToStores('room-1', legacy, index)).toBe(true)
+
+    expect(composer().pendingHitls.map((hitl) => hitl.isAnswered)).toEqual([false, false])
+    expect(index.size).toBe(2)
+  })
+
+  it.each([
+    ['one question', 1, 1],
+    ['two questions, the second answered live', 2, 1],
+  ])('continues the turn at the next events without a reload: %s', async (_name, count, answered) => {
+    const requestSnapshot = vi.fn()
+    const snapshot = cardSnapshot(count, answered)
+    const dispatch = createSSEDispatcher({
+      conversationId: 'room-1',
+      lifecycle: createProcessingLifecycle(() => {}),
+      getAgentName: vi.fn().mockResolvedValue('Agent'),
+      getAgentSource: vi.fn(),
+      hitlRequestIndex: { current: new Map<string, string>() },
+      setCancelling: vi.fn(),
+      requestSnapshotRef: { current: requestSnapshot },
+    })
+    let seq = snapshot.room_seq
+    await dispatch(frame('connected', { connection_id: 'connection-1' }, seq))
+    await dispatch(frame('snapshot', snapshot))
+    for (let question = answered; question < count; question++) {
+      await dispatch(frame('hitl_response', {
+        request_id: `q${question + 1}`, message_id: MESSAGE, source: 'supervisor', status: 'responded',
+        interaction_id: 'interaction-1', question_count: count, question_index: question,
+        run_id: 'run-1', related_user_message_id: 'user-1', client_request_id: 'client-1',
+      }, ++seq))
+    }
+    await dispatch(frame('run_event', {
+      event_id: 'public:run-1:run_resumed:interaction-1', run_id: 'run-1', seq: 9, type: 'run_resumed',
+      payload: {
+        interaction_id: 'interaction-1',
+        resolved_request_ids: Array.from({ length: count }, (_, index) => `q${index + 1}`),
+        resumed_at: '2030-01-01T00:00:05Z',
+      },
+      correlation_id: 'client-1',
+    }, ++seq))
+
+    expect(requestSnapshot).not.toHaveBeenCalled()
+    expect(turn()).toMatchObject({
+      state: 'active', activeInteractionId: undefined, clientRequestId: 'client-1',
+      hitlInteractions: [{ state: 'resumed' }],
+    })
+    expect(composer().mode).toBe('normal')
+  })
+
+  it.each([
+    ['a question missing from the card', (snapshot: ReturnType<typeof cardSnapshot>) => {
+      snapshot.turns[0].hitl_interactions[0].requests.pop()
+    }],
+    ['a missing request', (snapshot: ReturnType<typeof cardSnapshot>) => {
+      snapshot.hitl.requests.shift()
+    }],
+    ['a request of another client_request_id', (snapshot: ReturnType<typeof cardSnapshot>) => {
+      snapshot.hitl.requests[0].client_request_id = 'client-2'
+    }],
+    ['no active card', (snapshot: ReturnType<typeof cardSnapshot>) => {
+      snapshot.turns[0].hitl_interactions = []
+    }],
+  ])('still refuses an answered card with %s', (_name, damage) => {
+    for (const answered of [1, 2]) {
+      const snapshot = cardSnapshot(2, answered)
+      damage(snapshot)
+      expect(applySnapshotToStores('room-1', snapshot, new Map())).toBe(false)
+    }
+    expect(turn()).toBeUndefined()
   })
 })
 
