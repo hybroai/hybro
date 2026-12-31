@@ -1052,18 +1052,18 @@ describe('a canceled or failed settlement of a Turn that still shows a question'
     client_request_id: 'client-1', question_index: 0, question_count: 1,
     source: 'agent' as const,
   }
-  const questionRequest = (roomSeq: number): FoldEvent => ({
+  const questionRequest = (roomSeq: number, number = 1, requestId = `q${number}`): FoldEvent => ({
     kind: 'hitl_request',
     data: {
-      ...question, room_seq: roomSeq, prompt: 'Which island?', prompt_type: 'text',
+      ...question, request_id: requestId, interaction_id: `interaction-${number}`, room_seq: roomSeq, prompt: 'Which island?', prompt_type: 'text',
       agent_label: 'Travel Agent',
     },
   } as FoldEvent)
-  const questionResponse = (roomSeq: number): FoldEvent => ({
-    kind: 'hitl_response', data: { ...question, room_seq: roomSeq, status: 'responded' },
+  const questionResponse = (roomSeq: number, status = 'responded'): FoldEvent => ({
+    kind: 'hitl_response', data: { ...question, room_seq: roomSeq, status },
   } as FoldEvent)
-  const waitingInput = (roomSeq: number) => run(roomSeq, 'run_waiting_input', {
-    interaction_id: 'interaction-1', request_ids: ['q1'], requested_at: TS,
+  const waitingInput = (roomSeq: number, number = 1) => run(roomSeq, 'run_waiting_input', {
+    interaction_id: `interaction-${number}`, request_ids: [`q${number}`], requested_at: TS,
   })
   const resumed = (roomSeq: number) => run(roomSeq, 'run_resumed', {
     interaction_id: 'interaction-1', resolved_request_ids: ['q1'], resumed_at: TS,
@@ -1180,5 +1180,106 @@ describe('a canceled or failed settlement of a Turn that still shows a question'
 
     expect(result).toMatchObject({ ok: false, violation: 'run_settled arrived with open child lifecycle state' })
     expect(running['run-1']).toMatchObject({ state: 'awaiting_input', activeInteractionId: 'interaction-1' })
+  })
+
+  // The same cases as backend/tests/test_snapshot_late_events.py ("The same
+  // events read the same way as in the page's fold").
+  describe("reads a question's events as the backend does", () => {
+    const NON_ANSWERS = ['canceled', 'expired', 'error'] as const
+    const STATUSES = ['responded', ...NON_ANSWERS] as const
+    const shown = () => shownQuestionLog().slice(0, 6)
+
+    it.each(NON_ANSWERS)('a question that ends %s makes the Turn active', (status) => {
+      const turn = foldAll([...shown(), questionResponse(7, status)])['run-1']
+      expect(turn.state).toBe('active')
+      expect(turn.activeInteractionId).toBeUndefined()
+      expect(turn.hitlInteractions[0].state).toBe(status)
+      expect(validateProjectionClosure(turn)).toBeNull()
+    })
+
+    it.each(NON_ANSWERS)('a Turn settles after a question that ended %s', (status) => {
+      const turn = foldAll([
+        ...shown(), questionResponse(7, status), toolEnd(8), turnEnd(9, 'aborted'), settled(10, 'canceled'),
+      ])['run-1']
+      expect(turn.state).toBe('canceled')
+    })
+
+    it('a question after one that ended without an answer is awaited', () => {
+      const turn = foldAll([
+        ...shown(), questionResponse(7, 'canceled'), questionRequest(8, 2), waitingInput(9, 2),
+      ])['run-1']
+      expect(turn).toMatchObject({ state: 'awaiting_input', activeInteractionId: 'interaction-2' })
+      expect(validateProjectionClosure(turn)).toBeNull()
+    })
+
+    it.each(NON_ANSWERS)('a card of two questions ends with the first that ends %s', (status) => {
+      const part = (index: number) => ({ request_id: `q-${index}`, question_index: index, question_count: 2 })
+      const request = (roomSeq: number, index: number) => ({
+        kind: 'hitl_request',
+        data: { ...question, ...part(index), room_seq: roomSeq, prompt: 'Which?', prompt_type: 'text' },
+      } as FoldEvent)
+      const response = (roomSeq: number, index: number) => ({
+        kind: 'hitl_response', data: { ...question, ...part(index), room_seq: roomSeq, status },
+      } as FoldEvent)
+      const rows = [
+        ...shown().slice(0, 4), request(5, 0), request(6, 1),
+        run(7, 'run_waiting_input', { interaction_id: 'interaction-1', request_ids: ['q-0', 'q-1'], requested_at: TS }),
+        response(8, 0),
+      ]
+      for (const [log, statuses] of [
+        [rows, [status, 'requested']],
+        [[...rows, response(9, 1)], [status, status]],
+      ] as const) {
+        const turn = foldAll([...log])['run-1']
+        expect(turn.state).toBe('active')
+        expect(turn.activeInteractionId).toBeUndefined()
+        expect(turn.hitlInteractions[0].state).toBe(status)
+        expect(turn.hitlInteractions[0].requests.map((item) => item.status)).toEqual(statuses)
+        expect(validateProjectionClosure(turn)).toBeNull()
+      }
+    })
+
+    it.each(STATUSES.flatMap((closed) => ['q1', 'q1-again'].map((requestId) => [requestId, closed] as const)))(
+      'a request %s for a question already %s is ignored',
+      (requestId, closed) => {
+        const turns = foldAll([
+          ...shown(), questionResponse(7, closed), ...(closed === 'responded' ? [resumed(8)] : []),
+        ])
+        expect(foldCanonicalEvent(turns, 'room-1', questionRequest(9, 1, requestId)))
+          .toEqual({ ok: true, turns, changed: false })
+      },
+    )
+
+    it.each(STATUSES.flatMap((first) => STATUSES.map((second) => [first, second] as const)))(
+      'the first final status of a question wins: %s, then %s',
+      (first, second) => {
+        const turns = foldAll([...shown(), questionResponse(7, first)])
+        expect(turns['run-1'].hitlInteractions[0].requests[0].status).toBe(first)
+        expect(foldCanonicalEvent(turns, 'room-1', questionResponse(8, second)))
+          .toEqual({ ok: true, turns, changed: false })
+      },
+    )
+
+    it('an answered question resumes after a later other status', () => {
+      const turn = foldAll([
+        ...shown(), questionResponse(7, 'responded'), questionResponse(8, 'canceled'), resumed(9),
+      ])['run-1']
+      expect(turn.state).toBe('active')
+      expect(turn.hitlInteractions[0].state).toBe('resumed')
+    })
+
+    it('a second question while one is active takes its place', () => {
+      const turns = foldAll([...shown(), questionRequest(7, 2), waitingInput(8, 2)])
+      const turn = turns['run-1']
+      expect(turn).toMatchObject({ state: 'awaiting_input', activeInteractionId: 'interaction-2' })
+      expect(turn.hitlInteractions.map((item) => item.state)).toEqual(['awaiting_input', 'awaiting_input'])
+      expect(validateProjectionClosure(turn)).toBeNull()
+
+      // The first question's end does not touch the one now awaited.
+      const next = foldCanonicalEvent(turns, 'room-1', questionResponse(9, 'canceled'))
+      expect(next.ok && next.turns['run-1']).toMatchObject({
+        state: 'awaiting_input', activeInteractionId: 'interaction-2',
+      })
+    })
   })
 })

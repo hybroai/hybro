@@ -114,6 +114,11 @@ function foldCanonicalDelta(deps: SSEHandlerDeps, roomMessage: DeltaMessage): 'c
     requestProtocolRecovery(deps, result.violation ?? 'Unknown canonical fold violation')
     return 'stop'
   }
+  // A question event the Turn ignores does not reach its card either.
+  if (result?.changed === false
+    && (roomMessage.type === 'hitl_request' || roomMessage.type === 'hitl_response')) {
+    return 'stop'
+  }
   return 'continue'
 }
 

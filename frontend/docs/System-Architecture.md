@@ -483,11 +483,9 @@ the Turn holds open is still taken, with the backend's exact rule, so a Run
 that settles between two of a questionnaire's rows does not leave it
 incomplete. (A close for a question whose request row was not yet appended
 is still a violation.) A
-`run_settled` that contradicts the settled status is still a violation. Known
-gap: the live `hitl_request` handler does not check for a settled Turn, so a
-late question can show a prompt that the next snapshot, which skips it, no
-longer lists.
-Presentation state is
+`run_settled` that contradicts the settled status is still a violation. A
+question event the Turn ignores does not reach the message-store handler, so
+it neither opens nor changes a card. Presentation state is
 stored separately in `turn-presentation-store`, so snapshot replacement does
 not reset manual disclosure or pinned-bottom ownership. After a successful
 canonical replacement, `RoomReducer` performs authoritative terminal cleanup
@@ -540,9 +538,13 @@ question: a Stop or a recovery cancel of a Run parked on a published Agent
 question writes no response for it, so a `canceled` or `failed` settlement
 with no other open child clears the Turn's active question, as the backend
 fold does. A `completed` settlement with an active question is still a
-violation. A `turn_end` must name exactly the internal turn's Tool
-rows, all closed, in any order: it lists them in call order, and the rows keep
-start order. Activity order is `room_seq`; no timestamp, prose, content,
+violation. A card ends with the first of its questions that ends `canceled`,
+`expired` or `error`, and the Turn is `active` again. A request for a card
+that has ended or resumed and any response after a question's first final status
+are ignored, and a `run_waiting_input` for a second question takes the place of
+the active one, all as in the backend fold. A `turn_end` must name exactly the internal turn's
+Tool rows, all closed, in any order: it lists them in call order, and the rows
+keep start order. Activity order is `room_seq`; no timestamp, prose, content,
 Agent-name, card-status, or recency inference participates.
 
 `CanonicalTurnRenderer` has explicit User → Trace → Final Answer → Agent Cards

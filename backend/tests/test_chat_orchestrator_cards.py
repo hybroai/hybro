@@ -8,6 +8,7 @@ ask has no card: the owner decides it in the Inbox.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,9 +16,11 @@ import pytest
 
 from chat.orchestrator import questions
 from chat.orchestrator.contracts.run_state import AGENT_CALL_REFUSED
+from chat.orchestrator.host import ChatTurnHost
+from chat.orchestrator.recovery import CAP_ATTEMPTS, CAP_SECONDS
 from models.session import SessionClientChoice
-from tests._chat_orchestrator_helpers import NOW, until
-from tests._chat_turn_harness import FakeCore, Wired, task_call
+from tests._chat_orchestrator_helpers import NOW, events, make_turn, until
+from tests._chat_turn_harness import ROOM, FakeCore, Wired, task_call
 from tests.fakes.room_events import InMemoryRoomEventStore
 from tests.test_chat_orchestrator_frames import chat_turn, rows, writer_for
 from tests.test_chat_orchestrator_questions import (
@@ -27,6 +30,13 @@ from tests.test_chat_orchestrator_questions import (
     held,
     item,
     read,
+)
+from tests.test_chat_orchestrator_recovery import (
+    Clock,
+    orchestrator_for,
+    restart,
+    seed,
+    settle,
 )
 from tests.test_chat_orchestrator_stores import card as question_card
 
@@ -464,3 +474,129 @@ async def test_a_card_whose_answer_frames_are_logged_closes_answered_at_the_end(
     assert card(wired).status == "answered"
     assert len(await _frames(wired, "hitl_response")) == 1
     assert len(await _frames(wired, "run_resumed")) == 1
+
+
+# -- the end at the recovery cap -----------------------------------------------------
+
+
+async def _at_the_cap(monkeypatch):
+    """A turn that shows one card and queues another, and whose recovery has
+    failed up to the cap: the next pass ends it."""
+
+    wired, core, runner, first, second = await _two_started()
+    await _shown(core, wired, first, "ask-a")
+    await _asks(core, wired, second, "ask-b")
+    runner.cancel()
+    await asyncio.wait({runner})
+    restart(wired)
+    await seed(wired, left_open_at=NOW)
+    clock = Clock()
+    orchestrator = orchestrator_for(wired, clock)
+
+    async def broken(self):
+        raise RuntimeError("cannot be repaired")
+
+    monkeypatch.setattr(ChatTurnHost, "repair", broken)
+    for _ in range(CAP_ATTEMPTS):
+        await orchestrator.recoveries.pass_once()
+        await settle(orchestrator)
+    assert [card.status for card in (await wired.stored()).questions] == [
+        "shown",
+        "queued",
+    ]
+    clock.now += timedelta(seconds=CAP_SECONDS)
+    return wired, orchestrator
+
+
+async def _ended_at_the_cap(wired: Wired, orchestrator) -> None:
+    await orchestrator.recoveries.pass_once()
+    await settle(orchestrator)
+
+    stored = await wired.stored()
+    assert (stored.status, stored.reason) == ("failed", "interrupted")
+    # The room takes its next send.
+    await wired.store.insert(
+        make_turn(
+            turn_id="turn_" + "c" * 32,
+            room_id=ROOM,
+            client_request_id="request-2",
+            status="accepted",
+        )
+    )
+
+
+async def test_the_end_at_the_cap_closes_the_shown_card(monkeypatch):
+    wired, orchestrator = await _at_the_cap(monkeypatch)
+
+    await _ended_at_the_cap(wired, orchestrator)
+
+    snapshot = await wired.snapshot()
+    (request,) = snapshot["hitl"]["requests"]
+    assert request["interaction_id"] == "ask-a"
+    assert request["status"] == "canceled"
+    (turn,) = snapshot["turns"]
+    assert turn["active_interaction_id"] is None
+    (interaction,) = turn["hitl_interactions"]
+    assert interaction["state"] == "canceled"
+    kinds = await wired.kinds()
+    assert kinds.index("hitl_response") < kinds.index("processing_status:failed")
+    assert [card.status for card in (await wired.stored()).questions] == [
+        "canceled",
+        "dropped",
+    ]
+
+
+async def test_the_end_at_the_cap_writes_a_closed_cards_missing_response(monkeypatch):
+    """The card was stored closed, and its response could not be written."""
+
+    wired, orchestrator = await _at_the_cap(monkeypatch)
+    cards = (await wired.stored()).questions
+    await seed(
+        wired,
+        questions=[
+            cards[0].model_copy(update={"status": "canceled"}),
+            cards[1].model_copy(update={"status": "dropped"}),
+        ],
+    )
+
+    await _ended_at_the_cap(wired, orchestrator)
+
+    (request,) = (await wired.snapshot())["hitl"]["requests"]
+    assert request["status"] == "canceled"
+
+
+async def test_the_shown_card_closes_at_the_cap_when_the_repair_fails(monkeypatch):
+    """The repair of the frames can be what recovery failed on."""
+
+    wired, orchestrator = await _at_the_cap(monkeypatch)
+
+    async def broken(host):
+        raise RuntimeError("cannot be repaired")
+
+    monkeypatch.setattr("chat.orchestrator.questions.repair_frames", broken)
+
+    await _ended_at_the_cap(wired, orchestrator)
+
+    (request,) = (await wired.snapshot())["hitl"]["requests"]
+    assert request["status"] == "canceled"
+
+
+async def test_the_turn_ends_at_the_cap_when_its_card_cannot_be_closed(
+    monkeypatch, caplog
+):
+    wired, orchestrator = await _at_the_cap(monkeypatch)
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("room store down")
+
+    wired.deps.frames.hitl_response = down  # type: ignore[method-assign]
+
+    await _ended_at_the_cap(wired, orchestrator)
+
+    # The failed status is still written.
+    assert "processing_status:failed" in await wired.kinds()
+    assert [
+        record.stage
+        for record in events(caplog, "chat_turn_failed")
+        if getattr(record, "stage", "").startswith("frameless")
+    ] == ["frameless_questions"]

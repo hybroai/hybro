@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AnySSEFrame, RoomSnapshotTurn } from '@/lib/types/sse'
+import type { AnySSEFrame, RoomSnapshotTurn, SnapshotData } from '@/lib/types/sse'
 import { createProcessingLifecycle } from '@/hooks/room/processing-lifecycle'
 import { useRoomUiStore } from '@/stores/room-ui-store'
 import {
@@ -1074,6 +1074,29 @@ describe('snapshot hydration of a settled Turn that still shows a question', () 
     })
     expect(index.size).toBe(0)
     expect(composerMode()).toBe('normal')
+  })
+
+  it('a Turn whose card of two questions is only partly closed loads', () => {
+    // The second response is not written yet, or never: the Turn may be one
+    // recovery gave up on, with no run_settled after it.
+    const snapshot = awaitingSnapshot()
+    const partly = {
+      ...snapshot,
+      turns: [{
+        ...snapshot.turns[0], state: 'active' as const, active_interaction_id: null,
+        hitl_interactions: [{
+          ...snapshot.turns[0].hitl_interactions[0], state: 'canceled',
+          request_ids: ['q1', 'q2'],
+          requests: [{ ...turnQuestion(0, 2), status: 'canceled' }, turnQuestion(1, 2)],
+        }],
+      }],
+      hitl: { requests: [{ ...roomRequest(0, 2, 7), status: 'canceled' }, roomRequest(1, 2, 8)], resolved: [] },
+    } as unknown as SnapshotData
+
+    expect(applySnapshotToStores('room-1', partly, new Map())).toBe(true)
+
+    const firstId = hitlQuestionEntityId(MESSAGE, 'interaction-1', 'q1', 2)
+    expect(useMessageStore.getState().entities[firstId]).toMatchObject({ hitlRequestId: 'q1', hitlResolved: true })
   })
 
   it('a legacy-root row of a settled Turn keeps today\'s hydration', () => {
