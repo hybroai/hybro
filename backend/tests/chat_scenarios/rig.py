@@ -10,8 +10,8 @@ bundled orchestrator reaches its own port through the rig's fault proxy
 home, database, port and agents.
 
 The rig sets the server parameter ``transactionLifetimeLimitSeconds`` of its
-MongoDB to a few seconds, for the whole server until it stops: one more reason
-that server must be a throwaway.
+MongoDB to the value of the image, for the whole server until it stops: one more
+reason that server must be a throwaway.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from typing import Any
 import httpx
 import uvicorn
 
+from runtime_entrypoint import TRANSACTION_LIFETIME_SECONDS
 from tests.chat_scenarios.proxy import FaultProxy
 from tests.chat_scenarios.scripted_model import hold_key
 from tests.fakes.a2a_v1 import make_agent_card
@@ -56,11 +57,6 @@ OPEN_TURN_STATUSES = ("accepted", "running", "waiting", "canceling", "settling")
 # The chat recovery pass runs this often in the rig.
 WORKER_INTERVAL_SECONDS = 2
 HOLD_SECONDS = 30.0
-# MongoDB keeps a transaction whose client died, and its locks, until the
-# transaction outlives this limit (60 s by default). A scenario that kills the
-# app inside a room event's append would leave the room's next events waiting
-# for that long.
-RIG_TRANSACTION_LIFETIME_SECONDS = 5
 
 
 def free_port() -> int:
@@ -1182,7 +1178,7 @@ class Rig:
             client.admin.command(
                 "setParameter",
                 1,
-                transactionLifetimeLimitSeconds=RIG_TRANSACTION_LIFETIME_SECONDS,
+                transactionLifetimeLimitSeconds=TRANSACTION_LIFETIME_SECONDS,
             )
         except OperationFailure as exc:
             raise RuntimeError(
