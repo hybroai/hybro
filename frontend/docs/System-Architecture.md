@@ -543,7 +543,8 @@ violation. A Turn whose recovery gave up gets no `run_settled`, only a `failed`
 is still open, the fold ends the Turn as `failed` and closes what it left open,
 with the backend fold's rule, and the dispatcher releases the send guard as
 after `run_settled`. The status of a Turn that has ended, and any other status
-of a canonical Turn, changes nothing. A card ends with the first of its questions that ends `canceled`,
+of a canonical Turn, changes nothing. A snapshot loads a card with only some of
+its questions logged, unless it is the active card. A card ends with the first of its questions that ends `canceled`,
 `expired` or `error`, and the Turn is `active` again. A request for a card
 that has ended or resumed and any response after a question's first final status
 are ignored, and a `run_waiting_input` for a second question takes the place of

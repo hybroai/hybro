@@ -1090,6 +1090,34 @@ describe('snapshot hydration of a settled Turn that still shows a question', () 
     expect(composerMode()).toBe('normal')
   })
 
+  // The counts of the logged questions of one card, in order.
+  it.each([
+    ['active, one question of two', 'awaiting', [2], false],
+    ['active, both questions', 'awaiting', [2, 2], true],
+    ['not active yet, one question of two', 'active', [2], true],
+    ['given up, one question of two', 'failed', [2], true],
+    ['given up, more questions than the count', 'failed', [1, 1], false],
+    ['given up, two different counts', 'failed', [2, 3], false],
+  ] as const)('checks the question count of a card: %s', (_name, kind, counts, loads) => {
+    const snapshot = kind === 'failed' ? stoppedSnapshot('failed') : awaitingSnapshot()
+    const turn = snapshot.turns[0]
+    const built = {
+      ...snapshot,
+      turns: [{
+        ...turn,
+        ...(kind === 'active' ? { state: 'active', active_interaction_id: null } : {}),
+        hitl_interactions: [{
+          ...turn.hitl_interactions[0],
+          request_ids: counts.map((_count, index) => `q${index + 1}`),
+          requests: counts.map((count, index) => turnQuestion(index, count)),
+        }],
+      }],
+      hitl: { requests: counts.map((count, index) => roomRequest(index, count, 5 + index)), resolved: [] },
+    } as unknown as SnapshotData
+
+    expect(applySnapshotToStores('room-1', built, new Map())).toBe(loads)
+  })
+
   it('a Turn whose card of two questions is only partly closed loads', () => {
     // The second response is not written yet, or never: the Turn may be one
     // recovery gave up on, with no run_settled after it.

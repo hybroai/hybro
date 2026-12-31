@@ -647,8 +647,10 @@ function foldProcessingStatus(
   turn.currentAssistant = undefined
   turn.activeInteractionId = undefined
   turn.state = 'failed'
-  turn.settledAt = timestamp
-  turn.durationMs = Math.max(0, Date.parse(timestamp) - Date.parse(turn.startedAt))
+  // A time before the start, or an unreadable one, ends the Turn at its start.
+  const elapsedMs = Date.parse(timestamp) - Date.parse(turn.startedAt)
+  turn.settledAt = elapsedMs >= 0 ? timestamp : turn.startedAt
+  turn.durationMs = elapsedMs >= 0 ? elapsedMs : 0
   turn.terminalCode = 'internal_error'
   turn.terminalSummary = 'The run could not be completed.'
   return changed(turns, turn)
@@ -842,9 +844,15 @@ export function validateProjectionClosure(turn: TurnProjection): string | null {
       return 'snapshot HITL request inventory is not exact and ordered'
     }
     const indexes = interaction.requests.map((request) => request.questionIndex).sort((a, b) => a - b)
-    // Not the count: rows are logged one per question, and the last can be missing.
     if (indexes.some((index, position) => index !== position)) {
       return 'snapshot HITL question order has a gap'
+    }
+    // Rows are logged one per question, so only the active card must hold all.
+    const logged = interaction.requests.length
+    const count = interaction.requests[0]?.questionCount ?? logged
+    if (interaction.requests.some((request) => request.questionCount !== count)
+      || (interaction.interactionId === turn.activeInteractionId ? count !== logged : count < logged)) {
+      return 'snapshot HITL question count does not match its questions'
     }
   }
   if (turn.activeInteractionId

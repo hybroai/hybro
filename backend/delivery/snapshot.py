@@ -255,9 +255,11 @@ class RoomEventFold:
         if not turn["final_committed"]:
             turn["final_answer"] = None
         started_at = datetime.fromisoformat(turn["started_at"])
-        settled_at = max(
-            started_at, ensure_utc(datetime.fromisoformat(str(record["ts"])))
-        )
+        try:
+            logged_at = ensure_utc(datetime.fromisoformat(str(record.get("ts"))))
+        except ValueError:
+            logged_at = started_at
+        settled_at = max(started_at, logged_at)
         turn.update(
             state="failed",
             settled_at=settled_at.isoformat(),

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -1176,6 +1176,47 @@ def test_the_failed_status_ends_a_turn_that_is_still_open(log):
             False,
         )
         assert item["duration_ms"] == 0
+
+
+@pytest.mark.parametrize(
+    "ts",
+    [
+        pytest.param((NOW - timedelta(minutes=1)).isoformat(), id="before_the_start"),
+        pytest.param(None, id="none"),
+        pytest.param("", id="empty"),
+        pytest.param("not a time", id="unreadable"),
+    ],
+)
+def test_a_failed_status_without_a_usable_time_ends_the_turn_at_its_start(ts):
+    turn = _the_turn(_folded([_run_started(1), {**_status(2), "ts": ts}]))
+
+    assert (turn["state"], turn["duration_ms"]) == ("failed", 0)
+    assert turn["settled_at"] == NOW.isoformat()
+
+
+def test_the_failed_status_ends_a_turn_whose_start_has_no_timezone():
+    # The page reads a time without a timezone as local time, so the snapshot
+    # gives the start its timezone too.
+    start = _run_started(1)
+    start["payload_public"]["payload"]["started_at"] = NOW.replace(
+        tzinfo=None
+    ).isoformat()
+
+    turn = _the_turn(_folded([start, _status(2)]))
+
+    assert datetime.fromisoformat(turn["started_at"]) == NOW
+    assert turn["settled_at"] == GAVE_UP_AT.isoformat()
+    assert turn["duration_ms"] == 12 * 60 * 1000
+
+
+def test_a_card_of_two_questions_is_active_only_once_both_are_logged():
+    # The page refuses an active card with a question missing, and loads one
+    # that is not active yet.
+    rows = [*_shown_question_log()[:4], _question_request(5, count=2)]
+    fold = _folded(rows)
+
+    assert _the_turn(fold)["active_interaction_id"] is None
+    assert fold.apply(_run_waiting_input(6)) is False
 
 
 def test_the_failed_status_keeps_a_stored_answer():
