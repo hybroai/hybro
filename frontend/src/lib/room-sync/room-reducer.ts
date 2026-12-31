@@ -614,7 +614,7 @@ function validateCanonicalSnapshotHitl(
     if (!interaction || interaction.state !== 'awaiting_input') return false
     for (const requestId of interaction.request_ids) {
       const question = interaction.requests.find((item) => item.request_id === requestId)
-      if (!question || question.status !== 'requested') return false
+      if (!question) return false
       const request = canonicalRequests.get(hitlRequestKey(
         interaction.interaction_id,
         requestId,
@@ -789,7 +789,13 @@ function applySnapshotHitl(
       && claimsCanonicalRoot
       && ownerMatches
       && (owner?.state === 'completed' || owner?.state === 'failed' || owner?.state === 'canceled')
-    const closed = terminal || settledOwner
+    // The backend takes the answers of a card together and logs them one by
+    // one, so one answered question closes the whole card.
+    const answeredCard = ownerMatches && owner?.hitlInteractions.some((interaction) => (
+      interaction.interactionId === canonical?.interaction_id
+      && interaction.requests.some((item) => item.status === 'responded')
+    ))
+    const closed = terminal || settledOwner || answeredCard
     store.upsertMessage({ ...incoming, hitlResolved: closed }, 'sse')
     const requestKey = hitlRequestKey(
       typeof request.interaction_id === 'string' ? request.interaction_id : undefined,
