@@ -10,6 +10,7 @@ violations are still rejected.
 
 from __future__ import annotations
 
+import copy
 import logging
 from datetime import timedelta
 
@@ -551,7 +552,9 @@ def _model_decision(seq: int, decision: str) -> dict:
     )
 
 
-def _question_request(seq: int) -> dict:
+def _question_request(
+    seq: int, *, question: int = 1, request_id: str | None = None
+) -> dict:
     from common.dto.delivery import HITLRequestEvent
     from delivery.translator import to_sse_frame
 
@@ -559,13 +562,13 @@ def _question_request(seq: int) -> dict:
         HITLRequestEvent(
             conversation_id="room-1",
             run_id="run-1",
-            request_id="q1",
+            request_id=request_id or f"q{question}",
             message_id=f"orchestrator:run-1:{CALL}",
             source="agent",
             prompt="Which island?",
             prompt_type="text",
             agent_label="Travel Agent",
-            interaction_id="interaction-1",
+            interaction_id=f"interaction-{question}",
             question_count=1,
             question_index=0,
             related_user_message_id="user-1",
@@ -601,13 +604,13 @@ def _question_response(seq: int, status: str = "responded") -> dict:
     return _wrapped(seq, frame)
 
 
-def _run_waiting_input(seq: int) -> dict:
+def _run_waiting_input(seq: int, *, question: int = 1) -> dict:
     return _row(
         seq,
         "run_waiting_input",
         {
-            "interaction_id": "interaction-1",
-            "request_ids": ["q1"],
+            "interaction_id": f"interaction-{question}",
+            "request_ids": [f"q{question}"],
             "requested_at": NOW,
         },
     )
@@ -803,6 +806,185 @@ def test_another_open_child_still_refuses_the_settlement(build, caplog):
     assert turn["active_interaction_id"] == "interaction-1"
     assert turn["state"] == "awaiting_input"
     assert _closed_question_events(caplog) == []
+
+
+# -- The same events read the same way as in the page's fold ------------------
+#
+# ``frontend/src/lib/turn-lifecycle/fold.test.ts`` holds the same cases
+# ("reads a question's events as the backend does").
+
+NON_ANSWERS = ["canceled", "expired", "error"]
+
+
+def _folded(rows: list[dict]) -> RoomEventFold:
+    fold = RoomEventFold()
+    for record in rows:
+        assert fold.apply(record) is True, record
+    return fold
+
+
+def _shown() -> list[dict]:
+    return _shown_question_log()[:6]
+
+
+def _the_turn(fold: RoomEventFold) -> dict:
+    (turn,) = fold.state(room_seq=0)["turns"]
+    return turn
+
+
+@pytest.mark.parametrize("status", NON_ANSWERS)
+def test_a_question_that_ends_without_an_answer_makes_the_turn_active(status):
+    turn = _the_turn(_folded([*_shown(), _question_response(7, status)]))
+
+    assert turn["state"] == "active"
+    assert turn["active_interaction_id"] is None
+    assert turn["hitl_interactions"][0]["state"] == status
+
+
+@pytest.mark.parametrize("status", NON_ANSWERS)
+def test_a_turn_settles_after_a_question_that_ended_without_an_answer(status):
+    turn = _the_turn(
+        _folded(
+            [
+                *_shown(),
+                _question_response(7, status),
+                _tool_execution_end(8),
+                _turn_end(9, "aborted"),
+                _run_settled(10, "canceled"),
+            ]
+        )
+    )
+
+    assert turn["state"] == "canceled"
+
+
+def test_a_question_after_one_that_ended_without_an_answer_is_awaited():
+    turn = _the_turn(
+        _folded(
+            [
+                *_shown(),
+                _question_response(7, "canceled"),
+                _question_request(8, question=2),
+                _run_waiting_input(9, question=2),
+            ]
+        )
+    )
+
+    assert turn["state"] == "awaiting_input"
+    assert turn["active_interaction_id"] == "interaction-2"
+
+
+@pytest.mark.parametrize("status", NON_ANSWERS)
+def test_a_card_of_two_questions_ends_with_the_first_that_ends_without_an_answer(
+    status,
+):
+    # Its responses are written one per question, and the second can be missing:
+    # a Turn left waiting on a half-closed card is one the page never loads.
+    first, second = _question(2, 0), _question(3, 1)
+    waiting = _event(
+        4,
+        1,
+        "run_waiting_input",
+        {
+            "interaction_id": "interaction-1",
+            "request_ids": ["q-0", "q-1"],
+            "requested_at": NOW.isoformat(),
+        },
+    )
+    fold = _folded([_started(1, 1), first, second, waiting])
+    responses = [_hitl_response(5, first), _hitl_response(6, second)]
+
+    for record, statuses in zip(
+        responses, ([status, "requested"], [status, status]), strict=True
+    ):
+        record["payload_public"]["status"] = status
+        assert fold.apply(record) is True
+
+        turn = _the_turn(fold)
+        assert turn["state"] == "active"
+        assert turn["active_interaction_id"] is None
+        (interaction,) = turn["hitl_interactions"]
+        assert interaction["state"] == status
+        assert [item["status"] for item in interaction["requests"]] == statuses
+
+
+@pytest.mark.parametrize("request_id", ["q1", "q1-again"])
+@pytest.mark.parametrize("closed", ["responded", *NON_ANSWERS])
+def test_a_request_for_a_closed_question_is_ignored(closed, request_id):
+    rows = [*_shown(), _question_response(7, closed)]
+    if closed == "responded":
+        rows.append(_run_resumed(8))
+    fold = _folded(rows)
+    before = copy.deepcopy(fold.state(room_seq=0))
+
+    assert fold.apply(_question_request(9, request_id=request_id)) is True
+
+    assert fold.state(room_seq=0) == before
+
+
+@pytest.mark.parametrize("second", ["responded", *NON_ANSWERS])
+@pytest.mark.parametrize("first", ["responded", *NON_ANSWERS])
+def test_the_first_final_status_of_a_question_wins(first, second):
+    fold = _folded([*_shown(), _question_response(7, first)])
+    before = copy.deepcopy(fold.state(room_seq=0))
+
+    assert fold.apply(_question_response(8, second)) is True
+
+    state = fold.state(room_seq=0)
+    assert state == before
+    # The room's flat list agrees with the Turn.
+    (request,) = state["hitl"]["requests"]
+    (interaction,) = state["turns"][0]["hitl_interactions"]
+    assert request["status"] == interaction["requests"][0]["status"] == first
+
+
+def test_an_answered_question_resumes_after_a_later_other_status():
+    turn = _the_turn(
+        _folded(
+            [
+                *_shown(),
+                _question_response(7, "responded"),
+                _question_response(8, "canceled"),
+                _run_resumed(9),
+            ]
+        )
+    )
+
+    assert turn["state"] == "active"
+    assert turn["hitl_interactions"][0]["state"] == "resumed"
+
+
+def test_a_second_question_while_one_is_active_takes_its_place():
+    turn = _the_turn(
+        _folded(
+            [
+                *_shown(),
+                _question_request(7, question=2),
+                _run_waiting_input(8, question=2),
+            ]
+        )
+    )
+
+    assert turn["state"] == "awaiting_input"
+    assert turn["active_interaction_id"] == "interaction-2"
+    assert [item["state"] for item in turn["hitl_interactions"]] == [
+        "awaiting_input",
+        "awaiting_input",
+    ]
+
+    # The first question's end does not touch the one now awaited.
+    turn = _the_turn(
+        _folded(
+            [
+                *_shown(),
+                _question_request(7, question=2),
+                _run_waiting_input(8, question=2),
+                _question_response(9, "canceled"),
+            ]
+        )
+    )
+    assert turn["state"] == "awaiting_input"
+    assert turn["active_interaction_id"] == "interaction-2"
 
 
 def _stopped_world_log() -> list[dict]:

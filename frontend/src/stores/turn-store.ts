@@ -17,7 +17,7 @@ interface CanonicalRoomState {
 interface TurnStore {
   rooms: Record<string, CanonicalRoomState>
   replaceSnapshot: (conversationId: string, turns: RoomSnapshotTurn[]) => { ok: true } | { ok: false; violation: string }
-  applyEvent: (conversationId: string, event: CanonicalFoldEvent) => { ok: boolean; violation?: string }
+  applyEvent: (conversationId: string, event: CanonicalFoldEvent) => { ok: boolean; changed?: boolean; violation?: string }
   clearRoom: (conversationId: string) => void
   clear: () => void
 }
@@ -50,7 +50,7 @@ export const useTurnStore = create<TurnStore>((set, get) => ({
     const current = get().rooms[conversationId] ?? emptyRoom()
     const result = foldCanonicalEvent(current.turns, conversationId, event)
     if (!result.ok) return { ok: false, violation: result.violation }
-    if (!result.changed) return { ok: true }
+    if (!result.changed) return { ok: true, changed: false }
     const nextIds = Object.keys(result.turns)
     const order = [
       ...current.order.filter((id) => nextIds.includes(id)),
@@ -68,7 +68,7 @@ export const useTurnStore = create<TurnStore>((set, get) => ({
     for (const id of order) {
       if (!current.turns[id]) useTurnPresentationStore.getState().ensure(result.turns[id], false)
     }
-    return { ok: true }
+    return { ok: true, changed: true }
   },
   clearRoom: (conversationId) => set((state) => {
     const rooms = { ...state.rooms }

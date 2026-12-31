@@ -541,7 +541,10 @@ termination is finished as decided; any other open turn, or one marked
 `left_open_at`, settles `failed` `interrupted`, or `canceled` when a cancel
 was requested (a `waiting` one has its open Steps read first). A failed
 closure leaves the turn open for the next recovery. A turn
-whose recovery failed six times over at least 600 s gets the frameless end.
+whose recovery failed six times over at least 600 s gets the frameless end;
+its open cards are closed in the room log first, best effort, so no question
+looks open after a reload. A stored turn that no longer loads has no cards to
+read, so its question stays open there.
 The stored records refuse unknown fields, so an open turn that a checkout from
 before piece 5 stored no longer loads: until the recovery cap ends it, the
 room list shows no room as active (`GET /rooms` reads the open turns of all
@@ -3558,8 +3561,16 @@ Every folded canonical HITL request keeps its originating `room_seq`. HITL
 room-event idempotency is scoped by Room and interaction in addition to question
 identity, and snapshot request state uses interaction-plus-request identity, so
 Agents that reuse question IDs across rooms or interactions cannot overwrite
-earlier history. Snapshot recovery ignores an orphan questionnaire emitted under
-an already resumed interaction.
+earlier history.
+
+In these cases the fold and the page's live fold read a question's events the
+same way, and their tests hold the same cases. A card ends with the first of its
+questions that ends `canceled`, `expired` or `error`, and its Turn is `active`
+again until the next card or `run_settled`. A request for a card that has ended
+or resumed is ignored. The first final status of a canonical request wins: a
+later response, in the Turn, `hitl.requests` and `hitl.resolved`, is ignored. A `run_waiting_input` for a second question takes
+the place of the active one; the turn shows one card at a time, so it writes
+none.
 
 The `room_seq` order is the frontend's ordering authority: its `RoomReducer`
 folds snapshots and ordered deltas and re-requests a snapshot on a gap. Emitters

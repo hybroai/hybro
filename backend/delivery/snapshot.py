@@ -1116,23 +1116,18 @@ class RoomEventFold:
             except (TypeError, ValueError):
                 return False
         request_id = str(data.get("request_id") or "")
-        entry = dict(data)
-        entry["ts"] = str(record.get("ts") or "")
-        self.hitl_resolved.append(entry)
-        existing = self._stored_hitl_request(data)
-        if request_id and existing is not None:
-            _end_hitl_request(existing, data)
         run_id = str(data.get("run_id") or "")
         turn = self.turns.get(run_id)
-        if turn is None or (
-            data.get("client_request_id") != turn.get("client_request_id")
+        if run_id and (
+            turn is None
+            or data.get("client_request_id") != turn.get("client_request_id")
             or data.get("related_user_message_id") != turn.get("user_message_id")
         ):
-            return not run_id
+            return False
         interaction = next(
             (
                 item
-                for item in turn["hitl_interactions"]
+                for item in (turn or {}).get("hitl_interactions") or []
                 if item.get("interaction_id") == data.get("interaction_id")
             ),
             None,
@@ -1145,6 +1140,17 @@ class RoomEventFold:
             ),
             None,
         )
+        if request is not None and request.get("status") != "requested":
+            # The first final status wins; the frontend fold ignores it too.
+            return True
+        entry = dict(data)
+        entry["ts"] = str(record.get("ts") or "")
+        self.hitl_resolved.append(entry)
+        existing = self._stored_hitl_request(data)
+        if request_id and existing is not None:
+            _end_hitl_request(existing, data)
+        if turn is None:
+            return True
         if request is None:
             # A settled Turn that never held the request takes nothing; the
             # room's prompt closed above.
@@ -1154,19 +1160,14 @@ class RoomEventFold:
         request["status"] = data.get("status")
         request["answer_ref"] = data.get("answer_ref")
         statuses = {item.get("status") for item in interaction["requests"]}
-        if len(interaction["requests"]) == len(interaction["request_ids"]) and all(
-            status in {"responded", "expired", "canceled", "error"}
-            for status in statuses
-        ):
-            non_resumable = [
-                status
-                for status in ("error", "canceled", "expired")
-                if status in statuses
-            ]
-            if non_resumable:
-                interaction["state"] = non_resumable[0]
-                if turn.get("active_interaction_id") == interaction["interaction_id"]:
-                    turn["active_interaction_id"] = None
+        non_resumable = [
+            status for status in ("error", "canceled", "expired") if status in statuses
+        ]
+        if non_resumable:
+            interaction["state"] = non_resumable[0]
+            if turn.get("active_interaction_id") == interaction["interaction_id"]:
+                turn["active_interaction_id"] = None
+                turn["state"] = "active"
         return True
 
     @staticmethod
