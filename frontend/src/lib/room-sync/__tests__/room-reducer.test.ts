@@ -1360,6 +1360,22 @@ describe('a snapshot taken between an answer and run_resumed', () => {
     expect(index.size).toBe(0)
   })
 
+  it('leaves a card of a snapshot without the canonical capability open over a stale answered Turn', () => {
+    expect(applySnapshotToStores('room-1', cardSnapshot(2, 1), new Map())).toBe(true)
+    expect(turn()).toMatchObject({ hitlInteractions: [{ requests: [{ status: 'responded' }, { status: 'requested' }] }] })
+    useMessageStore.getState().clearRoom()
+    const legacy = {
+      room_seq: 20, messages: [], tasks: [], streaming: {},
+      hitl: { requests: cardSnapshot(2, 0).hitl.requests, resolved: [] },
+    }
+    const index = new Map<string, string>()
+
+    expect(applySnapshotToStores('room-1', legacy, index)).toBe(true)
+
+    expect(composer().pendingHitls.map((hitl) => hitl.isAnswered)).toEqual([false, false])
+    expect(index.size).toBe(2)
+  })
+
   it.each([
     ['one question', 1, 1],
     ['two questions, the second answered live', 2, 1],
