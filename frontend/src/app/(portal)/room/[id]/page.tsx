@@ -25,8 +25,6 @@ export default function RoomChatPage() {
   const conversationId = params.id as string
   const { user, isLoaded } = useUser()
   const { getToken } = useAuth()
-  // Ref to track if initial message has been sent
-  const initialMessageSentRef = useRef(false)
 
   // Quote state
   const [quote, setQuote] = useState<QuoteData | null>(null)
@@ -116,19 +114,22 @@ export default function RoomChatPage() {
   }, [room, conversationId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Check for and send initial message from chat page (via Zustand store).
-  // `sseConnected` is a dependency so that a first message whose send failed is
-  // sent again when the stream drops or comes back.
+  // The first attempt does not wait for the stream. After a failed one, the
+  // message is sent again only when the stream is connected.
   useEffect(() => {
-    if (!room || loading || initialMessageSentRef.current || !user?.id) {
+    if (!room || loading || !user?.id) {
       return
     }
 
-    const pendingData = useRoomUiStore.getState().consumePendingRoomData(conversationId)
+    const { pendingRoomData, consumePendingRoomData } = useRoomUiStore.getState()
+    if (pendingRoomData[conversationId]?.sendFailed && !sseConnected) {
+      return
+    }
+
+    const pendingData = consumePendingRoomData(conversationId)
     if (!pendingData) {
       return
     }
-
-    initialMessageSentRef.current = true
 
     if (!pendingData.mode || !pendingData.agentScope || !pendingData.clientRequestId) {
       log.debug('room_autosend_blocked', { conversation_id: conversationId, reason: 'missing_execution_contract' })
@@ -143,8 +144,7 @@ export default function RoomChatPage() {
       clientRequestId: pendingData.clientRequestId,
     }).then((success) => {
       if (!success) {
-        useRoomUiStore.getState().setPendingRoomData(conversationId, pendingData)
-        initialMessageSentRef.current = false
+        useRoomUiStore.getState().setPendingRoomData(conversationId, { ...pendingData, sendFailed: true })
       }
     })
   }, [room, loading, conversationId, user?.id, sendUserMessage, sseConnected])

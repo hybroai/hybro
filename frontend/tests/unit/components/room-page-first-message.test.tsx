@@ -17,9 +17,11 @@ vi.mock("@/lib/auth", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth")>()),
   useUser: () => ({ isLoaded: true, isSignedIn: true, user: { id: "user_local_developer" } }),
 }))
+const stream = vi.hoisted(() => ({ connected: false }))
 vi.mock("@/hooks/useRoomWebhook", () => ({
   useRoomWebhook: () => ({
     room: { conversation_id: "room-abc", room_name: "Test Room", room_agent_set: { a1: "Agent One" } },
+    sseConnected: stream.connected,
     loading: false,
     sending: false,
     processing: false,
@@ -85,6 +87,7 @@ let RoomChatPage: React.ComponentType
 beforeEach(async () => {
   cleanup()
   vi.clearAllMocks()
+  stream.connected = false
   // Reset Zustand store
   useRoomUiStore.setState({ pendingRoomData: {} })
   const mod = await import("@/app/(portal)/room/[id]/page")
@@ -112,7 +115,7 @@ describe("Room page — first message handoff", () => {
     })
   })
 
-  it("auto-sends when the final dispatch is persisted", async () => {
+  it("auto-sends without waiting for the stream when the final dispatch is persisted", async () => {
     useRoomUiStore.getState().setPendingRoomData("room-abc", {
       initialMessage: "Hello agents",
       mode: 'direct',
@@ -150,10 +153,13 @@ describe("Room page — first message handoff", () => {
     })
     firstRender.unmount()
 
-    render(<RoomChatPage />)
-    await waitFor(() => {
-      expect(mockSendUserMessage).toHaveBeenCalledTimes(2)
-    })
+    // A new page still knows that the send failed, so it waits for the stream.
+    const { rerender } = render(<RoomChatPage />)
+    expect(mockSendUserMessage).toHaveBeenCalledTimes(1)
+
+    stream.connected = true
+    rerender(<RoomChatPage />)
+    expect(mockSendUserMessage).toHaveBeenCalledTimes(2)
 
     expect(mockSendUserMessage.mock.calls.map(([input]) => input.clientRequestId)).toEqual([
       'request-stable-retry',

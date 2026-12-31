@@ -36,7 +36,16 @@ let backendUp: boolean
 let dropStream: () => void
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
+function openNewChat() {
+  useRoomUiStore.getState().setPendingRoomData('room-1', {
+    initialMessage: 'Hi', mode: 'direct', agentScope: { source: 'all_agents' }, clientRequestId: 'request-1',
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  render(<QueryClientProvider client={client}><RoomChatPage /></QueryClientProvider>)
+}
+
 beforeEach(() => {
+  vi.mocked(SendMessage).mockReset()
   backendUp = true
   vi.useFakeTimers()
   vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
@@ -79,11 +88,7 @@ it('sends the first message of a new chat again when the backend is back', async
       if (!backendUp) throw new Error('down')
       return { success: true, message_id: 'user-1' } as Awaited<ReturnType<typeof SendMessage>>
     })
-  useRoomUiStore.getState().setPendingRoomData('room-1', {
-    initialMessage: 'Hi', mode: 'direct', agentScope: { source: 'all_agents' }, clientRequestId: 'request-1',
-  })
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-  render(<QueryClientProvider client={client}><RoomChatPage /></QueryClientProvider>)
+  openNewChat()
 
   await wait(6_000)
   expect(useRoomUiStore.getState().pendingRoomData['room-1']).toBeDefined()
@@ -94,4 +99,27 @@ it('sends the first message of a new chat again when the backend is back', async
   const sent = vi.mocked(SendMessage).mock.calls.map(([request]) => request.clientRequestId)
   expect(sent.length).toBeGreaterThan(1)
   expect(new Set(sent)).toEqual(new Set(['request-1']))
+})
+
+it('does not send a failed first message again while the stream is up or when it drops', async () => {
+  vi.mocked(SendMessage)
+    .mockRejectedValueOnce(new Error('down'))
+    .mockImplementation(async () => {
+      if (!backendUp) throw new Error('down')
+      return { success: true, message_id: 'user-1' } as Awaited<ReturnType<typeof SendMessage>>
+    })
+  openNewChat()
+
+  await wait(6_000)
+  expect(SendMessage).toHaveBeenCalledTimes(1)
+
+  backendUp = false
+  dropStream()
+  await wait(6_000)
+  expect(SendMessage).toHaveBeenCalledTimes(1)
+
+  backendUp = true
+  await wait(60_000)
+  const sent = vi.mocked(SendMessage).mock.calls.map(([request]) => request.clientRequestId)
+  expect(sent).toEqual(['request-1', 'request-1'])
 })
