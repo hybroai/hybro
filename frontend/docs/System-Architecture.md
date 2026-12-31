@@ -503,7 +503,8 @@ hydrate those stores for User requests that have no canonical
 root (room history written before canonical Runs); suppression is exact-root
 only. Canonical `awaiting_input` restores every actionable request-scoped HITL
 entity plus the dispatcher-owned `hitlRequestIndex` through the `RoomReducer`
-snapshot path, without recency inference. Multiple requests may share a canonical
+snapshot path, without recency inference. A card's answers are taken together, so
+one answered question restores the whole card closed. Multiple requests may share a canonical
 Agent Card message identity but never their client-side projection identity. A
 HITL request row without `run_id` may recreate only its composer message
 projection when its `client_request_id` and related User message exactly match
