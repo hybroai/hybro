@@ -782,19 +782,22 @@ function applySnapshotHitl(
       relatedMessageId: requestUserMessageId,
       clientRequestId: requestClientId,
     })
+    // Only a canonical snapshot has just replaced the Turn it is read from.
+    const canonicalOwner = hasCanonicalSnapshotCapability(snapshot) && claimsCanonicalRoot && ownerMatches
+      ? owner
+      : undefined
     // A canonical Turn that settled while it still showed this card (a Stop
     // or a recovery cancel writes no response for the question) can take no
     // answer, so the card comes back closed.
-    const settledOwner = hasCanonicalSnapshotCapability(snapshot)
-      && claimsCanonicalRoot
-      && ownerMatches
-      && (owner?.state === 'completed' || owner?.state === 'failed' || owner?.state === 'canceled')
+    const settledOwner = canonicalOwner?.state === 'completed'
+      || canonicalOwner?.state === 'failed'
+      || canonicalOwner?.state === 'canceled'
     // The backend takes the answers of a card together and logs them one by
     // one, so one answered question closes the whole card.
-    const answeredCard = ownerMatches && owner?.hitlInteractions.some((interaction) => (
+    const answeredCard = canonicalOwner?.hitlInteractions.some((interaction) => (
       interaction.interactionId === canonical?.interaction_id
       && interaction.requests.some((item) => item.status === 'responded')
-    ))
+    )) ?? false
     const closed = terminal || settledOwner || answeredCard
     store.upsertMessage({ ...incoming, hitlResolved: closed }, 'sse')
     const requestKey = hitlRequestKey(
