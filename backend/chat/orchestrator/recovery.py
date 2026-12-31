@@ -18,6 +18,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Literal
 
 from pydantic import ValidationError
@@ -305,15 +306,31 @@ async def _end_unstarted(host: ChatTurnHost, recovery: RecoveryDeps) -> None:
 async def end_frameless(
     host: ChatTurnHost, recovery: RecoveryDeps, *, cause: str, room_exists: bool
 ) -> None:
-    """End the turn ``failed`` ``interrupted`` with no run frame.
+    """End the turn ``failed`` ``interrupted`` with no ``run_settled``.
 
-    Where the room exists and its log has no terminal processing status
-    for the message, one ``failed`` status is tried first, best effort, so
-    the message does not stay ``processing`` after a reload.
+    Where the room exists, two things are tried first, each best effort: the
+    turn's open cards are closed, as before a ``run_settled``, so no question
+    looks open after a reload; and, if the log has no terminal processing
+    status for the message, one ``failed`` status is written, so the message
+    does not stay ``processing``.
     """
 
     turn = host.turn
     if room_exists and turn.user_message_id is not None:
+        # The repair can be what recovery failed on, so the cards close without it.
+        for close in (
+            questions.repair_frames,
+            partial(questions.close_all, expired=False),
+        ):
+            try:
+                await close(host)
+            except Exception as exc:
+                logger.emit(
+                    E.CHAT_TURN_FAILED,
+                    turn_id=log_id(turn.turn_id),
+                    error_class=type(exc).__name__,
+                    stage="frameless_questions",
+                )
         try:
             if await _terminal_status(host, recovery) is None:
                 await room_status(host, "failed")

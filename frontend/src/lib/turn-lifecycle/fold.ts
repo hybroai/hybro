@@ -219,7 +219,6 @@ function foldRunEvent(
       return failed(turns, 'run_waiting_input references an incomplete questionnaire')
     }
     if (turn.activeInteractionId === interaction.interactionId && turn.state === 'awaiting_input') return unchanged(turns)
-    if (turn.activeInteractionId) return failed(turns, 'run_waiting_input conflicts with another active interaction')
     interaction.requestedAt = payload.requested_at
     interaction.state = 'awaiting_input'
     turn.activeInteractionId = interaction.interactionId
@@ -522,6 +521,8 @@ function foldHITLRequest(
   if (isSettled(existing) && !completesQuestionnaire(existing, data)) return unchanged(turns)
   const turn = cloneTurn(existing)
   let interaction = turn.hitlInteractions.find((item) => item.interactionId === data.interaction_id)
+  // A closed question takes no further request, as in the backend snapshot.
+  if (interaction && interaction.state !== 'awaiting_input') return unchanged(turns)
   if (!interaction) {
     interaction = {
       interactionId: data.interaction_id,
@@ -584,17 +585,17 @@ function foldHITLResponse(
     || request.questionCount !== data.question_count) {
     return failed(turns, 'Canonical HITL response does not match its durable request')
   }
-  if (request.status !== 'requested') return request.status === data.status ? unchanged(turns) : failed(turns, 'HITL terminal status changed')
+  // The first final status wins, as in the backend snapshot.
+  if (request.status !== 'requested') return unchanged(turns)
   request.status = data.status
   request.answerRef = data.answer_ref ?? undefined
-  const terminal = interaction.requests.length === interaction.requestIds.length
-    && interaction.requests.every((item) => item.status !== 'requested')
-  if (terminal) {
-    const statuses = new Set(interaction.requests.map((item) => item.status))
-    const nonResumable = (['error', 'canceled', 'expired'] as const).find((status) => statuses.has(status))
-    if (nonResumable) {
-      interaction.state = nonResumable
-      if (turn.activeInteractionId === interaction.interactionId) turn.activeInteractionId = undefined
+  const statuses = new Set(interaction.requests.map((item) => item.status))
+  const nonResumable = (['error', 'canceled', 'expired'] as const).find((status) => statuses.has(status))
+  if (nonResumable) {
+    interaction.state = nonResumable
+    if (turn.activeInteractionId === interaction.interactionId) {
+      turn.activeInteractionId = undefined
+      turn.state = 'active'
     }
   }
   return changed(turns, turn)
