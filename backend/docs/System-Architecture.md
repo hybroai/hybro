@@ -543,8 +543,12 @@ was requested (a `waiting` one has its open Steps read first). A failed
 closure leaves the turn open for the next recovery. A turn
 whose recovery failed six times over at least 600 s gets the frameless end;
 its open cards are closed in the room log first, best effort, so no question
-looks open after a reload. A stored turn that no longer loads has no cards to
-read, so its question stays open there.
+looks open after a reload, and the `failed` processing status it writes ends the
+turn in the snapshot and on the page (see Snapshots), so the user can send again.
+If the room log does not take that status, the turn still ends in the store and
+the room accepts a send, but the page shows the turn as running. The same holds
+for a stored turn that no longer loads: it ends with no status, and has no cards
+to read, so its question stays open there.
 The stored records refuse unknown fields, so an open turn that a checkout from
 before piece 5 stored no longer loads: until the recovery cap ends it, the
 room list shows no room as active (`GET /rooms` reads the open turns of all
@@ -3507,11 +3511,21 @@ monotonically; a DTO or fold violation stops before that event's watermark and i
 surfaced instead of publishing a partial snapshot. The checkpoint lives in
 memory only, so the next build retries from the last valid watermark.
 
-Settlement is absorbing, and the fold skips two kinds of stored event it
+A Turn ends once, with the first of its `run_settled` and a `failed`
+`processing_status` with its User message and client request. A Turn that settles
+logs `run_settled` first, so the status changes nothing there. One whose recovery
+gave up has only the status: the fold ends that Turn as `failed`
+(`internal_error`, settled at the row's time) with whatever it left open. An active
+internal Turn is `aborted`, a running or suspended Tool is `canceled`, the active
+question is cleared, and an open Assistant message or a final one with no
+`agent_response` is dropped. This also frees a chat that an older build left
+running. The page's live fold does the same, and their tests hold the same cases.
+
+The first end wins, and the fold skips two kinds of stored event it
 cannot place rather than failing every later snapshot of the Room. Rows that older
 builds stored have both. The first
-is an event for a Turn that has already settled: a `run_event` with the Turn's run
-and client root, or, with the Turn's exact run, client and User root, a
+is an event for a Turn that has already ended: a `run_event` with the Turn's run
+and client root (a `run_settled` with another status too), or, with the Turn's exact run, client and User root, a
 `hitl_request` or a `hitl_response` for a request the Turn never held. A skipped
 `hitl_response` is still recorded in `hitl.resolved`. A late `hitl_response` for a
 request the Turn holds still closes it, in the Turn and in the room's stored prompt,
@@ -3538,9 +3552,8 @@ that row. A `completed` settlement with an active question, and any settlement w
 another open child, is still refused. Still
 rejected: an event whose correlation does not match its Turn, an invalid
 payload (including a canonical `hitl_request` with no `interaction_id`), any
-other event before `run_started`, an event after the final
-Assistant message other than its `turn_end` and `run_settled`, and a second
-`run_settled` whose status differs from the settled one. No stored data is
+other event before `run_started`, and an event after the final
+Assistant message other than its `turn_end` and `run_settled`. No stored data is
 rewritten.
 
 Reads page through the
@@ -3556,7 +3569,7 @@ two as sets. Messages and processing logs stay in their own sections and never
 become canonical Turn activity. Canonical roots emit only the content-free
 `processing_status` (allowlisted status, exact User/client roots,
 `details: null`, no Agent or free-text fields), which the snapshot folds into the
-User message status. Settled terminal frames force a boundary snapshot fan-out.
+User message status and, when `failed`, into a Turn that is still open. Settled terminal frames force a boundary snapshot fan-out.
 Every folded canonical HITL request keeps its originating `room_seq`. HITL
 room-event idempotency is scoped by Room and interaction in addition to question
 identity, and snapshot request state uses interaction-plus-request identity, so

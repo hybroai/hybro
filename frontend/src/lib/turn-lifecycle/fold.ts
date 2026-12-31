@@ -1,4 +1,4 @@
-import type { AgentResponseData } from '@/lib/types/sse'
+import type { AgentResponseData, ProcessingStatusData } from '@/lib/types/sse'
 import type {
   CanonicalHITLRequestData,
   CanonicalHITLResponseData,
@@ -28,6 +28,7 @@ export type CanonicalFoldEvent =
   | { kind: 'agent_response'; data: AgentResponseData }
   | { kind: 'hitl_request'; data: CanonicalHITLRequestData }
   | { kind: 'hitl_response'; data: CanonicalHITLResponseData }
+  | { kind: 'processing_status'; data: ProcessingStatusData; timestamp: string }
 
 export type FoldResult =
   | { ok: true; turns: TurnProjectionMap; changed: boolean }
@@ -124,11 +125,8 @@ function foldRunEvent(
     return failed(turns, `${data.type} does not match the Turn correlation root`)
   }
   if (isSettled(existing)) {
-    // A late event of a settled Turn (a pass that kept running past the end)
-    // is ignored; a settlement that contradicts the settled status is not.
-    if (data.type === 'run_settled' && existing.state !== data.payload.status) {
-      return failed(turns, 'run_settled contradicts the settled Turn')
-    }
+    // The first end wins: a late event of a settled Turn (a pass that kept
+    // running past the end) is ignored, a settlement with another status too.
     return unchanged(turns)
   }
   if (existing.finalAnswer) {
@@ -620,6 +618,42 @@ function foldAgentResponse(turns: TurnProjectionMap, data: AgentResponseData): F
   return changed(turns, next)
 }
 
+/**
+ * End the message's Turn as failed if it is still open. A Turn that settles
+ * gets `run_settled` before its status, so only one whose recovery gave up is
+ * open here. Whatever it left open ends with it, as in the backend snapshot.
+ */
+function foldProcessingStatus(
+  turns: TurnProjectionMap,
+  data: ProcessingStatusData,
+  timestamp: string,
+): FoldResult {
+  const open = data.status === 'failed' && Object.values(turns).find((item) => (
+    item.userMessageId === data.message_id
+    && item.clientRequestId === data.client_request_id
+    && !isSettled(item)
+  ))
+  if (!open) return unchanged(turns)
+  const turn = cloneTurn(open)
+  for (const internal of turn.internalTurns) {
+    if (internal.status === 'active') internal.status = 'aborted'
+  }
+  for (const item of turn.activity) {
+    if (item.kind === 'tool' && (item.status === 'running' || item.status === 'suspended')) {
+      Object.assign(item, { status: 'canceled', result: '', isError: false, durationMs: 0 })
+    }
+  }
+  if (!turn.finalCommitted) turn.finalAnswer = undefined
+  turn.currentAssistant = undefined
+  turn.activeInteractionId = undefined
+  turn.state = 'failed'
+  turn.settledAt = timestamp
+  turn.durationMs = Math.max(0, Date.parse(timestamp) - Date.parse(turn.startedAt))
+  turn.terminalCode = 'internal_error'
+  turn.terminalSummary = 'The run could not be completed.'
+  return changed(turns, turn)
+}
+
 export function foldCanonicalEvent(
   turns: TurnProjectionMap,
   conversationId: string,
@@ -634,6 +668,8 @@ export function foldCanonicalEvent(
       return foldHITLResponse(turns, event.data)
     case 'agent_response':
       return foldAgentResponse(turns, event.data)
+    case 'processing_status':
+      return foldProcessingStatus(turns, event.data, event.timestamp)
   }
 }
 
@@ -806,9 +842,9 @@ export function validateProjectionClosure(turn: TurnProjection): string | null {
       return 'snapshot HITL request inventory is not exact and ordered'
     }
     const indexes = interaction.requests.map((request) => request.questionIndex).sort((a, b) => a - b)
-    if (interaction.requests.some((request) => request.questionCount !== interaction.requests.length)
-      || indexes.some((index, position) => index !== position)) {
-      return 'snapshot HITL questionnaire is incomplete'
+    // Not the count: rows are logged one per question, and the last can be missing.
+    if (indexes.some((index, position) => index !== position)) {
+      return 'snapshot HITL question order has a gap'
     }
   }
   if (turn.activeInteractionId

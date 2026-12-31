@@ -226,7 +226,8 @@ async def test_active_connection_count_follows_open_and_removed_streams():
 
 
 @pytest.mark.asyncio
-async def test_terminal_frame_forces_boundary_snapshot():
+@pytest.mark.parametrize("status", ["completed", "failed"])
+async def test_terminal_frame_forces_boundary_snapshot(status):
     # Boundary checkpoint (§7): a settled terminal frame triggers an
     # immediate snapshot fanout so consumers converge on the final state.
     snapshots: dict[str, dict] = {}
@@ -247,7 +248,7 @@ async def test_terminal_frame_forces_boundary_snapshot():
             "type": "processing_status",
             "timestamp": "2026-05-17T12:00:00+00:00",
             "room_id": "room-1",
-            "data": {"message_id": "m1", "status": "completed"},
+            "data": {"message_id": "m1", "status": status},
         },
     )
     for _ in range(20):

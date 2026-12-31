@@ -881,10 +881,14 @@ describe('a late event for a settled Turn', () => {
     expect(room.turns['run-1'].state).toBe('canceled')
   })
 
-  it('still rejects a contradicting settlement, another correlation, or an early event', () => {
+  it('ignores a settlement with another status: the first end wins', () => {
     const turns = settledTurns()
-    expect(foldCanonicalEvent(turns, 'room-1', { kind: 'run_event', data: settled(3, 'failed') }).ok)
-      .toBe(false)
+    expect(foldCanonicalEvent(turns, 'room-1', { kind: 'run_event', data: settled(3, 'failed') }))
+      .toEqual({ ok: true, turns, changed: false })
+  })
+
+  it('still rejects another correlation or an early event', () => {
+    const turns = settledTurns()
     expect(foldCanonicalEvent(turns, 'room-1', {
       kind: 'run_event', data: { ...turnStart(3), correlation_id: 'other' },
     }).ok).toBe(false)
@@ -1281,5 +1285,113 @@ describe('a canceled or failed settlement of a Turn that still shows a question'
         state: 'awaiting_input', activeInteractionId: 'interaction-2',
       })
     })
+  })
+
+  // The same cases as backend/tests/test_snapshot_late_events.py ("A Turn
+  // whose recovery gave up"): the end at the recovery cap writes a failed
+  // processing status and no run_settled, whatever is still open in the log.
+  describe('a Turn whose recovery gave up', () => {
+    const GAVE_UP_AT = '2030-01-01T00:12:00.000Z'
+    const status = (roomSeq: number, value = 'failed', overrides: Record<string, unknown> = {}): FoldEvent => ({
+      kind: 'processing_status',
+      data: {
+        room_seq: roomSeq, message_id: 'user-1', client_request_id: 'client-1',
+        status: value, details: null, ...overrides,
+      },
+      timestamp: GAVE_UP_AT,
+    } as FoldEvent)
+    const unstoredAnswer = () => [
+      runStarted(1), turnStart(2), messageStart(3, 'assistant-1'), messageEnd(4, 'assistant-1', 'Done', true),
+    ]
+
+    it.each([
+      ['only started', () => [runStarted(1)]],
+      ['a running step', () => shownQuestionLog().slice(0, 3)],
+      ['a suspended step', () => shownQuestionLog().slice(0, 4)],
+      ['a shown question', () => shownQuestionLog().slice(0, 6)],
+      ['one question of two', () => {
+        const first = questionRequest(5)
+        return [...shownQuestionLog().slice(0, 4), { ...first, data: { ...first.data, question_count: 2 } } as FoldEvent]
+      }],
+      ['an unfinished message', () => [
+        runStarted(1), turnStart(2), messageStart(3, 'assistant-1'),
+        run(4, 'message_update', {
+          internal_turn_id: 'turn-1', message_id: 'assistant-1',
+          assistant_message_event: {
+            type: 'text_delta', content_index: 0, delta_index: 0, start_offset: 0, end_offset: 4, delta: 'Half',
+          },
+        }),
+      ]],
+      ['an answer that was not stored', unstoredAnswer],
+    ] as Array<[string, () => FoldEvent[]]>)('the failed status ends a Turn that is still open: %s', (_name, log) => {
+      const rows = log()
+      const turn = foldAll([...rows, status(rows.length + 1)])['run-1']
+
+      expect(turn).toMatchObject({
+        state: 'failed', settledAt: GAVE_UP_AT, durationMs: 12 * 60 * 1000,
+        terminalCode: 'internal_error', terminalSummary: 'The run could not be completed.',
+      })
+      expect(turn.activeInteractionId).toBeUndefined()
+      expect(turn.currentAssistant).toBeUndefined()
+      expect(turn.finalAnswer).toBeUndefined()
+      expect(turn.internalTurns.map((item) => item.status)).toEqual(rows.length > 1 ? ['aborted'] : [])
+      for (const item of turn.activity) {
+        expect(item).toMatchObject({ kind: 'tool', status: 'canceled', result: '', isError: false, durationMs: 0 })
+      }
+      expect(validateProjectionClosure(turn)).toBeNull()
+    })
+
+    it('the failed status keeps a stored answer', () => {
+      const answer = {
+        kind: 'agent_response',
+        data: {
+          room_seq: 5, message_id: 'assistant-1', agent_id: 'orchestrator', content: 'Done',
+          related_message_id: 'user-1', client_request_id: 'client-1',
+        },
+      } as FoldEvent
+      const turn = foldAll([...unstoredAnswer(), answer, status(6)])['run-1']
+      expect(turn.state).toBe('failed')
+      expect(turn.finalAnswer?.text).toBe('Done')
+      expect(validateProjectionClosure(turn)).toBeNull()
+    })
+
+    it('the failed status keeps what already ended', () => {
+      const turn = foldAll([
+        ...shownQuestionPrefix().slice(0, 5), toolEnd(6, 'completed'), turnEnd(7, 'completed', 'assistant-1'),
+        turnStart(8, 'turn-2'), status(9),
+      ])['run-1']
+      expect(turn.internalTurns.map((item) => item.status)).toEqual(['completed', 'aborted'])
+      expect(turn.activity).toMatchObject([
+        { kind: 'assistant', status: 'completed', text: 'Asking the agent.' },
+        { kind: 'tool', status: 'completed', result: 'Sunny' },
+      ])
+      expect(validateProjectionClosure(turn)).toBeNull()
+    })
+
+    it.each(['completed', 'failed', 'canceled'])('a %s status after run_settled changes nothing', (value) => {
+      const turns = foldAll([...shownQuestionLog(), settled(9, 'canceled')])
+      expect(foldCanonicalEvent(turns, 'room-1', status(10, value))).toEqual({ ok: true, turns, changed: false })
+    })
+
+    it.each([
+      ['processing', 'processing', {}],
+      ['awaiting_input', 'awaiting_input', {}],
+      ['another message', 'failed', { message_id: 'user-2' }],
+      ['another request', 'failed', { client_request_id: 'client-2' }],
+    ])('another status leaves the Turn open: %s', (_name, value, overrides) => {
+      const turns = foldAll(shownQuestionLog().slice(0, 3))
+      expect(foldCanonicalEvent(turns, 'room-1', status(4, value, overrides)))
+        .toEqual({ ok: true, turns, changed: false })
+    })
+
+    it.each(['completed', 'failed', 'canceled'] as const)(
+      'events after the failed status are skipped, a %s settlement too',
+      (value) => {
+        const turns = foldAll([...shownQuestionLog().slice(0, 6), status(7)])
+        for (const late of [toolEnd(8), turnEnd(9, 'aborted'), settled(10, value), status(11, value)]) {
+          expect(foldCanonicalEvent(turns, 'room-1', late)).toEqual({ ok: true, turns, changed: false })
+        }
+      },
+    )
   })
 })

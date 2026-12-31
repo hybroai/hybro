@@ -519,10 +519,7 @@ function validateCanonicalSnapshotHitl(
     for (const interaction of turn.hitl_interactions) {
       const projectedIds = interaction.requests.map((request) => request.request_id)
       if (!stringArraysEqual(interaction.request_ids, projectedIds)) return false
-      if (interaction.requests.some((request, index) => (
-        request.question_index !== index
-        || request.question_count !== interaction.request_ids.length
-      ))) return false
+      if (interaction.requests.some((request, index) => request.question_index !== index)) return false
     }
   }
 

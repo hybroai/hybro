@@ -44,6 +44,17 @@ function lifecycleMatchesRoot(
     && deps.lifecycle.getClientRequestId() === clientRequestId
 }
 
+/** Release the send guard and the placeholder of a Turn that just ended. */
+function stopEndedTurn(deps: SSEHandlerDeps, userMessageId: string, clientRequestId: string): void {
+  if (!lifecycleMatchesRoot(deps, userMessageId, clientRequestId)) return
+  deps.lifecycle.markProcessingResolved()
+  deps.lifecycle.stopProcessing()
+  deps.lifecycle.disarmCancelTimeout()
+  deps.setCancelling(false)
+  useMessageStore.getState().removeMessage(deps.lifecycle.placeholderId(deps.conversationId))
+  deps.lifecycle.dismissPlaceholder()
+}
+
 function foldCanonicalDelta(deps: SSEHandlerDeps, roomMessage: DeltaMessage): 'continue' | 'stop' {
   const store = useTurnStore.getState()
   let result: ReturnType<typeof store.applyEvent> | undefined
@@ -73,23 +84,11 @@ function foldCanonicalDelta(deps: SSEHandlerDeps, roomMessage: DeltaMessage): 'c
       )
     }
     if (
-      result.ok
+      result.changed
       && validation.data.type === 'run_settled'
       && existingTurn
-      && !['completed', 'failed', 'canceled'].includes(existingTurn.state)
-      && lifecycleMatchesRoot(
-        deps,
-        existingTurn.userMessageId,
-        existingTurn.clientRequestId,
-      )
     ) {
-      deps.lifecycle.markProcessingResolved()
-      deps.lifecycle.stopProcessing()
-      deps.lifecycle.disarmCancelTimeout()
-      deps.setCancelling(false)
-      const messageStore = useMessageStore.getState()
-      messageStore.removeMessage(deps.lifecycle.placeholderId(deps.conversationId))
-      deps.lifecycle.dismissPlaceholder()
+      stopEndedTurn(deps, existingTurn.userMessageId, existingTurn.clientRequestId)
     }
   } else if (roomMessage.type === 'hitl_request' && roomMessage.data.run_id) {
     if (!isCanonicalHITLRequestData(roomMessage.data)) {
@@ -107,6 +106,11 @@ function foldCanonicalDelta(deps: SSEHandlerDeps, roomMessage: DeltaMessage): 'c
     result = store.applyEvent(deps.conversationId, { kind: 'agent_response', data: roomMessage.data })
   } else if (roomMessage.type === 'processing_status'
     && isCanonicalRoot(deps.conversationId, roomMessage.data.client_request_id, roomMessage.data.message_id)) {
+    const { data, timestamp } = roomMessage
+    // Changed: the failed status of a Turn whose recovery gave up ended it.
+    if (store.applyEvent(deps.conversationId, { kind: 'processing_status', data, timestamp }).changed) {
+      stopEndedTurn(deps, data.message_id, data.client_request_id)
+    }
     return 'stop'
   }
 

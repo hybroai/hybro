@@ -124,9 +124,10 @@ def canonical_processing_status_adapter(
 ) -> ProcessingStatusEvent:
     """Build the content-free turn-level ``processing_status`` event.
 
-    The room snapshot folds it into the User message status. Live SSE clients
-    drop it once the root's canonical Turn is known, and otherwise route it
-    through the ``client_request_id``-correlated processing-status handler.
+    The room snapshot folds it into the User message status. Once the root's
+    canonical Turn is known, live SSE clients take only one thing from it, as the
+    snapshot does: ``failed`` ends a Turn that is still open. Otherwise they route
+    it through the ``client_request_id``-correlated processing-status handler.
     """
 
     if not conversation_id or not user_message_id or not client_request_id:

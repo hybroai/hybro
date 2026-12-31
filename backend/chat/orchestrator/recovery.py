@@ -311,8 +311,8 @@ async def end_frameless(
     Where the room exists, two things are tried first, each best effort: the
     turn's open cards are closed, as before a ``run_settled``, so no question
     looks open after a reload; and, if the log has no terminal processing
-    status for the message, one ``failed`` status is written, so the message
-    does not stay ``processing``.
+    status for the message, one ``failed`` status is written. The snapshot and
+    the page end a turn that is still open with it, whatever its log left open.
     """
 
     turn = host.turn
