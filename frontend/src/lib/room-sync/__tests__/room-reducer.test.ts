@@ -1062,17 +1062,31 @@ describe('snapshot hydration of a settled Turn that still shows a question', () 
     expect(composerMode()).toBe('normal')
   })
 
-  it('a card shown live before the reconnect hydrates closed', () => {
+  it.each(['canceled', 'failed'] as const)('a card shown live before a snapshot of the %s Turn hydrates closed', (state) => {
     const index = new Map<string, string>()
     expect(applySnapshotToStores('room-1', awaitingSnapshot(), index)).toBe(true)
     expect(useMessageStore.getState().entities[cardId()]).toMatchObject({ hitlResolved: false })
 
-    expect(applySnapshotToStores('room-1', stoppedSnapshot('canceled'), index)).toBe(true)
+    expect(applySnapshotToStores('room-1', stoppedSnapshot(state), index)).toBe(true)
 
     expect(useMessageStore.getState().entities[cardId()]).toMatchObject({
       hitlRequestId: 'q1', hitlResolved: true,
     })
     expect(index.size).toBe(0)
+    expect(composerMode()).toBe('normal')
+  })
+
+  it('a failed Turn whose card of two questions was only partly logged loads', () => {
+    // Recovery gave up on the row of the second question.
+    const snapshot = stoppedSnapshot('failed')
+    snapshot.turns[0].hitl_interactions[0].requests = [turnQuestion(0, 2)]
+    snapshot.hitl.requests = [roomRequest(0, 2, 5)]
+
+    expect(applySnapshotToStores('room-1', snapshot, new Map())).toBe(true)
+
+    expect(useMessageStore.getState().entities[cardId(0, 2)]).toMatchObject({
+      hitlRequestId: 'q1', hitlResolved: true,
+    })
     expect(composerMode()).toBe('normal')
   })
 
