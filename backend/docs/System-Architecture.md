@@ -3515,7 +3515,8 @@ A Turn ends once, with the first of its `run_settled` and a `failed`
 `processing_status` with its User message and client request. A Turn that settles
 logs `run_settled` first, so the status changes nothing there. One whose recovery
 gave up has only the status: the fold ends that Turn as `failed`
-(`internal_error`, settled at the row's time) with whatever it left open. An active
+(`internal_error`, settled at the row's time, or at its start when that time is
+earlier, missing or unreadable) with whatever it left open. An active
 internal Turn is `aborted`, a running or suspended Tool is `canceled`, the active
 question is cleared, and an open Assistant message or a final one with no
 `agent_response` is dropped. This also frees a chat that an older build left

@@ -1292,13 +1292,15 @@ describe('a canceled or failed settlement of a Turn that still shows a question'
   // processing status and no run_settled, whatever is still open in the log.
   describe('a Turn whose recovery gave up', () => {
     const GAVE_UP_AT = '2030-01-01T00:12:00.000Z'
-    const status = (roomSeq: number, value = 'failed', overrides: Record<string, unknown> = {}): FoldEvent => ({
+    const status = (
+      roomSeq: number, value = 'failed', overrides: Record<string, unknown> = {}, timestamp = GAVE_UP_AT,
+    ): FoldEvent => ({
       kind: 'processing_status',
       data: {
         room_seq: roomSeq, message_id: 'user-1', client_request_id: 'client-1',
         status: value, details: null, ...overrides,
       },
-      timestamp: GAVE_UP_AT,
+      timestamp,
     } as FoldEvent)
     const unstoredAnswer = () => [
       runStarted(1), turnStart(2), messageStart(3, 'assistant-1'), messageEnd(4, 'assistant-1', 'Done', true),
@@ -1339,6 +1341,34 @@ describe('a canceled or failed settlement of a Turn that still shows a question'
         expect(item).toMatchObject({ kind: 'tool', status: 'canceled', result: '', isError: false, durationMs: 0 })
       }
       expect(validateProjectionClosure(turn)).toBeNull()
+    })
+
+    it.each([
+      ['before the start', '2029-12-31T23:59:00.000Z'],
+      ['empty', ''],
+      ['unreadable', 'not a time'],
+    ])('a failed status without a usable time ends the Turn at its start: %s', (_name, timestamp) => {
+      const turn = foldAll([runStarted(1), status(2, 'failed', {}, timestamp)])['run-1']
+      expect(turn).toMatchObject({ state: 'failed', settledAt: TS, durationMs: 0 })
+    })
+
+    it('a card of two questions is active only once both are logged', () => {
+      const first = questionRequest(5)
+      const turns = foldAll([
+        ...shownQuestionLog().slice(0, 4),
+        { ...first, data: { ...first.data, question_count: 2 } } as FoldEvent,
+      ])
+      expect(turns['run-1'].activeInteractionId).toBeUndefined()
+      expect(validateProjectionClosure(turns['run-1'])).toBeNull()
+      expect(foldCanonicalEvent(turns, 'room-1', waitingInput(6)).ok).toBe(false)
+    })
+
+    it('a card that holds more questions than its count is refused', () => {
+      const turn = foldAll([...shownQuestionLog().slice(0, 5), status(6)])['run-1']
+      const [card] = turn.hitlInteractions
+      card.requestIds.push('q2')
+      card.requests.push({ ...card.requests[0], requestId: 'q2', questionIndex: 1 })
+      expect(validateProjectionClosure(turn)).toBe('snapshot HITL question count does not match its questions')
     })
 
     it('the failed status keeps a stored answer', () => {

@@ -161,6 +161,14 @@ def _failed_end(**fields: object) -> dict[str, object]:
     }
 
 
+def test_a_time_without_a_timezone_is_published_as_utc():
+    payload = {**PAYLOADS["run_started"], "started_at": NOW.replace(tzinfo=None)}
+
+    started = CANONICAL_RUN_EVENT_PAYLOADS["run_started"].model_validate(payload)
+
+    assert started.model_dump(mode="json")["started_at"] == "2030-01-01T00:00:00Z"
+
+
 def test_failed_tool_execution_end_carries_agent_error_code():
     event = RunEventNotification(
         conversation_id="room-1",
