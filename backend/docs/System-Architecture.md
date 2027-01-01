@@ -1117,7 +1117,8 @@ registered on `events.CATALOG`. Code logs through
 - `delivery.event_publisher` emits `delivery_failed` at WARNING
   (`conversation_id` through `log_id`, `event_type`, `stage` `persist` or
   `broadcast`, and the error class) for a room frame that was not stored or not
-  sent to the open streams.
+  sent to the open streams. `delivery.room_events` emits it, with `persist`, for
+  the failed write of a canceled emit.
 - `delivery.sse.manager` emits `sse_subscription_refused` (`conversation_id`,
   `reason` `draining`, at INFO) when it refuses a stream during shutdown. The
   stream route ends such a stream without also logging `sse_connection_failed`.
@@ -3491,8 +3492,9 @@ per-room monotonic `room_seq`. One transaction raises the room's counter in
 `room_event_seq` and inserts the event, so a refused write leaves the counter
 unchanged and the log has no gap. For up to 120 s the transaction is rerun on a
 temporary MongoDB error, such as two writers of one room at the same time; any
-other error fails the emit. A canceled emit lets its write end first, so its event
-can be stored though it was never sent. A repeated write with the same `_id`
+other error fails the emit. A canceled emit lets the running transaction end first,
+so its event can be stored though it was never sent, but does not rerun it; a
+failure is then logged as `delivery_failed`. A repeated write with the same `_id`
 returns the first event, and `(room_id, room_seq)` is unique. `skipped` rows, with
 which older releases filled unused numbers, are still read. Deltas carry
 `room_seq`, `room_event_id`, and optional

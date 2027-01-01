@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import threading
+import weakref
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -389,6 +391,125 @@ async def test_a_cancel_does_not_wait_for_a_write_that_hangs(monkeypatch):
 
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(write, 1)
+
+
+def _unstored(caplog) -> list[tuple[str, str, str, str]]:
+    return [
+        (r.stage, r.event_type, r.conversation_id, r.error_type)
+        for r in caplog.records
+        if r.getMessage() == "delivery_failed"
+    ]
+
+
+async def test_a_canceled_write_is_not_rerun(monkeypatch, caplog, mongo, store):
+    """Its room may be deleted by then, and nobody waits for the event."""
+    collection = type(mongo.collection("room_events").raw_collection)
+    insert = collection.insert_one
+    reached, release = asyncio.Event(), asyncio.Event()
+    attempts = []
+
+    async def first_conflicts(self, document, **kwargs):
+        attempts.append(document["room_seq"])
+        if len(attempts) == 1:
+            reached.set()
+            await release.wait()
+            raise transient_error()
+        return await insert(self, document, **kwargs)
+
+    monkeypatch.setattr(collection, "insert_one", first_conflicts)
+
+    write = asyncio.create_task(store.append(**_event("a")))
+    await asyncio.wait_for(reached.wait(), 10)
+    write.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await write
+    await asyncio.sleep(0)
+
+    assert attempts == [1]
+    assert await _rows(store) == []
+    assert await store.latest_seq("room-1") == 0
+    expected = ("persist", "agent_response", "room-1", "OperationFailure")
+    assert _unstored(caplog) == [expected]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("stored", [True, False])
+async def test_a_canceled_write_whose_commit_answer_is_lost(monkeypatch, stored):
+    """Without a rerun the number and its event are still stored together, or
+    neither is."""
+    lost = AutoReconnect("connection closed")
+    lost._add_error_label("UnknownTransactionCommitResult")
+    commit = AsyncIOMotorClientSession.commit_transaction
+    abort = AsyncIOMotorClientSession.abort_transaction
+    reached, release = asyncio.Event(), asyncio.Event()
+    commits = []
+
+    async def first_answer_lost(session):
+        commits.append(session)
+        if len(commits) > 1:
+            return await commit(session)
+        reached.set()
+        await release.wait()
+        await (commit if stored else abort)(session)
+        raise lost
+
+    async with core_mongo("replica_set") as mongo:
+        store = MongoRoomEventStore(mongo=mongo)
+        await store.ensure_indexes()
+        monkeypatch.setattr(
+            AsyncIOMotorClientSession, "commit_transaction", first_answer_lost
+        )
+
+        write = asyncio.create_task(store.append(**_event("a")))
+        await asyncio.wait_for(reached.wait(), 10)
+        write.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await write
+
+        assert len(commits) == 1
+        rows = [(1, "a")] if stored else []
+        assert await _rows(store) == rows
+        assert await store.latest_seq("room-1") == len(rows)
+        assert (await store.append(**_event("b"))).room_seq == len(rows) + 1
+
+
+async def test_a_write_that_outlives_its_canceled_caller(monkeypatch, caplog):
+    """The loop keeps only a weak reference to a task."""
+    monkeypatch.setattr("delivery.room_events._CANCEL_SECONDS", 0.01)
+    store = MongoRoomEventStore(mongo=FakeMongo())
+    answers = []
+
+    async def hangs(*_args):
+        answer = asyncio.get_running_loop().create_future()
+        answers.append(weakref.ref(answer))
+        await answer
+
+    monkeypatch.setattr(store, "_write", hangs)
+
+    write = asyncio.create_task(store.append(**_event("a")))
+    await asyncio.sleep(0.01)
+    write.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await write
+    del write
+    await asyncio.sleep(0.01)
+    gc.collect()
+
+    answer = answers[0]()
+    assert answer is not None, "the write was dropped before it ended"
+    answer.set_exception(WriteError("PRIVATE_WRITE_SENTINEL", code=121))
+    del answer
+    await asyncio.sleep(0.01)
+    gc.collect()
+
+    expected = ("persist", "agent_response", "room-1", "WriteError")
+    assert _unstored(caplog) == [expected]
+    assert "never retrieved" not in caplog.text
+    assert "PRIVATE_WRITE_SENTINEL" not in caplog.text
 
 
 async def test_a_repeated_write_returns_the_first_one(store):

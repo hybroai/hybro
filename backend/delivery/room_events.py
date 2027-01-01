@@ -18,16 +18,20 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Any, Protocol
 
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from common.observability import traced_create_task
+from common.observability import events as E
+from common.observability import get_logger, log_id, traced_create_task
+
+logger = get_logger(__name__)
 
 # How long a write is rerun, as long as Motor's ``with_transaction`` does.
 _RETRY_SECONDS = 120
-# The longest a canceled ``append`` waits for its write; the write itself goes on.
+# The longest a canceled ``append`` waits for the one attempt its write still ends.
 _CANCEL_SECONDS = 5
 # After an unknown commit result the event may be stored. Its id does not change,
 # so the rerun then finds it as a duplicate and stores nothing.
@@ -82,6 +86,9 @@ class MongoRoomEventStore:
         self._events = mongo.collection(events_collection)
         self._seq = mongo.collection(seq_collection)
         self._mongo = mongo
+        # Writes whose ``append`` was canceled, until they end: they are not rerun,
+        # and the event loop alone does not keep a task alive.
+        self._canceled: set[asyncio.Task[int]] = set()
 
     async def ensure_indexes(self) -> None:
         # Establish the unique room sequence index before accepting writes.
@@ -138,11 +145,14 @@ class MongoRoomEventStore:
 
         # A cancel must not reach the write: the driver's thread would still send
         # the command it holds, by then outside the transaction, and so store the
-        # number without its event. The write ends first; then the cancel stands.
+        # number without its event. The running attempt ends first, and is not
+        # rerun; then the cancel stands.
         write = traced_create_task(self._write(conversation_id, doc))
         try:
             room_seq = await asyncio.shield(write)
         except asyncio.CancelledError:
+            self._canceled.add(write)
+            write.add_done_callback(partial(self._canceled_ended, doc))
             await asyncio.wait({write}, timeout=_CANCEL_SECONDS)
             raise
         except DuplicateKeyError:
@@ -178,10 +188,25 @@ class MongoRoomEventStore:
                         )
                     return room_seq
                 except PyMongoError as exc:
-                    if time.monotonic() > deadline or not any(
-                        exc.has_error_label(label) for label in _RETRIED
+                    if (
+                        asyncio.current_task() in self._canceled
+                        or time.monotonic() > deadline
+                        or not any(exc.has_error_label(label) for label in _RETRIED)
                     ):
                         raise
+
+    def _canceled_ended(self, doc: dict[str, Any], write: asyncio.Task[int]) -> None:
+        """Log the failed write of a canceled ``append``: no caller gets the error."""
+        self._canceled.discard(write)
+        error = None if write.cancelled() else write.exception()
+        if error is not None:
+            logger.emit(
+                E.DELIVERY_FAILED,
+                exc=error,
+                conversation_id=log_id(doc["room_id"]),
+                event_type=log_id(doc["kind"]),
+                stage="persist",
+            )
 
     async def has_status(
         self, conversation_id: str, message_id: str, statuses: Iterable[str]
