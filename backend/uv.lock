@@ -747,7 +747,7 @@ wheels = [
 
 [[package]]
 name = "hybro-backend"
-version = "0.5.2"
+version = "0.5.3"
 source = { editable = "." }
 dependencies = [
     { name = "a2a-sdk" },
