@@ -38,6 +38,7 @@ describe('PortalFrame', () => {
     expect(logo.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(search.compareDocumentPosition(bell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(bell.compareDocumentPosition(screen.getByRole('navigation', { name: 'Console' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(logo.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
     expect(within(logo).getByText('HY')).toHaveClass('text-hybro-hy')
     expect(within(logo).getByText('BRO')).toHaveClass('text-hybro-bro')
     expect(screen.getAllByRole('navigation', { name: 'Console' })).toHaveLength(1)
