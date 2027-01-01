@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.4](https://github.com/hybroai/hybro/compare/v0.5.3...v0.5.4) (2027-01-01)
+
+
+### Features
+
+* update Hybro logo assets, favicons, and top-bar mark ([20ee9b1](https://github.com/hybroai/hybro/commit/20ee9b1c3e5092ac8cefe4d98d9d47bfc36e60c6))
+* update Hybro logo assets, favicons, and top-bar mark ([c986b8e](https://github.com/hybroai/hybro/commit/c986b8e2bcffe83abef06cbf6f330774c2f12163))
+
 ## [0.5.3](https://github.com/hybroai/hybro/compare/v0.5.2...v0.5.3) (2027-01-01)
 
 
