@@ -4,19 +4,11 @@ import re
 import unicodedata
 from typing import Any
 
-from common.utils.a2a_file_modes import (
-    agent_accepts_required_input_modes,
-    agent_supports_any_file,
-)
+from common.utils.a2a_file_modes import agent_accepts_required_input_modes
 
 FALLBACK_HIT_THRESHOLD = 0.25
 
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
-
-
-def supports_files(agent: dict[str, Any]) -> bool:
-    card = agent.get("agent_card") or {}
-    return agent_supports_any_file(card)
 
 
 def accepts_input_modes(

@@ -481,7 +481,6 @@ async def _runtime_lifespan(app: Any, runtime: ApplicationRuntime):
         agents = build_agents(
             app,
             runtime,
-            closes,
             mongo_dal=mongo_dal,
             _provider_runtime=model_provider.provider_runtime,
             llm_provider=model_provider.llm_provider,
@@ -791,7 +790,6 @@ async def build_owner_access(
 def build_agents(
     app: Any,
     runtime: ApplicationRuntime,
-    closes: list[CleanupStep],
     *,
     mongo_dal: MongoDAL,
     _provider_runtime: ProviderRuntime,
@@ -842,7 +840,6 @@ def build_agents(
         timeout=local_agent_config.probe_timeout_seconds,
         log_failures=False,
     )
-    closes.append(("local-agent-card-resolver", _local_agent_card_resolver.aclose))
     _local_agent_service = LocalAgentService(
         config=local_agent_config,
         scanner=HostPortScanner(
@@ -863,7 +860,6 @@ def build_agents(
         _bundled_card_resolver = AgentCardResolverImpl(
             cache_ttl=0, timeout=5, log_failures=False
         )
-        closes.append(("bundled-agent-card-resolver", _bundled_card_resolver.aclose))
         _bundled_agents = create_bundled_agent_service(
             runtime.settings,
             repository=_agent_deps.agent_repository,

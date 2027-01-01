@@ -332,29 +332,6 @@ class RoomFiles:
                 },
             )
 
-    def stream(self, file_id: str, chunk_size: int) -> AsyncIterator[bytes]:
-        return self._content.stream(file_id, chunk_size)
-
-    async def delete(self, file_id: str) -> bool:
-        doc = await self._metadata.find_one({"file_id": file_id})
-        if doc is None:
-            return False
-        await self._metadata.update_one(
-            {"file_id": file_id},
-            {
-                "$set": {
-                    "status": "delete_pending",
-                    "delete_reason": "compensation",
-                    "delete_claimed_at": self._now(),
-                    "updated_at": self._now(),
-                },
-                "$inc": {"version": 1},
-            },
-        )
-        await self._content.delete(file_id)
-        result = await self._metadata.delete_one({"file_id": file_id})
-        return _changed(result, attribute="deleted_count")
-
     async def delete_superseded_agent_artifacts(
         self,
         *,

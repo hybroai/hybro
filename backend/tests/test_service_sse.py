@@ -1,7 +1,7 @@
 """Unit tests for SSE services.
 
 Tests cover:
-- SSEConnection: send_message, get_message (with timeout/heartbeat), close
+- SSEConnection: get_message (with timeout/heartbeat), close
 - DeliveryFacade: add_connection/remove_connection and typed delivery helpers
 """
 
@@ -31,27 +31,9 @@ class TestSSEConnection:
         )
 
     @pytest.mark.asyncio
-    async def test_send_message_queues_json(self):
-        conn = self._connection()
-        result = await conn.send_message("test_event", {"key": "value"})
-
-        assert result is True
-        parsed = await conn.queue.get()
-        assert parsed["type"] == "test_event"
-        assert parsed["conversation_id"] == "room-1"
-        assert parsed["data"] == {"key": "value"}
-
-    @pytest.mark.asyncio
-    async def test_send_message_fails_when_closed(self):
-        conn = self._connection()
-        conn.close()
-        result = await conn.send_message("test", {})
-        assert result is False
-
-    @pytest.mark.asyncio
     async def test_get_message_returns_queued_data(self):
         conn = self._connection()
-        await conn.send_message("ping", {})
+        await conn.send_frame({"type": "ping", "data": {}})
         msg = await conn.get_message(timeout=1.0)
         assert msg is not None
         assert json.loads(msg)["type"] == "ping"

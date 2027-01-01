@@ -70,7 +70,7 @@ def test_sse_frames_name_the_conversation_conversation_id() -> None:
 
 
 @pytest.mark.asyncio
-async def test_connection_frames_name_the_conversation_conversation_id() -> None:
+async def test_a_heartbeat_names_the_conversation_conversation_id() -> None:
     connection = SSEConnection(
         conversation_id="room-1",
         connection_id="conn-1",
@@ -78,10 +78,7 @@ async def test_connection_frames_name_the_conversation_conversation_id() -> None
         now=lambda: NOW,
     )
 
-    assert await connection.send_message("custom", {"x": 1})
-    sent = await connection.next_frame()
     heartbeat = await connection.next_frame(timeout=0.01)
 
-    for frame in (sent, heartbeat):
-        assert frame["conversation_id"] == "room-1"
-        assert _room_id_paths(frame) == []
+    assert heartbeat["conversation_id"] == "room-1"
+    assert _room_id_paths(heartbeat) == []

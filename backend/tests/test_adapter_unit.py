@@ -919,22 +919,9 @@ async def test_card_resolver_builds_a_guarded_client_per_resolution(monkeypatch)
     resolver = resolver_module.AgentCardResolverImpl(cache_ttl=0)
 
     assert await resolver.resolve_card("http://agent.example/") is not None
-    await resolver.aclose()
 
     # The destination policy is keyed by the URL being resolved.
     assert created == [{"timeout": 10, "registered": ("agent.example", 80)}]
-
-
-@pytest.mark.asyncio
-async def test_card_resolver_aclose_leaves_injected_client_open():
-    from a2a_adapter.card_resolver import AgentCardResolverImpl
-
-    client = SimpleNamespace(aclose=AsyncMock())
-    resolver = AgentCardResolverImpl(client=client)
-
-    await resolver.aclose()
-
-    client.aclose.assert_not_awaited()
 
 
 @pytest.mark.asyncio

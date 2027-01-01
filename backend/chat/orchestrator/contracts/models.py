@@ -564,9 +564,6 @@ class RunRequestSnapshot(ContractModel):
     requesting_subject_id: str = Field(min_length=1, max_length=256)
     user_message_id: str
     attachment_refs: list[str] = Field(default_factory=list)
-    # Nothing sets this, and it is left out of the dump when None, so no stored
-    # turn has it.
-    skill_id: str | None = Field(default=None, exclude_if=_omitted_when_none)
 
 
 class RecoveryClaim(ContractModel):
@@ -681,9 +678,6 @@ class OrchestratorRunState(ContractModel):
     cancellation_command_id: str | None = None
     cancellation_requested_at: datetime | None = None
     cancellation_cause: CancellationCause | None = None
-    # Nothing sets this; stored states have the field. A ``run_settled`` frame
-    # with the cause ``policy`` would name it (``public_projection.py``).
-    denied_rule_id: str | None = None
     pending_termination: PendingTermination | None = None
     recovery_claim: RecoveryClaim
     processed_command_ids: list[str]

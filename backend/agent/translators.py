@@ -27,18 +27,6 @@ def agent_info_from_doc(doc: dict[str, Any]) -> AgentInfo:
     )
 
 
-def agent_card_from_doc(doc: dict[str, Any]) -> AgentCardSnapshot:
-    card = _card(doc)
-    return AgentCardSnapshot(
-        agent_id=doc["agent_id"],
-        name=card.get("name"),
-        description=card.get("description"),
-        url=doc.get("normalized_url") or card.get("url") or doc.get("public_url") or "",
-        capabilities=list(doc.get("capabilities") or _card_capabilities(card)),
-        raw_card=dict(card),
-    )
-
-
 def registration_doc_from_card(
     *,
     agent_id: str,

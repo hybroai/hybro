@@ -476,7 +476,6 @@ def test_protocol_methods_match_design_doc():
     expected_methods = {
         protocols.AgentRegistry: {
             "get_agent",
-            "get_agent_card",
             "list_visible_agents",
         },
         protocols.AgentMatcher: {"match_agents"},
@@ -493,9 +492,7 @@ def test_protocol_methods_match_design_doc():
         protocols.LLMTextGateway: {"generate"},
         protocols.FileStorage: {
             "upload",
-            "delete",
             "prepare_download",
-            "stream",
         },
         protocols.PreparedFileStream: {"aclose"},
         protocols.AgentCardResolver: {

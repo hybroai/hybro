@@ -58,10 +58,8 @@ def _message_text(task) -> str:
 @pytest.mark.asyncio
 async def test_legacy_card_resolves_with_its_advertised_protocol_version(agent_url):
     resolver = AgentCardResolverImpl()
-    try:
-        snapshot = await resolver.resolve_card(agent_url)
-    finally:
-        await resolver.aclose()
+
+    snapshot = await resolver.resolve_card(agent_url)
 
     assert snapshot is not None
     assert snapshot.url

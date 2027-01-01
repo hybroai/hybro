@@ -72,15 +72,6 @@ class SSEConnection:
                     pass
             return True
 
-    async def send_message(self, message_type: str, data: Any) -> bool:
-        frame = {
-            "type": message_type,
-            "timestamp": self._now().isoformat(),
-            "conversation_id": self.conversation_id,
-            "data": data,
-        }
-        return await self.send_frame(frame)
-
     async def next_frame(self, timeout: float | None = None) -> dict[str, Any]:
         try:
             frame = await asyncio.wait_for(

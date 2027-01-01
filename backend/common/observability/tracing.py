@@ -1,19 +1,9 @@
 import asyncio
 import contextvars
 from collections.abc import Awaitable
-from contextlib import nullcontext
-from typing import Any, ContextManager
+from typing import Any
 
 from common.observability.logging import get_log_context
-
-
-class NoopTracingProvider:
-    def start_span(
-        self,
-        name: str,
-        attributes: dict[str, str] | None = None,
-    ) -> ContextManager[None]:
-        return nullcontext()
 
 
 def traced_create_task(
@@ -30,7 +20,6 @@ def get_current_trace_id() -> str | None:
 
 
 __all__ = [
-    "NoopTracingProvider",
     "get_current_trace_id",
     "traced_create_task",
 ]
