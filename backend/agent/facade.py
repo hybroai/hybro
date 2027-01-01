@@ -14,7 +14,6 @@ from agent.matching import (
 from agent.public_url import PublicUrlGenerator
 from agent.translators import (
     _status_value,
-    agent_card_from_doc,
     agent_info_from_doc,
     registration_doc_from_card,
 )
@@ -25,8 +24,8 @@ from common.dto.agent import (
     AgentInfo,
     AgentMatchResult,
 )
-from common.observability import NoopTracingProvider, get_logger
 from common.observability import events as E
+from common.observability import get_logger
 from common.protocols import AgentCardResolver
 
 
@@ -124,7 +123,6 @@ class AgentFacade:
         public_url_protocol: str = "https",
         id_factory: Callable[[], str],
         now: Callable[[], datetime],
-        tracer: Any | None = None,
     ) -> None:
         self._repository = repository
         self._card_resolver = card_resolver
@@ -132,19 +130,12 @@ class AgentFacade:
         self._public_url_protocol = public_url_protocol
         self._id_factory = id_factory
         self._now = now
-        self._tracer = tracer or NoopTracingProvider()
 
     async def get_agent(self, agent_id: str) -> AgentInfo | None:
         doc = await self._repository.get_by_id(agent_id)
         if doc is None:
             return None
         return agent_info_from_doc(doc)
-
-    async def get_agent_card(self, agent_id: str) -> AgentCardSnapshot | None:
-        doc = await self._repository.get_by_id(agent_id)
-        if doc is None:
-            return None
-        return agent_card_from_doc(doc)
 
     async def match_agents(
         self,

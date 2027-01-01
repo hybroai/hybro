@@ -287,10 +287,6 @@ def test_a_refused_send_carries_the_cores_code():
     )
 
 
-def test_run_not_started_matches_the_core():
-    assert steps.RUN_NOT_STARTED == RUN_NOT_STARTED
-
-
 def test_the_new_codes_are_listed_once():
     assert set(steps.STEP_RESULT_CODES) == {
         "run_not_started",

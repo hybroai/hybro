@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator
 
 from common.protocols.platform_protocols import PreparedFileStream
 from room_files.content_store import normalize_file_id
@@ -62,16 +61,6 @@ class MemoryFileContentStore:
         if len(content) > max_bytes:
             raise FileTooLargeError(normalized)
         return content
-
-    async def stream(self, file_id: str, chunk_size: int) -> AsyncIterator[bytes]:
-        prepared = await self.prepare_stream(file_id, chunk_size)
-        if prepared is None:
-            return
-        try:
-            async for chunk in prepared:
-                yield chunk
-        finally:
-            await prepared.aclose()
 
     async def prepare_stream(
         self,

@@ -29,7 +29,6 @@ class FileStorage(Protocol):
         conversation_id: str,
         content_type: str | None = None,
     ) -> FileInfo: ...
-    async def delete(self, file_id: str) -> bool: ...
     async def prepare_download(
         self,
         file_id: str,
@@ -37,7 +36,6 @@ class FileStorage(Protocol):
         owner_id: str,
         chunk_size: int,
     ) -> tuple[FileInfo, PreparedFileStream] | None: ...
-    def stream(self, file_id: str, chunk_size: int) -> AsyncIterator[bytes]: ...
 
 
 __all__ = [

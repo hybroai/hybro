@@ -187,15 +187,6 @@ class RoomMongoRepository:
     # Room lifecycle (``room_files.ports.RoomLifecycleStore``): write leases,
     # deletion fencing, and deletion recovery.
 
-    async def get_active_room_owner(self, conversation_id: str) -> str | None:
-        room = await self._rooms.find_one({"room_id": conversation_id})
-        if room is None:
-            return None
-        if room.get("lifecycle_state", "active") != "active":
-            return None
-        owner = room.get("room_owner_id") or room.get("owner_id")
-        return str(owner) if owner else None
-
     async def acquire_write_lease(
         self,
         conversation_id: str,

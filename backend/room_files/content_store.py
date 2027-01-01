@@ -5,7 +5,6 @@ import errno
 import hashlib
 import os
 import stat
-from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 from uuid import UUID, uuid4
@@ -29,8 +28,6 @@ class FileContentStore(Protocol):
     ) -> None: ...
 
     async def read(self, file_id: str, max_bytes: int) -> bytes | None: ...
-
-    def stream(self, file_id: str, chunk_size: int) -> AsyncIterator[bytes]: ...
 
     async def prepare_stream(
         self,
@@ -180,16 +177,6 @@ class LocalFileContentStore:
         if len(content) > max_bytes:
             raise FileTooLargeError(path.name)
         return content
-
-    async def stream(self, file_id: str, chunk_size: int) -> AsyncIterator[bytes]:
-        prepared = await self.prepare_stream(file_id, chunk_size)
-        if prepared is None:
-            return
-        try:
-            async for chunk in prepared:
-                yield chunk
-        finally:
-            await prepared.aclose()
 
     async def prepare_stream(
         self,

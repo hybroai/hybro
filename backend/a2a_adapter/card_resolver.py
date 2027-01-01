@@ -39,9 +39,6 @@ class AgentCardResolverImpl:
         self._log_failures = log_failures
         self._cache: dict[str, tuple[float, AgentCardSnapshot]] = {}
 
-    async def aclose(self) -> None:
-        return None
-
     def _session(
         self, normalized_url: str
     ) -> AbstractAsyncContextManager[httpx.AsyncClient]:

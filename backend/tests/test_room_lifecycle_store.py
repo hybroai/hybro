@@ -423,21 +423,3 @@ async def test_room_is_deleted_only_while_in_the_given_deletion():
         {},
     )
     assert rooms.docs == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("room", "owner"),
-    [
-        ({"room_id": "r1", "room_owner_id": "u1"}, "u1"),
-        ({"room_id": "r1", "owner_id": "u2", "lifecycle_state": "active"}, "u2"),
-        ({"room_id": "r1", "room_owner_id": "u1", "lifecycle_state": "deleting"}, None),
-        ({"room_id": "r1"}, None),
-        ({"room_id": "other", "room_owner_id": "u1"}, None),
-    ],
-)
-async def test_active_room_owner(room, owner):
-    store, rooms = _store(room)
-
-    assert await store.get_active_room_owner("r1") == owner
-    assert rooms.calls == [("find_one", ({"room_id": "r1"},), {})]

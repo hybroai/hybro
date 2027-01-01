@@ -468,10 +468,6 @@ class FrameWriter:
             self._last_seqs[turn_id] = last_seq
         return last_id, last_seq
 
-    async def _parent(self, turn: ChatTurn) -> str | None:
-        parent, _ = await self._chain(turn)
-        return parent
-
     async def _emit_chained(
         self, turn: ChatTurn, event: DeliveryEvent, parent: str | None
     ) -> DeliveryEmitStatus:

@@ -78,8 +78,6 @@ _REPLY_FAILED_TEXT = "The reply could not be delivered to the Agent."
 _REPLY_INVALID_TEXT = "The reply could not be sent."
 # An answer carries text only: a join's files are refused, never dropped.
 JOIN_FILES_TEXT = "A reply to an agent's question carries text only."
-# The states of an entry that is still at work.
-WORKING_STATES = frozenset({"pending", "accepted", "executing", "waiting_external"})
 
 
 class _ChatSupervisorHITL:

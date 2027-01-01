@@ -111,7 +111,7 @@ class SSETransportImpl:
         data = frame.get("data")
         if not isinstance(data, dict):
             return False
-        if frame_type in {"processing_status", "task_update"}:
+        if frame_type == "processing_status":
             return data.get("status") in self.config.terminal_processing_statuses
         if frame_type == "run_event":
             # Terminal run facts carry a delivery_id; public trace kinds do not.

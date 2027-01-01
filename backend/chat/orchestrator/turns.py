@@ -325,6 +325,7 @@ class TurnMemory(_Record):
 # means each of its items. A field that a release stored gets its path here in the
 # change that removes it: a stored turn is refused for any other unknown field.
 RETIRED_FIELDS: tuple[tuple[str, ...], ...] = (
+    ("loop_state", "denied_rule_id"),
     ("loop_state", "projection_outbox"),
     ("loop_state", "projection_state"),
 )
