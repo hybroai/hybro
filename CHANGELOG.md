@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3](https://github.com/hybroai/hybro/compare/v0.5.2...v0.5.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **agent:** return fixed error text from the agent routes ([dc5b48c](https://github.com/hybroai/hybro/commit/dc5b48c2a0a578883d337b8bcb6390e9465d7fd8)), closes [#375](https://github.com/hybroai/hybro/issues/375)
+* close a question card only from a canonical snapshot's Turn ([7196457](https://github.com/hybroai/hybro/commit/7196457938cf913293c309ff8f740cafa0ed2c37))
+* close question cards the same way on both sides ([8b33018](https://github.com/hybroai/hybro/commit/8b33018ea81ce9a2c9a7b8d7cb4708b5b1b6eec3))
+* close question cards the same way on both sides ([325d69c](https://github.com/hybroai/hybro/commit/325d69c4e2c722fd24dc425eb6a2d447f75d37de)), closes [#347](https://github.com/hybroai/hybro/issues/347)
+* end a canceled room write after its running attempt ([634279a](https://github.com/hybroai/hybro/commit/634279a54897f7d82275f03792c696bbddfcf82b))
+* end a chat turn as failed when recovery gives up ([7599706](https://github.com/hybroai/hybro/commit/75997069a2ba2274a29e14d4126741ff7b2e95ca))
+* end a chat turn as failed when recovery gives up ([870e5c7](https://github.com/hybroai/hybro/commit/870e5c7ae0742379858964fb7b49351908e6cd97)), closes [#422](https://github.com/hybroai/hybro/issues/422)
+* end a failed chat turn safely when its times are unusable ([cc6dd97](https://github.com/hybroai/hybro/commit/cc6dd975101ac3192de9d7cd21090fcafc7707f4))
+* end the transaction of a killed backend within seconds ([497c2d5](https://github.com/hybroai/hybro/commit/497c2d5cfd10b6f743938bb8043b896bf3d400ff))
+* end the transaction of a killed backend within seconds ([898da84](https://github.com/hybroai/hybro/commit/898da84a730be0b9ec26bd1702452fe226ac6ece)), closes [#328](https://github.com/hybroai/hybro/issues/328)
+* **execution:** end a step whose reply comes as its limit fires ([4b0d979](https://github.com/hybroai/hybro/commit/4b0d9798dc5dc37031ede27567f74ae32f6ad889))
+* **execution:** end a step whose reply comes as its limit fires ([e022cfb](https://github.com/hybroai/hybro/commit/e022cfbccb4fafd5db06496265a08f4433e5579b))
+* **execution:** follow a stream left at its limit as unfinished ([35acd70](https://github.com/hybroai/hybro/commit/35acd70481b005740e852f9ca516021628aab956))
+* fixed error text from the agent routes, and every test in CI ([eedb6dc](https://github.com/hybroai/hybro/commit/eedb6dcf81bf933b578d745783879412e68103db))
+* **frontend:** keep the draft when a new chat cannot start ([1969a6c](https://github.com/hybroai/hybro/commit/1969a6c1671d05087edef974a66c29c4335477ba))
+* **frontend:** keep the draft when a new chat cannot start ([ed5cb79](https://github.com/hybroai/hybro/commit/ed5cb79718971c70c3cda7a82ceb510870890f0d)), closes [#374](https://github.com/hybroai/hybro/issues/374)
+* leave no gap in a room's log when a write fails ([4cfe7b8](https://github.com/hybroai/hybro/commit/4cfe7b86a66000934b7ac63ca9a55d5f6822263f))
+* leave no gap in a room's log when a write fails ([5a4a90c](https://github.com/hybroai/hybro/commit/5a4a90cb64fe4e0895958149cb6af5ccc61e82ae)), closes [#427](https://github.com/hybroai/hybro/issues/427)
+* load a chat whose question was just answered ([0cd8c2a](https://github.com/hybroai/hybro/commit/0cd8c2a727fb47d7db2de84006a0adc5c6052487))
+* load a chat whose question was just answered ([8ca1858](https://github.com/hybroai/hybro/commit/8ca1858a7f5d3d126ab29347195fefbb3ba3af2e)), closes [#429](https://github.com/hybroai/hybro/issues/429)
+* resend a failed first message only when connected ([4a35d07](https://github.com/hybroai/hybro/commit/4a35d0750a726359e5e6d63725819f742cb9ad6b))
+* resend a failed first message only when connected ([eb252f2](https://github.com/hybroai/hybro/commit/eb252f27d806590fa4926d734c50c44452b51ab1)), closes [#410](https://github.com/hybroai/hybro/issues/410)
+
 ## [0.5.2](https://github.com/hybroai/hybro/compare/v0.5.1...v0.5.2) (2026-12-27)
 
 
