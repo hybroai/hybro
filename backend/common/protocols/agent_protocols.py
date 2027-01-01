@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 from common.dto import (
-    AgentCardSnapshot,
     AgentInfo,
     AgentMatchResult,
 )
@@ -13,7 +12,6 @@ from common.protocols.json_types import JsonValue
 @runtime_checkable
 class AgentRegistry(Protocol):
     async def get_agent(self, agent_id: str) -> AgentInfo | None: ...
-    async def get_agent_card(self, agent_id: str) -> AgentCardSnapshot | None: ...
     async def list_visible_agents(
         self,
         *,

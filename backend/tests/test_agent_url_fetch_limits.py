@@ -140,19 +140,15 @@ def _oversized_response(declared: bool):
 async def test_card_resolver_refuses_oversized_card(monkeypatch, declared):
     _serve(monkeypatch, lambda request: _oversized_response(declared))
     resolver = AgentCardResolverImpl(cache_ttl=0, log_failures=False)
-    try:
-        assert await resolver.resolve_card("http://agent.test") is None
-    finally:
-        await resolver.aclose()
+
+    assert await resolver.resolve_card("http://agent.test") is None
 
 
 async def test_card_resolver_accepts_normal_card(monkeypatch):
     _serve(monkeypatch, lambda request: httpx.Response(200, content=_card_bytes()))
     resolver = AgentCardResolverImpl(cache_ttl=0, log_failures=False)
-    try:
-        card = await resolver.resolve_card("http://agent.test")
-    finally:
-        await resolver.aclose()
+
+    card = await resolver.resolve_card("http://agent.test")
 
     assert card is not None
     assert card.name == "TestAgent"

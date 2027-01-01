@@ -15,7 +15,6 @@ from pydantic import (
     Field,
     RootModel,
     field_serializer,
-    field_validator,
     model_validator,
 )
 
@@ -176,46 +175,6 @@ class Task(BaseModel):
     metadata: dict[str, Any] | None = None
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
-
-
-class TaskStatusUpdateEvent(BaseModel):
-    id: str = Field(
-        validation_alias=AliasChoices("id", "taskId"), serialization_alias="taskId"
-    )
-    kind: str = "status-update"
-    context_id: str | None = Field(default=None, alias="contextId")
-    status: TaskStatus
-    final: bool = False
-    metadata: dict[str, Any] | None = None
-
-    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
-
-    @property
-    def task_id(self) -> str:
-        return self.id
-
-
-class TaskArtifactUpdateEvent(BaseModel):
-    id: str = Field(
-        validation_alias=AliasChoices("id", "taskId"), serialization_alias="taskId"
-    )
-    kind: str = "artifact-update"
-    context_id: str | None = Field(default=None, alias="contextId")
-    artifact: Artifact
-    append: bool = False
-    last_chunk: bool = Field(default=False, alias="lastChunk")
-    metadata: dict[str, Any] | None = None
-
-    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
-
-    @field_validator("append", "last_chunk", mode="before")
-    @classmethod
-    def _default_nullable_flags(cls, value):
-        return False if value is None else value
-
-    @property
-    def task_id(self) -> str:
-        return self.id
 
 
 class AgentInterface(BaseModel):

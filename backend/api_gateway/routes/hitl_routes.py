@@ -7,8 +7,6 @@ A card that a chat turn of the path's room holds is answered and canceled by
 the bundled orchestrator (``ChatOrchestratorPort``); any other id answers 404,
 as no other owner of questions exists in this build. The pending list is the
 orchestrator's cards.
-
-See docs/HITL_DESIGN.md §7.4 for design details.
 """
 
 from typing import NoReturn

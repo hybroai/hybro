@@ -36,7 +36,6 @@ from chat.orchestrator.contracts.models import (
     PreparedResourceRef,
     RecoveryClaim,
     ResolvedTool,
-    SessionNotice,
     ToolBatchEntry,
     ToolDefinition,
     ToolInteractionMessage,
@@ -651,9 +650,8 @@ class ChatTurnHost:
         The loop calls this before every model request and after a failed one,
         so a call whose assistant message is in the transcript counts nothing,
         and a failed call is counted here once, besides the gateway's own
-        retries (``_record_model_event``). Nothing writes the
-        ``context_overflow`` notice that is also checked. Ends the turn
-        ``failed`` ``provider_retries`` when the budget is spent."""
+        retries (``_record_model_event``). Ends the turn ``failed``
+        ``provider_retries`` when the budget is spent."""
 
         previous = next(
             (
@@ -669,13 +667,6 @@ class ChatTurnHost:
         if any(
             isinstance(message, AssistantMessage)
             and invocation_key.endswith(f":{message.message_id}")
-            for message in run.transcript
-        ):
-            return run
-        if any(
-            isinstance(message, SessionNotice)
-            and message.code == "context_overflow"
-            and message.notice_id.startswith(f"context-overflow:{invocation_key}:")
             for message in run.transcript
         ):
             return run

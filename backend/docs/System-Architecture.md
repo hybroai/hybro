@@ -1886,7 +1886,7 @@ Shutdown and the rollback of a failed start run the same list of closes, in the
 reverse of the order in which the parts were opened. Shutdown closes the chat
 orchestrator and drains Room chat's streams, then stops the step path (its call tasks
 are canceled and their records stay running for the next start pass; its streams end
-`restart`), the jobs, the agent card resolvers and the sign-ins, Delivery, the
+`restart`), the jobs and the sign-ins, Delivery, the
 diagnostics store, and MongoDB. Cleanup stages are failure-isolated: the first error is
 preserved while later owners still receive their close call. A rollback closes only
 what was opened, and bounds every cleanup stage to five seconds
@@ -4462,8 +4462,7 @@ only buffers, register it in `container.py` next to the store sink with
 `log_sinks().add_sink(...)` (`log_sinks()` is `None` when capture is not
 installed), and remove it on shutdown. A metrics sink would count entries by
 `event` and read `duration_ms`; an exporter would batch and send them from its
-own task. `MetricsCollector` and `NoopTracingProvider` remain separate from
-the sink pipeline.
+own task. `MetricsCollector` remains separate from the sink pipeline.
 
 ## Deployment Modes
 

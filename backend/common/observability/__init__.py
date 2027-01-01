@@ -14,7 +14,6 @@ from common.observability.logging import (
 )
 from common.observability.metrics import MetricsCollector, NoopMetricsCollector
 from common.observability.tracing import (
-    NoopTracingProvider,
     get_current_trace_id,
     traced_create_task,
 )
@@ -22,7 +21,6 @@ from common.observability.tracing import (
 __all__ = [
     "MetricsCollector",
     "NoopMetricsCollector",
-    "NoopTracingProvider",
     "bind_log_context",
     "configure_logging",
     "get_current_trace_id",

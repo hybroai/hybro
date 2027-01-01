@@ -85,27 +85,7 @@ async def test_droppable_snapshot_frame_skipped_without_blocking_deltas():
 
 
 @pytest.mark.asyncio
-async def test_send_message_builds_legacy_frame_but_keeps_internal_dict():
-    connection = SSEConnection(
-        conversation_id="room-1",
-        connection_id="conn-1",
-        heartbeat_interval=3.0,
-        now=fixed_now,
-    )
-
-    assert await connection.send_message("agent_response", {"content": "hi"}) is True
-
-    frame = await connection.queue.get()
-    assert frame == {
-        "type": "agent_response",
-        "timestamp": NOW.isoformat(),
-        "conversation_id": "room-1",
-        "data": {"content": "hi"},
-    }
-
-
-@pytest.mark.asyncio
-async def test_send_methods_return_false_when_inactive():
+async def test_send_frame_returns_false_when_inactive():
     connection = SSEConnection(
         conversation_id="room-1",
         connection_id="conn-1",
@@ -115,7 +95,6 @@ async def test_send_methods_return_false_when_inactive():
     connection.close()
 
     assert await connection.send_frame({"type": "update"}) is False
-    assert await connection.send_message("update", {}) is False
 
 
 @pytest.mark.asyncio
@@ -126,17 +105,12 @@ async def test_get_message_serializes_queued_dict_for_legacy_adapter():
         heartbeat_interval=3.0,
         now=fixed_now,
     )
-    await connection.send_message("ping", {"ok": True})
+    await connection.send_frame({"type": "ping", "data": {"ok": True}})
 
     raw = await connection.get_message(timeout=0.01)
 
     assert isinstance(raw, str)
-    assert json.loads(raw) == {
-        "type": "ping",
-        "timestamp": NOW.isoformat(),
-        "conversation_id": "room-1",
-        "data": {"ok": True},
-    }
+    assert json.loads(raw) == {"type": "ping", "data": {"ok": True}}
 
 
 @pytest.mark.asyncio

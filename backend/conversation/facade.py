@@ -15,8 +15,8 @@ from common.dto import (
     UserMessageInput,
 )
 from common.dto.base import to_stored_conversation_keys
-from common.observability import NoopTracingProvider, log_id
 from common.observability import events as E
+from common.observability import log_id
 from common.protocols import RoomRepository
 from common.utils.a2a_helpers import sanitize_task_dict
 from common.utils.logger import get_logger
@@ -119,7 +119,6 @@ class ConversationFacade:
         quote_repository: Any | None = None,
         id_factory: Callable[[], str],
         now: Callable[[], datetime],
-        tracer: Any | None = None,
         epoch_store: Any | None = None,
     ) -> None:
         self._repository = repository
@@ -127,7 +126,6 @@ class ConversationFacade:
         self._quote_repository = quote_repository
         self._id_factory = id_factory
         self._now = now
-        self._tracer = tracer or NoopTracingProvider()
         self._epoch_store = epoch_store
         self._agent_call_reader: CanonicalAgentCallReader | None = None
 

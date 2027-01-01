@@ -1,9 +1,4 @@
-from datetime import datetime
-
-from pydantic import BaseModel, Field
-
-from common.dto.base import accepts_stored_conversation_id
-from common.utils.time import utcnow
+from pydantic import BaseModel
 
 IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 AUDIO_MIME_TYPES = {"audio/wav", "audio/mpeg", "audio/mp4", "audio/webm"}
@@ -23,23 +18,6 @@ DOCUMENT_MIME_TYPES = {
 
 MAX_ATTACHMENTS_PER_MESSAGE = 10
 MAX_ATTACHMENT_REFS_PER_REQUEST = 50  # DoS guard on raw (pre-dedup) ref count
-
-
-class FileUploadMetadata(BaseModel):
-    """Stored in MongoDB `room_files` collection."""
-
-    file_id: str
-    conversation_id: str = accepts_stored_conversation_id()
-    owner_id: str
-    source: str = "user_upload"
-    mime_type: str
-    file_name: str
-    size_bytes: int
-    sha256: str
-    status: str = "ready"
-    version: int = 1
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class FileUploadResponse(BaseModel):

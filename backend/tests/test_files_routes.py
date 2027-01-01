@@ -54,12 +54,6 @@ class FilesStub:
             size_bytes=len(kwargs["file_bytes"]),
         )
 
-    async def stream(self, file_id, chunk_size):
-        assert file_id == "a" * 32
-        assert chunk_size > 0
-        yield b"he"
-        yield b"llo"
-
     async def prepare_download(self, file_id, *, owner_id, chunk_size):
         if file_id != "a" * 32 or owner_id != "user-1" or self.content is None:
             return None

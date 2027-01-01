@@ -25,9 +25,9 @@ async def test_content_store_round_trips_bytes_through_public_interface(content_
     await content_store.write(file_id, b"hello room", "text/plain")
 
     assert await content_store.read(file_id, max_bytes=32) == b"hello room"
-    assert b"".join([chunk async for chunk in content_store.stream(file_id, 3)]) == (
-        b"hello room"
-    )
+    prepared = await content_store.prepare_stream(file_id, 3)
+    assert prepared is not None
+    assert b"".join([chunk async for chunk in prepared]) == b"hello room"
 
 
 async def test_content_store_create_is_conflict_safe(content_store):
@@ -89,24 +89,14 @@ async def test_prepared_stream_can_close_before_first_iteration(content_store):
     assert b"".join([chunk async for chunk in prepared]) == b""
 
 
-async def test_outer_stream_early_close_closes_prepared_stream(
-    content_store,
-    monkeypatch,
-):
+async def test_prepared_stream_closed_between_two_reads_ends(content_store):
     file_id = uuid4().hex
     await content_store.write(file_id, b"durable", "application/octet-stream")
-    prepared = await content_store.prepare_stream(file_id, 3, expected_size=7)
+    prepared = await content_store.prepare_stream(file_id, 3)
     assert prepared is not None
 
-    async def prepare_stream(*args, **kwargs):
-        del args, kwargs
-        return prepared
-
-    monkeypatch.setattr(content_store, "prepare_stream", prepare_stream)
-    outer = content_store.stream(file_id, 3)
-
-    assert await anext(outer) == b"dur"
-    await outer.aclose()
+    assert await anext(prepared) == b"dur"
+    await prepared.aclose()
 
     with pytest.raises(StopAsyncIteration):
         await anext(prepared)
