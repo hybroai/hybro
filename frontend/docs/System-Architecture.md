@@ -306,7 +306,7 @@ src/components/
 |-- auth/                       # sign-in form, setup form, plain-HTTP warning
 |-- use-case-card.tsx
 |-- cookie-banner.tsx
-|-- logo.tsx                  # "HYBRO" in its two colors: top bar, Chat start page
+|-- logo.tsx                  # H mark (LogoMark) and "HYBRO" wordmark (Logo): top bar, Chat start page
 |-- theme-provider.tsx
 `-- icons.tsx
 ```

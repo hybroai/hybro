@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Menu } from 'lucide-react'
-import { Logo } from '@/components/logo'
+import { Logo, LogoMark } from '@/components/logo'
 import { NotificationsBell } from '@/components/notifications/notifications-bell'
 import { ConsoleSearch } from '@/components/portal/console-search'
 import { PortalSidebar } from '@/components/portal/portal-sidebar'
@@ -33,9 +33,12 @@ export function PortalFrame({ children }: { children: ReactNode }) {
             <Link
               href={routes.overview}
               aria-label="Hybro, go to Overview"
-              className="flex h-11 items-center font-title text-[21px] tracking-[-.01em] md:h-auto"
+              className="flex h-11 items-center gap-2 font-title text-[21px] tracking-[-.01em] md:h-auto"
             >
-              <Logo />
+              <LogoMark className="h-[20px]" />
+              <span>
+                <Logo />
+              </span>
             </Link>
           </div>
           <ConsoleSearch />
