@@ -10,12 +10,11 @@ sort, and a projection one level of a nested document or of each document of an
 array (``calls.tool_name``).
 
 ``FakeMongo`` also runs transactions: ``start_session()`` gives a session whose
-``with_transaction`` serializes commits behind one lock, passes writes made
-through ``raw_collection`` with ``session=`` into an undo log, and restores them
-when the callback raises or a commit is made to fail. A write to a ``core_*``
-collection made without the open commit's session raises ``AssertionError``.
-Its session has only ``with_transaction``, not ``start_transaction``: a store
-that runs its own transactions (``delivery/room_events.py``) needs its own fake.
+``start_transaction`` and ``with_transaction`` serialize commits behind one lock,
+pass writes made through ``raw_collection`` with ``session=`` into an undo log,
+and restore them when the block raises or a commit is made to fail. A write to a
+``core_*`` collection made without the open commit's session raises
+``AssertionError``.
 """
 
 from __future__ import annotations
@@ -193,6 +192,8 @@ class FakeCollection:
         self.indexes.pop(name)
 
     def _check_unique(self, candidate: dict[str, Any], skip: dict | None) -> None:
+        if any(row["_id"] == candidate["_id"] for row in self.rows if row is not skip):
+            raise DuplicateKeyError("duplicate key _id")
         for index in self.indexes.values():
             if not index.get("unique"):
                 continue
@@ -466,33 +467,38 @@ class FakeClientSession:
         self._undo = {}
         self._mongo._active = None
 
+    @asynccontextmanager
+    async def start_transaction(self) -> AsyncIterator[None]:
+        """Commits at the end of the block; an error, there too, aborts."""
+        mongo = self._mongo
+        async with mongo._commit_lock:
+            self._undo = {}
+            mongo._active = self
+            try:
+                yield
+                if mongo.fail_next_commits > 0:
+                    mongo.fail_next_commits -= 1
+                    raise transient_error()
+                if mongo.fail_commit is not None:
+                    error, mongo.fail_commit = mongo.fail_commit, None
+                    raise error
+            except BaseException:
+                self._abort()
+                raise
+            self._undo = {}
+            mongo._active = None
+
     async def with_transaction(
         self, callback: Callable[[FakeClientSession], Awaitable[Any]]
     ) -> Any:
-        mongo = self._mongo
         while True:
             # Another commit may come between two attempts, as on the server.
-            async with mongo._commit_lock:
-                self._undo = {}
-                mongo._active = self
-                try:
-                    result = await callback(self)
-                except BaseException as exc:
-                    self._abort()
-                    if _transient(exc):
-                        continue
+            try:
+                async with self.start_transaction():
+                    return await callback(self)
+            except BaseException as exc:
+                if not _transient(exc):
                     raise
-                if mongo.fail_next_commits > 0:
-                    mongo.fail_next_commits -= 1
-                    self._abort()
-                    continue
-                if mongo.fail_commit is not None:
-                    error, mongo.fail_commit = mongo.fail_commit, None
-                    self._abort()
-                    raise error
-                self._undo = {}
-                mongo._active = None
-                return result
 
 
 def transient_error() -> OperationFailure:

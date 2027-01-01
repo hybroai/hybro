@@ -1298,8 +1298,7 @@ class SnapshotService:
                     continue
                 if room_seq > expected:
                     # Contiguous-prefix rule: never include an event above a
-                    # missing sequence. A later request can advance after the
-                    # store heals the hole with a skipped tombstone.
+                    # missing sequence.
                     reached_gap = True
                     break
                 if record.get("kind") != "skipped":

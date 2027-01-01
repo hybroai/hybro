@@ -1,6 +1,5 @@
 import asyncio
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +13,7 @@ from common.dto import (
 from common.observability import bind_log_context, log_id
 from delivery.config import DeliveryConfig
 from delivery.event_publisher import EventPublisherImpl
+from delivery.room_events import RoomEventAppend
 from delivery.sse.deduplication import TerminalStatusDeduplicator
 from tests.test_delivery_deduplication import FakeTimer
 
@@ -175,7 +175,7 @@ async def test_two_emits_of_one_ended_state_at_once_deliver_it_once():
     class WaitingRoomEvents:
         async def append(self, **_kwargs):
             await asyncio.sleep(0)
-            return SimpleNamespace(persisted=False)
+            return RoomEventAppend(room_seq=1, room_event_id="event-1")
 
     transport = FakeTransport()
     publisher = make_publisher(transport=transport, room_events=WaitingRoomEvents())

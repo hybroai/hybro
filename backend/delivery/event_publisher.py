@@ -172,8 +172,6 @@ class EventPublisherImpl:
             persist_state="settled",
             ts=timestamp,
         )
-        if not append.persisted:
-            return frame, None, None
         frame = to_sse_frame(
             event,
             timestamp=timestamp,
