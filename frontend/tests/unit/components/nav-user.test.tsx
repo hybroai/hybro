@@ -97,4 +97,14 @@ describe('NavUser', () => {
     expect(mocks.signOut).toHaveBeenCalledOnce()
     expect(onClose).not.toHaveBeenCalled()
   })
+
+  it('shows only the avatar in collapsed mode and opens the menu', async () => {
+    const user = userEvent.setup()
+    render(<NavUser onClose={onClose} collapsed />)
+    const button = screen.getByRole('button', { name: 'Alex Morgan Owner Account menu' })
+    expect(button.querySelector('svg')).toBeNull()
+    expect(button.querySelector('.sr-only')).not.toBeNull()
+    await user.click(button)
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Account', 'Theme', 'Sign out'])
+  })
 })

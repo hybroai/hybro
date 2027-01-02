@@ -228,12 +228,18 @@ not toasted; they render in the conversation as part of the agent's turn.
 Every portal route is drawn inside `PortalFrame`
 (`src/components/portal/portal-frame.tsx`):
 
-- A fixed top bar, `--topbar-height` (54px) high, with the logo, which opens the
-  Overview, the search, and the Notifications bell. It is fixed and not sticky because `html` has a `scroll-padding-top`
+- A fixed top bar, `--topbar-height` (54px) high, with the sidebar collapse
+  toggle (desktop) or Menu trigger (phone), the logo (which opens the
+  Overview), the search, and the Notifications bell. It is fixed and not sticky because `html` has a `scroll-padding-top`
   of the same height: the browser would scroll the page to reach a focused
   element of a sticky bar.
 - The menu, `PortalSidebar`, below the bar at the left: 248px wide from 1024px,
-  212px below that. It is sticky and always shown.
+  212px below that, or collapsed to a 56px icon-only rail (`localStorage` key
+  `hybro_sidebar_collapsed`, toggled by the top-bar button or Command B / Ctrl
+  B outside text inputs and modal dialogs). When collapsed, every navigation,
+  documentation, community, and account entry renders as an icon with a right
+  tooltip, nested sub-menus and Chat history fold behind their section icon, and
+  clicking the active expandable section expands the sidebar. It is sticky.
 - `main` with the page. The window scrolls, not `main`.
 - Below 768px the menu is a Radix `Sheet` under the bar, opened by the **Menu**
   button, its trigger, which gets the focus back. It closes when a link opens a

@@ -17,9 +17,10 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useAuthClient, useUser } from '@/lib/auth'
 import { routes } from '@/lib/routes'
-import { initials } from '@/lib/utils'
+import { cn, initials } from '@/lib/utils'
 
 const THEMES = [
   { value: 'light', label: 'Light', icon: Sun },
@@ -28,7 +29,7 @@ const THEMES = [
 ]
 
 /** `onClose` closes the phone menu. */
-export function NavUser({ onClose }: { onClose: () => void }) {
+export function NavUser({ onClose, collapsed = false }: { onClose: () => void; collapsed?: boolean }) {
   const { user } = useUser()
   const { signOut } = useAuthClient()
   const pathname = usePathname()
@@ -40,29 +41,43 @@ export function NavUser({ onClose }: { onClose: () => void }) {
 
   if (!user) return null
 
+  const displayName = user.fullName.trim().toLowerCase() === 'owner' ? 'Owner' : user.fullName
+
+  const trigger = (
+    <DropdownMenuTrigger asChild>
+      <button
+        type="button"
+        aria-current={pathname === routes.account ? 'page' : undefined}
+        className={cn(
+          'flex cursor-pointer items-center rounded-lg text-left transition-colors hover:bg-accent data-[state=open]:bg-accent aria-[current=page]:bg-accent',
+          collapsed ? 'size-9 justify-center p-0' : 'min-h-[52px] w-full gap-[11px] p-2',
+        )}
+      >
+        <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-medium text-foreground">
+          {initials(user.fullName)}
+        </span>
+        <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 text-xs leading-[18px] text-muted-foreground'}>
+          {user.fullName.trim().toLowerCase() === 'owner' ? null : <span className="block truncate">{user.fullName}</span>}{' '}
+          Owner <span className="sr-only">Account menu</span>
+        </span>
+        {collapsed ? null : <ChevronsUpDown className="size-[15px] shrink-0 text-muted-foreground" strokeWidth={1.6} />}
+      </button>
+    </DropdownMenuTrigger>
+  )
+
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          aria-current={pathname === routes.account ? 'page' : undefined}
-          className="flex min-h-[52px] w-full cursor-pointer items-center gap-[11px] rounded-lg p-2 text-left transition-colors hover:bg-accent data-[state=open]:bg-accent aria-[current=page]:bg-accent"
-        >
-          <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-medium text-foreground">
-            {initials(user.fullName)}
-          </span>
-          <span className="min-w-0 flex-1 text-xs leading-[18px] text-muted-foreground">
-            {user.fullName.trim().toLowerCase() === 'owner' ? null : <span className="block truncate">{user.fullName}</span>}{' '}
-            Owner <span className="sr-only">Account menu</span>
-          </span>
-          <ChevronsUpDown className="size-[15px] shrink-0 text-muted-foreground" strokeWidth={1.6} />
-        </button>
-      </DropdownMenuTrigger>
+      {collapsed ? (
+        <Tooltip>
+          <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+          <TooltipContent side="right">{displayName}</TooltipContent>
+        </Tooltip>
+      ) : trigger}
       <DropdownMenuContent
-        side="top"
-        align="start"
+        side={collapsed ? 'right' : 'top'}
+        align={collapsed ? 'end' : 'start'}
         sideOffset={8}
-        className="w-(--radix-dropdown-menu-trigger-width)"
+        className={collapsed ? 'w-48' : 'w-(--radix-dropdown-menu-trigger-width)'}
         // The phone menu closes only once this one is gone: when both close at
         // the same moment, Radix leaves the whole page without mouse and touch.
         onCloseAutoFocus={() => {

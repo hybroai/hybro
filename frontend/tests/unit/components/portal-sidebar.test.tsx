@@ -219,3 +219,58 @@ describe('closing the phone menu', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 })
+
+describe('collapsed icon-only mode', () => {
+  it('shows only icons for every nav entry, documentation, and community item while keeping accessible names', () => {
+    mocks.pathname = '/settings/configuration'
+    render(<PortalSidebar onClose={onClose} collapsed />)
+
+    expect(menu()).toHaveAttribute('data-collapsed', 'true')
+    // Top-level entries only (nested Settings sub-pages are hidden while collapsed).
+    const links = within(menu()).getAllByRole('link')
+    expect(links.slice(0, 7).map(item => item.getAttribute('href'))).toEqual([
+      '/', '/sessions', '/chat', '/agents', '/clients', '/permissions', '/settings/model-provider',
+    ])
+    expect(current()).toEqual(['Settings'])
+    expect(screen.queryByRole('link', { name: 'General' })).toBeNull()
+
+    // Every nav label is visually hidden via sr-only; Documentation has no visible text node.
+    for (const name of ['Overview', 'Sessions', 'Chat', 'Agents', 'Clients', 'Permissions', 'Settings']) {
+      const anchor = link(name)
+      expect(anchor.querySelector('svg')).not.toBeNull()
+      expect(within(anchor).getByText(name)).toHaveClass('sr-only')
+      expect(anchor).not.toHaveAttribute('aria-expanded')
+    }
+    const docs = link('Documentation, opens in a new tab')
+    expect(docs.textContent).toBe('')
+    expect(docs.querySelector('svg')).not.toBeNull()
+    expect(within(screen.getByRole('list', { name: 'Community' })).getAllByRole('link')).toHaveLength(4)
+  })
+
+  it('shows the main icon rail on chat pages and expands when clicking the active section', () => {
+    const onExpand = vi.fn()
+    mocks.pathname = '/room/room-1'
+    render(<PortalSidebar onClose={onClose} collapsed onExpand={onExpand} />)
+
+    expect(screen.queryByRole('region', { name: 'History' })).toBeNull()
+    expect(current()).toEqual(['Chat'])
+
+    // Clicking another section navigates normally without expanding.
+    expect(click(link('Permissions'))).toBe(false)
+    expect(onExpand).not.toHaveBeenCalled()
+
+    // Clicking the current expandable section stays on the page and requests expand.
+    expect(click(link('Chat'))).toBe(true)
+    expect(onExpand).toHaveBeenCalledTimes(1)
+  })
+
+  it('expands when clicking the current section with sub-pages while collapsed', () => {
+    const onExpand = vi.fn()
+    mocks.pathname = '/settings/system'
+    render(<PortalSidebar onClose={onClose} collapsed onExpand={onExpand} />)
+
+    expect(link('Settings')).toHaveAttribute('data-stays')
+    expect(click(link('Settings'))).toBe(true)
+    expect(onExpand).toHaveBeenCalledTimes(1)
+  })
+})
