@@ -147,7 +147,7 @@ test.describe('Unified portal routing', () => {
       await openMenu()
       await expect(menu).toHaveCount(1)
       await expect(menu.locator('a[aria-current]')).toHaveCount(0)
-      await expect(page.getByRole('button', { name: /sidebar/i })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toHaveCount(phone ? 0 : 1)
 
       for (const [name, url] of [
         ['Overview', '/'], ['Sessions', '/sessions'], ['Agents', '/agents'], ['Groups', '/groups'], ['Clients', '/clients'], ['Connect', '/connect'], ['Permissions', '/permissions'],
@@ -230,4 +230,62 @@ test.describe('Unified portal routing', () => {
       expect(box.y + box.height).toBe(900 - 90)
     })
   }
+
+  test('the desktop sidebar collapses to an icon rail and persists across reload', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await mockApi(page, { rooms: { items: ROOMS }, settings: settingsView() })
+    await page.goto('/settings/configuration')
+
+    const menu = page.getByRole('navigation', { name: 'Console' })
+    await expect.poll(async () => (await menu.boundingBox())?.width).toBe(248)
+
+    await page.getByRole('button', { name: 'Collapse sidebar' }).click()
+    await expect(menu).toHaveAttribute('data-collapsed', 'true')
+    await expect.poll(async () => (await menu.boundingBox())?.width).toBe(56)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+
+    // Sub-pages are hidden and the parent icon stays highlighted.
+    await expect(menu.getByRole('link', { name: 'General' })).toHaveCount(0)
+    await expect(menu.getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page')
+    // All 7 nav links + Documentation + 4 Community links are present as icon links, plus the account button.
+    await expect(menu.getByRole('link')).toHaveCount(12)
+    await expect(menu.getByRole('button', { name: /Account menu/ })).toBeVisible()
+
+    // Every collapsed link fits inside the 56px rail without overflow.
+    const maxLinkWidth = await menu.getByRole('link').evaluateAll(els =>
+      Math.max(...els.map(el => el.getBoundingClientRect().width)),
+    )
+    expect(maxLinkWidth).toBeLessThanOrEqual(40)
+
+    // Opening the account menu from the collapsed avatar works cleanly and keeps full menu width.
+    // Activate by keyboard so Next.js's bottom-left dev overlay badge does not intercept the pointer in `next dev`.
+    const accountTrigger = menu.getByRole('button', { name: /Account menu/ })
+    await accountTrigger.focus()
+    await page.keyboard.press('Enter')
+    const accountItem = page.getByRole('menuitem', { name: 'Account' })
+    await expect(accountItem).toBeVisible()
+    expect((await page.getByRole('menu').boundingBox())!.width).toBeGreaterThanOrEqual(180)
+    await page.keyboard.press('Escape')
+
+    // Collapsed state persists across page reload.
+    await page.reload()
+    await expect(menu).toHaveAttribute('data-collapsed', 'true')
+    await expect.poll(async () => (await menu.boundingBox())?.width).toBe(56)
+
+    // Clicking the active section expands the sidebar back to full width.
+    await menu.getByRole('link', { name: 'Settings' }).click()
+    await expect(menu).not.toHaveAttribute('data-collapsed')
+    await expect.poll(async () => (await menu.boundingBox())?.width).toBe(248)
+    await expect(menu.getByRole('link', { name: 'General' })).toHaveAttribute('aria-current', 'page')
+
+    // Collapsing on Chat shows the main icon rail; expanding restores Chat's menu.
+    await menu.getByRole('link', { name: 'Chat' }).click()
+    await expect(page).toHaveURL('/chat')
+    await expect(menu.getByRole('region', { name: 'History' })).toBeVisible()
+    await page.getByRole('button', { name: 'Collapse sidebar' }).click()
+    await expect(menu.getByRole('region', { name: 'History' })).toHaveCount(0)
+    await expect(menu.getByRole('link', { name: 'Chat' })).toHaveAttribute('aria-current', 'page')
+    await page.getByRole('button', { name: 'Expand sidebar' }).click()
+    await expect(menu.getByRole('region', { name: 'History' })).toBeVisible()
+  })
 })

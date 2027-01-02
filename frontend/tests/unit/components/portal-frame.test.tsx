@@ -20,7 +20,10 @@ vi.mock('@/components/portal/console-search', () => ({ ConsoleSearch: () => <but
 vi.mock('@/components/nav-user', () => ({ NavUser: () => null }))
 vi.mock('@/components/notifications/notifications-bell', () => ({ NotificationsBell: () => <button type="button">Notifications</button> }))
 
-beforeEach(() => { mocks.phone = true })
+beforeEach(() => {
+  mocks.phone = true
+  window.localStorage.clear()
+})
 afterEach(cleanup)
 
 const renderFrame = () => render(<PortalFrame><h1>A page</h1></PortalFrame>)
@@ -29,12 +32,16 @@ describe('PortalFrame', () => {
   it('has the top bar, one menu and one main part on a wide screen', () => {
     mocks.phone = false
     renderFrame()
+    const toggle = within(screen.getByRole('banner')).getByRole('button', { name: 'Collapse sidebar' })
     const logo = within(screen.getByRole('banner')).getByRole('link', { name: 'Hybro, go to Overview' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle).toHaveAttribute('aria-controls', 'portal-sidebar')
     expect(logo).toHaveAttribute('href', '/')
     expect(logo).toHaveTextContent('HYBRO')
-    // After the logo and before the menu, also for the keyboard.
+    // Toggle, logo, search, bell, then menu, also for the keyboard.
     const search = within(screen.getByRole('banner')).getByRole('button', { name: 'Search' })
     const bell = within(screen.getByRole('banner')).getByRole('button', { name: 'Notifications' })
+    expect(toggle.compareDocumentPosition(logo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(logo.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(search.compareDocumentPosition(bell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(bell.compareDocumentPosition(screen.getByRole('navigation', { name: 'Console' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -43,6 +50,43 @@ describe('PortalFrame', () => {
     expect(within(logo).getByText('BRO')).toHaveClass('text-hybro-bro')
     expect(screen.getAllByRole('navigation', { name: 'Console' })).toHaveLength(1)
     expect(within(screen.getByRole('main')).getByRole('heading', { name: 'A page' })).toBeInTheDocument()
+  })
+
+  it('collapses and expands the desktop sidebar and persists the state', async () => {
+    mocks.phone = false
+    const user = userEvent.setup()
+    const { unmount } = renderFrame()
+    const nav = screen.getByRole('navigation', { name: 'Console' })
+    expect(nav).not.toHaveAttribute('data-collapsed')
+
+    await user.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
+    expect(screen.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false')
+    expect(nav).toHaveAttribute('data-collapsed', 'true')
+    expect(window.localStorage.getItem('hybro_sidebar_collapsed')).toBe('true')
+
+    // Restores collapsed state on a fresh mount.
+    unmount()
+    renderFrame()
+    expect(screen.getByRole('navigation', { name: 'Console' })).toHaveAttribute('data-collapsed', 'true')
+    expect(screen.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false')
+
+    await user.click(screen.getByRole('button', { name: 'Expand sidebar' }))
+    expect(screen.getByRole('navigation', { name: 'Console' })).not.toHaveAttribute('data-collapsed')
+    expect(window.localStorage.getItem('hybro_sidebar_collapsed')).toBeNull()
+  })
+
+  it('toggles the desktop sidebar with Ctrl+B / Cmd+B outside text inputs', async () => {
+    mocks.phone = false
+    const user = userEvent.setup()
+    renderFrame()
+    const isMac = /^(Mac|iP)/.test(navigator.platform)
+    const shortcut = isMac ? '{Meta>}b{/Meta}' : '{Control>}b{/Control}'
+
+    await user.keyboard(shortcut)
+    expect(screen.getByRole('navigation', { name: 'Console' })).toHaveAttribute('data-collapsed', 'true')
+
+    await user.keyboard(shortcut)
+    expect(screen.getByRole('navigation', { name: 'Console' })).not.toHaveAttribute('data-collapsed')
   })
 
   it('opens the menu from its button on a phone, and a page closes it', async () => {
